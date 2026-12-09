@@ -24,6 +24,10 @@ class AiConfig
 
     protected bool $importAssist = false;
 
+    protected bool $allowActions = false;
+
+    protected bool $allowBulkActions = false;
+
     protected bool|Closure $authorize = true;
 
     protected bool $explicitAuthorize = false;
@@ -33,6 +37,21 @@ class AiConfig
     protected bool|Closure|null $authorizeSummarize = null;
 
     protected bool|Closure|null $authorizeImportAssist = null;
+
+    protected bool|Closure|null $authorizeActions = null;
+
+    protected bool|Closure|null $authorizeBulkActions = null;
+
+    protected int $maxActionAffectedRows = 2000;
+
+    protected int $hardMaxActionAffectedRows = 10000;
+
+    /** @var list<string>|null */
+    protected ?array $actionPreviewColumns = null;
+
+    protected int $actionTokenTtlSeconds = 300;
+
+    protected bool $requireTypedConfirmForDanger = true;
 
     protected ?string $throttle = null;
 
@@ -114,6 +133,24 @@ class AiConfig
             if (is_numeric($dailyLimit) && (int) $dailyLimit > 0) {
                 $this->dailyLimit = (int) $dailyLimit;
             }
+
+            $hardMaxAffected = $repo->get('tabula.ai.actions.hard_max_affected_rows', 10000);
+            if (is_numeric($hardMaxAffected)) {
+                $this->hardMaxActionAffectedRows = max(1, (int) $hardMaxAffected);
+            }
+
+            $maxAffected = $repo->get('tabula.ai.actions.max_affected_rows', 2000);
+            if (is_numeric($maxAffected)) {
+                $this->maxActionAffectedRows = max(1, min($this->hardMaxActionAffectedRows, (int) $maxAffected));
+            }
+
+            $actionTtl = $repo->get('tabula.ai.actions.ttl_seconds', 300);
+            if (is_numeric($actionTtl)) {
+                $this->actionTokenTtlSeconds = max(30, min(1800, (int) $actionTtl));
+            }
+
+            $requireTypedDanger = $repo->get('tabula.ai.actions.require_typed_confirm_for_danger', true);
+            $this->requireTypedConfirmForDanger = (bool) $requireTypedDanger;
         }
     }
 
@@ -150,6 +187,20 @@ class AiConfig
         return $this;
     }
 
+    public function actions(bool $enabled = true): static
+    {
+        $this->allowActions = $enabled;
+
+        return $this;
+    }
+
+    public function bulkActions(bool $enabled = true): static
+    {
+        $this->allowBulkActions = $enabled;
+
+        return $this;
+    }
+
     public function authorize(bool|Closure $callback): static
     {
         $this->authorize = $callback;
@@ -175,6 +226,60 @@ class AiConfig
     public function authorizeImportAssist(bool|Closure $callback): static
     {
         $this->authorizeImportAssist = $callback;
+
+        return $this;
+    }
+
+    public function authorizeActions(bool|Closure $authorize): static
+    {
+        $this->authorizeActions = $authorize;
+
+        return $this;
+    }
+
+    public function authorizeBulkActions(bool|Closure $authorize): static
+    {
+        $this->authorizeBulkActions = $authorize;
+
+        return $this;
+    }
+
+    public function maxActionAffectedRows(int $max): static
+    {
+        $this->maxActionAffectedRows = max(1, min($this->hardMaxActionAffectedRows, $max));
+
+        return $this;
+    }
+
+    /**
+     * @param  list<string>|null  $columns
+     */
+    public function actionPreviewColumns(?array $columns): static
+    {
+        if ($columns === null) {
+            $this->actionPreviewColumns = null;
+
+            return $this;
+        }
+
+        $this->actionPreviewColumns = array_values(array_unique(array_filter(
+            array_map('strval', $columns),
+            static fn (string $k): bool => $k !== '',
+        )));
+
+        return $this;
+    }
+
+    public function actionTokenTtlSeconds(int $seconds): static
+    {
+        $this->actionTokenTtlSeconds = max(30, min(1800, $seconds));
+
+        return $this;
+    }
+
+    public function requireTypedConfirmForDanger(bool $required = true): static
+    {
+        $this->requireTypedConfirmForDanger = $required;
 
         return $this;
     }
@@ -366,12 +471,57 @@ class AiConfig
         return $this->importAssist;
     }
 
+    public function allowsActions(): bool
+    {
+        return $this->allowActions;
+    }
+
+    public function allowsBulkActions(): bool
+    {
+        return $this->allowBulkActions;
+    }
+
+    public function getActionsAuthorizer(): bool|Closure|null
+    {
+        return $this->authorizeActions;
+    }
+
+    public function getBulkActionsAuthorizer(): bool|Closure|null
+    {
+        return $this->authorizeBulkActions;
+    }
+
+    public function getMaxActionAffectedRows(): int
+    {
+        return $this->maxActionAffectedRows;
+    }
+
+    /**
+     * @return list<string>|null
+     */
+    public function getActionPreviewColumns(): ?array
+    {
+        return $this->actionPreviewColumns;
+    }
+
+    public function getActionTokenTtlSeconds(): int
+    {
+        return $this->actionTokenTtlSeconds;
+    }
+
+    public function requiresTypedConfirmForDanger(): bool
+    {
+        return $this->requireTypedConfirmForDanger;
+    }
+
     public function isCapabilityEnabled(string $capability): bool
     {
         return match ($capability) {
             'query' => $this->query,
             'summarize' => $this->summarize,
             'import_assist' => $this->importAssist,
+            'actions' => $this->allowActions,
+            'bulk_actions' => $this->allowBulkActions,
             default => false,
         };
     }
@@ -515,6 +665,8 @@ class AiConfig
             'query' => $this->authorizeQuery,
             'summarize' => $this->authorizeSummarize,
             'import_assist' => $this->authorizeImportAssist,
+            'actions' => $this->authorizeActions,
+            'bulk_actions' => $this->authorizeBulkActions,
             default => null,
         };
     }

@@ -24,6 +24,10 @@ const {
     ui?: DataTableUiClasses | undefined
 }>()
 
+const emit = defineEmits<{
+    'open-ai-action': []
+}>()
+
 const plugin = useTabulaContext()
 const openGroupKey = shallowRef<string | null>(null)
 const isCopyMenuOpen = shallowRef(false)
@@ -31,6 +35,7 @@ const isCopyMenuOpen = shallowRef(false)
 const chevronDownIcon = computed(() => resolveIcon('chevronDown', plugin.icons))
 const moreHorizontalIcon = computed(() => resolveIcon('moreHorizontal', plugin.icons))
 const clearIcon = computed(() => resolveIcon('x', plugin.icons))
+const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
 
 const isMinimal = computed(() => isMinimalTheme(tableState.schema.value))
 
@@ -300,6 +305,17 @@ useOutsideDismiss(
                         <span :class="action.icon_only ? 'sr-only' : ''">{{ action.label }}</span>
                     </button>
                 </template>
+
+                <button
+                    v-if="tableState.ai?.canProposeBulkAction.value"
+                    type="button"
+                    data-tabula-bulk-ai-action
+                    class="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-tabula-accent/40 bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-accent shadow-2xs transition-colors hover:bg-tabula-accent/10 focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
+                    @click="emit('open-ai-action')"
+                >
+                    <component :is="sparklesIcon" class="h-3.5 w-3.5 shrink-0" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'ai.actions.open_bulk_ai') }}</span>
+                </button>
 
                 <TableClipboardMenu
                     v-if="tableState.schema.value.capabilities.clipboard_copy"

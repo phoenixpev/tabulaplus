@@ -1591,9 +1591,19 @@ export function useServerTable<
         endpoints,
         queryState: readonlyQueryState,
         httpClient,
+        transport: resolvedTransport,
         applyQueryState: applyAiStatePatch,
         getImportMapping: () => tableImport.importState.value.mapping,
         setImportMapping: tableImport.setImportMapping,
+        getSelection: () => ({
+            keys: tableActions.selectedKeys.value,
+            excluded_keys: tableActions.excludedKeys.value,
+            select_all_matching: tableActions.selectAllMatching.value,
+            cohort: tableActions.activeSelectionCohort.value,
+        }),
+        closeActionDialog: tableActions.closeActionDialog,
+        executeConfirmedAiAction: tableActions.executeConfirmedAiAction,
+        validateActionFieldWithPrecognition: tableActions.validateActionFieldWithPrecognition,
         pluginTranslator: pluginContext.t,
         onError: options.onError,
     })
@@ -3214,6 +3224,7 @@ export function useServerTable<
             interactions.busyCells.value.size > 0 ||
             interactions.pendingInteractionConfirm.value !== null ||
             tableActions.pendingActionDialog.value !== null ||
+            ai.actionProposal.value !== null ||
             tableActions.managedModal.value !== null ||
             activeDrawerRowKey.value !== null ||
             activeOverlays.value.size > 0,
@@ -3358,6 +3369,7 @@ export function useServerTable<
 
         if (
             tableActions.pendingActionDialog.value !== null ||
+            ai.actionProposal.value !== null ||
             tableActions.managedModal.value !== null ||
             interactions.pendingInteractionConfirm.value !== null ||
             activeDrawerRowKey.value !== null ||

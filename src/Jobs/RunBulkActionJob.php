@@ -18,6 +18,7 @@ use Tabula\Actions\ActionContext;
 use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\ActionResult;
 use Tabula\Actions\BulkEditAction;
+use Tabula\Ai\AiActionResolver;
 use Tabula\Events\TableActionExecuted;
 use Tabula\Filters\Filter;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
@@ -47,6 +48,7 @@ final class RunBulkActionJob implements ShouldQueue
      * @param  list<string|int>  $excludedIds
      * @param  array<string, mixed>|null  $cohort
      * @param  array<string, mixed>  $validatedInput
+     * @param  array<string, mixed>  $actionMeta
      */
     public function __construct(
         public readonly string $batchId,
@@ -59,6 +61,7 @@ final class RunBulkActionJob implements ShouldQueue
         public readonly array $validatedInput,
         public readonly int $totalRows,
         public readonly int $chunkSize = 200,
+        public readonly array $actionMeta = [],
     ) {}
 
     public function handle(
@@ -89,10 +92,23 @@ final class RunBulkActionJob implements ShouldQueue
             ]);
 
             $visibleColumns = [];
+            $hiddenColumnKeys = [];
 
-            foreach ($builder->columns() as $col) {
-                if ($col->isVisible($request)) {
-                    $visibleColumns[] = $col;
+            if (($this->actionMeta['source'] ?? null) === 'ai_confirmed') {
+                $safeContext = AiActionResolver::resolveSafeSearchContext(
+                    builder: $builder,
+                    config: $config,
+                    aiConfig: $config->getAiConfig(),
+                    request: $request,
+                    action: $action,
+                );
+                $visibleColumns = $safeContext['search_visible_columns'];
+                $hiddenColumnKeys = $safeContext['hidden_search_keys'];
+            } else {
+                foreach ($builder->columns() as $col) {
+                    if ($col->isVisible($request)) {
+                        $visibleColumns[] = $col;
+                    }
                 }
             }
 
@@ -121,6 +137,7 @@ final class RunBulkActionJob implements ShouldQueue
                 rawIds: $this->rawIds,
                 excludedIds: $this->excludedIds,
                 cohort: $this->cohort,
+                hiddenColumnKeys: $hiddenColumnKeys,
             );
 
             $rowKey = $config->getRowKey();
@@ -204,6 +221,7 @@ final class RunBulkActionJob implements ShouldQueue
                 changedFields: $changedFields,
                 user: $request->user(),
                 ip: $request->ip(),
+                meta: $this->actionMeta,
             ));
 
             $finalResult = $lastResult

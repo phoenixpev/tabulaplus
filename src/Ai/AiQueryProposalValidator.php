@@ -1096,14 +1096,14 @@ final class AiQueryProposalValidator
         return $cleaned;
     }
 
-    private function sanitizeText(string $text, int $maxLength): string
+    public static function sanitizePlainText(string $text, int $maxLength): string
     {
-        $clean = trim($this->stripControlBytes($text));
+        $clean = trim(self::stripControlChars($text));
 
         return mb_substr($clean, 0, $maxLength);
     }
 
-    private function stripControlBytes(string $value): string
+    public static function stripControlChars(string $value): string
     {
         $cleaned = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/u', '', $value);
 
@@ -1114,7 +1114,7 @@ final class AiQueryProposalValidator
         return (string) $cleaned;
     }
 
-    private static function isPrototypePollutionKey(mixed $key): bool
+    public static function isPrototypePollutionKey(mixed $key): bool
     {
         return is_string($key) && in_array($key, ['__proto__', 'constructor', 'prototype'], true);
     }
@@ -1122,7 +1122,7 @@ final class AiQueryProposalValidator
     /**
      * @param  array<mixed>  $data
      */
-    private static function hasPrototypePollutionKeys(array $data): bool
+    public static function hasPrototypePollutionKeys(array $data): bool
     {
         foreach ($data as $key => $value) {
             if (self::isPrototypePollutionKey($key)) {
@@ -1135,5 +1135,15 @@ final class AiQueryProposalValidator
         }
 
         return false;
+    }
+
+    private function sanitizeText(string $text, int $maxLength): string
+    {
+        return self::sanitizePlainText($text, $maxLength);
+    }
+
+    private function stripControlBytes(string $value): string
+    {
+        return self::stripControlChars($value);
     }
 }

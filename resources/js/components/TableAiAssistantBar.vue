@@ -26,6 +26,7 @@ const alertIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
 
 const promptInputRef = useTemplateRef<HTMLInputElement>('promptInputEl')
 const localPrompt = shallowRef(props.table.ai.prompt.value)
+const useCurrentSelection = shallowRef(props.table.selectedCount.value > 0)
 
 watch(
     () => props.table.ai.prompt.value,
@@ -41,11 +42,32 @@ watch(
     () => props.open,
     async (isOpen) => {
         if (isOpen) {
+            if (props.table.selectedCount.value > 0) {
+                useCurrentSelection.value = true
+            }
             await nextTick()
             promptInputRef.value?.focus()
         }
     },
     { immediate: true },
+)
+
+const canQuery = computed<boolean>(() => props.table.ai.canQuery.value)
+const canProposeAction = computed<boolean>(() => props.table.ai.canProposeAction.value)
+const showModeSwitch = computed<boolean>(() => canQuery.value && canProposeAction.value)
+const isActionMode = computed<boolean>(
+    () => canProposeAction.value && (!canQuery.value || props.table.ai.assistantMode.value === 'action'),
+)
+
+watch(
+    () => props.table.selectedCount.value,
+    (nextCount, prevCount) => {
+        if (nextCount > 0 && prevCount === 0) {
+            useCurrentSelection.value = true
+        } else if (nextCount === 0) {
+            useCurrentSelection.value = false
+        }
+    },
 )
 
 const maxPromptLength = computed<number>(
@@ -56,9 +78,39 @@ const examplePrompts = computed<readonly string[]>(
     () => props.table.schema.value.ai?.example_prompts ?? [],
 )
 
-const isLoading = computed<boolean>(() => props.table.ai.queryStatus.value === 'loading')
+const isLoading = computed<boolean>(() =>
+    isActionMode.value
+        ? props.table.ai.actionProposalStatus.value === 'proposing'
+        : props.table.ai.queryStatus.value === 'loading',
+)
+
+const activeError = computed<string | null>(() =>
+    isActionMode.value ? props.table.ai.actionProposalError.value : props.table.ai.queryError.value,
+)
+
+const activeErrorDetail = computed<string | null>(() =>
+    isActionMode.value ? null : props.table.ai.queryErrorDetail.value,
+)
 
 const activeProposal = computed(() => props.table.ai.proposal.value)
+
+const inputPlaceholder = computed<string>(() =>
+    isActionMode.value
+        ? translate(props.table.schema.value, plugin.t, 'ai.actions.prompt_placeholder')
+        : translate(props.table.schema.value, plugin.t, 'ai.ask_placeholder'),
+)
+
+const submitLabel = computed<string>(() =>
+    isActionMode.value
+        ? translate(props.table.schema.value, plugin.t, 'ai.actions.propose_submit')
+        : translate(props.table.schema.value, plugin.t, 'ai.submit'),
+)
+
+const loadingLabel = computed<string>(() =>
+    isActionMode.value
+        ? translate(props.table.schema.value, plugin.t, 'ai.actions.proposing')
+        : translate(props.table.schema.value, plugin.t, 'ai.loading_query'),
+)
 
 const allChipsExcluded = computed<boolean>(() => {
     const current = activeProposal.value
@@ -70,8 +122,18 @@ const allChipsExcluded = computed<boolean>(() => {
 })
 
 const liveAnnouncement = computed<string>(() => {
-    const status = props.table.ai.queryStatus.value
     const s = props.table.schema.value
+    if (isActionMode.value) {
+        const actionStatus = props.table.ai.actionProposalStatus.value
+        if (actionStatus === 'proposing') {
+            return translate(s, plugin.t, 'ai.actions.proposing')
+        }
+        if (actionStatus === 'error' && props.table.ai.actionProposalError.value) {
+            return props.table.ai.actionProposalError.value
+        }
+        return ''
+    }
+    const status = props.table.ai.queryStatus.value
     if (status === 'loading') {
         return translate(s, plugin.t, 'ai.loading_query')
     }
@@ -115,6 +177,13 @@ function onSubmit(): void {
     if (localPrompt.value.trim() === '' || isLoading.value) {
         return
     }
+    if (isActionMode.value) {
+        void props.table.ai.proposeAiAction(localPrompt.value, {
+            includeSelection:
+                useCurrentSelection.value && props.table.selectedCount.value > 0,
+        })
+        return
+    }
     void props.table.ai.submitAiQuery(localPrompt.value)
 }
 
@@ -123,7 +192,21 @@ function onSelectExample(example: string): void {
     const clamped = maxLen > 0 && example.length > maxLen ? example.slice(0, maxLen) : example
     localPrompt.value = clamped
     props.table.ai.setPrompt(clamped)
+    if (isActionMode.value) {
+        void props.table.ai.proposeAiAction(clamped, {
+            includeSelection:
+                useCurrentSelection.value && props.table.selectedCount.value > 0,
+        })
+        return
+    }
     void props.table.ai.submitAiQuery(clamped)
+}
+
+function onToggleIncludeSelection(event: Event): void {
+    const target = event.target
+    if (target instanceof HTMLInputElement) {
+        useCurrentSelection.value = target.checked
+    }
 }
 
 function onRefine(): void {
@@ -135,7 +218,10 @@ function onDismissProposal(): void {
 }
 
 function onClose(): void {
-    if (isLoading.value || props.table.ai.queryStatus.value === 'proposal') {
+    if (isLoading.value) {
+        props.table.ai.cancelAiRequests()
+    }
+    if (!isActionMode.value && props.table.ai.queryStatus.value === 'proposal') {
         props.table.ai.discardAiProposal()
     }
     emit('close')
@@ -157,6 +243,42 @@ function onClose(): void {
             {{ liveAnnouncement }}
         </p>
 
+        <div
+            v-if="showModeSwitch"
+            role="group"
+            :aria-label="translate(props.table.schema.value, plugin.t, 'ai.actions.mode_group_label')"
+            class="mb-2 inline-flex rounded-md border border-tabula-border bg-tabula-surface p-0.5"
+        >
+            <button
+                type="button"
+                data-tabula-ai-mode="query"
+                :aria-pressed="!isActionMode"
+                class="inline-flex min-h-7 items-center rounded px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                :class="
+                    !isActionMode
+                        ? 'bg-tabula-accent text-white shadow-2xs'
+                        : 'text-tabula-muted hover:text-tabula-text'
+                "
+                @click="props.table.ai.setAssistantMode('query')"
+            >
+                {{ translate(props.table.schema.value, plugin.t, 'ai.actions.query_mode') }}
+            </button>
+            <button
+                type="button"
+                data-tabula-ai-mode="action"
+                :aria-pressed="isActionMode"
+                class="inline-flex min-h-7 items-center rounded px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                :class="
+                    isActionMode
+                        ? 'bg-tabula-accent text-white shadow-2xs'
+                        : 'text-tabula-muted hover:text-tabula-text'
+                "
+                @click="props.table.ai.setAssistantMode('action')"
+            >
+                {{ translate(props.table.schema.value, plugin.t, 'ai.actions.propose_mode') }}
+            </button>
+        </div>
+
         <form class="flex flex-wrap items-center gap-2" @submit.prevent="onSubmit">
             <div class="relative min-w-60 flex-1">
                 <span
@@ -170,8 +292,12 @@ function onClose(): void {
                     data-tabula-ai-prompt-input
                     :value="localPrompt"
                     :maxlength="maxPromptLength"
-                    :placeholder="translate(props.table.schema.value, plugin.t, 'ai.ask_placeholder')"
-                    :aria-label="translate(props.table.schema.value, plugin.t, 'ai.ask_label')"
+                    :placeholder="inputPlaceholder"
+                    :aria-label="
+                        isActionMode
+                            ? translate(props.table.schema.value, plugin.t, 'ai.actions.propose_mode')
+                            : translate(props.table.schema.value, plugin.t, 'ai.ask_label')
+                    "
                     class="min-h-9 w-full rounded-md border border-tabula-border bg-tabula-surface ps-9 pe-16 py-1.5 text-sm text-tabula-text placeholder:text-tabula-muted focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-0"
                     @input="onPromptInput"
                 />
@@ -182,6 +308,26 @@ function onClose(): void {
                     {{ localPrompt.length }}/{{ maxPromptLength }}
                 </span>
             </div>
+
+            <label
+                v-if="isActionMode && props.table.selectedCount.value > 0"
+                class="inline-flex min-h-9 cursor-pointer items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text"
+            >
+                <input
+                    type="checkbox"
+                    data-tabula-ai-include-selection
+                    :checked="useCurrentSelection"
+                    class="h-3.5 w-3.5 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @change="onToggleIncludeSelection"
+                />
+                <span>
+                    {{
+                        translate(props.table.schema.value, plugin.t, 'ai.actions.include_selection', {
+                            count: props.table.selectedCount.value,
+                        })
+                    }}
+                </span>
+            </label>
 
             <button
                 v-if="isLoading"
@@ -200,7 +346,7 @@ function onClose(): void {
                 class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
             >
                 <component :is="sparklesIcon" class="h-3.5 w-3.5" />
-                <span>{{ translate(props.table.schema.value, plugin.t, 'ai.submit') }}</span>
+                <span>{{ submitLabel }}</span>
             </button>
 
             <button
@@ -216,6 +362,7 @@ function onClose(): void {
 
         <div
             v-if="
+                !isActionMode &&
                 localPrompt.trim() === '' &&
                 examplePrompts.length > 0 &&
                 props.table.ai.queryStatus.value !== 'proposal'
@@ -239,29 +386,29 @@ function onClose(): void {
             data-tabula-ai-loading
             class="mt-2 text-xs text-tabula-muted"
         >
-            {{ translate(props.table.schema.value, plugin.t, 'ai.loading_query') }}
+            {{ loadingLabel }}
         </p>
 
         <div
-            v-if="props.table.ai.queryError.value"
+            v-if="activeError"
             role="alert"
             data-tabula-ai-error
             class="mt-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-tabula-danger dark:border-rose-800/70 dark:bg-rose-950/40"
         >
             <p class="font-medium">
-                {{ props.table.ai.queryError.value }}
+                {{ activeError }}
             </p>
             <p
-                v-if="props.table.ai.queryErrorDetail.value"
+                v-if="activeErrorDetail"
                 data-tabula-ai-error-detail
                 class="mt-1 break-words font-mono text-[11px] opacity-90"
             >
-                {{ props.table.ai.queryErrorDetail.value }}
+                {{ activeErrorDetail }}
             </p>
         </div>
 
         <div
-            v-if="props.table.ai.queryStatus.value === 'proposal' && activeProposal !== null"
+            v-if="!isActionMode && props.table.ai.queryStatus.value === 'proposal' && activeProposal !== null"
             data-tabula-ai-proposal
             class="mt-3 rounded-tabula border border-tabula-border bg-tabula-surface p-3 shadow-2xs"
             :class="props.ui?.aiProposal"
@@ -358,7 +505,7 @@ function onClose(): void {
         </div>
 
         <div
-            v-else-if="props.table.ai.queryStatus.value === 'applied'"
+            v-else-if="!isActionMode && props.table.ai.queryStatus.value === 'applied'"
             data-tabula-ai-applied-banner
             class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-tabula-border bg-tabula-surface px-3 py-2 text-xs"
         >

@@ -10,6 +10,10 @@ use Illuminate\Routing\Router;
 use Illuminate\Support\ServiceProvider;
 use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\UndoTokenStore;
+use Tabula\Ai\AiActionCatalogBuilder;
+use Tabula\Ai\AiActionProposalValidator;
+use Tabula\Ai\AiActionResolver;
+use Tabula\Ai\AiActionTokenCodec;
 use Tabula\Ai\AiManager;
 use Tabula\Ai\AiQueryProposalValidator;
 use Tabula\Ai\AiSchemaSanitizer;
@@ -70,9 +74,15 @@ final class TabulaServiceProvider extends ServiceProvider
 
         $this->app->alias(TabulaManager::class, 'tabula');
 
+        $this->app->singleton(AiActionCatalogBuilder::class);
+        $this->app->singleton(AiActionTokenCodec::class);
+
         $this->app->singleton(
             TableRouteRegistry::class,
-            static fn (Container $app): TableRouteRegistry => new TableRouteRegistry($app->make('router')),
+            static fn (Container $app): TableRouteRegistry => new TableRouteRegistry(
+                $app->make('router'),
+                $app->make(AiActionCatalogBuilder::class),
+            ),
         );
 
         $this->app->singleton(DeterministicEncryptedRowKeyEncoder::class);
@@ -160,6 +170,8 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(TableRouteRegistry::class),
                 $app->make(PreferenceManager::class),
                 $app->make(SubTableScopeToken::class),
+                $app->make(RowLockManager::class),
+                $app->make(AiActionCatalogBuilder::class),
             ),
         );
 
@@ -187,6 +199,39 @@ final class TabulaServiceProvider extends ServiceProvider
         );
         $this->app->singleton(UndoTokenStore::class);
 
+        $this->app->singleton(AiSchemaSanitizer::class);
+
+        $this->app->singleton(
+            AiQueryProposalValidator::class,
+            static fn (Container $app): AiQueryProposalValidator => new AiQueryProposalValidator(
+                $app->make(TableRequestValidator::class),
+            ),
+        );
+
+        $this->app->singleton(
+            AiActionProposalValidator::class,
+            static fn (Container $app): AiActionProposalValidator => new AiActionProposalValidator(
+                $app->make(AiActionCatalogBuilder::class),
+                $app->make(AiQueryProposalValidator::class),
+                $app->make(TableRequestValidator::class),
+            ),
+        );
+
+        $this->app->singleton(
+            AiActionResolver::class,
+            static fn (Container $app): AiActionResolver => new AiActionResolver(
+                $app->make(TableQueryEngine::class),
+                $app->make(TableRequestValidator::class),
+                $app->make(SearchQueryApplier::class),
+                $app->make(RowKeyEncoderManager::class),
+                $app->make(ActorResolver::class),
+                $app->make(PreferenceManager::class),
+                $app->make(AiActionTokenCodec::class),
+                $app->make(RowLockManager::class),
+                $app->make(AiActionProposalValidator::class),
+            ),
+        );
+
         $this->app->singleton(
             ActionExecutor::class,
             static fn (Container $app): ActionExecutor => new ActionExecutor(
@@ -197,20 +242,10 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(TableRouteRegistry::class),
                 $app->make(UndoTokenStore::class),
                 $app->make(ActorResolver::class),
-            ),
-        );
-
-        $this->app->singleton(
-            AiManager::class,
-            static fn (Container $app): AiManager => new AiManager($app->make(TabulaManager::class)),
-        );
-
-        $this->app->singleton(AiSchemaSanitizer::class);
-
-        $this->app->singleton(
-            AiQueryProposalValidator::class,
-            static fn (Container $app): AiQueryProposalValidator => new AiQueryProposalValidator(
-                $app->make(TableRequestValidator::class),
+                $app->make(AiActionTokenCodec::class),
+                $app->make(AiActionResolver::class),
+                $app->make(RowLockManager::class),
+                $app->make(PreferenceManager::class),
             ),
         );
 
@@ -225,6 +260,11 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(ImportPreviewService::class),
                 $app->make(ActorResolver::class),
                 $app->make(PreferenceManager::class),
+                $app->make(AiActionCatalogBuilder::class),
+                $app->make(AiActionProposalValidator::class),
+                $app->make(AiActionTokenCodec::class),
+                $app->make(AiActionResolver::class),
+                $app->make(RowKeyEncoderManager::class),
             ),
         );
     }

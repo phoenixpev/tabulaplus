@@ -16,11 +16,16 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
 use Tabula\AbstractTable;
+use Tabula\Ai\AiActionResolver;
+use Tabula\Ai\AiActionTokenCodec;
+use Tabula\Ai\AiConfig;
 use Tabula\Components\ComponentInteractionResult;
 use Tabula\Components\ExpandableRow;
+use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Enums\ActionType;
 use Tabula\Enums\ExecutionMode;
 use Tabula\Events\TableActionExecuted;
+use Tabula\Exceptions\AiProposalException;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Exceptions\InvalidUndoTokenException;
 use Tabula\Filters\Filter;
@@ -36,6 +41,7 @@ use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
+use Tabula\Security\RowLockManager;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 
@@ -56,6 +62,10 @@ final class ActionExecutor
         private readonly TableRouteRegistry $routeRegistry,
         private readonly UndoTokenStore $undoStore,
         private readonly ActorResolver $actorResolver,
+        private readonly ?AiActionTokenCodec $aiActionTokenCodec = null,
+        private readonly ?AiActionResolver $aiActionResolver = null,
+        private readonly ?RowLockManager $rowLockManager = null,
+        private readonly ?PreferenceManager $preferenceManager = null,
     ) {}
 
     public function executeRequest(AbstractTable $table, TableConfig $config, Request $request): Response
@@ -174,6 +184,10 @@ final class ActionExecutor
 
     private function executeRowAction(AbstractTable $table, TableConfig $config, Request $request, string $scope): Response
     {
+        if ($request->exists('ai_action_token') && $request->input('ai_action_token') !== null) {
+            return $this->executeAiConfirmedRowAction($table, $config, $request, $scope);
+        }
+
         $actionKey = $request->input('action');
 
         if (! is_string($actionKey) || $actionKey === '') {
@@ -284,6 +298,10 @@ final class ActionExecutor
 
     private function executeBulkAction(AbstractTable $table, TableConfig $config, Request $request): Response
     {
+        if ($request->exists('ai_action_token') && $request->input('ai_action_token') !== null) {
+            return $this->executeAiConfirmedBulkAction($table, $config, $request);
+        }
+
         $actionKey = $request->input('action');
 
         if (! is_string($actionKey) || $actionKey === '') {
@@ -913,6 +931,7 @@ final class ActionExecutor
      * @param  list<string|int>  $rawIds
      * @param  list<string|int>  $excludedIds
      * @param  array<string, mixed>|null  $cohort
+     * @param  list<string>  $hiddenColumnKeys
      * @return Builder<Model>
      */
     public function buildBulkTargetQuery(
@@ -925,6 +944,7 @@ final class ActionExecutor
         array $rawIds,
         array $excludedIds,
         ?array $cohort,
+        array $hiddenColumnKeys = [],
     ): Builder {
         $rowKey = $config->getRowKey();
 
@@ -944,7 +964,7 @@ final class ActionExecutor
             return $query->whereIn($qualifiedKey, $rawIds);
         }
 
-        $query = $engine->buildScopedQuery($queryContext, forListing: false);
+        $query = $engine->buildScopedQuery($queryContext, forListing: false, hiddenColumnKeys: $hiddenColumnKeys);
 
         if ($action !== null && $action->includesTrashed() && $query->hasMacro('withTrashed')) {
             $query->withTrashed();
@@ -1017,12 +1037,10 @@ final class ActionExecutor
                 }
             }
 
-            if ($targetCohort !== null && $targetCohort !== []) {
-                if ($selectionConfig !== null && $selectionConfig->hasClosureCohort() && $selectionConfig->resolveCohort($model) !== $targetCohort) {
-                    return false;
-                }
+            if ($targetCohort !== null && $targetCohort !== [] && self::hasAnyCohortConstraint($selectionConfig, $action)) {
+                $rowCohort = self::resolveCombinedRowCohort($model, $selectionConfig, $action);
 
-                if ($action !== null && $action->hasClosureCohort() && $action->resolveCohort($model) !== $targetCohort) {
+                if (! self::cohortsMatch($targetCohort, $rowCohort)) {
                     return false;
                 }
             }
@@ -1140,6 +1158,7 @@ final class ActionExecutor
      * @param  list<string|int>  $excludedIds
      * @param  array<string, mixed>|null  $cohort
      * @param  array<string, mixed>  $validatedInput
+     * @param  array<string, mixed>  $actionMeta
      */
     private function dispatchQueuedBulk(
         AbstractTable $table,
@@ -1153,6 +1172,7 @@ final class ActionExecutor
         array $validatedInput,
         int $totalRows,
         Request $request,
+        array $actionMeta = [],
     ): JsonResponse {
         $batchId = (string) Str::ulid();
         $actorId = $this->actorResolver->resolve($request);
@@ -1181,6 +1201,7 @@ final class ActionExecutor
             validatedInput: $validatedInput,
             totalRows: $totalRows,
             chunkSize: $action->getChunkSize(),
+            actionMeta: $actionMeta,
         );
 
         if ($action->getQueue() !== null) {
@@ -1254,6 +1275,7 @@ final class ActionExecutor
     /**
      * @param  list<string>  $affectedKeys
      * @param  list<string>  $changedFields
+     * @param  array<string, mixed>  $meta
      */
     private function dispatchActionExecuted(
         AbstractTable $table,
@@ -1263,6 +1285,7 @@ final class ActionExecutor
         array $affectedKeys,
         array $changedFields,
         Request $request,
+        array $meta = [],
     ): void {
         $this->dispatchEvent(new TableActionExecuted(
             tableClass: $table::class,
@@ -1274,7 +1297,710 @@ final class ActionExecutor
             changedFields: $changedFields,
             user: $request->user(),
             ip: $request->ip(),
+            meta: $meta,
         ));
+    }
+
+    /**
+     * Execute a human-confirmed AI row action after strict AAD, expiry, danger ack, lock, and TOCTOU verification.
+     */
+    private function executeAiConfirmedRowAction(AbstractTable $table, TableConfig $config, Request $request, string $scope): Response
+    {
+        if ($scope !== 'row') {
+            throw AiProposalException::invalidToken(reason: 'invalid_scope');
+        }
+
+        if ($table->dataSource() !== null) {
+            throw AiProposalException::dataSourceUnsupported();
+        }
+
+        $actionKey = $request->input('action');
+
+        if (! is_string($actionKey) || $actionKey === '') {
+            throw ValidationException::withMessages([
+                'action' => ['Please choose a valid action.'],
+            ]);
+        }
+
+        $aiConfig = $config->getAiConfig();
+
+        if (! $aiConfig instanceof AiConfig || ! $aiConfig->allowsActions()) {
+            return $this->notFoundResponse();
+        }
+
+        if (! PolicyResolver::authorizeAi($aiConfig, 'actions', $table, $config, $request)) {
+            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+        }
+
+        $action = $this->findAction($table, $actionKey, 'row', $request);
+
+        if ($action === null || ! $action->isAiCallable() || ! PolicyResolver::authorizeAction($action, $table, $config, $request, null)) {
+            throw AiProposalException::actionNotAllowed();
+        }
+
+        $rawInput = $this->extractInputArray($request);
+
+        if ($this->isPrecognition($request)) {
+            $action->validateInput($rawInput, $request, $this->precognitionValidateOnly($request));
+
+            return $this->precognitionSuccessResponse();
+        }
+
+        $aiToken = $request->input('ai_action_token');
+
+        if (! is_string($aiToken) || trim($aiToken) === '') {
+            throw AiProposalException::invalidToken(reason: 'malformed');
+        }
+
+        $tokenPayload = $this->decodeAiActionToken($table, $action->getKey(), 'row', $aiToken, $request);
+        $this->assertAiCommitTokenConstraints($action, $aiConfig, $tokenPayload, $rawInput, $request);
+
+        $rowKey = $request->input('row_key');
+
+        if (! is_string($rowKey) || $rowKey === '') {
+            throw ValidationException::withMessages([
+                'row_key' => ['Row key is required.'],
+            ]);
+        }
+
+        try {
+            $decodedId = $this->decodeRowKey($table, $config, $request, $rowKey);
+        } catch (InvalidRowKeyException) {
+            return $this->unauthorizedResponse();
+        }
+
+        $candidates = is_array($tokenPayload['row_candidates'] ?? null) ? $tokenPayload['row_candidates'] : [];
+        $idDigest = hash('sha256', (string) $decodedId);
+
+        if (! array_key_exists($idDigest, $candidates) || ! is_string($candidates[$idDigest])) {
+            throw AiProposalException::invalidToken(reason: 'row_not_in_candidates');
+        }
+
+        if ($config->usesLockOnEdit() && $config->shouldBlockOtherEditors()) {
+            $lockManager = $this->resolveRowLockManagerInstance();
+            $holder = $lockManager?->otherHolder($table->name(), $decodedId, $request);
+
+            if ($holder !== null) {
+                throw AiProposalException::rowLocked($holder);
+            }
+        }
+
+        $query = $table->query();
+
+        if ($action->includesTrashed() && $query->hasMacro('withTrashed')) {
+            $query->withTrashed();
+        }
+
+        $qualifiedKey = $query->getModel()->qualifyColumn($config->getRowKey());
+        $model = $query->where($qualifiedKey, $decodedId)->first();
+
+        if (! $model instanceof Model) {
+            throw AiProposalException::selectionDrift(1, 0, 'row_mutated');
+        }
+
+        $state = $this->validator->validateQueryStateArray($table, $config, [], $request);
+        $queryContext = $this->buildActionQueryContext($table, $config, $state, $request);
+        $singleCollection = new EloquentCollection([$model]);
+        $table->afterPaginate($singleCollection, $queryContext);
+        $table->authorizeMany($singleCollection, $request);
+
+        if (! PolicyResolver::authorizeAction($action, $table, $config, $request, $model)) {
+            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+        }
+
+        if (! $action->isRowEligible($model, $request)) {
+            throw AiProposalException::selectionDrift(1, 0, 'row_mutated');
+        }
+
+        $liveFp = $this->resolveAiActionResolverInstance()->computeRowFingerprint($model, $config);
+
+        if (! hash_equals($candidates[$idDigest], $liveFp)) {
+            throw AiProposalException::selectionDrift(1, 1, 'row_mutated');
+        }
+
+        $validatedInput = $action->validateInput($rawInput, $request);
+
+        $context = new ActionContext($table, $config, $request, $this->rowKeyEncoders);
+        $outcome = $this->runTransactional(
+            $action->isTransactional(),
+            static fn (): mixed => $action->execute($model, $validatedInput, $request, $context),
+            $query->getConnection()->getName(),
+        );
+
+        TableQueryEngine::markFreshWriteSession($request, $table, $config);
+
+        $aiMeta = [
+            'source' => 'ai_confirmed',
+            'ai_prompt_hash' => (string) ($tokenPayload['prompt_hash'] ?? ''),
+            'ai_scope' => 'row',
+        ];
+
+        if ($outcome instanceof Response) {
+            $this->dispatchActionExecuted($table, $action->getKey(), 'row', 1, [$rowKey], [], $request, $aiMeta);
+
+            return $outcome;
+        }
+
+        $result = $outcome instanceof ActionResult ? $outcome : ActionResult::success();
+        $this->dispatchActionExecuted($table, $action->getKey(), 'row', 1, [$rowKey], [], $request, $aiMeta);
+
+        return $this->serializeActionResult($table, $config, $action, $result, $request);
+    }
+
+    /**
+     * Execute a human-confirmed AI bulk action after strict AAD, expiry, danger ack, exclusions, lock, and TOCTOU checks.
+     */
+    private function executeAiConfirmedBulkAction(AbstractTable $table, TableConfig $config, Request $request): Response
+    {
+        if ($table->dataSource() !== null) {
+            throw AiProposalException::dataSourceUnsupported();
+        }
+
+        $actionKey = $request->input('action');
+
+        if (! is_string($actionKey) || $actionKey === '') {
+            throw ValidationException::withMessages([
+                'action' => ['Please choose a valid action.'],
+            ]);
+        }
+
+        $aiConfig = $config->getAiConfig();
+
+        if (! $aiConfig instanceof AiConfig || ! $aiConfig->allowsBulkActions()) {
+            return $this->notFoundResponse();
+        }
+
+        if (! PolicyResolver::authorizeAi($aiConfig, 'bulk_actions', $table, $config, $request)) {
+            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+        }
+
+        $action = $this->findAction($table, $actionKey, 'bulk', $request);
+
+        if ($action === null || ! $action->isAiCallable() || ! PolicyResolver::authorizeAction($action, $table, $config, $request, null)) {
+            throw AiProposalException::actionNotAllowed();
+        }
+
+        $rawInput = $this->extractInputArray($request);
+
+        if ($this->isPrecognition($request)) {
+            $action->validateInput($rawInput, $request, $this->precognitionValidateOnly($request));
+
+            return $this->precognitionSuccessResponse();
+        }
+
+        $aiToken = $request->input('ai_action_token');
+
+        if (! is_string($aiToken) || trim($aiToken) === '') {
+            throw AiProposalException::invalidToken(reason: 'malformed');
+        }
+
+        $tokenPayload = $this->decodeAiActionToken($table, $action->getKey(), 'bulk', $aiToken, $request);
+        $this->assertAiCommitTokenConstraints($action, $aiConfig, $tokenPayload, $rawInput, $request);
+
+        $validatedInput = $action->validateInput($rawInput, $request);
+
+        $excludedRaw = $request->input('excluded_keys', []);
+
+        if ($excludedRaw !== null && ! is_array($excludedRaw)) {
+            throw ValidationException::withMessages([
+                'excluded_keys' => ['Excluded row keys must be an array.'],
+            ]);
+        }
+
+        $userExcludedIds = [];
+
+        if (is_array($excludedRaw)) {
+            foreach ($excludedRaw as $index => $token) {
+                if (! is_string($token) || $token === '') {
+                    throw ValidationException::withMessages([
+                        "excluded_keys.{$index}" => ['Each excluded row key must be a non-empty string.'],
+                    ]);
+                }
+
+                try {
+                    $userExcludedIds[] = $this->decodeRowKey($table, $config, $request, $token);
+                } catch (InvalidRowKeyException) {
+                    return $this->unauthorizedResponse();
+                }
+            }
+        }
+
+        /** @var list<string|int> $baseExcludedIds */
+        $baseExcludedIds = is_array($tokenPayload['base_excluded_ids'] ?? null)
+            ? array_values($tokenPayload['base_excluded_ids'])
+            : [];
+
+        $userExcludedLookup = [];
+
+        foreach ($userExcludedIds as $id) {
+            $userExcludedLookup[(string) $id] = true;
+        }
+
+        foreach ($baseExcludedIds as $baseExcludedId) {
+            if (! isset($userExcludedLookup[(string) $baseExcludedId])) {
+                throw AiProposalException::invalidToken(reason: 'base_exclusion_dropped');
+            }
+        }
+
+        $selectionMode = (string) ($tokenPayload['selection_mode'] ?? 'matching');
+
+        if ($selectionMode === 'keys') {
+            $submittedRawKeys = $request->input('keys', []);
+
+            if (is_array($submittedRawKeys) && $submittedRawKeys !== []) {
+                $decodedSubmittedKeys = [];
+
+                foreach ($submittedRawKeys as $index => $rawKeyToken) {
+                    if (! is_string($rawKeyToken) || $rawKeyToken === '') {
+                        throw ValidationException::withMessages([
+                            "keys.{$index}" => ['Each selected row key must be a non-empty string.'],
+                        ]);
+                    }
+
+                    try {
+                        $decodedSubmittedKeys[] = $this->decodeRowKey($table, $config, $request, $rawKeyToken);
+                    } catch (InvalidRowKeyException) {
+                        return $this->unauthorizedResponse();
+                    }
+                }
+
+                $uniqueSubmitted = array_values(array_unique($decodedSubmittedKeys, SORT_REGULAR));
+                $sortedStr = array_map('strval', $uniqueSubmitted);
+                sort($sortedStr, SORT_STRING);
+                $submittedKeysHash = hash('sha256', json_encode($sortedStr, JSON_THROW_ON_ERROR));
+
+                if (! hash_equals((string) ($tokenPayload['base_keys_hash'] ?? ''), $submittedKeysHash)) {
+                    throw AiProposalException::invalidToken(reason: 'keys_hash_mismatch');
+                }
+            }
+        }
+
+        $verified = $this->resolveAiActionResolverInstance()->verifyBulkTokenStateForCommit(
+            table: $table,
+            config: $config,
+            aiConfig: $aiConfig,
+            action: $action,
+            tokenPayload: $tokenPayload,
+            rawInput: $rawInput,
+            request: $request,
+        );
+
+        $allExcludedIds = array_values(array_unique(array_merge($baseExcludedIds, $userExcludedIds), SORT_REGULAR));
+        $allExcludedLookup = [];
+
+        foreach ($allExcludedIds as $exId) {
+            $allExcludedLookup[(string) $exId] = true;
+        }
+
+        $rowKeyCol = $config->getRowKey();
+        $qualifiedKey = $verified['base_query']->getModel()->qualifyColumn($rowKeyCol);
+        $finalIds = null;
+        $finalQuery = null;
+
+        if ($verified['used_row_scan'] && is_array($verified['eligible_ids'])) {
+            $finalIds = array_values(array_filter(
+                $verified['eligible_ids'],
+                static fn (string|int $id): bool => ! isset($allExcludedLookup[(string) $id]),
+            ));
+            $finalCount = count($finalIds);
+            $deselectedCount = max(0, $verified['eligible_count'] - $finalCount);
+        } elseif ($verified['selection_mode'] === 'keys') {
+            $finalQuery = clone $verified['base_query'];
+
+            if ($userExcludedIds !== []) {
+                $finalQuery->whereNotIn($qualifiedKey, $userExcludedIds);
+            }
+
+            $finalCount = (int) (clone $finalQuery)->toBase()->getCountForPagination();
+            $deselectedCount = max(0, $verified['eligible_count'] - $finalCount);
+
+            $sourceIds = $verified['base_ids'];
+
+            if ($sourceIds === [] && ($tokenPayload['target_mode'] ?? null) === 'context_row') {
+                $rawContextId = $tokenPayload['context_id'] ?? null;
+
+                if (is_int($rawContextId) || (is_string($rawContextId) && $rawContextId !== '')) {
+                    $sourceIds = [$rawContextId];
+                }
+            }
+
+            $finalIds = array_values(array_filter(
+                $sourceIds,
+                static fn (string|int $id): bool => ! isset($allExcludedLookup[(string) $id]),
+            ));
+        } else {
+            $finalQuery = clone $verified['base_query'];
+
+            if ($userExcludedIds !== []) {
+                $finalQuery->whereNotIn($qualifiedKey, $userExcludedIds);
+            }
+
+            $finalCount = (int) (clone $finalQuery)->toBase()->getCountForPagination();
+            $deselectedCount = max(0, $verified['eligible_count'] - $finalCount);
+        }
+
+        $selectionConfig = $config->getSelectionConfig();
+        $targetCohort = $verified['cohort'] ?? null;
+
+        if ($finalIds !== null && $finalIds !== [] && $targetCohort === null && self::hasAnyCohortConstraint($selectionConfig, $action)) {
+            $cohortQuery = $table->query();
+
+            if ($action->includesTrashed() && $cohortQuery->hasMacro('withTrashed')) {
+                $cohortQuery->withTrashed();
+            }
+
+            $cohortQuery->whereIn($qualifiedKey, $finalIds);
+            $derivedIds = [];
+
+            $cohortQuery->chunkById(max(1, $action->getChunkSize()), function (EloquentCollection $chunk) use (
+                $request,
+                $selectionConfig,
+                $action,
+                $table,
+                $config,
+                $rowKeyCol,
+                &$targetCohort,
+                &$derivedIds,
+            ): void {
+                $eligible = $this->filterEligibleChunk(
+                    chunk: $chunk,
+                    request: $request,
+                    selectionConfig: $selectionConfig,
+                    action: $action,
+                    targetCohort: $targetCohort,
+                    table: $table,
+                    config: $config,
+                );
+
+                foreach ($eligible as $model) {
+                    $rowCohort = self::resolveCombinedRowCohort($model, $selectionConfig, $action);
+
+                    if ($targetCohort === null) {
+                        if ($rowCohort !== []) {
+                            $targetCohort = $rowCohort;
+                        }
+                    } elseif (! self::cohortsMatch($targetCohort, $rowCohort)) {
+                        continue;
+                    }
+
+                    $derivedIds[] = $model->getAttribute($rowKeyCol) ?? $model->getKey();
+                }
+            }, $qualifiedKey, $rowKeyCol);
+
+            $finalIds = $derivedIds;
+            $finalCount = count($finalIds);
+        }
+
+        if ($finalCount <= 0) {
+            throw AiProposalException::actionBlocked(
+                trans('tabula::tabula.ai.actions.no_eligible_rows'),
+                [['code' => 'no_eligible_rows', 'message' => trans('tabula::tabula.ai.actions.no_eligible_rows')]],
+                'no_eligible_rows',
+            );
+        }
+
+        if ($request->has('expected_count') && $request->input('expected_count') !== null) {
+            $rawExpected = $request->input('expected_count');
+
+            if (! is_int($rawExpected) && (! is_string($rawExpected) || filter_var($rawExpected, FILTER_VALIDATE_INT) === false)) {
+                throw ValidationException::withMessages([
+                    'expected_count' => ['The expected count must be an integer.'],
+                ]);
+            }
+
+            $expectedCount = (int) $rawExpected;
+
+            if ($expectedCount !== $finalCount) {
+                throw AiProposalException::selectionDrift($expectedCount, $finalCount, 'count_changed');
+            }
+        }
+
+        if ($action instanceof CompareRowsAction && $finalCount < $action->getMinRows()) {
+            throw ValidationException::withMessages([
+                'action' => ["Select at least {$action->getMinRows()} rows to compare."],
+            ]);
+        }
+
+        if ($action instanceof CompareRowsAction && $finalCount > $action->getMaxRows()) {
+            throw ValidationException::withMessages([
+                'action' => ["You can compare at most {$action->getMaxRows()} rows at once."],
+            ]);
+        }
+
+        if ($finalCount > $action->getMaxRecords()) {
+            throw ValidationException::withMessages([
+                'action' => ["Matched rows ({$finalCount}) exceed maximum allowed ({$action->getMaxRecords()})."],
+            ]);
+        }
+
+        if ($config->usesLockOnEdit() && $config->shouldBlockOtherEditors() && ($lockManager = $this->resolveRowLockManagerInstance()) !== null) {
+            if ($finalIds !== null) {
+                foreach (array_chunk($finalIds, 200) as $idChunk) {
+                    $locks = $lockManager->locksForRows($table->name(), $idChunk, $request);
+
+                    foreach ($locks as $holder) {
+                        if ($holder !== null) {
+                            throw AiProposalException::rowLocked($holder);
+                        }
+                    }
+                }
+            } elseif ($finalQuery !== null) {
+                (clone $finalQuery)->chunkById(200, function (EloquentCollection $chunk) use ($lockManager, $table, $request, $rowKeyCol): void {
+                    $ids = [];
+
+                    foreach ($chunk as $m) {
+                        $ids[] = $m->getAttribute($rowKeyCol) ?? $m->getKey();
+                    }
+
+                    foreach ($lockManager->locksForRows($table->name(), $ids, $request) as $holder) {
+                        if ($holder !== null) {
+                            throw AiProposalException::rowLocked($holder);
+                        }
+                    }
+                }, $qualifiedKey, $rowKeyCol);
+            }
+        }
+
+        $aiMeta = [
+            'source' => 'ai_confirmed',
+            'ai_prompt_hash' => (string) ($tokenPayload['prompt_hash'] ?? ''),
+            'ai_scope' => 'bulk',
+            'deselected_count' => $deselectedCount,
+        ];
+
+        if ($this->shouldQueueBulk($action, $finalCount)) {
+            $selectAllMatching = $finalIds === null && $verified['selection_mode'] === 'matching';
+
+            return $this->dispatchQueuedBulk(
+                table: $table,
+                config: $config,
+                state: $verified['target_state'],
+                action: $action,
+                selectAllMatching: $selectAllMatching,
+                rawIds: $finalIds ?? [],
+                excludedIds: $selectAllMatching ? $allExcludedIds : [],
+                cohort: $targetCohort,
+                validatedInput: $validatedInput,
+                totalRows: $finalCount,
+                request: $request,
+                actionMeta: $aiMeta,
+            );
+        }
+
+        $context = new ActionContext($table, $config, $request, $this->rowKeyEncoders);
+        $changedFields = $action instanceof BulkEditAction
+            ? $action->extractChangedAttributes($validatedInput)
+            : [];
+        $queryContext = $this->buildActionQueryContext($table, $config, $verified['target_state'], $request);
+
+        $executionQuery = $finalIds !== null
+            ? $this->buildBulkTargetQuery($table, $config, $queryContext, $this->engine, $action, false, $finalIds, [], null)
+            : $finalQuery;
+
+        $connectionName = $this->resolveTransactionConnectionName($table);
+
+        if ($action->getType() === ActionType::Download) {
+            /** @var EloquentCollection<int, Model> $allModels */
+            $allModels = (clone $executionQuery)->get();
+            $this->authorizeBulkModels($table, $config, $queryContext, $action, $allModels, $request);
+            $eligibleModels = $this->filterEligibleChunk(
+                chunk: $allModels,
+                request: $request,
+                selectionConfig: $selectionConfig,
+                action: $action,
+                targetCohort: $targetCohort,
+                table: $table,
+                config: $config,
+            );
+
+            if ($eligibleModels->isNotEmpty()) {
+                $outcome = $this->runTransactional(
+                    $action->isTransactional(),
+                    static fn (): mixed => $action->execute($eligibleModels, $validatedInput, $request, $context),
+                    $connectionName,
+                );
+
+                if ($outcome instanceof Response) {
+                    $keys = $eligibleModels->map(static fn (Model $m): string => $context->encodeRowKey($m))->values()->all();
+                    $this->dispatchActionExecuted($table, $action->getKey(), 'bulk', $eligibleModels->count(), $keys, $changedFields, $request, $aiMeta);
+
+                    return $outcome;
+                }
+            }
+        }
+
+        $processed = 0;
+        $affectedKeys = [];
+        $lastResult = ActionResult::success();
+
+        $executionQuery->chunkById(max(1, $action->getChunkSize()), function (EloquentCollection $chunk) use (
+            $table,
+            $config,
+            $queryContext,
+            $request,
+            $selectionConfig,
+            $action,
+            $targetCohort,
+            $validatedInput,
+            $context,
+            $connectionName,
+            &$processed,
+            &$affectedKeys,
+            &$lastResult,
+        ): void {
+            $this->authorizeBulkModels($table, $config, $queryContext, $action, $chunk, $request);
+
+            $eligible = $this->filterEligibleChunk(
+                chunk: $chunk,
+                request: $request,
+                selectionConfig: $selectionConfig,
+                action: $action,
+                targetCohort: $targetCohort,
+                table: $table,
+                config: $config,
+            );
+
+            if ($eligible->isEmpty()) {
+                return;
+            }
+
+            $outcome = $this->runTransactional(
+                $action->isTransactional(),
+                static fn (): mixed => $action->execute($eligible, $validatedInput, $request, $context),
+                $connectionName,
+            );
+
+            if ($outcome instanceof ActionResult) {
+                $lastResult = $outcome;
+            }
+
+            foreach ($eligible as $model) {
+                $affectedKeys[] = $context->encodeRowKey($model);
+            }
+
+            $processed += $eligible->count();
+        }, $qualifiedKey, $rowKeyCol);
+
+        if ($processed === 0 && $finalCount > 0) {
+            throw AiProposalException::selectionDrift($finalCount, 0, 'state_changed');
+        }
+
+        TableQueryEngine::markFreshWriteSession($request, $table, $config);
+
+        $finalResult = $lastResult->clearSelection()->refreshTable();
+        $this->dispatchActionExecuted($table, $action->getKey(), 'bulk', $processed, $affectedKeys, $changedFields, $request, $aiMeta);
+
+        return $this->serializeActionResult($table, $config, $action, $finalResult, $request);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  'row'|'bulk'  $scope
+     * @return array<string, mixed>
+     */
+    private function decodeAiActionToken(
+        AbstractTable $table,
+        string $actionKey,
+        string $scope,
+        string $token,
+        Request $request,
+    ): array {
+        $codec = $this->aiActionTokenCodec
+            ?? (Container::getInstance()->bound(AiActionTokenCodec::class)
+                ? Container::getInstance()->make(AiActionTokenCodec::class)
+                : new AiActionTokenCodec);
+
+        $actorId = $this->actorResolver->resolve($request);
+        $tenantScope = $this->resolvePreferenceManagerInstance()?->resolveTenantScope($request);
+        $routeScope = AiActionTokenCodec::resolveTableRouteScope($table);
+
+        return $codec->decode(
+            token: $token,
+            actorId: $actorId,
+            tenantScope: $tenantScope,
+            tableName: $table->name(),
+            routeScope: $routeScope,
+            scope: $scope,
+            actionKey: $actionKey,
+            allowRefreshGrace: false,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $tokenPayload
+     * @param  array<string, mixed>  $rawInput
+     */
+    private function assertAiCommitTokenConstraints(
+        Action $action,
+        AiConfig $aiConfig,
+        array $tokenPayload,
+        array $rawInput,
+        Request $request,
+    ): void {
+        if (! ($tokenPayload['can_execute'] ?? false)) {
+            throw AiProposalException::actionBlocked(reason: 'blockers_active');
+        }
+
+        $requiresDangerAck = $action->requiresAiDangerConfirm($aiConfig) || (bool) ($tokenPayload['requires_danger_ack'] ?? false);
+
+        if ($requiresDangerAck) {
+            if (! $request->boolean('danger_confirmed')) {
+                throw AiProposalException::actionBlocked(
+                    trans('tabula::tabula.ai.actions.danger_ack_required'),
+                    reason: 'danger_ack_required',
+                );
+            }
+
+            $expectedPhrase = $action->getAiDangerConfirmPhrase()
+                ?? (is_string($tokenPayload['danger_confirm_phrase'] ?? null) ? $tokenPayload['danger_confirm_phrase'] : null);
+
+            if ($expectedPhrase !== null && $expectedPhrase !== '') {
+                $submittedPhrase = trim((string) $request->input('danger_confirm_phrase', ''));
+
+                if (! hash_equals($expectedPhrase, $submittedPhrase)) {
+                    throw AiProposalException::actionBlocked(
+                        trans('tabula::tabula.ai.actions.danger_phrase_mismatch', ['phrase' => $expectedPhrase]),
+                        reason: 'danger_phrase_mismatch',
+                    );
+                }
+            }
+        }
+
+        if ((bool) ($tokenPayload['has_input_dependent_rules'] ?? false)) {
+            $currentInputHash = $this->resolveAiActionResolverInstance()->computeInputHash($action, $rawInput);
+            $expectedInputHash = (string) ($tokenPayload['input_hash'] ?? '');
+
+            if ($expectedInputHash === '' || ! hash_equals($expectedInputHash, $currentInputHash)) {
+                throw AiProposalException::previewStale();
+            }
+        }
+    }
+
+    private function resolveAiActionResolverInstance(): AiActionResolver
+    {
+        return $this->aiActionResolver ?? Container::getInstance()->make(AiActionResolver::class);
+    }
+
+    private function resolveRowLockManagerInstance(): ?RowLockManager
+    {
+        if ($this->rowLockManager !== null) {
+            return $this->rowLockManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(RowLockManager::class) ? $container->make(RowLockManager::class) : null;
+    }
+
+    private function resolvePreferenceManagerInstance(): ?PreferenceManager
+    {
+        if ($this->preferenceManager !== null) {
+            return $this->preferenceManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(PreferenceManager::class) ? $container->make(PreferenceManager::class) : null;
     }
 
     /**
@@ -1285,5 +2011,52 @@ final class ActionExecutor
         $input = $request->input('input', []);
 
         return is_array($input) ? $input : [];
+    }
+
+    /**
+     * @param  Action<mixed>|null  $action
+     */
+    private static function hasAnyCohortConstraint(?SelectionConfig $selectionConfig, ?Action $action): bool
+    {
+        return ($selectionConfig !== null && $selectionConfig->hasCohortConstraint())
+            || ($action !== null && $action->hasCohortConstraint());
+    }
+
+    /**
+     * @param  Action<mixed>|null  $action
+     * @return array<string, mixed>
+     */
+    private static function resolveCombinedRowCohort(Model $model, ?SelectionConfig $selectionConfig, ?Action $action): array
+    {
+        $cohort = ($selectionConfig !== null && $selectionConfig->hasCohortConstraint())
+            ? $selectionConfig->resolveCohort($model)
+            : [];
+
+        if ($action !== null && $action->hasCohortConstraint()) {
+            $cohort = array_merge($cohort, $action->resolveCohort($model));
+        }
+
+        return $cohort;
+    }
+
+    /**
+     * @param  array<string, mixed>  $expected
+     * @param  array<string, mixed>  $actual
+     */
+    private static function cohortsMatch(array $expected, array $actual): bool
+    {
+        if (count($expected) !== count($actual)) {
+            return false;
+        }
+
+        foreach ($expected as $key => $expectedVal) {
+            $strKey = (string) $key;
+
+            if (! array_key_exists($strKey, $actual) || $actual[$strKey] !== SelectionConfig::normalizeCohortValue($expectedVal)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

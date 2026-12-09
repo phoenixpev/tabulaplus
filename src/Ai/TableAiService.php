@@ -14,24 +14,33 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
+use Tabula\Actions\Action;
+use Tabula\Actions\SelectionConfig;
 use Tabula\Ai\Drivers\NullAiDriver;
+use Tabula\Ai\DTO\AiActionProposal;
+use Tabula\Ai\DTO\AiActionRequest;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTokenUsage;
+use Tabula\Contracts\TableAiActionDriver;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Events\TableAiQueryExecuted;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
 use Tabula\Exceptions\AiRateLimitException;
+use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Imports\ImportConfig;
 use Tabula\Imports\ImportPreviewService;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
 use Tabula\Query\TableRequestValidator;
+use Tabula\Search\SearchQueryApplier;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
+use Tabula\Security\RowKeyEncoderManager;
+use Tabula\Security\RowLockManager;
 use Tabula\Sorting\SortClause;
 use Tabula\Support\ContainerConfig;
 use Tabula\TableConfig;
@@ -64,6 +73,11 @@ final class TableAiService
         private readonly ImportPreviewService $importPreviewService,
         private readonly ActorResolver $actorResolver,
         private readonly ?PreferenceManager $preferenceManager = null,
+        private readonly ?AiActionCatalogBuilder $actionCatalogBuilder = null,
+        private readonly ?AiActionProposalValidator $actionProposalValidator = null,
+        private readonly ?AiActionTokenCodec $actionTokenCodec = null,
+        private readonly ?AiActionResolver $actionResolver = null,
+        private readonly ?RowKeyEncoderManager $rowKeyEncoders = null,
     ) {}
 
     /**
@@ -642,6 +656,292 @@ final class TableAiService
         ];
     }
 
+    /**
+     * Propose a single allowlisted row or bulk action, resolve full affected items read-only, and mint a confirmation token.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $rawCurrentState
+     * @param  array<string, mixed>|null  $rawSelection
+     */
+    public function proposeAction(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+        string $rawPrompt,
+        array $rawCurrentState = [],
+        ?string $contextRowKey = null,
+        ?array $rawSelection = null,
+        int $page = 1,
+        ?int $perPage = null,
+    ): AiActionProposal {
+        if ($table->dataSource() !== null) {
+            throw AiProposalException::dataSourceUnsupported();
+        }
+
+        $start = hrtime(true);
+        $prompt = $this->sanitizePrompt($rawPrompt, $aiConfig, required: true);
+        $promptHash = hash('sha256', $prompt);
+        $actorId = $this->actorResolver->resolve($request);
+
+        $catalogBuilder = $this->resolveActionCatalogBuilder();
+        $catalog = $catalogBuilder->build($table, $config, $aiConfig, $request);
+
+        if ($catalog->isEmpty()) {
+            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+        }
+
+        $encoders = $this->resolveRowKeyEncoders();
+        $encoder = $encoders->encoder($config->getRowKeyEncoder());
+        $tableScope = $encoders->tableScope($table);
+        $routeScope = $encoders->routeScope($table);
+        $actorScope = $encoders->actorScope($request);
+
+        $contextRowId = null;
+
+        if ($contextRowKey !== null && trim($contextRowKey) !== '') {
+            try {
+                $contextRowId = $encoder->decode(trim($contextRowKey), $tableScope, $routeScope, $actorScope);
+            } catch (InvalidRowKeyException) {
+                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            }
+        }
+
+        $selectAllMatching = (bool) ($rawSelection['select_all_matching'] ?? false);
+        $baseIds = [];
+        $baseExcludedIds = [];
+        $selectionCohort = is_array($rawSelection['cohort'] ?? null) ? $rawSelection['cohort'] : null;
+
+        if (is_array($rawSelection['keys'] ?? null) && ! $selectAllMatching) {
+            foreach ($rawSelection['keys'] as $keyToken) {
+                if (! is_string($keyToken) || $keyToken === '') {
+                    continue;
+                }
+
+                try {
+                    $baseIds[] = $encoder->decode($keyToken, $tableScope, $routeScope, $actorScope);
+                } catch (InvalidRowKeyException) {
+                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                }
+            }
+
+            $baseIds = array_values(array_unique($baseIds, SORT_REGULAR));
+        }
+
+        if (is_array($rawSelection['excluded_keys'] ?? null) && $selectAllMatching) {
+            foreach ($rawSelection['excluded_keys'] as $exToken) {
+                if (! is_string($exToken) || $exToken === '') {
+                    continue;
+                }
+
+                try {
+                    $baseExcludedIds[] = $encoder->decode($exToken, $tableScope, $routeScope, $actorScope);
+                } catch (InvalidRowKeyException) {
+                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                }
+            }
+
+            $baseExcludedIds = array_values(array_unique($baseExcludedIds, SORT_REGULAR));
+        }
+
+        $hasSelection = $selectAllMatching || $baseIds !== [];
+        $activeSelectionCount = $selectAllMatching ? ($rawSelection !== null && is_int($rawSelection['count'] ?? null) ? max(1, (int) $rawSelection['count']) : 1) : count($baseIds);
+
+        $schema = $this->sanitizer->buildSchema($table, $config, $aiConfig, $request);
+        $currentState = $this->normalizeContextState($table, $config, $rawCurrentState, $request);
+        $driverName = $this->aiManager->resolveDriverName($config);
+
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'action_propose', $actorId, $promptHash, $start, $request);
+
+        if (! $driver instanceof TableAiActionDriver) {
+            $this->dispatchEvent($table, 'action_propose', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw AiDriverUnavailableException::unsupportedCapability(
+                $driverName,
+                'action_propose',
+                $this->resolveDriverModel($driverName),
+            );
+        }
+
+        $this->enforceDailyLimit($table, $aiConfig, 'action_propose', $driverName, $actorId, $promptHash, $start, $request);
+
+        $aiRequest = new AiActionRequest(
+            tableName: $table->name(),
+            prompt: $prompt,
+            schema: $schema,
+            catalog: $catalog,
+            currentState: $currentState,
+            hasActiveSelection: $hasSelection,
+            activeSelectionCount: $activeSelectionCount,
+            hasContextRow: $contextRowId !== null,
+            maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+        );
+
+        try {
+            $driverResponse = $driver->proposeAction($aiRequest);
+        } catch (AiDriverUnavailableException|AiRateLimitException $e) {
+            $this->dispatchEvent($table, 'action_propose', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $this->resolveDriverModel($driverName),
+            );
+        } catch (AiProposalException $e) {
+            $status = $e->errorCode === 'ai_proposal_empty'
+                ? 'empty'
+                : ($e->errorCode === 'ai_action_not_allowed' ? 'rejected' : 'error');
+            $this->dispatchEvent($table, 'action_propose', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, null, $status, $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $this->resolveDriverModel($driverName),
+            );
+        } catch (Throwable $e) {
+            $this->dispatchEvent($table, 'action_propose', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $this->wrapDriverFailure($e, $driverName);
+        }
+
+        $validator = $this->resolveActionProposalValidator($catalogBuilder);
+
+        try {
+            $validated = $validator->validate(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                schema: $schema,
+                catalog: $catalog,
+                response: $driverResponse,
+                currentState: $currentState,
+                hasSelection: $hasSelection,
+                contextRowId: $contextRowId,
+                request: $request,
+            );
+        } catch (AiProposalException $e) {
+            $status = $e->errorCode === 'ai_proposal_empty'
+                ? 'empty'
+                : ($e->errorCode === 'ai_action_not_allowed' ? 'rejected' : 'error');
+            $this->dispatchEvent($table, 'action_propose', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $driverResponse->usage, $status, $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $driverResponse->model ?? $this->resolveDriverModel($driverName),
+            );
+        }
+
+        $sanitizedCohort = null;
+        $effectiveBaseIds = [];
+        $effectiveBaseExcludedIds = [];
+
+        if ($validated['target_mode'] === 'current_selection') {
+            $effectiveBaseIds = $baseIds;
+            $effectiveBaseExcludedIds = $baseExcludedIds;
+
+            if ($selectionCohort !== null) {
+                $sanitizedCohort = $this->sanitizeCohortForAction($selectionCohort, $config->getSelectionConfig(), $validated['action']);
+            }
+        }
+
+        $defaultPerPage = ContainerConfig::int('tabula.ai.actions.default_per_page', 25, min: 1);
+        $maxPerPage = ContainerConfig::int('tabula.ai.actions.max_per_page', 100, min: 1);
+        $effectivePerPage = max(1, min($maxPerPage, $perPage ?? $defaultPerPage));
+        $effectivePage = max(1, $page);
+
+        $resolver = $this->resolveActionResolver($catalogBuilder, $validator);
+
+        $proposal = $resolver->resolveProposal(
+            table: $table,
+            config: $config,
+            aiConfig: $aiConfig,
+            validated: $validated,
+            baseIds: $effectiveBaseIds,
+            baseExcludedIds: $effectiveBaseExcludedIds,
+            cohort: $sanitizedCohort,
+            contextRowId: $contextRowId,
+            promptHash: $promptHash,
+            page: $effectivePage,
+            perPage: $effectivePerPage,
+            request: $request,
+            usage: $driverResponse->usage,
+        );
+
+        $this->dispatchEvent(
+            table: $table,
+            capability: 'action_propose',
+            driver: $driverName,
+            actorId: $actorId,
+            promptHash: $promptHash,
+            cacheHit: false,
+            startHrTime: $start,
+            droppedFields: $proposal->droppedFields,
+            usage: $proposal->usage,
+            status: 'ok',
+            request: $request,
+        );
+
+        return $proposal;
+    }
+
+    /**
+     * Paginate, search, or zero-LLM refresh affected items for an active tb_ai_act_... proposal token.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>|null  $input
+     * @param  list<string>|null  $excludedKeys
+     * @return array<string, mixed>
+     */
+    public function listActionItems(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+        string $token,
+        int $page = 1,
+        ?int $perPage = null,
+        ?string $search = null,
+        bool $refresh = false,
+        ?array $input = null,
+        ?array $excludedKeys = null,
+        ?string $selectedRowKey = null,
+    ): array {
+        if ($table->dataSource() !== null) {
+            throw AiProposalException::dataSourceUnsupported();
+        }
+
+        $catalogBuilder = $this->resolveActionCatalogBuilder();
+        $catalog = $catalogBuilder->build($table, $config, $aiConfig, $request);
+
+        if ($catalog->isEmpty()) {
+            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+        }
+
+        $defaultPerPage = ContainerConfig::int('tabula.ai.actions.default_per_page', 25, min: 1);
+        $maxPerPage = ContainerConfig::int('tabula.ai.actions.max_per_page', 100, min: 1);
+        $effectivePerPage = max(1, min($maxPerPage, $perPage ?? $defaultPerPage));
+        $effectivePage = max(1, $page);
+        $effectiveSearch = is_string($search) ? trim($this->stripControlBytes($search)) : '';
+
+        $validator = $this->resolveActionProposalValidator($catalogBuilder);
+        $resolver = $this->resolveActionResolver($catalogBuilder, $validator);
+
+        return $resolver->listItems(
+            table: $table,
+            config: $config,
+            aiConfig: $aiConfig,
+            catalogBuilder: $catalogBuilder,
+            request: $request,
+            token: $token,
+            catalog: $catalog,
+            page: $effectivePage,
+            perPage: $effectivePerPage,
+            search: $effectiveSearch,
+            refresh: $refresh,
+            rawInput: $input,
+            excludedKeys: $excludedKeys,
+            selectedRowKey: $selectedRowKey,
+        );
+    }
+
     public function sanitizePrompt(string $rawPrompt, AiConfig $aiConfig, bool $required = true): string
     {
         $clean = trim($this->stripControlBytes($rawPrompt));
@@ -803,6 +1103,138 @@ final class TableAiService
             ?? ContainerConfig::optionalCacheStore(null, 'tabula.cache.store');
     }
 
+    private function resolveActionCatalogBuilder(): AiActionCatalogBuilder
+    {
+        if ($this->actionCatalogBuilder !== null) {
+            return $this->actionCatalogBuilder;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(AiActionCatalogBuilder::class)
+            ? $container->make(AiActionCatalogBuilder::class)
+            : new AiActionCatalogBuilder;
+    }
+
+    private function resolveActionProposalValidator(AiActionCatalogBuilder $catalogBuilder): AiActionProposalValidator
+    {
+        if ($this->actionProposalValidator !== null) {
+            return $this->actionProposalValidator;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(AiActionProposalValidator::class)
+            ? $container->make(AiActionProposalValidator::class)
+            : new AiActionProposalValidator($catalogBuilder, $this->proposalValidator, $this->requestValidator);
+    }
+
+    private function resolveActionTokenCodec(): AiActionTokenCodec
+    {
+        if ($this->actionTokenCodec !== null) {
+            return $this->actionTokenCodec;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(AiActionTokenCodec::class)
+            ? $container->make(AiActionTokenCodec::class)
+            : new AiActionTokenCodec;
+    }
+
+    private function resolveActionResolver(
+        AiActionCatalogBuilder $catalogBuilder,
+        AiActionProposalValidator $proposalValidator,
+    ): AiActionResolver {
+        if ($this->actionResolver !== null) {
+            return $this->actionResolver;
+        }
+
+        $container = Container::getInstance();
+
+        if ($container->bound(AiActionResolver::class)) {
+            return $container->make(AiActionResolver::class);
+        }
+
+        $searchApplier = $container->bound(SearchQueryApplier::class)
+            ? $container->make(SearchQueryApplier::class)
+            : new SearchQueryApplier;
+        $prefManager = $this->preferenceManager ?? ($container->bound(PreferenceManager::class)
+            ? $container->make(PreferenceManager::class)
+            : new PreferenceManager);
+        $lockManager = $container->bound(RowLockManager::class)
+            ? $container->make(RowLockManager::class)
+            : null;
+
+        return new AiActionResolver(
+            engine: $this->engine,
+            requestValidator: $this->requestValidator,
+            searchApplier: $searchApplier,
+            rowKeyEncoders: $this->resolveRowKeyEncoders(),
+            actorResolver: $this->actorResolver,
+            preferenceManager: $prefManager,
+            tokenCodec: $this->resolveActionTokenCodec(),
+            rowLockManager: $lockManager,
+            proposalValidator: $proposalValidator,
+        );
+    }
+
+    private function resolveRowKeyEncoders(): RowKeyEncoderManager
+    {
+        if ($this->rowKeyEncoders !== null) {
+            return $this->rowKeyEncoders;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->make(RowKeyEncoderManager::class);
+    }
+
+    /**
+     * @param  array<string, mixed>  $cohort
+     * @param  Action<mixed>  $action
+     * @return array<string, mixed>|null
+     */
+    private function sanitizeCohortForAction(
+        array $cohort,
+        ?SelectionConfig $selectionConfig,
+        Action $action,
+    ): ?array {
+        $hasClosure = ($selectionConfig !== null && $selectionConfig->hasClosureCohort())
+            || $action->hasClosureCohort();
+
+        if ($hasClosure) {
+            return null;
+        }
+
+        $requiredColumns = array_values(array_unique(array_merge(
+            $selectionConfig?->getMatchColumns() ?? [],
+            $action->getMatchColumns(),
+        )));
+
+        if ($requiredColumns === []) {
+            return null;
+        }
+
+        $filtered = [];
+
+        foreach ($requiredColumns as $col) {
+            if (! array_key_exists($col, $cohort)) {
+                return null;
+            }
+
+            $val = $cohort[$col];
+
+            if ($val !== null && ! is_scalar($val)) {
+                return null;
+            }
+
+            $filtered[$col] = SelectionConfig::normalizeCohortValue($val);
+        }
+
+        return $filtered;
+    }
+
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, mixed>  $currentState
@@ -958,9 +1390,9 @@ final class TableAiService
 
     /**
      * @param  AbstractTable<mixed>  $table
-     * @param  'query'|'summarize'|'import_assist'  $capability
+     * @param  'query'|'summarize'|'import_assist'|'action_propose'  $capability
      * @param  list<string>  $droppedFields
-     * @param  'ok'|'empty'|'error'|'rate_limited'  $status
+     * @param  'ok'|'empty'|'rejected'|'error'|'rate_limited'  $status
      */
     private function dispatchEvent(
         AbstractTable $table,

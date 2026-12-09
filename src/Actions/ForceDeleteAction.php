@@ -25,6 +25,8 @@ class ForceDeleteAction extends BulkAction
     protected function setUp(): void
     {
         $this->variant = ActionVariant::Danger;
+        $this->aiRequiresDangerAck = true;
+        $this->aiDangerConfirmPhrase = 'DELETE';
         $this->icon = 'trash';
         $this->confirm = ActionConfirm::make(
             'Permanently delete?',

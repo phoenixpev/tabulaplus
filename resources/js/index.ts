@@ -144,6 +144,9 @@ export const TableCompareRowsModal = defineAsyncComponent(
 export const TableAiAssistantBar = defineAsyncComponent(
     () => import('@tabula/components/TableAiAssistantBar.vue'),
 )
+export const TableAiActionConfirmModal = defineAsyncComponent(
+    () => import('@tabula/components/TableAiActionConfirmModal.vue'),
+)
 export const TableAiSummaryDrawer = defineAsyncComponent(
     () => import('@tabula/components/TableAiSummaryDrawer.vue'),
 )

@@ -447,6 +447,8 @@ final class PolicyResolver
                 'query' => 'aiQuery',
                 'summarize' => 'aiSummarize',
                 'import_assist' => 'aiImportAssist',
+                'actions' => 'aiActions',
+                'bulk_actions' => 'aiBulkActions',
                 default => null,
             };
 
@@ -741,7 +743,7 @@ final class PolicyResolver
         }
 
         if (! self::resolvePolicyMethodMeta($policy::class, $ability)['exists']) {
-            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist'], true)) {
+            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist', 'aiActions', 'aiBulkActions'], true)) {
                 return Gate::has($ability)
                     ? Gate::forUser($user)->allows($ability, $target)
                     : true;

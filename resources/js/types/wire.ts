@@ -1,6 +1,9 @@
 import type {
+    ActionConfirmConfig,
+    ActionFieldSchema,
     ActionResultStatus,
     ActionSchema,
+    ActionVariant,
     DatePeriod,
     SemanticTone,
     TableDensity,
@@ -209,6 +212,8 @@ export interface TableEndpoints {
     ai_query?: string | null | undefined
     ai_summarize?: string | null | undefined
     ai_import_assist?: string | null | undefined
+    ai_action_propose?: string | null | undefined
+    ai_action_items?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -501,6 +506,9 @@ export type ActionExecutionPayload =
           action: string
           row_key: string
           input: Record<string, unknown>
+          ai_action_token?: string | undefined
+          danger_confirmed?: boolean | undefined
+          danger_confirm_phrase?: string | undefined
       }
     | {
           scope: 'bulk'
@@ -512,6 +520,9 @@ export type ActionExecutionPayload =
           cohort?: Record<string, unknown> | undefined
           query?: NonPaginatedTableQueryState | undefined
           input: Record<string, unknown>
+          ai_action_token?: string | undefined
+          danger_confirmed?: boolean | undefined
+          danger_confirm_phrase?: string | undefined
       }
 
 export interface ActionResult {
@@ -847,6 +858,138 @@ export interface AiImportAssistResponse {
     cached: boolean
 }
 
+export interface AiActionSkippedReason {
+    code: 'unauthorized' | 'ineligible' | 'not_selectable' | 'cohort_excluded' | 'row_locked' | 'dry_run_skip'
+    label: string
+    count: number
+}
+
+export interface AiActionImpactItem {
+    key: string
+    label: string
+    value: unknown
+    format: 'number' | 'money' | 'text' | 'percent'
+    currency?: string | undefined
+    in_cents?: boolean | undefined
+    tone?: 'neutral' | 'info' | 'warning' | 'danger' | undefined
+}
+
+export interface AiActionBlockerItem {
+    code: string
+    message: string
+}
+
+export interface AiActionWarningItem {
+    code: string
+    message: string
+}
+
+export interface AiActionAffectedColumn {
+    key: string
+    label: string
+}
+
+export interface AiActionAffectedRow {
+    _key: string
+    cells: Record<string, unknown>
+}
+
+export interface AiActionAffectedItemsMeta {
+    page: number
+    per_page: number
+    total: number
+    last_page: number
+    search: string
+    has_more: boolean
+}
+
+export interface AiActionAffectedItemsPage {
+    columns: readonly AiActionAffectedColumn[]
+    rows: readonly AiActionAffectedRow[]
+    meta: AiActionAffectedItemsMeta
+}
+
+export interface AiActionProposeRequestPayload {
+    prompt: string
+    state?: Record<string, unknown> | undefined
+    context_row_key?: string | null | undefined
+    selection?: {
+        keys?: readonly string[] | undefined
+        excluded_keys?: readonly string[] | undefined
+        select_all_matching?: boolean | undefined
+    } | undefined
+    page?: number | undefined
+    per_page?: number | undefined
+}
+
+export interface AiActionItemsRequestPayload {
+    ai_action_token: string
+    page?: number | undefined
+    per_page?: number | undefined
+    search?: string | undefined
+    refresh?: boolean | undefined
+    input?: Record<string, unknown> | undefined
+    excluded_keys?: readonly string[] | undefined
+    selected_row_key?: string | null | undefined
+}
+
+export interface AiActionItemsResponse {
+    affected_items: AiActionAffectedItemsPage
+    ai_action_token?: string | undefined
+    impact_token?: string | null | undefined
+    expires_at?: string | undefined
+    state_hash?: string | undefined
+    eligible_count?: number | undefined
+    skipped_count?: number | undefined
+    skipped_reasons?: readonly AiActionSkippedReason[] | undefined
+    impacts?: readonly AiActionImpactItem[] | undefined
+    warnings?: readonly AiActionWarningItem[] | undefined
+    blockers?: readonly AiActionBlockerItem[] | undefined
+    input_errors?: Record<string, string[]> | undefined
+    can_execute?: boolean | undefined
+    will_queue?: boolean | undefined
+    excluded_keys?: readonly string[] | undefined
+    selected_row_valid?: boolean | undefined
+}
+
+export interface AiActionProposalResponse {
+    proposal_id: string
+    action_key: string
+    action_label: string
+    action_description: string | null
+    action_variant: ActionVariant
+    scope: 'row' | 'bulk'
+    is_bulk_edit: boolean
+    fields: readonly ActionFieldSchema[]
+    confirm: ActionConfirmConfig | null
+    target_mode: 'query' | 'current_selection' | 'context_row'
+    selection_mode: 'matching' | 'keys' | 'single_row'
+    explanation: string
+    confidence: number
+    ambiguities: readonly string[]
+    dropped_fields: readonly string[]
+    input_values: Record<string, unknown>
+    checked_fields: readonly string[]
+    input_errors: Record<string, string[]>
+    has_input_dependent_rules: boolean
+    requires_danger_ack: boolean
+    danger_confirm_phrase: string | null
+    requires_row_choice: boolean
+    can_execute: boolean
+    will_queue: boolean
+    eligible_count: number
+    skipped_count: number
+    skipped_reasons: readonly AiActionSkippedReason[]
+    impacts: readonly AiActionImpactItem[]
+    warnings: readonly AiActionWarningItem[]
+    blockers: readonly AiActionBlockerItem[]
+    affected_items: AiActionAffectedItemsPage
+    ai_action_token: string
+    impact_token: string | null
+    expires_at: string
+    state_hash: string
+}
+
 export interface TabulaErrorPayload {
     message?: string | undefined
     error?: string | undefined
@@ -861,6 +1004,9 @@ export interface TabulaErrorPayload {
     conflicts?: BatchVersionConflictItem[] | undefined
     expected_count?: number | undefined
     actual_count?: number | undefined
+    drift_reason?: string | undefined
+    refresh_required?: boolean | undefined
+    locked_by?: RowLockInfo | null | undefined
     ambiguities?: string[] | undefined
     dropped_fields?: string[] | undefined
 }

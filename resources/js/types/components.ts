@@ -1,4 +1,4 @@
-import type { Component, ComputedRef, Ref } from 'vue'
+import type { Component, ComputedRef, Ref, ShallowRef } from 'vue'
 import type {
     Cell,
     ColumnOrderState,
@@ -45,8 +45,11 @@ import type {
 } from './schema'
 import type { ActiveFilterChip, FilterValue, TableQueryState } from './state'
 import type { TableHttpClient, TableTransport } from './transport'
+import type { TableHttpError } from '../transports/types'
 import type {
+    ActionExecutionPayload,
     ActionResult,
+    AiActionProposalResponse,
     AiImportAssistResponse,
     AiQueryProposalResponse,
     AiSummaryResponse,
@@ -211,6 +214,7 @@ export interface DataTableUiClasses {
     aiBar?: string | undefined
     aiProposal?: string | undefined
     aiSummaryDrawer?: string | undefined
+    aiActionModal?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -507,14 +511,62 @@ export type AiQueryStatus = 'idle' | 'loading' | 'proposal' | 'applied' | 'error
 
 export type AiAsyncStatus = 'idle' | 'loading' | 'ready' | 'error'
 
+export type AiActionProposalStatus =
+    | 'idle'
+    | 'proposing'
+    | 'ready'
+    | 'loading_items'
+    | 'refreshing'
+    | 'submitting'
+    | 'error'
+
+export interface AiActionDriftState {
+    code: 'selection_drift' | 'ai_action_expired' | 'preview_stale' | 'row_locked'
+    message: string
+    expected_count?: number | undefined
+    actual_count?: number | undefined
+    drift_reason?: string | undefined
+}
+
 export interface UseTableAiOptions {
     schema: ComputedRef<TableSchema> | Readonly<Ref<TableSchema>>
     endpoints: ComputedRef<TableEndpoints> | Readonly<Ref<TableEndpoints>>
     queryState: Readonly<Ref<TableQueryState>>
     httpClient: TableHttpClient
+    transport?: TableTransport | undefined
     applyQueryState: (patch: Partial<TableQueryState>) => void
     getImportMapping?: (() => Record<string, string>) | undefined
     setImportMapping?: ((mapping: Record<string, string>) => void) | undefined
+    getSelection?:
+        | (() => {
+              keys: readonly string[]
+              excluded_keys: readonly string[]
+              select_all_matching: boolean
+              cohort?: Record<string, unknown> | null | undefined
+          })
+        | undefined
+    closeActionDialog?: (() => void) | undefined
+    executeConfirmedAiAction?:
+        | ((opts: {
+              payload: ActionExecutionPayload
+              isBulkEdit: boolean
+              actionKey: string
+              contextRowKey?: string | undefined
+              onSuccess: () => void
+              onAiConflict: (err: TableHttpError) => void
+              onAiValidationError: (errors: Record<string, string[]>, rawError: TableHttpError) => void
+              onUnhandledError: (err: Error) => void
+          }) => Promise<boolean>)
+        | undefined
+    validateActionFieldWithPrecognition?:
+        | ((opts: {
+              fieldName: string
+              isBulkEdit: boolean
+              payload: ActionExecutionPayload
+              currentErrors: Record<string, string[]>
+              onUpdateErrors: (nextErrors: Record<string, string[]>) => void
+          }) => Promise<boolean>)
+        | undefined
     pluginTranslator?: TabulaTranslator | undefined
     onError?: ((error: Error) => void) | undefined
 }
@@ -523,6 +575,10 @@ export interface UseTableAiReturn {
     canQuery: ComputedRef<boolean>
     canSummarize: ComputedRef<boolean>
     canImportAssist: ComputedRef<boolean>
+    canProposeAction: ComputedRef<boolean>
+    canProposeBulkAction: ComputedRef<boolean>
+    assistantMode: ShallowRef<'query' | 'action'>
+    setAssistantMode: (mode: 'query' | 'action') => void
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
     proposal: Readonly<Ref<AiQueryProposalResponse | null>>
@@ -539,6 +595,21 @@ export interface UseTableAiReturn {
     importAssist: Readonly<Ref<AiImportAssistResponse | null>>
     importAssistError: Readonly<Ref<string | null>>
     importAssistErrorDetail: Readonly<Ref<string | null>>
+    actionProposalStatus: Readonly<Ref<AiActionProposalStatus>>
+    actionProposal: Readonly<Ref<AiActionProposalResponse | null>>
+    actionProposalError: Readonly<Ref<string | null>>
+    actionInputValues: Ref<Record<string, unknown>>
+    actionCheckedFields: Ref<Record<string, boolean>>
+    actionInputErrors: Readonly<Ref<Record<string, string[]>>>
+    actionDeselectedKeys: Readonly<Ref<ReadonlySet<string>>>
+    actionSelectedRowKey: Ref<string | null>
+    actionItemsSearch: Readonly<Ref<string>>
+    actionItemsPerPage: Readonly<Ref<number>>
+    actionDrift: Readonly<Ref<AiActionDriftState | null>>
+    actionDangerAcknowledged: Ref<boolean>
+    actionDangerPhraseInput: Ref<string>
+    actionSelectedCount: ComputedRef<number>
+    canConfirmAiAction: ComputedRef<boolean>
     setPrompt: (value: string) => void
     submitAiQuery: (
         prompt: string,
@@ -552,6 +623,22 @@ export interface UseTableAiReturn {
     clearAiSummary: () => void
     requestAiImportAssist: (importToken: string) => Promise<AiImportAssistResponse | null>
     applyAiImportSuggestions: (minConfidence?: number) => Record<string, string>
+    proposeAiAction: (
+        prompt: string,
+        opts?: { contextRowKey?: string | null; includeSelection?: boolean },
+    ) => Promise<AiActionProposalResponse | null>
+    fetchAiActionItemsPage: (
+        page: number,
+        opts?: { search?: string; perPage?: number },
+    ) => Promise<void>
+    refreshAiActionProposal: () => Promise<void>
+    toggleAiActionRow: (rowKey: string) => void
+    toggleAiActionPageSelection: (selectAllOnPage: boolean) => void
+    resetAiActionDeselections: () => void
+    selectAiActionSingleRow: (rowKey: string) => void
+    validateAiActionField: (fieldName: string) => Promise<void>
+    confirmAiAction: () => Promise<void>
+    dismissAiActionProposal: () => void
     cancelAiRequests: () => void
 }
 
@@ -997,6 +1084,13 @@ export type DataTableNamedSlots<
         | ((props: {
               table: UseServerTableReturn<TCells>
               ai: UseTableAiReturn
+          }) => unknown)
+        | undefined
+    'ai-action-confirm-modal'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              ai: UseTableAiReturn
+              proposal: AiActionProposalResponse | null
           }) => unknown)
         | undefined
 }

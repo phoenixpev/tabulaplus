@@ -71,6 +71,8 @@ export interface TableCapabilities {
     ai_query?: boolean | undefined
     ai_summarize?: boolean | undefined
     ai_import_assist?: boolean | undefined
+    ai_actions?: boolean | undefined
+    ai_bulk_actions?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -79,6 +81,8 @@ export interface ActionConfirmSchema {
     confirm_label?: string | undefined
     cancel_label?: string | undefined
 }
+
+export type ActionConfirmConfig = ActionConfirmSchema
 
 export interface ActionFieldOption {
     value: string
@@ -145,6 +149,7 @@ interface ActionSchemaBase {
     max_records?: number | undefined
     bulk_edit?: boolean | undefined
     icon_only?: boolean | undefined
+    ai_callable?: boolean | undefined
 }
 
 export interface FunctionActionSchema extends ActionSchemaBase {
@@ -465,6 +470,9 @@ export interface TableAiSchema {
     query: boolean
     summarize: boolean
     import_assist: boolean
+    actions?: boolean | undefined
+    bulk_actions?: boolean | undefined
+    require_typed_confirm_for_danger?: boolean | undefined
     max_prompt_length: number
     merge_mode: 'merge' | 'replace'
     example_prompts: string[]

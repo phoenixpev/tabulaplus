@@ -184,6 +184,23 @@ export interface UseTableActionsReturn<
     selectionDrift: Readonly<Ref<SelectionDriftConflict | null>>
     submitActionDialog: (acceptDrift?: boolean) => Promise<void>
     validateActionField: (fieldName: string) => Promise<boolean>
+    validateActionFieldWithPrecognition: (opts: {
+        fieldName: string
+        isBulkEdit: boolean
+        payload: ActionExecutionPayload
+        currentErrors: Record<string, string[]>
+        onUpdateErrors: (nextErrors: Record<string, string[]>) => void
+    }) => Promise<boolean>
+    executeConfirmedAiAction: (opts: {
+        payload: ActionExecutionPayload
+        isBulkEdit: boolean
+        actionKey: string
+        contextRowKey?: string | undefined
+        onSuccess: () => void
+        onAiConflict: (err: TableHttpError) => void
+        onAiValidationError: (errors: Record<string, string[]>, rawError: TableHttpError) => void
+        onUnhandledError: (err: Error) => void
+    }) => Promise<boolean>
     closeActionDialog: () => void
     managedModal: Readonly<Ref<ManagedModalState<TCells> | null>>
     closeManagedModal: () => void
@@ -222,6 +239,48 @@ function isDownloadResponse(res: ActionExecutionResponse): res is ActionDownload
 }
 
 const DEFAULT_ACTION_TOAST_DURATION_MS = 3500
+
+export function buildActionFieldInput(
+    fields: readonly ActionSchema['fields'][number][],
+    isBulkEdit: boolean,
+    values: Record<string, unknown>,
+    checkedFields: Record<string, boolean>,
+): Record<string, unknown> {
+    if (isBulkEdit) {
+        const fieldsPayload: Record<string, unknown> = {}
+        for (const field of fields) {
+            if (checkedFields[field.name] === true && isActionFieldVisible(field, values)) {
+                fieldsPayload[field.name] = values[field.name]
+            }
+        }
+        return { fields: fieldsPayload }
+    }
+
+    const input: Record<string, unknown> = {}
+    for (const field of fields) {
+        if (isActionFieldVisible(field, values)) {
+            input[field.name] = values[field.name]
+        }
+    }
+    return input
+}
+
+export function normalizeActionFieldErrors(
+    rawErrors: Record<string, string[]>,
+    isBulkEdit: boolean,
+): Record<string, string[]> {
+    const normalized: Record<string, string[]> = {}
+    const prefixes = isBulkEdit ? ['input.fields.', 'fields.'] : ['input.']
+    for (const [key, messages] of Object.entries(rawErrors)) {
+        if (key === 'input.fields') {
+            normalized['_form'] = messages
+            continue
+        }
+        const cleanKey = stripErrorKeyPrefix(key, prefixes)
+        normalized[cleanKey] = messages
+    }
+    return normalized
+}
 
 export function useTableActions<
     TCells extends Record<string, unknown> = Record<string, unknown>,
@@ -1465,23 +1524,7 @@ export function useTableActions<
         values: Record<string, unknown>,
         checkedFields: Record<string, boolean>,
     ): Record<string, unknown> {
-        if (isBulkEdit) {
-            const fieldsPayload: Record<string, unknown> = {}
-            for (const field of action.fields) {
-                if (checkedFields[field.name] === true && isActionFieldVisible(field, values)) {
-                    fieldsPayload[field.name] = values[field.name]
-                }
-            }
-            return { fields: fieldsPayload }
-        }
-
-        const input: Record<string, unknown> = {}
-        for (const field of action.fields) {
-            if (isActionFieldVisible(field, values)) {
-                input[field.name] = values[field.name]
-            }
-        }
-        return input
+        return buildActionFieldInput(action.fields, isBulkEdit, values, checkedFields)
     }
 
     function buildActionPayload(
@@ -1533,17 +1576,7 @@ export function useTableActions<
         rawErrors: Record<string, string[]>,
         isBulkEdit: boolean,
     ): Record<string, string[]> {
-        const normalized: Record<string, string[]> = {}
-        const prefixes = isBulkEdit ? ['input.fields.', 'fields.'] : ['input.']
-        for (const [key, messages] of Object.entries(rawErrors)) {
-            if (key === 'input.fields') {
-                normalized['_form'] = messages
-                continue
-            }
-            const cleanKey = stripErrorKeyPrefix(key, prefixes)
-            normalized[cleanKey] = messages
-        }
-        return normalized
+        return normalizeActionFieldErrors(rawErrors, isBulkEdit)
     }
 
     function closeActionDialog(): void {
@@ -1556,6 +1589,65 @@ export function useTableActions<
         isLoadingActionProps.value = false
     }
 
+    async function runActionExecution(params: {
+        actionKey: string
+        payload: ActionExecutionPayload
+        isBulkEdit: boolean
+        contextRowKey?: string | undefined
+        onBeforeSuccess?: (() => void) | undefined
+        onConflict?: ((err: TableHttpError) => boolean) | undefined
+        onValidationError?:
+            | ((normalizedErrors: Record<string, string[]>, rawError: TableHttpError) => void)
+            | undefined
+        onUnhandledError?: ((err: Error) => void) | undefined
+    }): Promise<boolean> {
+        const actionEndpoint = options.endpoints.value.action
+        if (!actionEndpoint) {
+            throw new Error('Table action endpoint is not configured.')
+        }
+
+        isSubmittingAction.value = true
+
+        try {
+            const response = await options.transport.executeAction(actionEndpoint, params.payload, {
+                idempotencyKey: generateIdempotencyKey(),
+            })
+
+            params.onBeforeSuccess?.()
+
+            if (isDownloadResponse(response)) {
+                triggerBlobDownload(response.blob, response.filename ?? `${params.actionKey}.bin`)
+                return true
+            }
+
+            if (isQueuedResponse(response)) {
+                startBatchPolling(response)
+                return true
+            }
+
+            await handleActionResult(response, params.contextRowKey)
+            return true
+        } catch (err) {
+            if (err instanceof TableHttpError) {
+                if (params.onConflict?.(err) === true) {
+                    return false
+                }
+                if (err.status === 422) {
+                    const normalized = normalizeActionErrors(err.errors, params.isBulkEdit)
+                    params.onValidationError?.(normalized, err)
+                    return false
+                }
+            }
+
+            const errorObj = err instanceof Error ? err : new Error(String(err))
+            params.onUnhandledError?.(errorObj)
+            options.onError?.(errorObj)
+            return false
+        } finally {
+            isSubmittingAction.value = false
+        }
+    }
+
     async function executeServerAction(
         action: ActionSchema,
         scope: 'table' | 'row' | 'detail' | 'bulk',
@@ -1565,74 +1657,87 @@ export function useTableActions<
         acceptDrift = false,
         fromDialog = false,
     ): Promise<void> {
-        const actionEndpoint = options.endpoints.value.action
-        if (!actionEndpoint) {
-            throw new Error('Table action endpoint is not configured.')
-        }
-
         const payload = buildActionPayload(action, scope, input, row, acceptDrift)
-        isSubmittingAction.value = true
         actionModalErrors.value = {}
 
-        try {
-            const response = await options.transport.executeAction(actionEndpoint, payload, {
-                idempotencyKey: generateIdempotencyKey(),
-            })
-
-            if (fromDialog) {
-                closeActionDialog()
-            } else {
-                selectionDrift.value = null
-            }
-
-            if (isDownloadResponse(response)) {
-                triggerBlobDownload(response.blob, response.filename ?? `${action.key}.bin`)
-                return
-            }
-
-            if (isQueuedResponse(response)) {
-                startBatchPolling(response)
-                return
-            }
-
-            await handleActionResult(response, row?._key)
-        } catch (err) {
-            if (err instanceof TableHttpError) {
-                if (err.isSelectionDrift) {
-                    const drift: SelectionDriftConflict = {
-                        message: err.message,
-                        code: 'selection_drift',
-                        expected_count: err.payload?.expected_count ?? selectedCount.value,
-                        actual_count: err.payload?.actual_count ?? 0,
-                    }
-                    selectionDrift.value = drift
-                    if (!pendingActionDialog.value) {
-                        pendingActionDialog.value = {
-                            action,
-                            scope,
-                            ...(row !== undefined ? { row } : {}),
-                            isBulkEdit,
-                        }
-                    }
-                    return
+        await runActionExecution({
+            actionKey: action.key,
+            payload,
+            isBulkEdit,
+            contextRowKey: row?._key,
+            onBeforeSuccess: () => {
+                if (fromDialog) {
+                    closeActionDialog()
+                } else {
+                    selectionDrift.value = null
                 }
-                if (err.status === 422) {
-                    actionModalErrors.value = normalizeActionErrors(err.errors, isBulkEdit)
-                    if (!fromDialog && pendingActionDialog.value === null) {
-                        options.onError?.(err)
-                    }
-                    return
+            },
+            onConflict: (err) => {
+                if (!err.isSelectionDrift) {
+                    return false
                 }
-            }
+                const drift: SelectionDriftConflict = {
+                    message: err.message,
+                    code: 'selection_drift',
+                    expected_count: err.payload?.expected_count ?? selectedCount.value,
+                    actual_count: err.payload?.actual_count ?? 0,
+                }
+                selectionDrift.value = drift
+                if (!pendingActionDialog.value) {
+                    pendingActionDialog.value = {
+                        action,
+                        scope,
+                        ...(row !== undefined ? { row } : {}),
+                        isBulkEdit,
+                    }
+                }
+                return true
+            },
+            onValidationError: (normalized, err) => {
+                actionModalErrors.value = normalized
+                if (!fromDialog && pendingActionDialog.value === null) {
+                    options.onError?.(err)
+                }
+            },
+            onUnhandledError: (errorObj) => {
+                if (fromDialog || pendingActionDialog.value !== null) {
+                    actionModalErrors.value = { _form: [errorObj.message] }
+                }
+            },
+        })
+    }
 
-            const errorObj = err instanceof Error ? err : new Error(String(err))
-            if (fromDialog || pendingActionDialog.value !== null) {
-                actionModalErrors.value = { _form: [errorObj.message] }
-            }
-            options.onError?.(errorObj)
-        } finally {
-            isSubmittingAction.value = false
-        }
+    async function executeConfirmedAiAction(opts: {
+        payload: ActionExecutionPayload
+        isBulkEdit: boolean
+        actionKey: string
+        contextRowKey?: string | undefined
+        onSuccess: () => void
+        onAiConflict: (err: TableHttpError) => void
+        onAiValidationError: (errors: Record<string, string[]>, rawError: TableHttpError) => void
+        onUnhandledError: (err: Error) => void
+    }): Promise<boolean> {
+        return await runActionExecution({
+            actionKey: opts.actionKey,
+            payload: opts.payload,
+            isBulkEdit: opts.isBulkEdit,
+            contextRowKey: opts.contextRowKey,
+            onBeforeSuccess: opts.onSuccess,
+            onConflict: (err) => {
+                if (
+                    err.isSelectionDrift ||
+                    err.isAiActionExpired ||
+                    err.isPreviewStale ||
+                    err.isRowLocked
+                ) {
+                    opts.onAiConflict(err)
+                    return true
+                }
+                return false
+            },
+            onValidationError: opts.onAiValidationError,
+            onUnhandledError: opts.onUnhandledError,
+        })
     }
 
     async function openActionDialog(
@@ -1727,10 +1832,51 @@ export function useTableActions<
         await executeServerAction(action, scope, {}, false, row, false, false)
     }
 
+    async function validateActionFieldWithPrecognition(opts: {
+        fieldName: string
+        isBulkEdit: boolean
+        payload: ActionExecutionPayload
+        currentErrors: Record<string, string[]>
+        onUpdateErrors: (nextErrors: Record<string, string[]>) => void
+    }): Promise<boolean> {
+        const actionEndpoint = options.endpoints.value.action
+        if (!options.precognitionEnabled.value || !actionEndpoint) {
+            return true
+        }
+
+        const validateOnlyKey = opts.isBulkEdit
+            ? `input.fields.${opts.fieldName}`
+            : `input.${opts.fieldName}`
+
+        try {
+            await options.transport.executeAction(actionEndpoint, opts.payload, {
+                precognition: { validateOnly: [validateOnlyKey] },
+            })
+            if (opts.fieldName in opts.currentErrors) {
+                const next = { ...opts.currentErrors }
+                delete next[opts.fieldName]
+                opts.onUpdateErrors(next)
+            }
+            return true
+        } catch (err) {
+            if (err instanceof TableHttpError && err.status === 422) {
+                const normalized = normalizeActionErrors(err.errors, opts.isBulkEdit)
+                const fieldErr = normalized[opts.fieldName]
+                if (fieldErr) {
+                    opts.onUpdateErrors({
+                        ...opts.currentErrors,
+                        [opts.fieldName]: fieldErr,
+                    })
+                }
+                return false
+            }
+            return false
+        }
+    }
+
     async function validateActionField(fieldName: string): Promise<boolean> {
         const dialog = pendingActionDialog.value
-        const actionEndpoint = options.endpoints.value.action
-        if (!options.precognitionEnabled.value || !dialog || !actionEndpoint) {
+        if (!dialog) {
             return true
         }
         if (dialog.action.type !== 'function' && dialog.action.type !== 'download') {
@@ -1743,35 +1889,17 @@ export function useTableActions<
             actionModalValues.value,
             actionModalCheckedFields.value,
         )
-        const validateOnlyKey = dialog.isBulkEdit
-            ? `input.fields.${fieldName}`
-            : `input.${fieldName}`
         const payload = buildActionPayload(dialog.action, dialog.scope, input, dialog.row)
 
-        try {
-            await options.transport.executeAction(actionEndpoint, payload, {
-                precognition: { validateOnly: [validateOnlyKey] },
-            })
-            if (fieldName in actionModalErrors.value) {
-                const next = { ...actionModalErrors.value }
-                delete next[fieldName]
+        return await validateActionFieldWithPrecognition({
+            fieldName,
+            isBulkEdit: dialog.isBulkEdit,
+            payload,
+            currentErrors: actionModalErrors.value,
+            onUpdateErrors: (next) => {
                 actionModalErrors.value = next
-            }
-            return true
-        } catch (err) {
-            if (err instanceof TableHttpError && err.status === 422) {
-                const normalized = normalizeActionErrors(err.errors, dialog.isBulkEdit)
-                const fieldErr = normalized[fieldName]
-                if (fieldErr) {
-                    actionModalErrors.value = {
-                        ...actionModalErrors.value,
-                        [fieldName]: fieldErr,
-                    }
-                }
-                return false
-            }
-            return false
-        }
+            },
+        })
     }
 
     async function submitActionDialog(acceptDrift = false): Promise<void> {
@@ -1978,6 +2106,8 @@ export function useTableActions<
         selectionDrift: selectionDrift as Readonly<Ref<SelectionDriftConflict | null>>,
         submitActionDialog,
         validateActionField,
+        validateActionFieldWithPrecognition,
+        executeConfirmedAiAction,
         closeActionDialog,
         managedModal: managedModal as Readonly<Ref<ManagedModalState<TCells> | null>>,
         closeManagedModal,

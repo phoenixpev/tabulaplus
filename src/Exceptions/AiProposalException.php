@@ -20,6 +20,7 @@ final class AiProposalException extends RuntimeException
     /**
      * @param  list<string>  $ambiguities
      * @param  list<string>  $droppedFields
+     * @param  array<string, mixed>  $extraPayload
      */
     private function __construct(
         string $message,
@@ -32,6 +33,7 @@ final class AiProposalException extends RuntimeException
         public readonly ?string $model = null,
         public readonly ?string $reason = null,
         ?string $detail = null,
+        public readonly array $extraPayload = [],
     ) {
         $this->detail = AiErrorSanitizer::sanitizeDetail($detail);
 
@@ -49,9 +51,10 @@ final class AiProposalException extends RuntimeException
         ?string $model = null,
         string $reason = 'empty_proposal',
         ?string $detail = null,
+        ?string $message = null,
     ): self {
         return new self(
-            message: trans('tabula::tabula.ai.proposal_empty'),
+            message: $message ?? trans('tabula::tabula.ai.proposal_empty'),
             httpStatus: 422,
             errorCode: 'ai_proposal_empty',
             ambiguities: array_values(array_map('strval', $ambiguities)),
@@ -60,6 +63,141 @@ final class AiProposalException extends RuntimeException
             model: $model,
             reason: $reason,
             detail: $detail,
+        );
+    }
+
+    /**
+     * @param  list<string>  $ambiguities
+     * @param  list<string>  $droppedFields
+     */
+    public static function actionNotAllowed(
+        ?string $message = null,
+        array $ambiguities = [],
+        array $droppedFields = [],
+        ?string $provider = null,
+        ?string $model = null,
+        string $reason = 'action_not_allowed',
+        ?string $detail = null,
+    ): self {
+        return new self(
+            message: $message ?? trans('tabula::tabula.errors.ai_action_not_allowed'),
+            httpStatus: 422,
+            errorCode: 'ai_action_not_allowed',
+            ambiguities: array_values(array_map('strval', $ambiguities)),
+            droppedFields: array_values(array_map('strval', $droppedFields)),
+            provider: $provider,
+            model: $model,
+            reason: $reason,
+            detail: $detail,
+        );
+    }
+
+    public static function dataSourceUnsupported(): self
+    {
+        return self::actionNotAllowed(
+            message: trans('tabula::tabula.ai.actions.datasource_unsupported'),
+            reason: 'datasource_unsupported',
+        );
+    }
+
+    /**
+     * @param  list<array{code: string, message: string}>  $blockers
+     */
+    public static function actionBlocked(
+        ?string $message = null,
+        array $blockers = [],
+        string $reason = 'action_blocked',
+    ): self {
+        return new self(
+            message: $message ?? trans('tabula::tabula.errors.ai_action_blocked'),
+            httpStatus: 422,
+            errorCode: 'ai_action_blocked',
+            reason: $reason,
+            extraPayload: $blockers !== [] ? ['blockers' => $blockers] : [],
+        );
+    }
+
+    public static function invalidToken(?string $message = null, string $reason = 'invalid_token'): self
+    {
+        return new self(
+            message: $message ?? trans('tabula::tabula.errors.invalid_ai_action_token'),
+            httpStatus: 403,
+            errorCode: 'invalid_ai_action_token',
+            reason: $reason,
+        );
+    }
+
+    public static function tokenExpired(?string $message = null, string $reason = 'expired'): self
+    {
+        return new self(
+            message: $message ?? trans('tabula::tabula.errors.ai_action_expired'),
+            httpStatus: 409,
+            errorCode: 'ai_action_expired',
+            reason: $reason,
+            extraPayload: ['refresh_required' => true],
+        );
+    }
+
+    public static function selectionDrift(
+        ?int $expectedCount = null,
+        ?int $actualCount = null,
+        string $driftReason = 'state_changed',
+        ?string $message = null,
+    ): self {
+        $extra = [
+            'drift_reason' => $driftReason,
+            'refresh_required' => true,
+        ];
+
+        if ($expectedCount !== null) {
+            $extra['expected_count'] = $expectedCount;
+        }
+
+        if ($actualCount !== null) {
+            $extra['actual_count'] = $actualCount;
+        }
+
+        return new self(
+            message: $message ?? trans('tabula::tabula.errors.selection_drift'),
+            httpStatus: 409,
+            errorCode: 'selection_drift',
+            reason: $driftReason,
+            extraPayload: $extra,
+        );
+    }
+
+    public static function previewStale(?string $message = null): self
+    {
+        return new self(
+            message: $message ?? trans('tabula::tabula.errors.preview_stale'),
+            httpStatus: 409,
+            errorCode: 'preview_stale',
+            reason: 'preview_stale',
+            extraPayload: ['refresh_required' => true],
+        );
+    }
+
+    /**
+     * @param  array{user_id: string|int, name: string, expires_at: string}|null  $lockedBy
+     */
+    public static function rowLocked(?array $lockedBy = null, ?string $message = null): self
+    {
+        $resolvedMessage = $message ?? ($lockedBy !== null
+            ? trans('tabula::tabula.errors.row_locked', ['name' => (string) ($lockedBy['name'] ?? '')])
+            : trans('tabula::tabula.ai.actions.locked_row_conflict'));
+
+        $extra = ['refresh_required' => true];
+
+        if ($lockedBy !== null) {
+            $extra['locked_by'] = $lockedBy;
+        }
+
+        return new self(
+            message: $resolvedMessage,
+            httpStatus: 409,
+            errorCode: 'row_locked',
+            reason: 'row_locked',
+            extraPayload: $extra,
         );
     }
 
@@ -102,14 +240,15 @@ final class AiProposalException extends RuntimeException
             model: $model ?? $this->model,
             reason: $reason ?? $this->reason,
             detail: $detail ?? $this->detail,
+            extraPayload: $this->extraPayload,
         );
     }
 
     public function render(Request $request): JsonResponse
     {
-        $extra = [];
+        $extra = $this->extraPayload;
 
-        if ($this->errorCode === 'ai_proposal_empty') {
+        if ($this->errorCode === 'ai_proposal_empty' || $this->errorCode === 'ai_action_not_allowed') {
             $extra['ambiguities'] = $this->ambiguities;
             $extra['dropped_fields'] = $this->droppedFields;
         }
