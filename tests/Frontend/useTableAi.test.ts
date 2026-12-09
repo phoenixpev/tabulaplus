@@ -13,6 +13,7 @@ import {
 import type { TableHttpClient, TableHttpRequest, TableHttpResponse } from '../../resources/js/types/transport'
 import type {
     AiImportAssistResponse,
+    AiOutlierInvestigationResponse,
     AiQueryProposalResponse,
     AiSummaryResponse,
 } from '../../resources/js/types/wire'
@@ -79,6 +80,7 @@ function createAiEnabledPayload(overrides?: Parameters<typeof createTablePayload
                 ai_query: true,
                 ai_summarize: true,
                 ai_import_assist: true,
+                ai_outlier_investigation: true,
                 imports: true,
                 ...(overrides?.schema?.capabilities ?? {}),
             },
@@ -86,6 +88,7 @@ function createAiEnabledPayload(overrides?: Parameters<typeof createTablePayload
                 query: true,
                 summarize: true,
                 import_assist: true,
+                outlier_investigation: true,
                 max_prompt_length: 500,
                 merge_mode: 'merge',
                 example_prompts: ['Paid orders over $10k'],
@@ -178,12 +181,15 @@ describe('useTableAi', () => {
         expect(disabledTable.ai.canQuery.value).toBe(false)
         expect(disabledTable.ai.canSummarize.value).toBe(false)
         expect(disabledTable.ai.canImportAssist.value).toBe(false)
+        expect(disabledTable.ai.canInvestigateOutliers.value).toBe(false)
         expect(disabledTable.ai.queryStatus.value).toBe('idle')
+        expect(disabledTable.ai.outlierStatus.value).toBe('idle')
         expect(calls).toHaveLength(0)
 
         expect(await disabledTable.ai.submitAiQuery('paid orders')).toBeNull()
         expect(await disabledTable.ai.requestAiSummary()).toBeNull()
         expect(await disabledTable.ai.requestAiImportAssist('tok_1')).toBeNull()
+        expect(await disabledTable.ai.requestOutlierInvestigation('outliers')).toBeNull()
         expect(calls).toHaveLength(0)
 
         const enabledPayload = createAiEnabledPayload()
@@ -195,6 +201,7 @@ describe('useTableAi', () => {
         expect(enabledTable.ai.canQuery.value).toBe(true)
         expect(enabledTable.ai.canSummarize.value).toBe(true)
         expect(enabledTable.ai.canImportAssist.value).toBe(true)
+        expect(enabledTable.ai.canInvestigateOutliers.value).toBe(true)
         expect(calls).toHaveLength(0)
         expect(transport.getCalls).toHaveLength(0)
     })
@@ -428,16 +435,18 @@ describe('useTableAi', () => {
         await thirdReq
         expect(table.ai.queryStatus.value).toBe('proposal')
 
-        // Scope disposal aborts active query, summary, and import assist requests
+        // Scope disposal aborts active query, summary, import assist, and outlier requests
         const q4 = table.ai.submitAiQuery('fourth prompt')
         const s1 = table.ai.requestAiSummary()
         const i1 = table.ai.requestAiImportAssist('imp_1')
-        expect(signals).toHaveLength(6)
+        const o1 = table.ai.requestOutlierInvestigation('outliers')
+        expect(signals).toHaveLength(7)
         scope.stop()
         expect(signals[3]?.aborted).toBe(true)
         expect(signals[4]?.aborted).toBe(true)
         expect(signals[5]?.aborted).toBe(true)
-        await Promise.all([q4, s1, i1])
+        expect(signals[6]?.aborted).toBe(true)
+        await Promise.all([q4, s1, i1, o1])
     })
 
     it('surfaces detailed 422, 429, 502, and 503 server error messages and debug details, and clears details on transitions', async () => {
@@ -782,5 +791,202 @@ describe('useTableAi', () => {
         })
         expect(table.importState.value.mapping).toEqual(merged)
         expect(transport.importCommitCalls).toHaveLength(0)
+    })
+
+    it('supports outlier investigation lifecycle, abort, 504 timeout fallback, applyOutlierCard, and 1-click undo', async () => {
+        const transport = createMockTransport()
+        const signals: AbortSignal[] = []
+        const deferreds: Array<ReturnType<typeof createAbortablePromise<TableHttpResponse>>> = []
+        let nextError: TableHttpError | null = null
+        let immediateResponse: AiOutlierInvestigationResponse | null = null
+
+        const { client, calls } = createStubHttpClient((req) => {
+            if (req.signal) {
+                signals.push(req.signal)
+            }
+            if (nextError) {
+                return Promise.reject(nextError)
+            }
+            if (immediateResponse) {
+                return Promise.resolve({ status: 200, headers: {}, data: immediateResponse })
+            }
+            const d = createAbortablePromise<TableHttpResponse>(req.signal)
+            deferreds.push(d)
+            return d.promise
+        })
+
+        const payload = createAiEnabledPayload({
+            schema: {
+                capabilities: {
+                    ai_query: false,
+                    ai_summarize: false,
+                    ai_import_assist: false,
+                    ai_outlier_investigation: true,
+                },
+                ai: {
+                    query: false,
+                    summarize: false,
+                    import_assist: false,
+                    outlier_investigation: true,
+                    max_prompt_length: 500,
+                    merge_mode: 'merge',
+                    example_prompts: [],
+                    allow_row_sample: false,
+                },
+            },
+            state: {
+                page: 3,
+                search: 'alice',
+                filters: { country: 'US' },
+                sort: [{ column: 'name', direction: 'asc' }],
+                tab: 'all',
+            },
+        })
+
+        const { table } = createScopedTable(payload, {
+            transport,
+            httpClient: client,
+            syncUrl: false,
+        })
+
+        expect(table.ai.canQuery.value).toBe(false)
+        expect(table.ai.canInvestigateOutliers.value).toBe(true)
+
+        const beforeState = JSON.parse(JSON.stringify(table.queryState.value))
+
+        // 1. In-flight abort on re-submit
+        const firstPromise = table.ai.requestOutlierInvestigation('  high totals  ')
+        expect(table.ai.outlierStatus.value).toBe('loading')
+        expect(calls[0]?.url).toBe('/tabula/test-table/ai/investigate')
+        expect(calls[0]?.method).toBe('POST')
+        expect(calls[0]?.body).toEqual({
+            state: {
+                sort: [{ column: 'name', direction: 'asc' }],
+                search: 'alice',
+                filters: { country: 'US' },
+                tab: 'all',
+                filter_presets: [],
+                group_by: null,
+                view: null,
+                mode: 'table',
+                now: '2026-01-01T00:00:00.000Z',
+                timezone: 'UTC',
+            },
+            prompt: 'high totals',
+        })
+        expect(signals[0]?.aborted).toBe(false)
+
+        const secondPromise = table.ai.requestOutlierInvestigation('   ')
+        expect(signals[0]?.aborted).toBe(true)
+        expect(calls[1]?.body).toMatchObject({ prompt: null })
+        await firstPromise
+
+        const investigationResponse: AiOutlierInvestigationResponse = {
+            investigation_id: 'inv_resp_1',
+            schema_hash: 'mock-schema-hash',
+            status: 'findings',
+            summary: 'Found 4 high-value orders above $4,250.',
+            cards: [
+                {
+                    id: 'inv_1',
+                    category: 'numeric_outlier',
+                    severity: 'warning',
+                    title: 'High amount outliers (> $4,250)',
+                    explanation: '4 orders exceed upper fence.',
+                    column_keys: ['total'],
+                    metric_badge: '> $4,250 · 4 rows',
+                    estimated_row_count: 4,
+                    estimated_row_count_is_exact: true,
+                    confidence: 0.94,
+                    patch: {
+                        filters: { status: 'paid' },
+                        sort: [{ column: 'total', direction: 'desc' }],
+                    },
+                    validated_state: {
+                        ...beforeState,
+                        page: 1,
+                        cursor: null,
+                        filters: { country: 'US', status: 'paid' },
+                        sort: [{ column: 'total', direction: 'desc' }],
+                    },
+                    applied_chips: [
+                        { type: 'filter', key: 'status', label: 'Status', value_label: 'Paid' },
+                        { type: 'sort', key: 'total', label: 'Sort', value_label: 'Total desc' },
+                    ],
+                },
+            ],
+            profiled_row_count: 100,
+            profiled_column_count: 3,
+            profile_truncated: false,
+            dropped_cards: [],
+            cached: false,
+            generated_at: '2026-12-09T01:15:00Z',
+        }
+
+        deferreds[1]?.resolve({ status: 200, headers: {}, data: investigationResponse })
+        await secondPromise
+
+        expect(table.ai.outlierStatus.value).toBe('ready')
+        expect(table.ai.outlierInvestigation.value).toEqual(investigationResponse)
+        expect(table.ai.activeOutlierCardId.value).toBeNull()
+
+        // 2. Apply card -> snapshots pre-apply state, merges patch, resets page: 1
+        table.ai.applyOutlierCard(investigationResponse.cards[0]!)
+        await flushPromises()
+
+        expect(table.ai.activeOutlierCardId.value).toBe('inv_1')
+        expect(table.ai.lastAppliedExplanation.value).toBe('High amount outliers (> $4,250)')
+        expect(table.ai.queryStatus.value).toBe('applied')
+        expect(table.queryState.value.page).toBe(1)
+        expect(table.queryState.value.cursor).toBeNull()
+        expect(table.queryState.value.filters).toEqual({ country: 'US', status: 'paid' })
+        expect(table.queryState.value.sort).toEqual([{ column: 'total', direction: 'desc' }])
+        expect(transport.getCalls).toHaveLength(1)
+
+        // 3. 1-Click Undo restores exact pre-apply state and clears activeOutlierCardId
+        table.ai.undoLastAiQuery()
+        await flushPromises()
+
+        expect(table.ai.activeOutlierCardId.value).toBeNull()
+        expect(table.ai.queryStatus.value).toBe('idle')
+        expect(table.queryState.value).toEqual(beforeState)
+        expect(transport.getCalls).toHaveLength(2)
+
+        // 4. Cancel during loading reverts to 'ready' if prior investigation exists
+        const thirdPromise = table.ai.requestOutlierInvestigation(null)
+        expect(table.ai.outlierStatus.value).toBe('loading')
+        table.ai.cancelAiRequests()
+        expect(signals[2]?.aborted).toBe(true)
+        await thirdPromise
+        expect(table.ai.outlierStatus.value).toBe('ready')
+
+        // 5. 504 query_timeout fallback & clearOutlierInvestigation()
+        nextError = new TableHttpError({
+            message: 'Gateway Timeout',
+            status: 504,
+            code: 'query_timeout',
+            detail: 'SQL execution exceeded 3000ms',
+        })
+        await table.ai.requestOutlierInvestigation(null)
+        expect(table.ai.outlierStatus.value).toBe('error')
+        expect(table.ai.outlierError.value).toBe(
+            'This query took too long. Try narrowing your filters.',
+        )
+        expect(table.ai.outlierErrorDetail.value).toBe('SQL execution exceeded 3000ms')
+
+        table.ai.clearOutlierInvestigation()
+        expect(table.ai.outlierStatus.value).toBe('idle')
+        expect(table.ai.outlierInvestigation.value).toBeNull()
+        expect(table.ai.outlierError.value).toBeNull()
+        expect(table.ai.outlierErrorDetail.value).toBeNull()
+        expect(table.ai.activeOutlierCardId.value).toBeNull()
+
+        // 6. Successful response clears prior error
+        nextError = null
+        immediateResponse = investigationResponse
+        await table.ai.requestOutlierInvestigation(null)
+        expect(table.ai.outlierStatus.value).toBe('ready')
+        expect(table.ai.outlierError.value).toBeNull()
+        expect(table.ai.outlierErrorDetail.value).toBeNull()
     })
 })

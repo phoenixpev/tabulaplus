@@ -12,8 +12,14 @@ use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\UndoTokenStore;
 use Tabula\Ai\AiHistorySanitizer;
 use Tabula\Ai\AiManager;
+use Tabula\Ai\AiOutlierInvestigationValidator;
+use Tabula\Ai\AiOutlierProfiler;
 use Tabula\Ai\AiQueryProposalValidator;
 use Tabula\Ai\AiSchemaSanitizer;
+use Tabula\Ai\AiWhatIfHandoffResolver;
+use Tabula\Ai\AiWhatIfSimulationEngine;
+use Tabula\Ai\AiWhatIfSimulationValidator;
+use Tabula\Ai\AiWhatIfSqlCompiler;
 use Tabula\Ai\TableAiService;
 use Tabula\Console\DiffComponentsCommand;
 use Tabula\Console\DoctorCommand;
@@ -223,6 +229,42 @@ final class TabulaServiceProvider extends ServiceProvider
         );
 
         $this->app->singleton(
+            AiOutlierProfiler::class,
+            static fn (Container $app): AiOutlierProfiler => new AiOutlierProfiler(
+                $app->make(TableQueryEngine::class),
+                $app->make(AiSchemaSanitizer::class),
+            ),
+        );
+
+        $this->app->singleton(
+            AiOutlierInvestigationValidator::class,
+            static fn (Container $app): AiOutlierInvestigationValidator => new AiOutlierInvestigationValidator(
+                $app->make(AiQueryProposalValidator::class),
+                $app->make(TableQueryEngine::class),
+            ),
+        );
+
+        $this->app->singleton(
+            AiWhatIfSimulationValidator::class,
+            static fn (Container $app): AiWhatIfSimulationValidator => new AiWhatIfSimulationValidator(
+                $app->make(TableRequestValidator::class),
+            ),
+        );
+
+        $this->app->singleton(AiWhatIfSqlCompiler::class);
+        $this->app->singleton(AiWhatIfHandoffResolver::class);
+
+        $this->app->singleton(
+            AiWhatIfSimulationEngine::class,
+            static fn (Container $app): AiWhatIfSimulationEngine => new AiWhatIfSimulationEngine(
+                $app->make(TableQueryEngine::class),
+                $app->make(AiWhatIfSqlCompiler::class),
+                $app->make(AiWhatIfHandoffResolver::class),
+                $app->make(SearchQueryApplier::class),
+            ),
+        );
+
+        $this->app->singleton(
             TableAiService::class,
             static fn (Container $app): TableAiService => new TableAiService(
                 $app->make(AiManager::class),
@@ -234,6 +276,10 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(ActorResolver::class),
                 $app->make(PreferenceManager::class),
                 $app->make(AiHistorySanitizer::class),
+                $app->make(AiOutlierProfiler::class),
+                $app->make(AiOutlierInvestigationValidator::class),
+                $app->make(AiWhatIfSimulationValidator::class),
+                $app->make(AiWhatIfSimulationEngine::class),
             ),
         );
     }

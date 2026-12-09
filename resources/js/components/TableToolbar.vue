@@ -44,6 +44,8 @@ const emit = defineEmits<{
     'toggle-sidebar': []
     'open-ai-query': []
     'open-ai-summary': []
+    'open-ai-investigate': []
+    'open-ai-what-if': []
 }>()
 
 const slots = defineSlots<{
@@ -72,6 +74,7 @@ const printIcon = computed(() => resolveIcon('printer', plugin.icons))
 const commandIcon = computed(() => resolveIcon('command', plugin.icons))
 const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
 const summarizeIcon = computed(() => resolveIcon('barChart', plugin.icons))
+const whatIfIcon = computed(() => resolveIcon('sliders', plugin.icons))
 
 const isMinimal = computed(() => isMinimalTheme(tableState.schema.value))
 
@@ -485,6 +488,25 @@ defineExpose({
                 </button>
 
                 <button
+                    v-else-if="tableState.ai?.canInvestigateOutliers.value"
+                    type="button"
+                    data-tabula-ai-investigate-trigger
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-ai-investigate')"
+                >
+                    <component :is="sparklesIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>
+                        {{
+                            translate(
+                                tableState.schema.value,
+                                plugin.t,
+                                'ai.investigate_outliers_label',
+                            )
+                        }}
+                    </span>
+                </button>
+
+                <button
                     v-if="tableState.ai?.canSummarize.value"
                     type="button"
                     data-tabula-ai-summarize-trigger
@@ -493,6 +515,17 @@ defineExpose({
                 >
                     <component :is="summarizeIcon" class="h-3.5 w-3.5 text-tabula-accent" />
                     <span>{{ translate(tableState.schema.value, plugin.t, 'ai.summarize_label') }}</span>
+                </button>
+
+                <button
+                    v-if="tableState.ai?.canWhatIfSimulation.value"
+                    type="button"
+                    data-tabula-ai-what-if-trigger
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-ai-what-if')"
+                >
+                    <component :is="whatIfIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'ai.what_if_label') }}</span>
                 </button>
 
                 <button

@@ -48,9 +48,13 @@ import type { TableHttpClient, TableTransport } from './transport'
 import type {
     ActionResult,
     AiImportAssistResponse,
+    AiOutlierInvestigationCard,
+    AiOutlierInvestigationResponse,
     AiQueryPatch,
     AiQueryProposalResponse,
     AiSummaryResponse,
+    AiWhatIfSimulationResponse,
+    AiWhatIfSpecOverride,
     BatchComponentInteractionItem,
     BatchComponentInteractionResponse,
     BulkActionBatchStatus,
@@ -213,6 +217,8 @@ export interface DataTableUiClasses {
     aiProposal?: string | undefined
     aiThread?: string | undefined
     aiSummaryDrawer?: string | undefined
+    aiOutlierCards?: string | undefined
+    aiWhatIfDrawer?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -539,6 +545,7 @@ export interface UseTableAiReturn {
     canMultiTurn: ComputedRef<boolean>
     maxTurns: ComputedRef<number>
     canMultiLanguage: ComputedRef<boolean>
+    canWhatIfSimulation: ComputedRef<boolean>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
     proposal: Readonly<Ref<AiQueryProposalResponse | null>>
@@ -559,6 +566,17 @@ export interface UseTableAiReturn {
     importAssist: Readonly<Ref<AiImportAssistResponse | null>>
     importAssistError: Readonly<Ref<string | null>>
     importAssistErrorDetail: Readonly<Ref<string | null>>
+    canInvestigateOutliers: ComputedRef<boolean>
+    outlierStatus: Readonly<Ref<AiAsyncStatus>>
+    outlierInvestigation: Readonly<Ref<AiOutlierInvestigationResponse | null>>
+    outlierError: Readonly<Ref<string | null>>
+    outlierErrorDetail: Readonly<Ref<string | null>>
+    activeOutlierCardId: Readonly<Ref<string | null>>
+    whatIfStatus: Readonly<Ref<AiAsyncStatus>>
+    whatIfPrompt: Readonly<Ref<string>>
+    whatIfResult: Readonly<Ref<AiWhatIfSimulationResponse | null>>
+    whatIfError: Readonly<Ref<string | null>>
+    whatIfErrorDetail: Readonly<Ref<string | null>>
     setPrompt: (value: string) => void
     submitAiQuery: (
         prompt: string,
@@ -580,6 +598,18 @@ export interface UseTableAiReturn {
     clearAiSummary: () => void
     requestAiImportAssist: (importToken: string) => Promise<AiImportAssistResponse | null>
     applyAiImportSuggestions: (minConfidence?: number) => Record<string, string>
+    requestOutlierInvestigation: (
+        prompt?: string | null,
+    ) => Promise<AiOutlierInvestigationResponse | null>
+    applyOutlierCard: (card: AiOutlierInvestigationCard) => void
+    clearOutlierInvestigation: () => void
+    setWhatIfPrompt: (value: string) => void
+    submitWhatIfSimulation: (prompt?: string) => Promise<AiWhatIfSimulationResponse | null>
+    recalculateWhatIfSimulation: (
+        override: AiWhatIfSpecOverride,
+    ) => Promise<AiWhatIfSimulationResponse | null>
+    applyWhatIfScopeToView: () => boolean
+    clearWhatIfSimulation: () => void
     cancelAiRequests: () => void
 }
 
@@ -1022,6 +1052,12 @@ export type DataTableNamedSlots<
           }) => unknown)
         | undefined
     'ai-summary'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              ai: UseTableAiReturn
+          }) => unknown)
+        | undefined
+    'ai-what-if'?:
         | ((props: {
               table: UseServerTableReturn<TCells>
               ai: UseTableAiReturn

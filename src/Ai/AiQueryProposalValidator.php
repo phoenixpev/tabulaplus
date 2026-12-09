@@ -295,7 +295,7 @@ final class AiQueryProposalValidator
         foreach ($rawPatch as $rawKey => $value) {
             $key = (string) $rawKey;
 
-            if (self::isPrototypePollutionKey($key) || ! in_array($key, self::ALLOWED_KEYS, true)) {
+            if (AiStatePatchHelper::isPrototypePollutionKey($key) || ! in_array($key, self::ALLOWED_KEYS, true)) {
                 $droppedFields[] = $key;
 
                 continue;
@@ -356,7 +356,8 @@ final class AiQueryProposalValidator
                 foreach ($value as $rawFilterKey => $filterValue) {
                     $filterKey = (string) $rawFilterKey;
 
-                    if (self::isPrototypePollutionKey($filterKey) || (is_array($filterValue) && self::hasPrototypePollutionKeys($filterValue))) {
+                    if (AiStatePatchHelper::isPrototypePollutionKey($filterKey)
+                        || (is_array($filterValue) && AiStatePatchHelper::hasPrototypePollutionKeys($filterValue))) {
                         $droppedFields[] = "filters.{$filterKey}";
 
                         continue;
@@ -366,6 +367,16 @@ final class AiQueryProposalValidator
                         $droppedFields[] = "filters.{$filterKey}";
 
                         continue;
+                    }
+
+                    if (($filtersByKey[$filterKey]['type'] ?? null) === 'query_builder' && is_array($filterValue)) {
+                        $allowedQbFields = array_fill_keys(array_keys($qbFieldsByFilterKey[$filterKey] ?? []), true);
+
+                        if (AiStatePatchHelper::queryBuilderNodeHasDisallowedField($filterValue, $allowedQbFields)) {
+                            $droppedFields[] = "filters.{$filterKey}";
+
+                            continue;
+                        }
                     }
 
                     if ($filterValue === null) {
@@ -413,13 +424,7 @@ final class AiQueryProposalValidator
             }
 
             if ($key === 'sort') {
-                if (! is_array($value) || ($value !== [] && ! array_is_list($value))) {
-                    $droppedFields[] = 'sort';
-
-                    continue;
-                }
-
-                if (self::hasPrototypePollutionKeys($value)) {
+                if (! is_array($value) || ($value !== [] && ! array_is_list($value)) || AiStatePatchHelper::hasPrototypePollutionKeys($value)) {
                     $droppedFields[] = 'sort';
 
                     continue;
@@ -508,26 +513,13 @@ final class AiQueryProposalValidator
             }
 
             if ($key === 'filter_presets') {
-                if (! is_array($value) || ($value !== [] && ! array_is_list($value)) || self::hasPrototypePollutionKeys($value)) {
+                if (! is_array($value) || ($value !== [] && ! array_is_list($value)) || AiStatePatchHelper::hasPrototypePollutionKeys($value)) {
                     $droppedFields[] = 'filter_presets';
 
                     continue;
                 }
 
-                $validPresets = [];
-
-                foreach ($value as $presetKey) {
-                    if (! is_string($presetKey) || ! isset($presetLabels[$presetKey])) {
-                        $suffix = is_scalar($presetKey) && (string) $presetKey !== '' ? '.'.(string) $presetKey : '';
-                        $droppedFields[] = "filter_presets{$suffix}";
-
-                        continue;
-                    }
-
-                    $validPresets[] = $presetKey;
-                }
-
-                $validPresets = array_values(array_unique($validPresets));
+                $validPresets = AiStatePatchHelper::sanitizePresetList($value, $presetLabels, $droppedFields);
 
                 if ($validPresets !== []) {
                     $patch['filter_presets'] = $validPresets;
@@ -1977,28 +1969,5 @@ final class AiQueryProposalValidator
     private function stripControlBytes(string $value): string
     {
         return Bcp47Locale::stripUnsafeBidiAndControl($value);
-    }
-
-    private static function isPrototypePollutionKey(mixed $key): bool
-    {
-        return is_string($key) && in_array($key, ['__proto__', 'constructor', 'prototype'], true);
-    }
-
-    /**
-     * @param  array<mixed>  $data
-     */
-    private static function hasPrototypePollutionKeys(array $data): bool
-    {
-        foreach ($data as $key => $value) {
-            if (self::isPrototypePollutionKey($key)) {
-                return true;
-            }
-
-            if (is_array($value) && self::hasPrototypePollutionKeys($value)) {
-                return true;
-            }
-        }
-
-        return false;
     }
 }
