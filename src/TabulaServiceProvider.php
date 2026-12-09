@@ -11,7 +11,10 @@ use Illuminate\Support\ServiceProvider;
 use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\UndoTokenStore;
 use Tabula\Ai\AiManager;
+use Tabula\Ai\AiProposalFieldSanitizer;
 use Tabula\Ai\AiQueryProposalValidator;
+use Tabula\Ai\AiRowDrillDownProposalValidator;
+use Tabula\Ai\AiRowDrillDownResolver;
 use Tabula\Ai\AiSchemaSanitizer;
 use Tabula\Ai\TableAiService;
 use Tabula\Console\DiffComponentsCommand;
@@ -206,11 +209,31 @@ final class TabulaServiceProvider extends ServiceProvider
         );
 
         $this->app->singleton(AiSchemaSanitizer::class);
+        $this->app->singleton(AiProposalFieldSanitizer::class);
+
+        $this->app->singleton(
+            AiRowDrillDownProposalValidator::class,
+            static fn (Container $app): AiRowDrillDownProposalValidator => new AiRowDrillDownProposalValidator(
+                $app->make(TableRequestValidator::class),
+                $app->make(AiProposalFieldSanitizer::class),
+            ),
+        );
 
         $this->app->singleton(
             AiQueryProposalValidator::class,
             static fn (Container $app): AiQueryProposalValidator => new AiQueryProposalValidator(
                 $app->make(TableRequestValidator::class),
+                $app->make(AiRowDrillDownProposalValidator::class),
+                $app->make(AiProposalFieldSanitizer::class),
+            ),
+        );
+
+        $this->app->singleton(
+            AiRowDrillDownResolver::class,
+            static fn (Container $app): AiRowDrillDownResolver => new AiRowDrillDownResolver(
+                $app->make(TableQueryEngine::class),
+                $app->make(TablePayloadSerializer::class),
+                $app->make(RowKeyEncoderManager::class),
             ),
         );
 
@@ -225,6 +248,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(ImportPreviewService::class),
                 $app->make(ActorResolver::class),
                 $app->make(PreferenceManager::class),
+                $app->make(AiRowDrillDownResolver::class),
             ),
         );
     }

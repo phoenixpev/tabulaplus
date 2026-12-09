@@ -71,6 +71,7 @@ export interface TableCapabilities {
     ai_query?: boolean | undefined
     ai_summarize?: boolean | undefined
     ai_import_assist?: boolean | undefined
+    ai_row_drill_down?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -461,6 +462,21 @@ export interface GroupByOptionSchema {
     label: string
 }
 
+export interface TableAiDrillDownOptionSchema {
+    key: string
+    label: string
+}
+
+export interface TableAiRowDrillDownSchema {
+    enabled: boolean
+    can_open_detail: boolean
+    link_bus_mode: 'auto' | 'enabled' | 'disabled'
+    presentation: 'inline' | 'slide_over' | null
+    detail_tabs: TableAiDrillDownOptionSchema[]
+    sub_tables: TableAiDrillDownOptionSchema[]
+    linked_tables: TableAiDrillDownOptionSchema[]
+}
+
 export interface TableAiSchema {
     query: boolean
     summarize: boolean
@@ -469,6 +485,7 @@ export interface TableAiSchema {
     merge_mode: 'merge' | 'replace'
     example_prompts: string[]
     allow_row_sample: boolean
+    row_drill_down?: TableAiRowDrillDownSchema | null | undefined
 }
 
 export interface TableSchema {

@@ -67,16 +67,30 @@ final readonly class GeminiAiDriver implements TableAiDriver
 
     public function translateQuery(AiQueryRequest $request): AiQueryDriverResponse
     {
+        $rules = [
+            '1. Every filter, numeric/date range, sort clause, search term, tab, or group mentioned in explanation MUST be explicitly populated inside proposed_state (proposed_state.filters, proposed_state.sort, proposed_state.tab, proposed_state.group_by, proposed_state.search).',
+            '2. Obey merge_mode ("merge" patches only requested changes onto current_state; "replace" produces the full target state). In merge mode, include ONLY fields that the user explicitly asked to set or change — do NOT copy unchanged mode or per_page from current_state.',
+            '3. Exact value formats: select/enum filter uses the exact option value string (e.g. "USD"), number_range uses {"min": 500, "max": null} (respecting schema.system_context / multiplier), date_range uses {"preset": "last_30_days"} or {"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}, and sort uses [{"column": "<sortable_column>", "direction": "asc"|"desc"}].',
+            '4. Resolve relative dates using schema.current_date and schema.timezone. Never invent unknown keys or values; if the prompt is ambiguous, explain what was unclear in ambiguities.',
+        ];
+
+        if ($request->schema->rowDrillDownEnabled) {
+            $drillDownRule = '5. Row drill-down & cross-table focus: emit row_drill_down ONLY when the user wants to open/inspect a specific record, detail tab, sub-table, or focus a row to filter linked sibling tables. Never invent row IDs or keys; specify the target row strictly via row_drill_down.filter_state, search, sort, tab, filter_presets, or date fields, and choose action/detail_tab/sub_table_key/target_linked_tables strictly from schema.row_drill_down.';
+
+            if (! $request->schema->queryEnabled) {
+                $drillDownRule .= ' Grid-level query patching is disabled; keep proposed_state as {} and always populate row_drill_down.';
+            } else {
+                $drillDownRule .= ' Keep proposed_state as {} unless the user also asked to filter or sort the main grid.';
+            }
+
+            $rules[] = $drillDownRule;
+        }
+
         $systemText = implode("\n\n", [
             'You are a schema-constrained query translator for a Tabula data table.',
             'Translate the untrusted user prompt into a valid table state patch using ONLY the allowed columns, sortable_columns, filters, filter options, tabs, filter_presets, group_by_options, view_modes, per_page_options, and date fields present in the schema.',
             'Rules:',
-            implode("\n", [
-                '1. Every filter, numeric/date range, sort clause, search term, tab, or group mentioned in explanation MUST be explicitly populated inside proposed_state (proposed_state.filters, proposed_state.sort, proposed_state.tab, proposed_state.group_by, proposed_state.search).',
-                '2. Obey merge_mode ("merge" patches only requested changes onto current_state; "replace" produces the full target state). In merge mode, include ONLY fields that the user explicitly asked to set or change — do NOT copy unchanged mode or per_page from current_state.',
-                '3. Exact value formats: select/enum filter uses the exact option value string (e.g. "USD"), number_range uses {"min": 500, "max": null} (respecting schema.system_context / multiplier), date_range uses {"preset": "last_30_days"} or {"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}, and sort uses [{"column": "<sortable_column>", "direction": "asc"|"desc"}].',
-                '4. Resolve relative dates using schema.current_date and schema.timezone. Never invent unknown keys or values; if the prompt is ambiguous, explain what was unclear in ambiguities.',
-            ]),
+            implode("\n", $rules),
             'Trusted table context: '.$this->encodeJson([
                 'table_name' => $request->tableName,
                 'merge_mode' => $request->mergeMode,
@@ -121,6 +135,11 @@ final readonly class GeminiAiDriver implements TableAiDriver
             }
         }
 
+        /** @var array<string, mixed>|null $proposedRowDrillDown */
+        $proposedRowDrillDown = array_key_exists('row_drill_down', $data) && is_array($data['row_drill_down'])
+            ? $data['row_drill_down']
+            : null;
+
         return new AiQueryDriverResponse(
             proposedState: $proposedState,
             explanation: $data['explanation'],
@@ -128,6 +147,7 @@ final readonly class GeminiAiDriver implements TableAiDriver
             ambiguities: $ambiguities,
             usage: $result['usage'],
             model: $result['model'],
+            proposedRowDrillDown: $proposedRowDrillDown,
         );
     }
 

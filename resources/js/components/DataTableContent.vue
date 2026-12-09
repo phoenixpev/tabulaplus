@@ -214,7 +214,7 @@ function openImportModal(): void {
 }
 
 function openAiAssistantBar(initialPrompt?: string): void {
-    if (!tableState.ai.canQuery.value) {
+    if (!tableState.ai.canOpenAssistant.value) {
         return
     }
     hasOpenedAiBar.value = true
@@ -258,7 +258,7 @@ function closeAiSummaryDrawer(): void {
 
 function onRunSummaryFollowUp(followUpPrompt: string): void {
     isAiSummaryOpen.value = false
-    if (tableState.ai.canQuery.value) {
+    if (tableState.ai.canOpenAssistant.value) {
         openAiAssistantBar(followUpPrompt)
     }
 }
@@ -583,8 +583,7 @@ function onRootKeydown(event: KeyboardEvent): void {
         <TableAiAssistantBar
             v-else-if="
                 hasOpenedAiBar &&
-                tableState.schema.value.ai !== null &&
-                tableState.schema.value.capabilities.ai_query
+                tableState.ai.canOpenAssistant.value
             "
             :table="tableState"
             :open="isAiBarOpen"

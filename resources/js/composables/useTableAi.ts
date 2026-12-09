@@ -10,6 +10,8 @@ import {
 import type {
     AiAsyncStatus,
     AiQueryStatus,
+    RowDrillDownAppliedSummary,
+    RowDrillDownUndoSnapshot,
     UseTableAiOptions,
     UseTableAiReturn,
 } from '../types/components'
@@ -225,13 +227,17 @@ function buildAppliedPatch(
     return nextPatch
 }
 
-export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
+export function useTableAi<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+>(options: UseTableAiOptions<TCells>): UseTableAiReturn<TCells> {
     const queryStatus = shallowRef<AiQueryStatus>('idle')
     const prompt = shallowRef('')
-    const proposal = shallowRef<AiQueryProposalResponse | null>(null)
+    const proposal = shallowRef<AiQueryProposalResponse<TCells> | null>(null)
     const excludedChipKeys = shallowRef<ReadonlySet<string>>(new Set())
     const previousStateSnapshot = shallowRef<TableQueryState | null>(null)
+    const previousRowDrillDownSnapshot = shallowRef<RowDrillDownUndoSnapshot<TCells> | null>(null)
     const lastAppliedExplanation = shallowRef<string | null>(null)
+    const lastAppliedDrillDownSummary = shallowRef<RowDrillDownAppliedSummary | null>(null)
     const queryError = shallowRef<string | null>(null)
     const queryErrorDetail = shallowRef<string | null>(null)
 
@@ -252,6 +258,11 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     let querySeq = 0
     let summarySeq = 0
     let importSeq = 0
+    let applySeq = 0
+
+    const linkedTargetTables = computed<readonly string[]>(
+        () => options.getLinkedTargetTables?.() ?? [],
+    )
 
     const canQuery = computed<boolean>(() => {
         const s = options.schema.value
@@ -263,6 +274,23 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
                 options.endpoints.value.ai_query,
         )
     })
+
+    const canRowDrillDown = computed<boolean>(() => {
+        const s = options.schema.value
+        const cfg = s.ai?.row_drill_down
+        if (!cfg?.enabled || !options.endpoints.value.ai_query) {
+            return false
+        }
+        const canDetail = cfg.can_open_detail && s.capabilities.row_expanding
+        const canLink =
+            cfg.link_bus_mode === 'enabled' ||
+            (cfg.link_bus_mode === 'auto' && linkedTargetTables.value.length > 0)
+        return canDetail || canLink
+    })
+
+    const canOpenAssistant = computed<boolean>(
+        () => canQuery.value || canRowDrillDown.value,
+    )
 
     const canSummarize = computed<boolean>(() => {
         const s = options.schema.value
@@ -356,11 +384,11 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     async function submitAiQuery(
         rawPrompt: string,
         requestOptions?: { mergeMode?: 'merge' | 'replace' | undefined },
-    ): Promise<AiQueryProposalResponse | null> {
+    ): Promise<AiQueryProposalResponse<TCells> | null> {
         prompt.value = rawPrompt
         const trimmed = rawPrompt.trim()
         const endpoint = options.endpoints.value.ai_query
-        if (trimmed === '' || !canQuery.value || !endpoint) {
+        if (trimmed === '' || !canOpenAssistant.value || !endpoint) {
             return null
         }
 
@@ -378,14 +406,18 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         queryErrorDetail.value = null
         excludedChipKeys.value = new Set()
 
+        const linkedTables = linkedTargetTables.value.slice(0, 10)
         const body: AiQueryRequestPayload = {
             prompt: trimmed,
             state: toNonPaginatedQueryState(options.queryState.value),
             merge_mode: mergeMode,
+            ...(canRowDrillDown.value && linkedTables.length > 0
+                ? { linked_tables: linkedTables }
+                : {}),
         }
 
         try {
-            const response = await options.httpClient.request<AiQueryProposalResponse>({
+            const response = await options.httpClient.request<AiQueryProposalResponse<TCells>>({
                 url: endpoint,
                 method: 'POST',
                 body,
@@ -430,36 +462,117 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         excludedChipKeys.value = next
     }
 
-    function applyAiProposal(): void {
+    async function applyAiProposal(): Promise<void> {
         const currentProposal = proposal.value
         if (!currentProposal) {
             return
         }
 
+        const hasPatchEntries = Object.values(currentProposal.patch).some(
+            (val) => val !== undefined,
+        )
+        const hasQueryChanges =
+            currentProposal.applied_chips.length > 0
+                ? currentProposal.applied_chips.some(
+                      (chip) => !excludedChipKeys.value.has(buildProposalChipKey(chip)),
+                  )
+                : hasPatchEntries
+
+        const drillDownProposal = currentProposal.row_drill_down ?? null
+        const drillDownTarget =
+            drillDownProposal?.matched && drillDownProposal.target
+                ? drillDownProposal.target
+                : null
+
+        if (!hasQueryChanges && drillDownTarget === null) {
+            return
+        }
+
+        const currentSeq = ++applySeq
         const currentState = options.queryState.value
-        const snapshot = cloneQueryState(currentState)
+        const snapshot = hasQueryChanges ? cloneQueryState(currentState) : null
         const mergeMode =
             lastProposalMergeMode ?? options.schema.value.ai?.merge_mode ?? 'merge'
         const defaultTab = options.schema.value.tabs[0]?.key ?? null
 
-        const appliedPatch = buildAppliedPatch(
-            currentProposal.patch,
-            snapshot,
-            excludedChipKeys.value,
-            mergeMode,
-            options.schema.value.default_sort,
-            defaultTab,
-        )
+        const appliedPatch = snapshot
+            ? buildAppliedPatch(
+                  currentProposal.patch,
+                  snapshot,
+                  excludedChipKeys.value,
+                  mergeMode,
+                  options.schema.value.default_sort,
+                  defaultTab,
+              )
+            : null
+
+        const drillDownSnapshot =
+            drillDownTarget !== null
+                ? (options.captureRowDrillDownSnapshot?.() ?? null)
+                : null
+
+        const initialLinkedLabels = drillDownTarget
+            ? drillDownTarget.linked_tables.map((entry) => entry.label)
+            : []
 
         previousStateSnapshot.value = snapshot
+        previousRowDrillDownSnapshot.value = drillDownSnapshot
         lastAppliedExplanation.value = currentProposal.explanation
+        lastAppliedDrillDownSummary.value =
+            drillDownTarget !== null && drillDownProposal !== null
+                ? {
+                      action: drillDownProposal.rule.action,
+                      primaryLabel: drillDownTarget.primary_label,
+                      openedMode:
+                          drillDownProposal.rule.action === 'focus_link_bus'
+                              ? null
+                              : drillDownTarget.presentation,
+                      openedViaFallbackDrawer: false,
+                      detailTabLabel: drillDownTarget.detail_tab_label,
+                      subTableLabel: drillDownTarget.sub_table_label,
+                      linkedTargets: initialLinkedLabels,
+                  }
+                : null
         proposal.value = null
         excludedChipKeys.value = new Set()
         queryError.value = null
         queryErrorDetail.value = null
         queryStatus.value = 'applied'
 
-        options.applyQueryState(appliedPatch)
+        if (appliedPatch !== null) {
+            options.applyQueryState(appliedPatch)
+        }
+
+        if (drillDownTarget !== null && drillDownProposal !== null && options.executeRowDrillDown) {
+            const result = await options.executeRowDrillDown({
+                action: drillDownProposal.rule.action,
+                rowKey: drillDownTarget.key,
+                row: drillDownTarget.row,
+                presentation: drillDownTarget.presentation,
+                detailTab: drillDownTarget.detail_tab,
+                subTableKey: drillDownTarget.sub_table_key,
+            })
+
+            if (applySeq === currentSeq && queryStatus.value === 'applied') {
+                const labelByKey = new Map(
+                    drillDownTarget.linked_tables.map((entry) => [entry.key, entry.label]),
+                )
+                const resolvedLinkedTargets =
+                    result.linkedTargets.length > 0
+                        ? result.linkedTargets.map((key) => labelByKey.get(key) ?? key)
+                        : initialLinkedLabels
+
+                lastAppliedDrillDownSummary.value = {
+                    action: drillDownProposal.rule.action,
+                    primaryLabel: drillDownTarget.primary_label,
+                    openedMode: result.openedMode,
+                    openedViaFallbackDrawer: result.openedViaFallbackDrawer,
+                    detailTabLabel: drillDownTarget.detail_tab_label,
+                    subTableLabel: drillDownTarget.sub_table_label,
+                    linkedTargets: resolvedLinkedTargets,
+                }
+            }
+        }
     }
 
     function discardAiProposal(): void {
@@ -468,36 +581,52 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         excludedChipKeys.value = new Set()
         queryError.value = null
         queryErrorDetail.value = null
-        queryStatus.value = previousStateSnapshot.value !== null ? 'applied' : 'idle'
+        queryStatus.value =
+            previousStateSnapshot.value !== null || previousRowDrillDownSnapshot.value !== null
+                ? 'applied'
+                : 'idle'
     }
 
     function undoLastAiQuery(): void {
         const snapshot = previousStateSnapshot.value
-        if (!snapshot) {
+        const drillDownSnapshot = previousRowDrillDownSnapshot.value
+        if (!snapshot && !drillDownSnapshot) {
             return
         }
 
-        const currentState = options.queryState.value
-        const restored = cloneQueryState(snapshot)
-        if (currentState.date_start !== undefined && snapshot.date_start === undefined) {
-            restored.date_start = undefined
-        }
-        if (currentState.date_end !== undefined && snapshot.date_end === undefined) {
-            restored.date_end = undefined
-        }
-        if (currentState.date_period !== undefined && snapshot.date_period === undefined) {
-            restored.date_period = undefined
+        applySeq++
+
+        let restored: TableQueryState | null = null
+        if (snapshot) {
+            const currentState = options.queryState.value
+            restored = cloneQueryState(snapshot)
+            if (currentState.date_start !== undefined && snapshot.date_start === undefined) {
+                restored.date_start = undefined
+            }
+            if (currentState.date_end !== undefined && snapshot.date_end === undefined) {
+                restored.date_end = undefined
+            }
+            if (currentState.date_period !== undefined && snapshot.date_period === undefined) {
+                restored.date_period = undefined
+            }
         }
 
         previousStateSnapshot.value = null
+        previousRowDrillDownSnapshot.value = null
         lastAppliedExplanation.value = null
+        lastAppliedDrillDownSummary.value = null
         proposal.value = null
         excludedChipKeys.value = new Set()
         queryError.value = null
         queryErrorDetail.value = null
         queryStatus.value = 'idle'
 
-        options.applyQueryState(restored)
+        if (drillDownSnapshot) {
+            options.restoreRowDrillDownSnapshot?.(drillDownSnapshot)
+        }
+        if (restored) {
+            options.applyQueryState(restored)
+        }
     }
 
     async function requestAiSummary(
@@ -653,7 +782,8 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             queryStatus.value =
                 proposal.value !== null
                     ? 'proposal'
-                    : previousStateSnapshot.value !== null
+                    : previousStateSnapshot.value !== null ||
+                        previousRowDrillDownSnapshot.value !== null
                       ? 'applied'
                       : 'idle'
         }
@@ -671,14 +801,23 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
 
     return {
         canQuery,
+        canRowDrillDown,
+        canOpenAssistant,
         canSummarize,
         canImportAssist,
+        linkedTargetTables,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,
         prompt: prompt as Readonly<Ref<string>>,
-        proposal: proposal as Readonly<Ref<AiQueryProposalResponse | null>>,
+        proposal: proposal as Readonly<Ref<AiQueryProposalResponse<TCells> | null>>,
         excludedChipKeys: excludedChipKeys as Readonly<Ref<ReadonlySet<string>>>,
         previousStateSnapshot: previousStateSnapshot as Readonly<Ref<TableQueryState | null>>,
+        previousRowDrillDownSnapshot: previousRowDrillDownSnapshot as Readonly<
+            Ref<RowDrillDownUndoSnapshot<TCells> | null>
+        >,
         lastAppliedExplanation: lastAppliedExplanation as Readonly<Ref<string | null>>,
+        lastAppliedDrillDownSummary: lastAppliedDrillDownSummary as Readonly<
+            Ref<RowDrillDownAppliedSummary | null>
+        >,
         queryError: queryError as Readonly<Ref<string | null>>,
         queryErrorDetail: queryErrorDetail as Readonly<Ref<string | null>>,
         summaryStatus: summaryStatus as Readonly<Ref<AiAsyncStatus>>,

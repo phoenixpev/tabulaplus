@@ -474,7 +474,7 @@ defineExpose({
                 />
 
                 <button
-                    v-if="tableState.ai?.canQuery.value"
+                    v-if="tableState.ai?.canOpenAssistant?.value ?? tableState.ai?.canQuery.value"
                     type="button"
                     data-tabula-ai-query-trigger
                     class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"

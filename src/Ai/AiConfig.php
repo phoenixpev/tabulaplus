@@ -6,6 +6,7 @@ namespace Tabula\Ai;
 
 use Closure;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
 use InvalidArgumentException;
 use ReflectionFunction;
 use ReflectionNamedType;
@@ -16,6 +17,8 @@ use Tabula\Support\ContainerConfig;
  */
 class AiConfig
 {
+    public const int HARD_MAX_DRILL_DOWN_CANDIDATES = 20;
+
     protected ?string $driver = null;
 
     protected bool $query = true;
@@ -77,6 +80,27 @@ class AiConfig
 
     protected ?string $systemContext = null;
 
+    protected bool $rowDrillDown = false;
+
+    /** @var 'auto'|'enabled'|'disabled' */
+    protected string $rowDrillDownLinkBusMode = 'auto';
+
+    /** @var array<string, string> */
+    protected array $rowDrillDownLinkedTables = [];
+
+    /** @var array<string, string> */
+    protected array $rowDrillDownDetailTabs = [];
+
+    /** @var array<string, string> */
+    protected array $rowDrillDownSubTables = [];
+
+    /** @var list<string>|null */
+    protected ?array $rowDrillDownSummaryColumns = null;
+
+    protected int $rowDrillDownCandidateLimit = 10;
+
+    protected bool|Closure|null $authorizeRowDrillDown = null;
+
     final protected function __construct()
     {
         $repo = ContainerConfig::config();
@@ -114,6 +138,11 @@ class AiConfig
             if (is_numeric($dailyLimit) && (int) $dailyLimit > 0) {
                 $this->dailyLimit = (int) $dailyLimit;
             }
+
+            $candidateLimit = $repo->get('tabula.ai.row_drill_down_candidate_limit', 10);
+            if (is_numeric($candidateLimit)) {
+                $this->rowDrillDownCandidateLimit = max(1, min(self::HARD_MAX_DRILL_DOWN_CANDIDATES, (int) $candidateLimit));
+            }
         }
     }
 
@@ -146,6 +175,113 @@ class AiConfig
     public function importAssist(bool $enabled = true): static
     {
         $this->importAssist = $enabled;
+
+        return $this;
+    }
+
+    public function rowDrillDown(bool $enabled = true): static
+    {
+        $this->rowDrillDown = $enabled;
+
+        return $this;
+    }
+
+    /**
+     * @param  bool|array<int|string, string>  $enabledOrTargets
+     */
+    public function rowDrillDownLinkBus(bool|array $enabledOrTargets = true): static
+    {
+        if ($enabledOrTargets === false) {
+            $this->rowDrillDownLinkBusMode = 'disabled';
+            $this->rowDrillDownLinkedTables = [];
+
+            return $this;
+        }
+
+        $this->rowDrillDownLinkBusMode = 'enabled';
+
+        if (is_array($enabledOrTargets)) {
+            $this->rowDrillDownLinkedTables = $this->normalizeLabeledKeyMap(
+                $enabledOrTargets,
+                '/^[a-zA-Z0-9_-]{1,64}$/',
+            );
+        }
+
+        return $this;
+    }
+
+    /**
+     * @param  array<int|string, string>  $tabs
+     */
+    public function rowDrillDownDetailTabs(array $tabs): static
+    {
+        $this->rowDrillDownDetailTabs = $this->normalizeLabeledKeyMap(
+            $tabs,
+            '/^[a-zA-Z0-9_.:-]{1,64}$/',
+        );
+
+        return $this;
+    }
+
+    /**
+     * @param  array<int|string, string>  $subTables
+     */
+    public function rowDrillDownSubTables(array $subTables): static
+    {
+        $this->rowDrillDownSubTables = $this->normalizeLabeledKeyMap(
+            $subTables,
+            '/^[a-zA-Z0-9_.:-]{1,64}$/',
+        );
+
+        return $this;
+    }
+
+    /**
+     * @param  list<string>|null  $keys
+     */
+    public function rowDrillDownSummaryColumns(?array $keys): static
+    {
+        if ($keys === null) {
+            $this->rowDrillDownSummaryColumns = null;
+
+            return $this;
+        }
+
+        $sanitized = [];
+
+        foreach ($keys as $key) {
+            if (! is_scalar($key)) {
+                continue;
+            }
+
+            $str = trim((string) $key);
+
+            if ($str === '' || in_array($str, $sanitized, true)) {
+                continue;
+            }
+
+            $sanitized[] = $str;
+
+            if (count($sanitized) >= 4) {
+                break;
+            }
+        }
+
+        $this->rowDrillDownSummaryColumns = $sanitized;
+
+        return $this;
+    }
+
+    public function rowDrillDownCandidateLimit(int $limit): static
+    {
+        $this->rowDrillDownCandidateLimit = max(1, min(self::HARD_MAX_DRILL_DOWN_CANDIDATES, $limit));
+
+        return $this;
+    }
+
+    public function authorizeRowDrillDown(bool|Closure $callback): static
+    {
+        $this->authorizeRowDrillDown = $callback;
 
         return $this;
     }
@@ -366,12 +502,63 @@ class AiConfig
         return $this->importAssist;
     }
 
+    public function allowsRowDrillDown(): bool
+    {
+        return $this->rowDrillDown;
+    }
+
+    /**
+     * @return 'auto'|'enabled'|'disabled'
+     */
+    public function getRowDrillDownLinkBusMode(): string
+    {
+        return $this->rowDrillDownLinkBusMode;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public function getRowDrillDownLinkedTables(): array
+    {
+        return $this->rowDrillDownLinkedTables;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public function getRowDrillDownDetailTabs(): array
+    {
+        return $this->rowDrillDownDetailTabs;
+    }
+
+    /**
+     * @return array<string, string>
+     */
+    public function getRowDrillDownSubTables(): array
+    {
+        return $this->rowDrillDownSubTables;
+    }
+
+    /**
+     * @return list<string>|null
+     */
+    public function getRowDrillDownSummaryColumns(): ?array
+    {
+        return $this->rowDrillDownSummaryColumns;
+    }
+
+    public function getRowDrillDownCandidateLimit(): int
+    {
+        return $this->rowDrillDownCandidateLimit;
+    }
+
     public function isCapabilityEnabled(string $capability): bool
     {
         return match ($capability) {
             'query' => $this->query,
             'summarize' => $this->summarize,
             'import_assist' => $this->importAssist,
+            'row_drill_down' => $this->rowDrillDown,
             default => false,
         };
     }
@@ -515,8 +702,56 @@ class AiConfig
             'query' => $this->authorizeQuery,
             'summarize' => $this->authorizeSummarize,
             'import_assist' => $this->authorizeImportAssist,
+            'row_drill_down' => $this->authorizeRowDrillDown,
             default => null,
         };
+    }
+
+    /**
+     * @param  array<int|string, mixed>  $entries
+     * @return array<string, string>
+     */
+    private function normalizeLabeledKeyMap(array $entries, string $keyPattern, int $maxEntries = 12, int $maxLabelLength = 80): array
+    {
+        $normalized = [];
+
+        foreach ($entries as $rawKey => $rawValue) {
+            if (is_int($rawKey)) {
+                if (! is_string($rawValue)) {
+                    continue;
+                }
+
+                $key = trim($rawValue);
+                $rawLabel = '';
+            } else {
+                $key = trim((string) $rawKey);
+                $rawLabel = is_scalar($rawValue) ? (string) $rawValue : '';
+            }
+
+            if ($key === '' || preg_match($keyPattern, $key) !== 1) {
+                continue;
+            }
+
+            $stripped = preg_replace('/[\x00-\x1F\x7F]+/u', ' ', $rawLabel);
+
+            if ($stripped === null) {
+                $stripped = preg_replace('/[\x00-\x1F\x7F]+/', ' ', $rawLabel);
+            }
+
+            $cleanLabel = trim((string) $stripped);
+
+            if ($cleanLabel === '') {
+                $cleanLabel = Str::headline($key);
+            }
+
+            $normalized[$key] = mb_substr($cleanLabel, 0, $maxLabelLength);
+
+            if (count($normalized) >= $maxEntries) {
+                break;
+            }
+        }
+
+        return $normalized;
     }
 
     private function evaluateAuthCallback(bool|Closure $callback, Request $request): bool

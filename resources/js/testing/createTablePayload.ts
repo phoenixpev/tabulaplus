@@ -136,6 +136,7 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_query: false,
         ai_summarize: false,
         ai_import_assist: false,
+        ai_row_drill_down: false,
     }
 }
 
@@ -148,6 +149,7 @@ function createDefaultAiSchema(): TableAiSchema {
         merge_mode: 'merge',
         example_prompts: [],
         allow_row_sample: false,
+        row_drill_down: null,
     }
 }
 

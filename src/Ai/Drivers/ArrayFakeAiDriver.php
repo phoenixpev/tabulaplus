@@ -291,6 +291,39 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this;
     }
 
+    /**
+     * @param  list<string>  $forbiddenSubstrings
+     */
+    public function assertNoRowKeysOrPiiSent(array $forbiddenSubstrings = []): self
+    {
+        Assert::assertNotEmpty($this->recordedQueries, 'Expected at least one AI query request to be recorded.');
+
+        foreach ($this->recordedQueries as $queryRequest) {
+            $schemaArray = $queryRequest->schema->toArray();
+            $outputSchema = $queryRequest->schema->toOutputJsonSchema();
+
+            foreach (['rows', 'data', 'row', 'target', 'primary_key', 'row_key'] as $forbiddenKey) {
+                Assert::assertArrayNotHasKey($forbiddenKey, $schemaArray, "AI schema must never expose [{$forbiddenKey}].");
+            }
+
+            $encoded = json_encode([
+                'schema' => $schemaArray,
+                'output_schema' => $outputSchema,
+                'current_state' => $queryRequest->currentState,
+            ], JSON_THROW_ON_ERROR);
+
+            Assert::assertStringNotContainsString('tb1_', $encoded, 'Row key tokens (tb1_*) must never be sent to the AI driver.');
+
+            foreach ($forbiddenSubstrings as $needle) {
+                if ($needle !== '') {
+                    Assert::assertStringNotContainsString($needle, $encoded, "Forbidden PII/row substring [{$needle}] leaked to AI driver.");
+                }
+            }
+        }
+
+        return $this;
+    }
+
     private function throwIfFailing(string $capability): void
     {
         if (isset($this->capabilityFailures[$capability])) {
@@ -325,9 +358,20 @@ final class ArrayFakeAiDriver implements TableAiDriver
      */
     private function normalizeQueryResponse(array $data): AiQueryDriverResponse
     {
-        $proposedState = array_key_exists('proposed_state', $data) && is_array($data['proposed_state'])
-            ? $data['proposed_state']
-            : $data;
+        if (array_key_exists('proposed_state', $data)) {
+            $proposedState = is_array($data['proposed_state']) ? $data['proposed_state'] : [];
+        } elseif (array_key_exists('row_drill_down', $data)) {
+            $proposedState = array_diff_key($data, array_flip([
+                'row_drill_down',
+                'explanation',
+                'confidence',
+                'ambiguities',
+                'usage',
+                'model',
+            ]));
+        } else {
+            $proposedState = $data;
+        }
 
         $explanation = is_string($data['explanation'] ?? null)
             ? $data['explanation']
@@ -342,6 +386,11 @@ final class ArrayFakeAiDriver implements TableAiDriver
 
         $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
 
+        /** @var array<string, mixed>|null $proposedRowDrillDown */
+        $proposedRowDrillDown = array_key_exists('row_drill_down', $data) && is_array($data['row_drill_down'])
+            ? $data['row_drill_down']
+            : null;
+
         return new AiQueryDriverResponse(
             proposedState: $proposedState,
             explanation: $explanation,
@@ -349,6 +398,7 @@ final class ArrayFakeAiDriver implements TableAiDriver
             ambiguities: $ambiguities,
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
+            proposedRowDrillDown: $proposedRowDrillDown,
         );
     }
 

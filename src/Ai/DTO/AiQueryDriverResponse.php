@@ -12,6 +12,7 @@ final readonly class AiQueryDriverResponse
     /**
      * @param  array<string, mixed>  $proposedState
      * @param  list<string>  $ambiguities
+     * @param  array<string, mixed>|null  $proposedRowDrillDown
      */
     public function __construct(
         public array $proposedState,
@@ -20,6 +21,7 @@ final readonly class AiQueryDriverResponse
         public array $ambiguities = [],
         public ?AiTokenUsage $usage = null,
         public ?string $model = null,
+        public ?array $proposedRowDrillDown = null,
     ) {}
 
     /**
@@ -34,6 +36,7 @@ final readonly class AiQueryDriverResponse
             'ambiguities' => $this->ambiguities,
             'usage' => $this->usage?->toArray(),
             'model' => $this->model,
+            'row_drill_down' => $this->proposedRowDrillDown,
         ];
     }
 }

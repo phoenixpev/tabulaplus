@@ -679,7 +679,7 @@ export interface RowDetailSection {
     key: string
     title?: string | undefined
     tab?: string | undefined
-    type: 'fields' | 'key_value' | 'stats' | 'sub_table' | 'component' | (string & {})
+    type: 'fields' | 'key_value' | 'stats' | 'sub_table' | 'component' | 'tabs' | (string & {})
     data: Record<string, unknown>
 }
 
@@ -745,10 +745,51 @@ export interface ImportStatusResponse {
     error: string | null
 }
 
+export type AiRowDrillDownAction = 'open_detail' | 'focus_link_bus' | 'both'
+
 export interface AiQueryRequestPayload {
     prompt: string
     state: Partial<TableQueryState>
     merge_mode?: 'merge' | 'replace' | undefined
+    linked_tables?: string[] | undefined
+}
+
+export interface AiRowDrillDownRulePayload {
+    action: AiRowDrillDownAction
+    detail_tab: string | null
+    sub_table_key: string | null
+    target_linked_tables: string[]
+    rule_chips: AiProposedChip[]
+}
+
+export interface AiRowDrillDownSummaryCell {
+    key: string
+    label: string
+    value: string
+}
+
+export interface AiRowDrillDownTargetPayload<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    key: string
+    primary_label: string
+    summary_cells: AiRowDrillDownSummaryCell[]
+    presentation: 'inline' | 'slide_over' | null
+    detail_tab: string | null
+    detail_tab_label: string | null
+    sub_table_key: string | null
+    sub_table_label: string | null
+    linked_tables: Array<{ key: string; label: string }>
+    row: TableRow<TCells>
+}
+
+export interface AiRowDrillDownProposalPayload<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    matched: boolean
+    has_more_matches: boolean
+    rule: AiRowDrillDownRulePayload
+    target: AiRowDrillDownTargetPayload<TCells> | null
 }
 
 export interface AiProposedChip {
@@ -772,12 +813,15 @@ export interface AiQueryPatch {
     date_period?: DatePeriod | null | undefined
 }
 
-export interface AiQueryProposalResponse {
+export interface AiQueryProposalResponse<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
     proposal_id: string
     schema_hash: string
     patch: AiQueryPatch
     validated_state: TableQueryState
     applied_chips: AiProposedChip[]
+    row_drill_down?: AiRowDrillDownProposalPayload<TCells> | null | undefined
     explanation: string
     confidence: number
     ambiguities: string[]

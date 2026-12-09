@@ -17,7 +17,10 @@ use Tabula\AbstractTable;
 use Tabula\Ai\Drivers\NullAiDriver;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiQueryRequest;
+use Tabula\Ai\DTO\AiRowDrillDownProposal;
+use Tabula\Ai\DTO\AiRowDrillDownRule;
 use Tabula\Ai\DTO\AiSummaryRequest;
+use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Ai\DTO\AiTokenUsage;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Drivers\Preferences\PreferenceManager;
@@ -64,11 +67,13 @@ final class TableAiService
         private readonly ImportPreviewService $importPreviewService,
         private readonly ActorResolver $actorResolver,
         private readonly ?PreferenceManager $preferenceManager = null,
+        private readonly ?AiRowDrillDownResolver $rowDrillDownResolver = null,
     ) {}
 
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, mixed>  $rawCurrentState
+     * @param  list<string>  $clientLinkedTables
      */
     public function query(
         AbstractTable $table,
@@ -78,6 +83,7 @@ final class TableAiService
         string $rawPrompt,
         array $rawCurrentState = [],
         ?string $mergeMode = null,
+        array $clientLinkedTables = [],
     ): AiQueryProposal {
         $start = hrtime(true);
         $prompt = $this->sanitizePrompt($rawPrompt, $aiConfig, required: true);
@@ -89,7 +95,8 @@ final class TableAiService
             $effectiveMergeMode = $aiConfig->getMergeMode();
         }
 
-        $schema = $this->sanitizer->buildSchema($table, $config, $aiConfig, $request);
+        $schema = $this->sanitizer->buildSchema($table, $config, $aiConfig, $request, $clientLinkedTables);
+        $capability = $schema->queryEnabled ? 'query' : 'row_drill_down';
         $currentState = $this->normalizeContextState($table, $config, $rawCurrentState, $request);
         $driverName = $this->aiManager->resolveDriverName($config);
         $cacheTtl = $aiConfig->getCacheTtlSeconds();
@@ -97,6 +104,7 @@ final class TableAiService
         $cacheKey = $cacheRepo !== null
             ? $this->buildQueryCacheKey(
                 table: $table,
+                capability: $capability,
                 driverName: $driverName,
                 schemaHash: $schema->schemaHash,
                 prompt: $prompt,
@@ -114,9 +122,14 @@ final class TableAiService
             if (is_array($cachedPayload)) {
                 $proposal = $this->hydrateCachedProposal($cachedPayload, $schema->schemaHash);
 
+                if ($proposal->rowDrillDownRule !== null) {
+                    $resolved = $this->resolveRowDrillDown($table, $config, $aiConfig, $schema, $proposal->rowDrillDownRule, $request);
+                    $proposal = $proposal->withRowDrillDown($resolved);
+                }
+
                 $this->dispatchEvent(
                     table: $table,
-                    capability: 'query',
+                    capability: $capability,
                     driver: $driverName,
                     actorId: $actorId,
                     promptHash: $promptHash,
@@ -132,8 +145,8 @@ final class TableAiService
             }
         }
 
-        $driver = $this->resolveNonNullDriver($driverName, $table, 'query', $actorId, $promptHash, $start, $request);
-        $this->enforceDailyLimit($table, $aiConfig, 'query', $driverName, $actorId, $promptHash, $start, $request);
+        $driver = $this->resolveNonNullDriver($driverName, $table, $capability, $actorId, $promptHash, $start, $request);
+        $this->enforceDailyLimit($table, $aiConfig, $capability, $driverName, $actorId, $promptHash, $start, $request);
 
         $aiRequest = new AiQueryRequest(
             tableName: $table->name(),
@@ -147,7 +160,7 @@ final class TableAiService
         try {
             $driverResponse = $driver->translateQuery($aiRequest);
         } catch (AiDriverUnavailableException|AiRateLimitException $e) {
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+            $this->dispatchEvent($table, $capability, $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
 
             throw $e->withContext(
                 provider: $e->provider ?? $driverName,
@@ -155,14 +168,14 @@ final class TableAiService
             );
         } catch (AiProposalException $e) {
             $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, null, $status, $request);
+            $this->dispatchEvent($table, $capability, $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, null, $status, $request);
 
             throw $e->withContext(
                 provider: $e->provider ?? $driverName,
                 model: $e->model ?? $this->resolveDriverModel($driverName),
             );
         } catch (Throwable $e) {
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+            $this->dispatchEvent($table, $capability, $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
 
             throw $this->wrapDriverFailure($e, $driverName);
         }
@@ -181,7 +194,7 @@ final class TableAiService
             );
         } catch (AiProposalException $e) {
             $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $driverResponse->usage, $status, $request);
+            $this->dispatchEvent($table, $capability, $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $driverResponse->usage, $status, $request);
 
             throw $e->withContext(
                 provider: $e->provider ?? $driverName,
@@ -190,12 +203,17 @@ final class TableAiService
         }
 
         if ($cacheRepo !== null && $cacheKey !== null && $cacheTtl > 0) {
-            $cacheRepo->put($cacheKey, $proposal->toArray(), now()->addSeconds($cacheTtl));
+            $cacheRepo->put($cacheKey, $proposal->toCacheArray(), now()->addSeconds($cacheTtl));
+        }
+
+        if ($proposal->rowDrillDownRule !== null) {
+            $resolved = $this->resolveRowDrillDown($table, $config, $aiConfig, $schema, $proposal->rowDrillDownRule, $request);
+            $proposal = $proposal->withRowDrillDown($resolved);
         }
 
         $this->dispatchEvent(
             table: $table,
-            capability: 'query',
+            capability: $capability,
             driver: $driverName,
             actorId: $actorId,
             promptHash: $promptHash,
@@ -809,6 +827,7 @@ final class TableAiService
      */
     private function buildQueryCacheKey(
         AbstractTable $table,
+        string $capability,
         string $driverName,
         string $schemaHash,
         string $prompt,
@@ -824,7 +843,7 @@ final class TableAiService
         $components = [
             'table_class' => $table::class,
             'table_name' => $table->name(),
-            'capability' => 'query',
+            'capability' => $capability,
             'driver' => $driverName,
             'actor_schema_hash' => $schemaHash,
             'tenant' => $this->resolveTenantScope($request),
@@ -902,6 +921,47 @@ final class TableAiService
     private function hydrateCachedProposal(array $cachedPayload, string $schemaHash): AiQueryProposal
     {
         $rawState = is_array($cachedPayload['validated_state'] ?? null) ? $cachedPayload['validated_state'] : [];
+        $validatedState = $this->hydrateTableQueryState($rawState);
+
+        /** @var array<string, mixed> $patch */
+        $patch = is_array($cachedPayload['patch'] ?? null) ? $cachedPayload['patch'] : [];
+        /** @var list<array{type: string, key: string, label: string, value_label: string}> $chips */
+        $chips = is_array($cachedPayload['applied_chips'] ?? null) ? array_values($cachedPayload['applied_chips']) : [];
+        /** @var list<string> $ambiguities */
+        $ambiguities = is_array($cachedPayload['ambiguities'] ?? null) ? array_values(array_map('strval', $cachedPayload['ambiguities'])) : [];
+        /** @var list<string> $droppedFields */
+        $droppedFields = is_array($cachedPayload['dropped_fields'] ?? null) ? array_values(array_map('strval', $cachedPayload['dropped_fields'])) : [];
+
+        $rowDrillDownRule = null;
+
+        if (is_array($cachedPayload['row_drill_down_rule'] ?? null)) {
+            $ruleData = $cachedPayload['row_drill_down_rule'];
+            $rawRuleState = is_array($ruleData['validated_query_state'] ?? null) ? $ruleData['validated_query_state'] : [];
+            $ruleState = $this->hydrateTableQueryState($rawRuleState);
+            $rowDrillDownRule = AiRowDrillDownRule::fromCachedArray($ruleData, $ruleState);
+        }
+
+        return new AiQueryProposal(
+            proposalId: (string) Str::ulid(),
+            validatedState: $validatedState,
+            patch: $patch,
+            appliedChips: $chips,
+            explanation: is_string($cachedPayload['explanation'] ?? null) ? $cachedPayload['explanation'] : '',
+            confidence: is_numeric($cachedPayload['confidence'] ?? null) ? (float) $cachedPayload['confidence'] : 1.0,
+            ambiguities: $ambiguities,
+            droppedFields: $droppedFields,
+            cached: true,
+            schemaHash: is_string($cachedPayload['schema_hash'] ?? null) ? $cachedPayload['schema_hash'] : $schemaHash,
+            usage: null,
+            rowDrillDownRule: $rowDrillDownRule,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $rawState
+     */
+    private function hydrateTableQueryState(array $rawState): TableQueryState
+    {
         $sorts = [];
 
         foreach (is_array($rawState['sort'] ?? null) ? $rawState['sort'] : [] as $clause) {
@@ -913,7 +973,7 @@ final class TableAiService
             }
         }
 
-        $validatedState = new TableQueryState(
+        return new TableQueryState(
             page: is_int($rawState['page'] ?? null) ? $rawState['page'] : 1,
             cursor: is_string($rawState['cursor'] ?? null) ? $rawState['cursor'] : null,
             perPage: is_int($rawState['per_page'] ?? null) ? $rawState['per_page'] : 10,
@@ -931,34 +991,27 @@ final class TableAiService
             dateEnd: is_string($rawState['date_end'] ?? null) ? $rawState['date_end'] : null,
             datePeriod: is_string($rawState['date_period'] ?? null) ? $rawState['date_period'] : null,
         );
-
-        /** @var array<string, mixed> $patch */
-        $patch = is_array($cachedPayload['patch'] ?? null) ? $cachedPayload['patch'] : [];
-        /** @var list<array{type: string, key: string, label: string, value_label: string}> $chips */
-        $chips = is_array($cachedPayload['applied_chips'] ?? null) ? array_values($cachedPayload['applied_chips']) : [];
-        /** @var list<string> $ambiguities */
-        $ambiguities = is_array($cachedPayload['ambiguities'] ?? null) ? array_values(array_map('strval', $cachedPayload['ambiguities'])) : [];
-        /** @var list<string> $droppedFields */
-        $droppedFields = is_array($cachedPayload['dropped_fields'] ?? null) ? array_values(array_map('strval', $cachedPayload['dropped_fields'])) : [];
-
-        return new AiQueryProposal(
-            proposalId: (string) Str::ulid(),
-            validatedState: $validatedState,
-            patch: $patch,
-            appliedChips: $chips,
-            explanation: is_string($cachedPayload['explanation'] ?? null) ? $cachedPayload['explanation'] : '',
-            confidence: is_numeric($cachedPayload['confidence'] ?? null) ? (float) $cachedPayload['confidence'] : 1.0,
-            ambiguities: $ambiguities,
-            droppedFields: $droppedFields,
-            cached: true,
-            schemaHash: is_string($cachedPayload['schema_hash'] ?? null) ? $cachedPayload['schema_hash'] : $schemaHash,
-            usage: null,
-        );
     }
 
     /**
      * @param  AbstractTable<mixed>  $table
-     * @param  'query'|'summarize'|'import_assist'  $capability
+     */
+    private function resolveRowDrillDown(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        AiTableSchema $schema,
+        AiRowDrillDownRule $rule,
+        Request $request,
+    ): AiRowDrillDownProposal {
+        $resolver = $this->rowDrillDownResolver ?? Container::getInstance()->make(AiRowDrillDownResolver::class);
+
+        return $resolver->resolve($table, $config, $aiConfig, $schema, $rule, $request);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  'query'|'summarize'|'import_assist'|'row_drill_down'  $capability
      * @param  list<string>  $droppedFields
      * @param  'ok'|'empty'|'error'|'rate_limited'  $status
      */

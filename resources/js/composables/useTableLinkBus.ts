@@ -15,6 +15,9 @@ export interface TableLinkBus {
     clear: (tableName: string) => void
     getSelection: (tableName: string) => ComputedRef<TableLinkSelection | null>
     registerLink: (targetTable: string, sourceTable: string) => LinkRegistrationResult
+    getLinkedTargets: (sourceTable: string) => ComputedRef<readonly string[]>
+    getCurrentSelection: (tableName: string) => TableLinkSelection | null
+    restoreSelection: (tableName: string, selection: TableLinkSelection | null) => void
     reset: () => void
 }
 
@@ -25,6 +28,7 @@ interface LinkEdgeEntry {
 
 const selections = shallowRef<Record<string, TableLinkSelection>>({})
 const linkDependencies = new Map<string, LinkEdgeEntry>()
+const linkRegistryVersion = shallowRef(0)
 const activePublishing = new Set<string>()
 
 function wouldCreateCycle(targetTable: string, sourceTable: string): boolean {
@@ -99,12 +103,53 @@ export const tableLinkBus: TableLinkBus = {
         }
         const owner = Symbol(targetTable)
         linkDependencies.set(targetTable, { sourceTable, owner })
+        linkRegistryVersion.value++
         return {
             accepted: true,
             unregister: () => {
                 if (linkDependencies.get(targetTable)?.owner === owner) {
                     linkDependencies.delete(targetTable)
+                    linkRegistryVersion.value++
                 }
+            },
+        }
+    },
+
+    getLinkedTargets(sourceTable: string): ComputedRef<readonly string[]> {
+        return computed(() => {
+            void linkRegistryVersion.value
+            if (!sourceTable) {
+                return []
+            }
+            const targets: string[] = []
+            for (const [targetTable, entry] of linkDependencies.entries()) {
+                if (entry.sourceTable === sourceTable) {
+                    targets.push(targetTable)
+                }
+            }
+            return targets
+        })
+    },
+
+    getCurrentSelection(tableName: string): TableLinkSelection | null {
+        return selections.value[tableName] ?? null
+    },
+
+    restoreSelection(tableName: string, selection: TableLinkSelection | null): void {
+        if (selection === null) {
+            tableLinkBus.clear(tableName)
+            return
+        }
+        const existing = selections.value[tableName]
+        if (existing && existing.rowKey === selection.rowKey && existing.row === selection.row) {
+            return
+        }
+        selections.value = {
+            ...selections.value,
+            [tableName]: {
+                tableName,
+                rowKey: selection.rowKey,
+                row: selection.row,
             },
         }
     },
@@ -112,6 +157,7 @@ export const tableLinkBus: TableLinkBus = {
     reset(): void {
         selections.value = {}
         linkDependencies.clear()
+        linkRegistryVersion.value++
         activePublishing.clear()
     },
 }

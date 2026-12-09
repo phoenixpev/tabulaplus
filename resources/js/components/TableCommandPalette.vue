@@ -239,6 +239,16 @@ const allCommands = computed<CommandItem[]>(() => {
         })
     }
 
+    if (props.table.ai?.canRowDrillDown?.value) {
+        list.push({
+            id: 'ai:row-drill-down',
+            category: 'AI',
+            label: translate(schema, plugin.t, 'ai.drill_down_command_label'),
+            keywords: 'ai row detail subtable drill down focus linked table inspect open',
+            execute: () => emit('open-ai-query'),
+        })
+    }
+
     if (props.table.ai?.canSummarize.value) {
         list.push({
             id: 'ai:summarize',
@@ -267,7 +277,7 @@ const filteredCommands = computed<CommandItem[]>(() => {
 
 const canAiAskFallback = computed<boolean>(
     () =>
-        Boolean(props.table.ai?.canQuery.value) &&
+        Boolean(props.table.ai?.canOpenAssistant?.value ?? props.table.ai?.canQuery.value) &&
         searchQuery.value.trim() !== '' &&
         filteredCommands.value.length === 0,
 )

@@ -16,6 +16,7 @@ use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Ai\AiConfig;
 use Tabula\Ai\TableAiService;
+use Tabula\Components\ExpandableRow;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
 use Tabula\Exceptions\AiRateLimitException;
@@ -54,11 +55,16 @@ final class TableAiController
             $config = $table->resolveConfig();
             $aiConfig = $config->getAiConfig();
 
-            if (! $aiConfig instanceof AiConfig || ! $aiConfig->allowsQuery()) {
+            if (! $aiConfig instanceof AiConfig || (! $aiConfig->allowsQuery() && ! $aiConfig->allowsRowDrillDown())) {
                 return $this->aiNotFoundResponse();
             }
 
-            if (! PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request)) {
+            $canQuery = $aiConfig->allowsQuery()
+                && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
+            $canDrillDownAuth = $aiConfig->allowsRowDrillDown()
+                && PolicyResolver::authorizeAi($aiConfig, 'row_drill_down', $table, $config, $request);
+
+            if (! $canQuery && ! $canDrillDownAuth) {
                 return $this->aiUnauthorizedResponse();
             }
 
@@ -66,6 +72,8 @@ final class TableAiController
                 'prompt' => ['required', 'string'],
                 'state' => ['sometimes', 'array'],
                 'merge_mode' => ['nullable', 'string', 'in:merge,replace'],
+                'linked_tables' => ['sometimes', 'array', 'max:10'],
+                'linked_tables.*' => ['string', 'regex:/^[a-zA-Z0-9_-]{1,64}$/'],
             ]);
 
             if ($validator->fails()) {
@@ -78,6 +86,31 @@ final class TableAiController
             $state = is_array($validated['state'] ?? null) ? $validated['state'] : [];
             $mergeMode = is_string($validated['merge_mode'] ?? null) ? $validated['merge_mode'] : null;
 
+            /** @var list<string> $clientLinkedTables */
+            $clientLinkedTables = [];
+
+            foreach (is_array($validated['linked_tables'] ?? null) ? $validated['linked_tables'] : [] as $slug) {
+                if (is_string($slug) && $slug !== '' && ! in_array($slug, $clientLinkedTables, true)) {
+                    $clientLinkedTables[] = $slug;
+
+                    if (count($clientLinkedTables) >= 10) {
+                        break;
+                    }
+                }
+            }
+
+            $hasExpandableRow = $table->rowComponent() instanceof ExpandableRow;
+            $linkBusMode = $aiConfig->getRowDrillDownLinkBusMode();
+            $hasEffectiveLinkBus = match ($linkBusMode) {
+                'disabled' => false,
+                'enabled' => true,
+                default => $aiConfig->getRowDrillDownLinkedTables() !== [] || $clientLinkedTables !== [],
+            };
+
+            if (! $canQuery && (! $canDrillDownAuth || (! $hasExpandableRow && ! $hasEffectiveLinkBus))) {
+                return $this->aiNotFoundResponse();
+            }
+
             $proposal = $this->aiService->query(
                 table: $table,
                 config: $config,
@@ -86,6 +119,7 @@ final class TableAiController
                 rawPrompt: (string) $validated['prompt'],
                 rawCurrentState: $state,
                 mergeMode: $mergeMode,
+                clientLinkedTables: $clientLinkedTables,
             );
 
             return response()->json($proposal->toArray());

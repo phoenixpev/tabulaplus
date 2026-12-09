@@ -54,6 +54,10 @@ const resolvedActiveRow = computed<TableRow<TCells> | null>(() => {
         return activeRow.value
     }
     if (activeKey.value !== null) {
+        const cached = tableState.drillDownRowCache.value[activeKey.value]
+        if (cached !== undefined) {
+            return cached
+        }
         return {
             _key: activeKey.value,
             cells: {} as TCells,
