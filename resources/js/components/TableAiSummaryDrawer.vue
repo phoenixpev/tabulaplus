@@ -1,11 +1,18 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, onScopeDispose, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
-import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
-import type { AiSummaryAnomaly } from '../types/wire'
+import { copyAiExecutiveBrief } from '../utils/aiBriefFormatter'
+import { toNonPaginatedQueryState } from '../utils/queryState'
+import type {
+    AiBriefSnapshot,
+    DataTableUiClasses,
+    FormattedAiBrief,
+    UseServerTableReturn,
+} from '../types/components'
+import type { AiBriefFormat, AiSummaryAnomaly } from '../types/wire'
 
 const ANOMALY_SEVERITY_CLASSES: Record<AiSummaryAnomaly['severity'], string> = {
     info: 'border-sky-200 bg-sky-50/70 text-sky-900 dark:border-sky-800/70 dark:bg-sky-950/30 dark:text-sky-200',
@@ -31,9 +38,41 @@ const closeIcon = computed(() => resolveIcon('x', plugin.icons))
 const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
 const refreshIcon = computed(() => resolveIcon('refresh', plugin.icons))
 const lockIcon = computed(() => resolveIcon('lock', plugin.icons))
+const copyIcon = computed(() => resolveIcon('copy', plugin.icons))
+const checkIcon = computed(() => resolveIcon('check', plugin.icons))
+const linkIcon = computed(() => resolveIcon('externalLink', plugin.icons))
+const alertIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
 
+const BRIEF_FORMATS: readonly AiBriefFormat[] = ['slack', 'email', 'markdown']
+const BRIEF_FORMAT_KEYS: Record<AiBriefFormat, string> = {
+    slack: 'ai.brief_copy_slack',
+    email: 'ai.brief_copy_email',
+    markdown: 'ai.brief_copy_markdown',
+}
+const BRIEF_FORMAT_NAMES: Record<AiBriefFormat, string> = {
+    slack: 'Slack',
+    email: 'Email',
+    markdown: 'Markdown',
+}
+
+const snapshotToggleId = useId()
 const drawerRef = useTemplateRef<HTMLElement>('drawerEl')
 const focusPrompt = shallowRef('')
+const includeSnapshot = shallowRef(
+    Boolean(props.table.schema.value.ai?.copyable_brief_default_snapshot),
+)
+const copiedFormat = shallowRef<AiBriefFormat | null>(null)
+const briefFeedback = shallowRef('')
+const copyFallbackBrief = shallowRef<FormattedAiBrief | null>(null)
+let copiedTimer: ReturnType<typeof setTimeout> | undefined
+let activeCopySeq = 0
+
+function clearCopiedTimer(): void {
+    if (copiedTimer !== undefined) {
+        clearTimeout(copiedTimer)
+        copiedTimer = undefined
+    }
+}
 
 useDialogFocusTrap(
     computed(() => props.open),
@@ -56,12 +95,53 @@ watch(
     { immediate: true },
 )
 
+watch(
+    () => props.table.ai.summaryQueryState.value,
+    (nextState) => {
+        copiedFormat.value = null
+        clearCopiedTimer()
+        briefFeedback.value = ''
+        copyFallbackBrief.value = null
+        if (
+            nextState !== null &&
+            includeSnapshot.value &&
+            props.table.ai.canAttachBriefSnapshot.value &&
+            props.table.ai.briefSnapshotStatus.value === 'idle'
+        ) {
+            void props.table.ai.ensureBriefSnapshot()
+        }
+    },
+    { immediate: true },
+)
+
 onScopeDispose(() => {
+    clearCopiedTimer()
     props.table.registerActiveOverlay('ai-summary', false)
 })
 
 const summary = computed(() => props.table.ai.summary.value)
 const isLoading = computed(() => props.table.ai.summaryStatus.value === 'loading')
+const showBriefBar = computed<boolean>(
+    () => summary.value !== null && props.table.ai.canCopyBrief.value,
+)
+const snapshotStatusText = computed<string>(() => {
+    const schema = props.table.schema.value
+    const status = props.table.ai.briefSnapshotStatus.value
+    if (status === 'creating') {
+        return translate(schema, plugin.t, 'ai.brief_snapshot_creating')
+    }
+    if (status === 'ready') {
+        const ttlDays =
+            props.table.ai.briefSnapshot.value?.ttlDays ?? schema.ai?.snapshot_ttl_days ?? null
+        return ttlDays !== null && ttlDays > 0
+            ? translate(schema, plugin.t, 'ai.brief_snapshot_ready_ttl', { days: ttlDays })
+            : translate(schema, plugin.t, 'ai.brief_snapshot_ready')
+    }
+    if (status === 'error') {
+        return translate(schema, plugin.t, 'ai.brief_snapshot_error')
+    }
+    return ''
+})
 
 const includesRowSample = computed<boolean>(
     () => summary.value?.included_row_sample ?? props.table.schema.value.ai?.allow_row_sample ?? false,
@@ -82,6 +162,132 @@ function onFocusPromptInput(event: Event): void {
 
 function onRegenerate(): void {
     void props.table.ai.requestAiSummary(focusPrompt.value)
+}
+
+function briefFormatLabel(format: AiBriefFormat): string {
+    return translate(props.table.schema.value, plugin.t, BRIEF_FORMAT_KEYS[format])
+}
+
+function onToggleIncludeSnapshot(event: Event): void {
+    const target = event.target
+    if (!(target instanceof HTMLInputElement)) {
+        return
+    }
+    includeSnapshot.value = target.checked
+    copyFallbackBrief.value = null
+    if (target.checked && props.table.ai.canAttachBriefSnapshot.value) {
+        void props.table.ai.ensureBriefSnapshot()
+    }
+}
+
+function onRetrySnapshot(): void {
+    if (props.table.ai.canAttachBriefSnapshot.value) {
+        void props.table.ai.ensureBriefSnapshot()
+    }
+}
+
+function markCopied(format: AiBriefFormat, usedSnapshot: boolean): void {
+    const schema = props.table.schema.value
+    copiedFormat.value = format
+    briefFeedback.value = translate(
+        schema,
+        plugin.t,
+        usedSnapshot
+            ? 'ai.brief_copied_with_snapshot_announcement'
+            : 'ai.brief_copied_announcement',
+        { format: BRIEF_FORMAT_NAMES[format] },
+    )
+    clearCopiedTimer()
+    copiedTimer = setTimeout(() => {
+        copiedFormat.value = null
+        copiedTimer = undefined
+    }, 2000)
+}
+
+function executeBriefCopy(
+    format: AiBriefFormat,
+    snapshotArg: AiBriefSnapshot | Promise<AiBriefSnapshot | null> | null,
+): void {
+    const currentSummary = summary.value
+    if (!currentSummary) {
+        return
+    }
+
+    const currentSchema = props.table.schema.value
+    const frozenState =
+        props.table.ai.summaryQueryState.value ??
+        toNonPaginatedQueryState(props.table.queryState.value)
+
+    copyFallbackBrief.value = null
+    const copySeq = ++activeCopySeq
+
+    void copyAiExecutiveBrief(
+        format,
+        {
+            summary: currentSummary,
+            queryState: frozenState,
+            schema: currentSchema,
+            cachedFilterOptions: props.table.filterOptionsCache.value,
+            translator: plugin.t,
+        },
+        snapshotArg,
+    ).then((result) => {
+        if (copySeq !== activeCopySeq) {
+            return
+        }
+        if (result.ok) {
+            const usedSnapshot = result.brief.snapshotUrl !== null
+            const activeSnapshot = usedSnapshot ? props.table.ai.briefSnapshot.value : null
+            markCopied(format, usedSnapshot)
+            props.table.ai.recordBriefCopy(format, activeSnapshot)
+        } else {
+            copyFallbackBrief.value = result.brief
+            briefFeedback.value = translate(
+                currentSchema,
+                plugin.t,
+                'ai.brief_clipboard_blocked',
+            )
+        }
+    })
+}
+
+function onCopyBrief(format: AiBriefFormat): void {
+    const wantSnapshot =
+        includeSnapshot.value && props.table.ai.canAttachBriefSnapshot.value
+
+    let snapshotArg: AiBriefSnapshot | Promise<AiBriefSnapshot | null> | null = null
+    if (wantSnapshot) {
+        const cached = props.table.ai.briefSnapshot.value
+        if (cached !== null) {
+            snapshotArg = cached
+        } else if (props.table.ai.briefSnapshotStatus.value !== 'error') {
+            snapshotArg = props.table.ai.ensureBriefSnapshot()
+        }
+    }
+
+    executeBriefCopy(format, snapshotArg)
+}
+
+function onRetryFallbackCopy(): void {
+    const fallback = copyFallbackBrief.value
+    if (!fallback) {
+        return
+    }
+    const activeSnapshot =
+        fallback.snapshotUrl !== null ? props.table.ai.briefSnapshot.value : null
+    executeBriefCopy(fallback.format, activeSnapshot)
+}
+
+function onDismissFallback(): void {
+    copyFallbackBrief.value = null
+    briefFeedback.value = ''
+}
+
+function onFallbackTextareaFocus(event: FocusEvent): void {
+    const target = event.target
+    if (target instanceof HTMLTextAreaElement) {
+        target.select()
+    }
 }
 </script>
 
@@ -250,6 +456,191 @@ function onRegenerate(): void {
                                 <component :is="sparklesIcon" class="h-3.5 w-3.5 shrink-0 text-tabula-accent" />
                                 <span>{{ followUp }}</span>
                             </button>
+                        </div>
+                    </div>
+
+                    <div
+                        v-if="showBriefBar"
+                        data-tabula-ai-brief-bar
+                        class="space-y-2.5 rounded-tabula border border-tabula-border bg-tabula-surface-subtle/50 p-3.5"
+                    >
+                        <div class="flex items-center justify-between gap-2">
+                            <h5 class="text-xs font-semibold uppercase tracking-wide text-tabula-muted">
+                                {{ translate(props.table.schema.value, plugin.t, 'ai.brief_share_heading') }}
+                            </h5>
+                        </div>
+
+                        <div
+                            v-if="props.table.ai.canAttachBriefSnapshot.value"
+                            class="space-y-1.5"
+                        >
+                            <label
+                                :for="snapshotToggleId"
+                                class="inline-flex min-h-7 cursor-pointer items-center gap-2 text-xs text-tabula-text"
+                            >
+                                <input
+                                    :id="snapshotToggleId"
+                                    type="checkbox"
+                                    role="switch"
+                                    data-tabula-ai-brief-snapshot-toggle
+                                    :checked="includeSnapshot"
+                                    :aria-checked="includeSnapshot"
+                                    class="h-4 w-4 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                    @change="onToggleIncludeSnapshot"
+                                />
+                                <component
+                                    :is="linkIcon"
+                                    class="h-3.5 w-3.5 shrink-0 text-tabula-muted"
+                                />
+                                <span>
+                                    {{
+                                        translate(
+                                            props.table.schema.value,
+                                            plugin.t,
+                                            'ai.brief_include_snapshot',
+                                        )
+                                    }}
+                                </span>
+                            </label>
+
+                            <div
+                                v-if="includeSnapshot && snapshotStatusText !== ''"
+                                data-tabula-ai-brief-snapshot-status
+                                class="flex flex-wrap items-center gap-2 ps-6 text-[11px]"
+                                :class="
+                                    props.table.ai.briefSnapshotStatus.value === 'error'
+                                        ? 'text-tabula-danger'
+                                        : 'text-tabula-muted'
+                                "
+                            >
+                                <component
+                                    v-if="props.table.ai.briefSnapshotStatus.value === 'error'"
+                                    :is="alertIcon"
+                                    class="h-3.5 w-3.5 shrink-0"
+                                />
+                                <span>{{ snapshotStatusText }}</span>
+                                <button
+                                    v-if="props.table.ai.briefSnapshotStatus.value === 'error'"
+                                    type="button"
+                                    data-tabula-ai-brief-snapshot-retry
+                                    class="inline-flex min-h-7 items-center rounded border border-tabula-border bg-tabula-surface px-2 py-0.5 text-[11px] font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                    @click="onRetrySnapshot"
+                                >
+                                    {{
+                                        translate(
+                                            props.table.schema.value,
+                                            plugin.t,
+                                            'ai.brief_snapshot_retry',
+                                        )
+                                    }}
+                                </button>
+                            </div>
+                        </div>
+
+                        <div class="flex flex-wrap items-center gap-2">
+                            <button
+                                v-for="format in BRIEF_FORMATS"
+                                :key="format"
+                                type="button"
+                                :data-tabula-ai-brief-copy="format"
+                                :aria-label="briefFormatLabel(format)"
+                                class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:border-tabula-accent hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                @click="onCopyBrief(format)"
+                            >
+                                <component
+                                    :is="copiedFormat === format ? checkIcon : copyIcon"
+                                    class="h-3.5 w-3.5 shrink-0"
+                                    :class="
+                                        copiedFormat === format
+                                            ? 'text-emerald-600 dark:text-emerald-400'
+                                            : 'text-tabula-muted'
+                                    "
+                                />
+                                <span>
+                                    {{
+                                        copiedFormat === format
+                                            ? translate(
+                                                  props.table.schema.value,
+                                                  plugin.t,
+                                                  'ai.brief_copied',
+                                              )
+                                            : briefFormatLabel(format)
+                                    }}
+                                </span>
+                            </button>
+                        </div>
+
+                        <p
+                            data-tabula-ai-brief-feedback
+                            role="status"
+                            aria-live="polite"
+                            :class="
+                                briefFeedback !== ''
+                                    ? 'text-[11px] text-tabula-muted'
+                                    : 'sr-only'
+                            "
+                        >
+                            {{ briefFeedback }}
+                        </p>
+
+                        <div
+                            v-if="copyFallbackBrief !== null"
+                            data-tabula-ai-brief-copy-fallback
+                            class="space-y-2 rounded-md border border-tabula-border bg-tabula-surface p-3 text-xs"
+                        >
+                            <p class="text-tabula-text">
+                                {{
+                                    translate(
+                                        props.table.schema.value,
+                                        plugin.t,
+                                        'ai.brief_clipboard_blocked',
+                                    )
+                                }}
+                            </p>
+                            <textarea
+                                readonly
+                                rows="5"
+                                :aria-label="
+                                    translate(
+                                        props.table.schema.value,
+                                        plugin.t,
+                                        'ai.brief_share_heading',
+                                    )
+                                "
+                                :value="copyFallbackBrief.plainText"
+                                class="w-full rounded-md border border-tabula-border bg-tabula-surface-subtle p-2 font-mono text-[11px] text-tabula-text focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                @focus="onFallbackTextareaFocus"
+                            />
+                            <div class="flex flex-wrap items-center gap-2">
+                                <button
+                                    type="button"
+                                    data-tabula-ai-brief-copy-retry
+                                    class="inline-flex min-h-8 items-center rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                    @click="onRetryFallbackCopy"
+                                >
+                                    {{
+                                        translate(
+                                            props.table.schema.value,
+                                            plugin.t,
+                                            'ai.brief_retry_copy',
+                                        )
+                                    }}
+                                </button>
+                                <button
+                                    type="button"
+                                    data-tabula-ai-brief-copy-dismiss
+                                    class="inline-flex min-h-8 items-center rounded-md px-2.5 py-1 text-xs font-medium text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                    @click="onDismissFallback"
+                                >
+                                    {{
+                                        translate(
+                                            props.table.schema.value,
+                                            plugin.t,
+                                            'ai.dismiss',
+                                        )
+                                    }}
+                                </button>
+                            </div>
                         </div>
                     </div>
                 </div>

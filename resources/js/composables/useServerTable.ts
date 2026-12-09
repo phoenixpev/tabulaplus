@@ -90,6 +90,7 @@ import {
 import type {
     ClipboardFormat,
     ClipboardScope,
+    CreateShareableSnapshotOptions,
     SaveViewInput,
     ServerTableColumnMeta,
     ServerTableFeatures,
@@ -119,6 +120,7 @@ import type {
 } from '../types/state'
 import type { TransportConnection } from '../types/transport'
 import type {
+    AuditAiBriefCopyResponse,
     CreateSnapshotResponse,
     DeleteViewResponse,
     FilterOptionsResponse,
@@ -1595,6 +1597,22 @@ export function useServerTable<
         getImportMapping: () => tableImport.importState.value.mapping,
         setImportMapping: tableImport.setImportMapping,
         pluginTranslator: pluginContext.t,
+        createBriefSnapshot: (state) =>
+            createShareableSnapshot({ copy: false, state, source: 'ai_brief' }),
+        auditBriefCopy: ({ format, includedSnapshot, snapshotId }) => {
+            const setEndpoint = liveEndpoints.value.set
+            if (!setEndpoint) {
+                return
+            }
+            void resolvedTransport
+                .mutateSet<AuditAiBriefCopyResponse>(setEndpoint, {
+                    operation: 'audit_ai_brief_copy',
+                    format,
+                    included_snapshot: includedSnapshot,
+                    snapshot_id: snapshotId,
+                })
+                .catch(() => {})
+        },
         onError: options.onError,
     })
 
@@ -2880,30 +2898,71 @@ export function useServerTable<
         }
     }
 
-    async function createShareableSnapshot(): Promise<CreateSnapshotResponse | null> {
+    function clonePartialQueryState(state: Partial<TableQueryState>): Partial<TableQueryState> {
+        return {
+            ...(state.page !== undefined ? { page: state.page } : {}),
+            ...(state.cursor !== undefined ? { cursor: state.cursor } : {}),
+            ...(state.per_page !== undefined ? { per_page: state.per_page } : {}),
+            ...(state.sort !== undefined
+                ? { sort: state.sort.map((clause) => ({ ...clause })) }
+                : {}),
+            ...(state.search !== undefined ? { search: state.search } : {}),
+            ...(state.filters !== undefined ? { filters: { ...state.filters } } : {}),
+            ...(state.tab !== undefined ? { tab: state.tab } : {}),
+            ...(state.filter_presets !== undefined
+                ? { filter_presets: [...state.filter_presets] }
+                : {}),
+            ...(state.group_by !== undefined ? { group_by: state.group_by } : {}),
+            ...(state.view !== undefined ? { view: state.view } : {}),
+            ...(state.mode !== undefined ? { mode: state.mode } : {}),
+            ...(state.now !== undefined ? { now: state.now } : {}),
+            ...(state.timezone !== undefined ? { timezone: state.timezone } : {}),
+            ...(state.date_start !== undefined ? { date_start: state.date_start } : {}),
+            ...(state.date_end !== undefined ? { date_end: state.date_end } : {}),
+            ...(state.date_period !== undefined ? { date_period: state.date_period } : {}),
+        }
+    }
+
+    async function createShareableSnapshot(
+        snapshotOptions?: CreateShareableSnapshotOptions,
+    ): Promise<CreateSnapshotResponse | null> {
         const setEndpoint = liveEndpoints.value.set
         if (!liveSchema.value.capabilities.shareable_snapshots || !setEndpoint) {
             return null
         }
 
-        viewError.value = null
+        const shouldCopy = snapshotOptions?.copy ?? true
+        const targetState = snapshotOptions?.state
+            ? clonePartialQueryState(snapshotOptions.state)
+            : cloneQueryState(queryState.value)
+        const isAiBriefSource = snapshotOptions?.source === 'ai_brief'
+
+        if (!isAiBriefSource) {
+            viewError.value = null
+        }
         try {
             const response = await resolvedTransport.mutateSet<CreateSnapshotResponse>(
                 setEndpoint,
                 {
                     operation: 'create_snapshot',
-                    state: cloneQueryState(queryState.value),
+                    state: targetState,
+                    ...(snapshotOptions?.source ? { source: snapshotOptions.source } : {}),
                 },
                 { idempotencyKey: generateIdempotencyKey() },
             )
-            const safeUrl = sanitizeSafeUrl(response.url)
-            if (safeUrl) {
-                await copyTextToClipboard(safeUrl)
+            if (shouldCopy) {
+                const safeUrl = sanitizeSafeUrl(response.url)
+                if (safeUrl) {
+                    await copyTextToClipboard(safeUrl)
+                }
             }
             return response
         } catch (err) {
-            viewError.value = err instanceof Error ? err.message : String(err)
-            options.onError?.(err instanceof Error ? err : new Error(viewError.value))
+            const errorObj = err instanceof Error ? err : new Error(String(err))
+            if (!isAiBriefSource) {
+                viewError.value = errorObj.message
+            }
+            options.onError?.(errorObj)
             return null
         }
     }

@@ -144,6 +144,9 @@ class TableConfig
 
     private int $shareableSnapshotTtlDays;
 
+    /** @var (Closure(Request): bool)|null */
+    private ?Closure $shareableSnapshotAuthorize = null;
+
     private ?Closure $manageLockedViews = null;
 
     /** @var list<TablePlugin> */
@@ -1003,10 +1006,17 @@ class TableConfig
         return $this->filterLayout;
     }
 
-    public function shareableSnapshots(bool $enabled = true, int $ttlDays = 30): self
-    {
+    /**
+     * @param  (Closure(Request): bool)|null  $authorize
+     */
+    public function shareableSnapshots(
+        bool $enabled = true,
+        int $ttlDays = 30,
+        ?Closure $authorize = null,
+    ): self {
         $this->shareableSnapshots = $enabled;
         $this->shareableSnapshotTtlDays = max(1, $ttlDays);
+        $this->shareableSnapshotAuthorize = $authorize;
 
         return $this;
     }
@@ -1019,6 +1029,14 @@ class TableConfig
     public function getShareableSnapshotTtlDays(): int
     {
         return $this->shareableSnapshotTtlDays;
+    }
+
+    /**
+     * @return (Closure(Request): bool)|null
+     */
+    public function getShareableSnapshotAuthorize(): ?Closure
+    {
+        return $this->shareableSnapshotAuthorize;
     }
 
     public function manageLockedViews(Closure $authorize): self

@@ -2,7 +2,7 @@ import { computed, type ComputedRef, type Ref } from 'vue'
 import { appendSerializedQueryEntry } from '../utils/queryState'
 import { sanitizeSafeUrl } from '../utils/url'
 import type { PaginationMode } from '../types/schema'
-import type { TableQueryState } from '../types/state'
+import type { NonPaginatedTableQueryState, TableQueryState } from '../types/state'
 import type {
     ActionExecutionPayload,
     ActionExecutionResponse,
@@ -147,7 +147,9 @@ function canonicalizeJsonValue(value: unknown): unknown {
     return value
 }
 
-export function serializeQueryStateKey(state: TableQueryState): string {
+export function serializeQueryStateKey(
+    state: TableQueryState | NonPaginatedTableQueryState,
+): string {
     const normalized: Record<string, unknown> = { ...state }
     if (
         normalized['date_start'] === null ||

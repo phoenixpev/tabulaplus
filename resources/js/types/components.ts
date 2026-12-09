@@ -43,10 +43,16 @@ import type {
     TransportMode,
     WrapMode,
 } from './schema'
-import type { ActiveFilterChip, FilterValue, TableQueryState } from './state'
+import type {
+    ActiveFilterChip,
+    FilterValue,
+    NonPaginatedTableQueryState,
+    TableQueryState,
+} from './state'
 import type { TableHttpClient, TableTransport } from './transport'
 import type {
     ActionResult,
+    AiBriefFormat,
     AiImportAssistResponse,
     AiQueryProposalResponse,
     AiSummaryResponse,
@@ -64,6 +70,7 @@ import type {
     SavedViewSchema,
     SavedViewStateSchema,
     SelectionDriftConflict,
+    SnapshotCreateSource,
     TableChartSeries,
     TableDebugTelemetry,
     TableDynamicPayload,
@@ -507,6 +514,33 @@ export type AiQueryStatus = 'idle' | 'loading' | 'proposal' | 'applied' | 'error
 
 export type AiAsyncStatus = 'idle' | 'loading' | 'ready' | 'error'
 
+export interface CreateShareableSnapshotOptions {
+    copy?: boolean | undefined
+    state?: Partial<TableQueryState> | undefined
+    source?: SnapshotCreateSource | undefined
+}
+
+export interface AiBriefScopeChip {
+    kind: 'tab' | 'search' | 'preset' | 'filter' | 'sort' | 'group_by' | 'mode' | 'date_window'
+    label: string
+    value: string
+}
+
+export interface AiBriefSnapshot {
+    snapshotId: string
+    url: string
+    expiresAt: string | null
+    ttlDays: number | null
+    stateKey: string
+}
+
+export interface FormattedAiBrief {
+    format: AiBriefFormat
+    plainText: string
+    html?: string | undefined
+    snapshotUrl: string | null
+}
+
 export interface UseTableAiOptions {
     schema: ComputedRef<TableSchema> | Readonly<Ref<TableSchema>>
     endpoints: ComputedRef<TableEndpoints> | Readonly<Ref<TableEndpoints>>
@@ -516,6 +550,16 @@ export interface UseTableAiOptions {
     getImportMapping?: (() => Record<string, string>) | undefined
     setImportMapping?: ((mapping: Record<string, string>) => void) | undefined
     pluginTranslator?: TabulaTranslator | undefined
+    createBriefSnapshot?:
+        | ((state: NonPaginatedTableQueryState) => Promise<CreateSnapshotResponse | null>)
+        | undefined
+    auditBriefCopy?:
+        | ((payload: {
+              format: AiBriefFormat
+              includedSnapshot: boolean
+              snapshotId: string | null
+          }) => void)
+        | undefined
     onError?: ((error: Error) => void) | undefined
 }
 
@@ -523,6 +567,8 @@ export interface UseTableAiReturn {
     canQuery: ComputedRef<boolean>
     canSummarize: ComputedRef<boolean>
     canImportAssist: ComputedRef<boolean>
+    canCopyBrief: ComputedRef<boolean>
+    canAttachBriefSnapshot: ComputedRef<boolean>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
     proposal: Readonly<Ref<AiQueryProposalResponse | null>>
@@ -533,8 +579,12 @@ export interface UseTableAiReturn {
     queryErrorDetail: Readonly<Ref<string | null>>
     summaryStatus: Readonly<Ref<AiAsyncStatus>>
     summary: Readonly<Ref<AiSummaryResponse | null>>
+    summaryQueryState: Readonly<Ref<NonPaginatedTableQueryState | null>>
     summaryError: Readonly<Ref<string | null>>
     summaryErrorDetail: Readonly<Ref<string | null>>
+    briefSnapshot: Readonly<Ref<AiBriefSnapshot | null>>
+    briefSnapshotStatus: Readonly<Ref<'idle' | 'creating' | 'ready' | 'error'>>
+    briefSnapshotError: Readonly<Ref<string | null>>
     importAssistStatus: Readonly<Ref<AiAsyncStatus>>
     importAssist: Readonly<Ref<AiImportAssistResponse | null>>
     importAssistError: Readonly<Ref<string | null>>
@@ -550,6 +600,9 @@ export interface UseTableAiReturn {
     undoLastAiQuery: () => void
     requestAiSummary: (focusPrompt?: string) => Promise<AiSummaryResponse | null>
     clearAiSummary: () => void
+    ensureBriefSnapshot: () => Promise<AiBriefSnapshot | null>
+    clearBriefSnapshot: () => void
+    recordBriefCopy: (format: AiBriefFormat, snapshot: AiBriefSnapshot | null) => void
     requestAiImportAssist: (importToken: string) => Promise<AiImportAssistResponse | null>
     applyAiImportSuggestions: (minConfidence?: number) => Record<string, string>
     cancelAiRequests: () => void
@@ -618,7 +671,9 @@ export interface UseServerTableReturn<
     updateView: (viewId: string, input: UpdateViewInput) => Promise<SavedViewSchema | null>
     deleteView: (viewId: string) => Promise<boolean>
     duplicateView: (viewId: string, name?: string) => Promise<SavedViewSchema | null>
-    createShareableSnapshot: () => Promise<CreateSnapshotResponse | null>
+    createShareableSnapshot: (
+        options?: CreateShareableSnapshotOptions,
+    ) => Promise<CreateSnapshotResponse | null>
     applyColumnSet: (setKey: string) => void
     linkedSourceState: ComputedRef<TableLinkSelection | null>
     isLinkedEmpty: ComputedRef<boolean>

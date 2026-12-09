@@ -44,6 +44,7 @@ use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Security\RowLockManager;
+use Tabula\Snapshots\SnapshotManager;
 use Tabula\Support\ContainerConfig;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
@@ -69,6 +70,7 @@ final class TablePayloadSerializer
         private readonly ?PreferenceManager $preferenceManager = null,
         private readonly ?SubTableScopeToken $scopeTokens = null,
         private readonly ?RowLockManager $rowLocks = null,
+        private readonly ?SnapshotManager $snapshotManager = null,
     ) {}
 
     public static function flushRequestCache(?Request $request = null): void
@@ -533,6 +535,7 @@ final class TablePayloadSerializer
                     'ai_query' => false,
                     'ai_summarize' => false,
                     'ai_import_assist' => false,
+                    'ai_copyable_brief' => false,
                 ]);
             }
 
@@ -926,22 +929,33 @@ final class TablePayloadSerializer
         $importConfig = $table->import();
         $importsEnabled = $importConfig !== null && PolicyResolver::authorizeImport($importConfig, $table, $config, $request);
 
+        $shareableSnapshotsEnabled = $config->allowsShareableSnapshots()
+            && PolicyResolver::authorizeShareableSnapshot($table, $config, $request)
+            && $this->resolveSnapshotManager()->isStoreAvailable();
+
         $aiConfig = $config->getAiConfig();
         $aiQueryEnabled = false;
         $aiSummarizeEnabled = false;
         $aiImportAssistEnabled = false;
+        $aiCopyableBriefEnabled = false;
         $aiSchema = null;
 
         if ($aiConfig instanceof AiConfig) {
             $aiQueryEnabled = $aiConfig->allowsQuery() && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
             $aiSummarizeEnabled = $aiConfig->allowsSummarize() && PolicyResolver::authorizeAi($aiConfig, 'summarize', $table, $config, $request);
             $aiImportAssistEnabled = $importsEnabled && $aiConfig->allowsImportAssist() && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
+            $aiCopyableBriefEnabled = $aiSummarizeEnabled && $aiConfig->allowsCopyableBrief();
 
             if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled) {
                 $aiSchema = [
                     'query' => $aiQueryEnabled,
                     'summarize' => $aiSummarizeEnabled,
                     'import_assist' => $aiImportAssistEnabled,
+                    'copyable_brief' => $aiCopyableBriefEnabled,
+                    'copyable_brief_default_snapshot' => $aiCopyableBriefEnabled && $shareableSnapshotsEnabled && $aiConfig->copyableBriefDefaultIncludeSnapshot(),
+                    'copyable_brief_audit' => $aiCopyableBriefEnabled && $aiConfig->shouldAuditBriefCopies(),
+                    'brief_title' => $aiCopyableBriefEnabled ? $aiConfig->getBriefTitle() : null,
+                    'snapshot_ttl_days' => $shareableSnapshotsEnabled ? $config->getShareableSnapshotTtlDays() : null,
                     'max_prompt_length' => $aiConfig->getMaxPromptLength(),
                     'merge_mode' => $aiConfig->getMergeMode(),
                     'example_prompts' => $aiConfig->getExamplePrompts(),
@@ -1064,10 +1078,11 @@ final class TablePayloadSerializer
                 'imports' => $importsEnabled,
                 'printable' => $config->isPrintable(),
                 'reorderable' => $config->isReorderable() && PolicyResolver::authorizeReorder($table, $config, $request),
-                'shareable_snapshots' => $config->allowsShareableSnapshots(),
+                'shareable_snapshots' => $shareableSnapshotsEnabled,
                 'ai_query' => $aiQueryEnabled,
                 'ai_summarize' => $aiSummarizeEnabled,
                 'ai_import_assist' => $aiImportAssistEnabled,
+                'ai_copyable_brief' => $aiCopyableBriefEnabled,
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',
@@ -2534,6 +2549,19 @@ final class TablePayloadSerializer
         return $container->bound(RowLockManager::class)
             ? $container->make(RowLockManager::class)
             : new RowLockManager;
+    }
+
+    private function resolveSnapshotManager(): SnapshotManager
+    {
+        if ($this->snapshotManager !== null) {
+            return $this->snapshotManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(SnapshotManager::class)
+            ? $container->make(SnapshotManager::class)
+            : new SnapshotManager;
     }
 
     /**
