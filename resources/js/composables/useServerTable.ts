@@ -3677,10 +3677,13 @@ export function useServerTable<
         }
         return Boolean(
             active?.date_paginated === true ||
+                active?.props?.['date_paginated'] === true ||
                 viewMode.value === 'calendar' ||
                 viewMode.value === 'timeline' ||
+                viewMode.value === 'gantt' ||
                 active?.component === 'tabula:view-calendar' ||
-                active?.component === 'tabula:view-timeline',
+                active?.component === 'tabula:view-timeline' ||
+                active?.component === 'tabula:view-gantt',
         )
     })
 
@@ -3693,7 +3696,9 @@ export function useServerTable<
         if (metaPeriod) {
             return metaPeriod
         }
-        const viewDefault = activeViewMode.value?.props?.['default_mode']
+        const viewDefault =
+            activeViewMode.value?.props?.['default_period'] ??
+            activeViewMode.value?.props?.['default_mode']
         if (
             viewDefault === 'day' ||
             viewDefault === 'week' ||
@@ -4278,6 +4283,7 @@ export function useServerTable<
         handleTableKeydown,
         resolveCellComponent,
         invokeCellInteraction: interactions.invokeCellInteraction,
+        invokeViewModeAction: interactions.invokeViewModeAction,
         validateCellInteraction: interactions.validateCellInteraction,
         invokeBatchCellInteractions: interactions.invokeBatchCellInteractions,
         busyCells: interactions.busyCells,

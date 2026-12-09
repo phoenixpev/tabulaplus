@@ -1,6 +1,6 @@
 # Row Details, View Modes & Power UX
 
-Complex operational workflows quickly outgrow flat paginated tables—teams need expandable details with nested child tables, alternative views (Kanban, Calendar, Grid, Map), multi-cell batch staging, row pinning, collaborative edit locks, drag-to-reorder sequences, and signed read-only embeds. Tabula implements these capabilities natively inside `AbstractTable` and lazy-loaded async Vue components.
+Complex operational workflows quickly outgrow flat paginated tables—teams need expandable details with nested child tables, alternative views (Kanban, Calendar, Timeline, Gantt, Grid, Map), multi-cell batch staging, row pinning, collaborative edit locks, drag-to-reorder sequences, and signed read-only embeds. Tabula implements these capabilities natively inside `AbstractTable` and lazy-loaded async Vue components.
 
 ---
 
@@ -48,7 +48,7 @@ Row details can also include custom registered Vue panels via `->component('app:
 
 ---
 
-## All 9 View Modes & Chronological Date-Window Pagination
+## All 10 View Modes & Chronological Date-Window Pagination
 
 Declare alternate presentations via `AbstractTable::viewModes()`. Tabula lazy-loads every view component via `defineAsyncComponent`:
 
@@ -61,16 +61,26 @@ Declare alternate presentations via `AbstractTable::viewModes()`. Tabula lazy-lo
 | `KanbanView` | Drag-and-drop columns grouped by field/enum (`groupBy`, `columns`, `cardTitle`, `cardSubtitle`, `cardMeta`, `swimlaneBy`, `subtotal`, `perColumnLimit`, `onMove`, `authorizeMove`) |
 | `CalendarView` | Month/week/day/quarter grid (`dateColumn`, `endDateColumn`, `titleColumn`, `toneColumn`, `defaultGranularity`, `onReschedule`, `authorizeReschedule`) |
 | `TimelineView` | Chronological bucketed timeline (`dateColumn`/`startDateColumn`, `endDateColumn`, `titleColumn`, `subtitleColumn`, `toneColumn`, `groupBucket`, `orientation(TimelineOrientation::Vertical\|Horizontal)`, `defaultPeriod`) |
+| `GanttView` | Resource-lane Gantt planning view (`startDateColumn`, `endDateColumn`, `resourceColumn`/`resourceRelation`/`resources`, `dependsOnColumn`/`dependsOnRelation`, `progressColumn`, `milestoneWhen`, `effortColumn`/`resourceCapacity`/`overloadThresholds`, `snapUnit`, `workingDays`, `onReschedule`, `onResize`/`resizeUsesReschedule`, `onReassign`, `validateResourceTarget`) |
 | `MapView` | Geographic map view backed by `TabulaMapAdapter` (`latColumn`, `lngColumn`, `titleColumn`, `subtitleColumn`, `popupDetail`, `cluster`, `defaultCenter`, `filterByViewport`) |
 | `CustomViewMode` | Arbitrary user layout (`CustomViewMode::make('heatmap')->component('app:view-heatmap')->props([...])->modifyQueryUsing(...)`) or scaffolded with `php artisan make:table-view` |
 
-### Date-Paginated Calendar & Timeline Windows
+### Date-Paginated Calendar, Timeline & Gantt Windows
 
-`CalendarView` and `TimelineView` automatically engage **date-window pagination**:
-- Instead of numeric `page=1`, queries accept `date_start`, `date_end`, and `date_period` (`day` \| `week` \| `month` \| `quarter`) evaluated by `DateWindowResolver` in the table's timezone and bounded by `date_window_max_rows` (default `500`).
+`CalendarView`, `TimelineView`, and `GanttView` automatically engage **date-window pagination**:
+- Instead of numeric `page=1`, queries accept `date_start`, `date_end`, and `date_period` (`day` \| `week` \| `month` \| `quarter`) evaluated by `DateWindowResolver` in the table's timezone and bounded by `date_window_max_rows` (default `500`). For `GanttView`, `DateWindowResolver::applyOverlapRangeToQuery()` selects tasks whose `[startDateColumn, endDateColumn]` interval overlaps the active window (including open-ended tasks with `null` `endDateColumn` starting on or after `windowStart`).
 - `meta.date_window` (`DateWindowMeta`) drives Previous / Today / Next navigation controls (`previousDateWindow()`, `nextDateWindow()`, `goToTodayDateWindow()`).
-- Both PHP queries and Vue view components (`compareRowsChronologically()`) sort rows chronologically by `dateColumn` ascending (and `endDateColumn` as secondary tie-breaker).
-- Interactive drag-move (`KanbanView::onMove`) and drag-reschedule (`CalendarView::onReschedule`) submit `POST {uri}/set` with `operation: 'view_mode_action'` and return `ComponentInteractionResult` (`updated($row)`, `refreshTable()`, or `none()->status('warning')->message(...)`).
+- Both PHP queries and Vue view components (`compareRowsChronologically()`) sort rows chronologically by `dateColumn` / `startDateColumn` ascending (and `endDateColumn` as secondary tie-breaker).
+- Interactive drag-move (`KanbanView::onMove`), drag-reschedule (`CalendarView::onReschedule`), and Gantt mutations (`GanttView::onReschedule`, `onResize`, `onReassign`) submit `POST {uri}/set` with `operation: 'view_mode_action'` (via `invokeViewModeAction()`) and return `ComponentInteractionResult` (`updated($row)`, `refreshTable()`, or `none()->status('warning')->message(...)`, optionally with `undoable()` backed by `TableViewMode::undo()`).
+
+### Resource Planning & Gantt View (`GanttView`)
+
+`GanttView` adds resource-grouped timeline bars, milestones, SVG dependency arrows, and capacity/overload indicators in a lazy `TableGanttView` (`tabula:view-gantt`) chunk:
+
+- **Resource lanes & O(1) eager loading:** Group rows by attribute (`resourceColumn($col, $labelCol)`) or Eloquent relation (`resourceRelation($relation, $labelColumn, $keyColumn, $foreignKeyColumn)`), optionally declare fixed/ordered lanes via `resources(array|UnitEnum::class|Closure)`, customize `unassignedLabel()`, enable `allowUnassignedReassign()`, and toggle `collapsibleResources()`. `GanttView::applyEagerLoads()` attaches `resourceRelation` and `dependsOnRelation` automatically to avoid N+1 queries.
+- **Dependencies, progress & milestones:** Encode task dependencies via `dependsOnColumn()` or `dependsOnRelation()` into type-preserving `tb1_` HMAC-SIV tokens in `meta.gantt.depends_on` (preserving `int` vs `string` primary key types and dropping self-references). Track completion with `progressColumn()` (clamped `0..100`) and render diamond milestones with `milestoneWhen(bool|Closure)`.
+- **Capacity & working calendar:** Configure `effortColumn('hours', 'h')`, `resourceCapacity($capacity, per: 'day'|'week')`, `overloadThresholds(warning: 0.85, danger: 1.0)`, `snapUnit('day'|'hour')`, `workingDays([1, 2, 3, 4, 5])`, `defaultPeriod()` / `allowedPeriods()`, and `showTodayLine()`.
+- **Fail-closed mutations & read-only embeds:** `reschedule`, `resize` (or `resizeUsesReschedule(true)`), and `reassign` enforce `authorizeReschedule()` / `authorizeResize()` / `authorizeReassign()` (falling back to Policy `'update'` when `$config->usePolicy(...)` is active), `RowLockManager`, `_version` concurrency, `resources()` allowlists, and optional `validateResourceTarget()`. `TablePayloadSerializer::stripPayloadForEmbed()` forces `can_reschedule`, `can_resize`, and `can_reassign` to `false` in signed embeds.
 
 ### Grid Card Pagination (`GridView`)
 

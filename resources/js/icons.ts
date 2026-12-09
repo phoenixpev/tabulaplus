@@ -79,6 +79,7 @@ export const defaultIcons: Record<
     | 'grip'
     | 'calendar'
     | 'kanban'
+    | 'gantt'
     | 'list'
     | 'layoutGrid'
     | 'clock'
@@ -234,6 +235,9 @@ export const defaultIcons: Record<
         { tag: 'rect', attrs: { x: '3', y: '4', width: '4', height: '12', rx: '1' } },
         { tag: 'rect', attrs: { x: '8', y: '4', width: '4', height: '8', rx: '1' } },
         { tag: 'rect', attrs: { x: '13', y: '4', width: '4', height: '10', rx: '1' } },
+    ]),
+    gantt: /*#__PURE__*/ createSvgIcon('Gantt', [
+        { tag: 'path', attrs: { d: 'M3.5 5.5h7M6.5 10h8M9 14.5h7.5' } },
     ]),
     list: /*#__PURE__*/ createSvgIcon('List', [
         { tag: 'path', attrs: { d: 'M7 6h9M7 10h9M7 14h9' } },

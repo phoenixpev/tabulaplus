@@ -296,6 +296,20 @@ const DEFAULT_I18N: Record<string, string> = {
     'charts.title': 'Charts',
     'charts.show': 'Show charts',
     'charts.hide': 'Hide charts',
+    'gantt.unassigned': 'Unassigned',
+    'gantt.capped_notice': 'Showing first :count tasks for this date window. Narrow filters or zoom in to see all items.',
+    'gantt.overload_warning': 'Near capacity (:pct%)',
+    'gantt.overload_danger': 'Overallocated (:pct%)',
+    'gantt.milestone': 'Milestone',
+    'gantt.locked_by': 'Locked by :name',
+    'gantt.no_tasks': 'No tasks in this date window.',
+    'gantt.collapse_lane': 'Collapse :resource lane',
+    'gantt.expand_lane': 'Expand :resource lane',
+    'gantt.bar_aria_label': ':title, :resource, :start to :end',
+    'gantt.announced_moved': 'Moved :title to :start – :end',
+    'gantt.announced_resized': 'Resized :title to :start – :end',
+    'gantt.announced_reassigned': 'Reassigned :title to :resource',
+    'gantt.dismiss_error': 'Dismiss error',
 }
 
 export function getCachedNumberFormatter(

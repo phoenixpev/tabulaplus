@@ -229,6 +229,18 @@ export interface CellMetaEntry {
     tooltip?: string | null | undefined
 }
 
+export interface GanttRowMeta {
+    resource_key: string
+    resource_label: string
+    is_milestone: boolean
+    progress: number | null
+    effort: number | null
+    depends_on: readonly string[]
+    can_reschedule: boolean
+    can_resize: boolean
+    can_reassign: boolean
+}
+
 export type CellMeta = CellMetaEntry
 
 export interface TableRow<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -451,6 +463,14 @@ export type SetOperationPayload =
     | {
           operation: 'create_row'
           values: Record<string, unknown>
+      }
+    | {
+          operation: 'view_mode_action'
+          mode: string
+          action: string
+          row_key: string
+          payload: Record<string, unknown>
+          version?: string | null | undefined
       }
 
 export interface UndoTokenSchema {
