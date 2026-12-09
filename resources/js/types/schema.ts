@@ -73,6 +73,7 @@ export interface TableCapabilities {
     ai_import_assist?: boolean | undefined
     ai_copyable_brief?: boolean | undefined
     ai_voice_input?: boolean | undefined
+    ai_prompt_library?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -463,6 +464,14 @@ export interface GroupByOptionSchema {
     label: string
 }
 
+export interface TableAiPromptLibrarySchema {
+    enabled: boolean
+    can_save: boolean
+    can_share: boolean
+    max_saved_prompts: number
+    code_prompt_count: number
+}
+
 export interface TableAiSchema {
     query: boolean
     summarize: boolean
@@ -475,6 +484,7 @@ export interface TableAiSchema {
     voice_input?: boolean | undefined
     voice_auto_submit_to_preview?: boolean | undefined
     voice_max_duration_seconds?: number | undefined
+    prompt_library?: TableAiPromptLibrarySchema | null | undefined
     max_prompt_length: number
     merge_mode: 'merge' | 'replace'
     example_prompts: string[]

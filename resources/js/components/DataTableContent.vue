@@ -214,12 +214,16 @@ function openImportModal(): void {
 }
 
 function openAiAssistantBar(initialPrompt?: string): void {
-    if (!tableState.ai.canQuery.value) {
+    if (!tableState.ai.canQuery.value && !tableState.ai.canPromptLibrary.value) {
         return
     }
     hasOpenedAiBar.value = true
     isAiBarOpen.value = true
-    if (typeof initialPrompt === 'string' && initialPrompt.trim() !== '') {
+    if (
+        tableState.ai.canQuery.value &&
+        typeof initialPrompt === 'string' &&
+        initialPrompt.trim() !== ''
+    ) {
         const trimmed = initialPrompt.trim()
         tableState.ai.setPrompt(trimmed)
         void tableState.ai.submitAiQuery(trimmed)
@@ -233,23 +237,55 @@ function closeAiAssistantBar(): void {
     isAiBarOpen.value = false
     if (wasFocusInside) {
         void nextTick(() => {
-            const trigger = rootRef.value?.querySelector<HTMLElement>(
-                '[data-tabula-ai-query-trigger]',
-            )
+            const trigger =
+                rootRef.value?.querySelector<HTMLElement>('[data-tabula-ai-query-trigger]') ??
+                rootRef.value?.querySelector<HTMLElement>(
+                    '[data-tabula-ai-prompts-toolbar-trigger]',
+                )
             trigger?.focus()
         })
     }
 }
 
-function openAiSummaryDrawer(): void {
+function openAiSummaryDrawer(autoRequest = true): void {
     if (!tableState.ai.canSummarize.value) {
         return
     }
     hasOpenedAiSummary.value = true
     isAiSummaryOpen.value = true
-    if (tableState.ai.summaryStatus.value === 'idle') {
+    if (autoRequest && tableState.ai.summaryStatus.value === 'idle') {
         void tableState.ai.requestAiSummary()
     }
+}
+
+function openAiPromptTemplate(templateId: string): void {
+    const tpl = tableState.ai.promptTemplates.value.find((item) => item.id === templateId)
+    if (!tpl) {
+        return
+    }
+    if (tpl.parameters.length > 0) {
+        hasOpenedAiBar.value = true
+        isAiBarOpen.value = true
+        tableState.ai.selectPromptTemplate(tpl.id)
+        return
+    }
+    if (tpl.target === 'summarize') {
+        if (!tableState.ai.canSummarize.value) {
+            return
+        }
+        const runPromise = tableState.ai.runPromptTemplate(tpl, {})
+        hasOpenedAiSummary.value = true
+        isAiSummaryOpen.value = true
+        void runPromise
+        return
+    }
+    if (!tableState.ai.canQuery.value) {
+        return
+    }
+    hasOpenedAiBar.value = true
+    isAiBarOpen.value = true
+    tableState.ai.selectPromptTemplate(null)
+    void tableState.ai.runPromptTemplate(tpl, {})
 }
 
 function closeAiSummaryDrawer(): void {
@@ -584,12 +620,15 @@ function onRootKeydown(event: KeyboardEvent): void {
             v-else-if="
                 hasOpenedAiBar &&
                 tableState.schema.value.ai !== null &&
-                tableState.schema.value.capabilities.ai_query
+                tableState.schema.value.ai !== undefined &&
+                (tableState.schema.value.capabilities.ai_query ||
+                    tableState.schema.value.capabilities.ai_prompt_library)
             "
             :table="tableState"
             :open="isAiBarOpen"
             :ui="effectiveUi"
             @close="closeAiAssistantBar"
+            @open-ai-summary="openAiSummaryDrawer(false)"
         />
 
         <slot
@@ -899,6 +938,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-import="openImportModal()"
             @open-ai-query="(prompt) => openAiAssistantBar(prompt)"
             @open-ai-summary="openAiSummaryDrawer()"
+            @open-ai-prompt="openAiPromptTemplate"
         />
         <slot
             v-if="slots['ai-summary']"

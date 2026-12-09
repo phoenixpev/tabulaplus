@@ -9,6 +9,8 @@ use Illuminate\Http\Request;
 use InvalidArgumentException;
 use ReflectionFunction;
 use ReflectionNamedType;
+use Tabula\Ai\Prompts\AiPromptTemplate;
+use Tabula\Contracts\AiPromptLibraryStore;
 use Tabula\Support\ContainerConfig;
 
 /**
@@ -43,6 +45,12 @@ class AiConfig
     protected ?string $throttle = null;
 
     protected ?int $dailyLimit = null;
+
+    /** @var AiTokenBudgetConfig|Closure(Request): (AiTokenBudgetConfig|bool|null)|bool|null */
+    protected AiTokenBudgetConfig|Closure|bool|null $tokenBudget = null;
+
+    /** @var Closure(Request): (string|int|null)|string|null */
+    protected Closure|string|null $tenantResolver = null;
 
     protected int $maxPromptLength = 500;
 
@@ -91,6 +99,27 @@ class AiConfig
 
     protected ?string $briefTitle = null;
 
+    protected ?bool $promptLibrary = null;
+
+    /** @var list<AiPromptTemplate> */
+    protected array $promptTemplates = [];
+
+    protected AiPromptLibraryStore|string|null $promptLibraryStore = null;
+
+    protected ?bool $allowSavedPrompts = null;
+
+    protected bool $allowSharedPrompts = false;
+
+    protected bool|Closure|null $manageSharedPrompts = null;
+
+    protected int $maxSavedPrompts = 25;
+
+    protected bool|Closure|null $authorizePromptLibrary = null;
+
+    protected bool|Closure|null $authorizeManagePrompts = null;
+
+    protected bool|Closure|null $authorizeSharePrompts = null;
+
     final protected function __construct()
     {
         $repo = ContainerConfig::config();
@@ -132,6 +161,16 @@ class AiConfig
             $voiceMaxDuration = $repo->get('tabula.ai.voice_max_duration_seconds', 30);
             if (is_numeric($voiceMaxDuration)) {
                 $this->voiceMaxDurationSeconds = max(5, min(60, (int) $voiceMaxDuration));
+            }
+
+            $maxSaved = $repo->get('tabula.ai.prompt_library.max_prompts_per_user_per_table', 25);
+            if (is_numeric($maxSaved)) {
+                $this->maxSavedPrompts = max(1, min(100, (int) $maxSaved));
+            }
+
+            $allowShared = $repo->get('tabula.ai.prompt_library.allow_shared_prompts', false);
+            if (is_bool($allowShared)) {
+                $this->allowSharedPrompts = $allowShared;
             }
         }
     }
@@ -273,6 +312,28 @@ class AiConfig
     public function dailyLimit(?int $maxPerActor): static
     {
         $this->dailyLimit = $maxPerActor !== null && $maxPerActor > 0 ? $maxPerActor : null;
+
+        return $this;
+    }
+
+    /**
+     * @param  AiTokenBudgetConfig|Closure(Request): (AiTokenBudgetConfig|bool|null)|bool|null  $budget
+     */
+    public function tokenBudget(AiTokenBudgetConfig|Closure|bool|null $budget = true): static
+    {
+        $this->tokenBudget = $budget;
+
+        return $this;
+    }
+
+    /**
+     * @param  Closure(Request): (string|int|null)|string|null  $resolver
+     */
+    public function tenantResolver(Closure|string|null $resolver): static
+    {
+        $this->tenantResolver = is_string($resolver)
+            ? (trim($resolver) !== '' ? trim($resolver) : null)
+            : $resolver;
 
         return $this;
     }
@@ -430,6 +491,94 @@ class AiConfig
         return $this;
     }
 
+    public function promptLibrary(bool $enabled = true): static
+    {
+        $this->promptLibrary = $enabled;
+
+        return $this;
+    }
+
+    /**
+     * @param  list<AiPromptTemplate>  $templates
+     */
+    public function prompts(array $templates): static
+    {
+        $validated = [];
+
+        foreach ($templates as $template) {
+            if (! $template instanceof AiPromptTemplate) {
+                throw new InvalidArgumentException('All AI prompt templates must be instances of '.AiPromptTemplate::class.'.');
+            }
+
+            $validated[] = $template;
+        }
+
+        $this->promptTemplates = $validated;
+
+        return $this;
+    }
+
+    public function promptLibraryStore(AiPromptLibraryStore|string|null $store): static
+    {
+        if (is_string($store)) {
+            $trimmed = trim($store);
+            $this->promptLibraryStore = $trimmed !== '' ? $trimmed : null;
+        } else {
+            $this->promptLibraryStore = $store;
+        }
+
+        return $this;
+    }
+
+    public function allowSavedPrompts(bool $enabled = true): static
+    {
+        $this->allowSavedPrompts = $enabled;
+
+        return $this;
+    }
+
+    public function allowSharedPrompts(bool $enabled = true): static
+    {
+        $this->allowSharedPrompts = $enabled;
+
+        return $this;
+    }
+
+    public function manageSharedPrompts(bool|Closure $callback): static
+    {
+        $this->manageSharedPrompts = $callback;
+
+        return $this;
+    }
+
+    public function maxSavedPrompts(int $max): static
+    {
+        $this->maxSavedPrompts = max(1, min(100, $max));
+
+        return $this;
+    }
+
+    public function authorizePromptLibrary(bool|Closure $callback): static
+    {
+        $this->authorizePromptLibrary = $callback;
+
+        return $this;
+    }
+
+    public function authorizeManagePrompts(bool|Closure $callback): static
+    {
+        $this->authorizeManagePrompts = $callback;
+
+        return $this;
+    }
+
+    public function authorizeSharePrompts(bool|Closure $callback): static
+    {
+        $this->authorizeSharePrompts = $callback;
+
+        return $this;
+    }
+
     public function getDriver(): ?string
     {
         return $this->driver;
@@ -531,6 +680,22 @@ class AiConfig
         return $this->dailyLimit;
     }
 
+    /**
+     * @return AiTokenBudgetConfig|Closure(Request): (AiTokenBudgetConfig|bool|null)|bool|null
+     */
+    public function getTokenBudget(): AiTokenBudgetConfig|Closure|bool|null
+    {
+        return $this->tokenBudget;
+    }
+
+    /**
+     * @return Closure(Request): (string|int|null)|string|null
+     */
+    public function getTenantResolver(): Closure|string|null
+    {
+        return $this->tenantResolver;
+    }
+
     public function getMaxPromptLength(): int
     {
         return $this->maxPromptLength;
@@ -626,6 +791,76 @@ class AiConfig
     public function getSystemContext(): ?string
     {
         return $this->systemContext;
+    }
+
+    public function allowsPromptLibrary(): bool
+    {
+        if ($this->promptLibrary !== null) {
+            return $this->promptLibrary;
+        }
+
+        return $this->promptTemplates !== [] || $this->promptLibraryStore !== null;
+    }
+
+    public function allowsSavedPrompts(): bool
+    {
+        if (! $this->allowsPromptLibrary()) {
+            return false;
+        }
+
+        if ($this->allowSavedPrompts !== null) {
+            return $this->allowSavedPrompts;
+        }
+
+        return $this->promptLibrary === true || $this->promptLibraryStore !== null;
+    }
+
+    public function allowsSharedPrompts(): bool
+    {
+        return $this->allowSharedPrompts;
+    }
+
+    public function canManageSharedPrompts(Request $request): bool
+    {
+        if ($this->manageSharedPrompts === null) {
+            return false;
+        }
+
+        return $this->evaluateAuthCallback($this->manageSharedPrompts, $request);
+    }
+
+    public function getMaxSavedPrompts(): int
+    {
+        return $this->maxSavedPrompts;
+    }
+
+    /**
+     * @return list<AiPromptTemplate>
+     */
+    public function getPromptTemplates(): array
+    {
+        return $this->promptTemplates;
+    }
+
+    public function getPromptLibraryStore(): AiPromptLibraryStore|string|null
+    {
+        return $this->promptLibraryStore;
+    }
+
+    public function isPromptLibraryAbilityAuthorized(string $ability, Request $request): ?bool
+    {
+        $callback = match ($ability) {
+            'list' => $this->authorizePromptLibrary,
+            'create', 'update', 'delete' => $this->authorizeManagePrompts,
+            'share' => $this->authorizeSharePrompts,
+            default => null,
+        };
+
+        if ($callback === null) {
+            return null;
+        }
+
+        return $this->evaluateAuthCallback($callback, $request);
     }
 
     private function resolveCapabilityAuth(string $capability): bool|Closure|null

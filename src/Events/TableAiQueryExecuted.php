@@ -18,7 +18,7 @@ final class TableAiQueryExecuted
     /**
      * @param  class-string<AbstractTable>  $tableClass
      * @param  'query'|'summarize'|'import_assist'  $capability
-     * @param  'ok'|'empty'|'error'|'rate_limited'  $status
+     * @param  'ok'|'empty'|'error'|'rate_limited'|'budget_exceeded'  $status
      * @param  list<string>  $droppedFields
      */
     public function __construct(
@@ -34,5 +34,6 @@ final class TableAiQueryExecuted
         public readonly ?AiTokenUsage $usage,
         public readonly string $status,
         public readonly mixed $user = null,
+        public readonly ?string $promptTemplateId = null,
     ) {}
 }

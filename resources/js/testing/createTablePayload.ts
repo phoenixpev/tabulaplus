@@ -136,7 +136,9 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_query: false,
         ai_summarize: false,
         ai_import_assist: false,
+        ai_copyable_brief: false,
         ai_voice_input: false,
+        ai_prompt_library: false,
     }
 }
 
@@ -145,9 +147,11 @@ function createDefaultAiSchema(): TableAiSchema {
         query: true,
         summarize: false,
         import_assist: false,
+        copyable_brief: false,
         voice_input: false,
         voice_auto_submit_to_preview: false,
         voice_max_duration_seconds: 30,
+        prompt_library: null,
         max_prompt_length: 500,
         merge_mode: 'merge',
         example_prompts: [],
@@ -736,6 +740,8 @@ export function createTablePayload(
         ai_query: '/tabula/test-table/ai/query',
         ai_summarize: '/tabula/test-table/ai/summarize',
         ai_import_assist: '/tabula/test-table/ai/import-assist',
+        ai_prompts: '/tabula/test-table/ai/prompts',
+        ai_prompt_item: '/tabula/test-table/ai/prompts/{promptId}',
         ...(overrides.endpoints ?? {}),
     }
 

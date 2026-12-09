@@ -167,10 +167,14 @@ Every mounted `Route::table('/orders', OrdersTable::class)` registers the follow
 | `import.status` | `GET {uri}/import/{importId}` | `TableImportController@status` |
 | `filter.options` | `GET {uri}/filters/{filter}/options` | `TableFilterOptionsController` (`tabula.routing.filter_options_throttle`) |
 | `row.details` | `GET {uri}/row/{rowKey}/details` | `TableRowDetailController` |
-| `ai.query` | `POST {uri}/ai/query` | `TableAiController@query` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
-| `ai.summarize` | `POST {uri}/ai/summarize` | `TableAiController@summarize` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
+| `ai.query` | `POST {uri}/ai/query` | `TableAiController@query` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`; supports raw `prompt` or `{ template_id, template_params }`) |
+| `ai.summarize` | `POST {uri}/ai/summarize` | `TableAiController@summarize` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`; supports optional `prompt` or `{ template_id, template_params }`) |
 | `ai.import_assist` | `POST {uri}/ai/import-assist` | `TableAiController@importAssist` (throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
-| `scoped.*` | `{uri}/scoped/{scope}/...` | `TableSubTableController` mirrors `get`, `set`, `lock.release`, `action`, `action.modal`, `action.status`, `export*`, `import*`, `filter.options`, `row.details`, `ai.query`, `ai.summarize`, `ai.import_assist` |
+| `ai.prompts.index` | `GET {uri}/ai/prompts` | `TableAiController@listPrompts` (opt-in AI Prompt Library; disabled via `except(['ai.prompts'])` or `withoutAi()`) |
+| `ai.prompts.store` | `POST {uri}/ai/prompts` | `TableAiController@storePrompt` (persists personal/team saved prompt templates when writable store is enabled) |
+| `ai.prompts.update` | `PATCH {uri}/ai/prompts/{promptId}` | `TableAiController@updatePrompt` |
+| `ai.prompts.destroy` | `DELETE {uri}/ai/prompts/{promptId}` | `TableAiController@destroyPrompt` |
+| `scoped.*` | `{uri}/scoped/{scope}/...` | `TableSubTableController` mirrors `get`, `set`, `lock.release`, `action`, `action.modal`, `action.status`, `export*`, `import*`, `filter.options`, `row.details`, `ai.query`, `ai.summarize`, `ai.import_assist`, `ai.prompts.*` |
 
 </details>
 

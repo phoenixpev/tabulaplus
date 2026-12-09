@@ -16,6 +16,9 @@ use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
 use Tabula\Actions\SelectionConfig;
 use Tabula\Ai\AiConfig;
+use Tabula\Ai\Prompts\AiPromptLibraryManager;
+use Tabula\Ai\Prompts\Stores\DatabaseAiPromptLibraryStore;
+use Tabula\Ai\Prompts\Stores\PromptStoreSupport;
 use Tabula\Broadcasting\TableBroadcastHelper;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
@@ -71,6 +74,7 @@ final class TablePayloadSerializer
         private readonly ?SubTableScopeToken $scopeTokens = null,
         private readonly ?RowLockManager $rowLocks = null,
         private readonly ?SnapshotManager $snapshotManager = null,
+        private readonly ?AiPromptLibraryManager $promptLibraryManager = null,
     ) {}
 
     public static function flushRequestCache(?Request $request = null): void
@@ -537,6 +541,7 @@ final class TablePayloadSerializer
                     'ai_import_assist' => false,
                     'ai_copyable_brief' => false,
                     'ai_voice_input' => false,
+                    'ai_prompt_library' => false,
                 ]);
             }
 
@@ -704,6 +709,8 @@ final class TablePayloadSerializer
             'ai_query' => null,
             'ai_summarize' => null,
             'ai_import_assist' => null,
+            'ai_prompts' => null,
+            'ai_prompt_item' => null,
         ];
 
         return $payload;
@@ -940,6 +947,7 @@ final class TablePayloadSerializer
         $aiImportAssistEnabled = false;
         $aiCopyableBriefEnabled = false;
         $aiVoiceInputEnabled = false;
+        $aiPromptLibraryEnabled = false;
         $aiSchema = null;
 
         if ($aiConfig instanceof AiConfig) {
@@ -967,6 +975,31 @@ final class TablePayloadSerializer
                     'example_prompts' => $aiConfig->getExamplePrompts(),
                     'allow_row_sample' => $aiConfig->allowsRowSample(),
                 ];
+
+                if (($aiQueryEnabled || $aiSummarizeEnabled)
+                    && $aiConfig->allowsPromptLibrary()
+                    && PolicyResolver::authorizeAiPromptLibrary($aiConfig, 'list', $table, $config, $request)) {
+                    $aiPromptLibraryEnabled = true;
+                    $store = $this->resolvePromptLibraryManager()->resolveForTable($aiConfig);
+                    $user = $request->user();
+                    $hasActorIdentity = PromptStoreSupport::resolveActorOrSessionOwner($request) !== null;
+                    $canSavePrompts = $aiConfig->allowsSavedPrompts()
+                        && $store->isWritable()
+                        && ! ($store instanceof DatabaseAiPromptLibraryStore && $user === null)
+                        && $hasActorIdentity
+                        && PolicyResolver::authorizeAiPromptLibrary($aiConfig, 'create', $table, $config, $request);
+                    $canSharePrompts = $canSavePrompts
+                        && $user !== null
+                        && PolicyResolver::authorizeAiPromptLibrary($aiConfig, 'share', $table, $config, $request);
+
+                    $aiSchema['prompt_library'] = [
+                        'enabled' => true,
+                        'can_save' => $canSavePrompts,
+                        'can_share' => $canSharePrompts,
+                        'max_saved_prompts' => $aiConfig->getMaxSavedPrompts(),
+                        'code_prompt_count' => count($aiConfig->getPromptTemplates()),
+                    ];
+                }
             }
         }
 
@@ -1090,6 +1123,7 @@ final class TablePayloadSerializer
                 'ai_import_assist' => $aiImportAssistEnabled,
                 'ai_copyable_brief' => $aiCopyableBriefEnabled,
                 'ai_voice_input' => $aiVoiceInputEnabled,
+                'ai_prompt_library' => $aiPromptLibraryEnabled,
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',
@@ -2569,6 +2603,19 @@ final class TablePayloadSerializer
         return $container->bound(SnapshotManager::class)
             ? $container->make(SnapshotManager::class)
             : new SnapshotManager;
+    }
+
+    private function resolvePromptLibraryManager(): AiPromptLibraryManager
+    {
+        if ($this->promptLibraryManager !== null) {
+            return $this->promptLibraryManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(AiPromptLibraryManager::class)
+            ? $container->make(AiPromptLibraryManager::class)
+            : new AiPromptLibraryManager;
     }
 
     /**
