@@ -23,6 +23,7 @@ import { builtInCellComponents } from '../registry/componentRegistry'
 import { unwrapComponentEntry } from '../registry/unwrapComponent'
 import { builtInViewModes } from '../registry/viewModeRegistry'
 import { normalizeMaxHeight, resolveMobileBreakpointMaxPx } from '../utils/layout'
+import { sanitizeViewOptions } from '../utils/queryState'
 import { getFilterSlotNames, getPrefixedSlotNames } from '../utils/slots'
 import type {
     DataTableEmits,
@@ -480,6 +481,26 @@ const useBuiltInTableGrid = computed<boolean>(
     () => tableState.viewMode.value === 'table' && !hasCustomTableViewOverride.value,
 )
 
+const activeViewProps = computed<Record<string, unknown>>(() => {
+    const baseProps = tableState.activeViewMode.value?.props ?? {}
+    const sanitizedOptions = sanitizeViewOptions(tableState.queryState.value.view_options)
+    if (!sanitizedOptions) {
+        return baseProps
+    }
+    const merged: Record<string, unknown> = {
+        ...baseProps,
+        ...sanitizedOptions,
+    }
+    if (
+        typeof sanitizedOptions['group_by'] === 'string' &&
+        sanitizedOptions['group_by'] !== '' &&
+        sanitizedOptions['group_by'] !== baseProps['group_by']
+    ) {
+        delete merged['columns']
+    }
+    return merged
+})
+
 const isVirtualized = computed<boolean>(
     () =>
         tableState.schema.value.virtualization?.enabled === true &&
@@ -841,7 +862,8 @@ function onRootKeydown(event: KeyboardEvent): void {
                     :rows="tableState.rows.value"
                     :schema="tableState.schema.value"
                     :meta="tableState.meta.value"
-                    :view-props="tableState.activeViewMode.value?.props ?? {}"
+                    :view-props="activeViewProps"
+                    :view-options="tableState.queryState.value.view_options"
                     :is-fetching="tableState.isFetching.value"
                     :is-placeholder-data="tableState.isPlaceholderData.value"
                     :resolve-cell-component="tableState.resolveCellComponent"

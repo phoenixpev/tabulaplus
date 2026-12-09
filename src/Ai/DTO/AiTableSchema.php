@@ -19,11 +19,12 @@ final readonly class AiTableSchema
      * @param  list<array{key: string, label: string}>  $tabs
      * @param  list<array{key: string, label: string}>  $filterPresets
      * @param  list<array{key: string, label: string}>  $groupByOptions
-     * @param  list<array{key: string, label: string}>  $viewModes
+     * @param  list<array<string, mixed>>  $viewModes
      * @param  list<int>  $perPageOptions
      * @param  array<string, mixed>|null  $exportPrefillSchema
      * @param  array<string, mixed>|null  $schedulePrefillSchema
      * @param  array<string, mixed>|null  $alertPrefillSchema
+     * @param  array<string, array<string, array<string, mixed>>>  $viewOptionSchemas
      */
     public function __construct(
         public string $tableName,
@@ -47,6 +48,8 @@ final readonly class AiTableSchema
         public ?array $exportPrefillSchema = null,
         public ?array $schedulePrefillSchema = null,
         public ?array $alertPrefillSchema = null,
+        public bool $viewNavigationEnabled = false,
+        public array $viewOptionSchemas = [],
     ) {}
 
     /**
@@ -85,6 +88,14 @@ final readonly class AiTableSchema
 
         if ($this->alertPrefillSchema !== null) {
             $data['alert_prefill'] = $this->alertPrefillSchema;
+        }
+
+        if ($this->viewNavigationEnabled) {
+            $data['view_navigation_enabled'] = true;
+
+            if ($this->viewOptionSchemas !== []) {
+                $data['view_option_schemas'] = $this->viewOptionSchemas;
+            }
         }
 
         return $data;
@@ -188,12 +199,14 @@ final readonly class AiTableSchema
 
         if ($this->viewModes !== []) {
             $modeKeys = array_values(array_map(
-                static fn (array $mode): string => $mode['key'],
+                static fn (array $mode): string => (string) $mode['key'],
                 $this->viewModes,
             ));
             $proposedStateProps['mode'] = [
                 'type' => 'string',
-                'description' => 'View mode key from allowed view_modes; omit in merge mode unless the user explicitly asks to change view mode.',
+                'description' => $this->viewNavigationEnabled
+                    ? 'View mode key from allowed view_modes (inspect type, date_paginated, supported_granularities, lanes, group_by_column, and resource_column); omit in merge mode unless the user explicitly asks to change or target a view mode.'
+                    : 'View mode key from allowed view_modes; omit in merge mode unless the user explicitly asks to change view mode.',
                 'enum' => $modeKeys,
             ];
         }
@@ -206,18 +219,100 @@ final readonly class AiTableSchema
             ];
         }
 
-        $proposedStateProps['date_start'] = [
-            'type' => ['string', 'null'],
-            'format' => 'date',
-        ];
-        $proposedStateProps['date_end'] = [
-            'type' => ['string', 'null'],
-            'format' => 'date',
-        ];
-        $proposedStateProps['date_period'] = [
-            'type' => ['string', 'null'],
-            'enum' => [...DateWindowResolver::PERIODS, null],
-        ];
+        if (! $this->viewNavigationEnabled) {
+            $proposedStateProps['date_start'] = [
+                'type' => ['string', 'null'],
+                'format' => 'date',
+            ];
+            $proposedStateProps['date_end'] = [
+                'type' => ['string', 'null'],
+                'format' => 'date',
+            ];
+            $proposedStateProps['date_period'] = [
+                'type' => ['string', 'null'],
+                'enum' => [...DateWindowResolver::PERIODS, null],
+            ];
+        } else {
+            $hasDatePaginatedMode = false;
+            $granularitySet = [];
+
+            foreach ($this->viewModes as $mode) {
+                if (($mode['date_paginated'] ?? false) === true) {
+                    $hasDatePaginatedMode = true;
+
+                    foreach (is_array($mode['supported_granularities'] ?? null) ? $mode['supported_granularities'] : [] as $granularity) {
+                        if (is_string($granularity) && in_array($granularity, DateWindowResolver::PERIODS, true)) {
+                            $granularitySet[$granularity] = true;
+                        }
+                    }
+                }
+            }
+
+            if ($hasDatePaginatedMode) {
+                $unionGranularities = array_values(array_filter(
+                    DateWindowResolver::PERIODS,
+                    static fn (string $p): bool => isset($granularitySet[$p]),
+                ));
+
+                if ($unionGranularities === []) {
+                    $unionGranularities = DateWindowResolver::PERIODS;
+                }
+
+                $proposedStateProps['date_window_expression'] = [
+                    'type' => ['string', 'null'],
+                    'maxLength' => 64,
+                    'description' => 'Relative or calendar date-window phrase to be resolved authoritatively in PHP using schema.timezone and schema.current_date (e.g., "today", "this week", "next 2 weeks", "next month", "Q4 2026", "January 2027", "this year"). Prefer this over manual date_start/date_end math whenever the user uses relative or named calendar periods; omit unless targeting a date_paginated view mode.',
+                ];
+                $proposedStateProps['date_start'] = [
+                    'type' => ['string', 'null'],
+                    'format' => 'date',
+                ];
+                $proposedStateProps['date_end'] = [
+                    'type' => ['string', 'null'],
+                    'format' => 'date',
+                ];
+                $proposedStateProps['date_period'] = [
+                    'type' => ['string', 'null'],
+                    'enum' => [...$unionGranularities, null],
+                ];
+            }
+
+            if ($this->viewOptionSchemas !== []) {
+                $mergedOptionProps = [];
+
+                foreach ($this->viewOptionSchemas as $modeOptions) {
+                    if (! is_array($modeOptions)) {
+                        continue;
+                    }
+
+                    foreach ($modeOptions as $optKey => $optSchema) {
+                        if (! is_string($optKey) || ! is_array($optSchema)) {
+                            continue;
+                        }
+
+                        if (! isset($mergedOptionProps[$optKey])) {
+                            $mergedOptionProps[$optKey] = $optSchema;
+                        } elseif (isset($mergedOptionProps[$optKey]['enum'], $optSchema['enum'])
+                            && is_array($mergedOptionProps[$optKey]['enum'])
+                            && is_array($optSchema['enum'])) {
+                            $mergedOptionProps[$optKey]['enum'] = array_values(array_unique(
+                                [...$mergedOptionProps[$optKey]['enum'], ...$optSchema['enum']],
+                                SORT_REGULAR,
+                            ));
+                        }
+                    }
+                }
+
+                if ($mergedOptionProps !== []) {
+                    $proposedStateProps['view_options'] = [
+                        'type' => ['object', 'null'],
+                        'description' => 'Optional mode-specific runtime options declared in schema.view_option_schemas for the target mode.',
+                        'additionalProperties' => false,
+                        'properties' => $mergedOptionProps,
+                    ];
+                }
+            }
+        }
 
         $rootProperties = [
             'explanation' => [

@@ -57,6 +57,11 @@ class MapView extends TableViewMode
         return $this->customIcon ?? 'map-pin';
     }
 
+    public function viewType(): string
+    {
+        return 'map';
+    }
+
     public function latColumn(string $column): static
     {
         $this->latColumn = $column;
@@ -149,6 +154,16 @@ class MapView extends TableViewMode
 
         $query->whereBetween($latCol, [min($bounds['south'], $bounds['north']), max($bounds['south'], $bounds['north'])]);
         $query->whereBetween($lngCol, [min($bounds['west'], $bounds['east']), max($bounds['west'], $bounds['east'])]);
+    }
+
+    public function aiViewMetadata(
+        Request $request,
+        array $sensitivityContext,
+        int $maxEnumOptions = 50,
+    ): array {
+        return [
+            'viewport_filtering' => $this->viewportFiltering,
+        ];
     }
 
     public function schemaProps(Request $request): array

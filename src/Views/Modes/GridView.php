@@ -59,6 +59,11 @@ class GridView extends TableViewMode
         return $this->customIcon ?? 'grid';
     }
 
+    public function viewType(): string
+    {
+        return 'grid';
+    }
+
     public function columns(int $sm = 1, int $md = 2, int $lg = 3): static
     {
         $clampedLg = max(1, min(6, $lg));
@@ -226,6 +231,16 @@ class GridView extends TableViewMode
         $this->metaColumns = array_values(array_map('strval', $columns));
 
         return $this;
+    }
+
+    public function aiViewMetadata(
+        Request $request,
+        array $sensitivityContext,
+        int $maxEnumOptions = 50,
+    ): array {
+        return [
+            'items_per_row' => $this->itemsPerRow,
+        ];
     }
 
     /**

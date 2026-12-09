@@ -136,6 +136,7 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_query: false,
         ai_summarize: false,
         ai_import_assist: false,
+        ai_view_navigation: false,
     }
 }
 
@@ -144,6 +145,7 @@ function createDefaultAiSchema(): TableAiSchema {
         query: true,
         summarize: false,
         import_assist: false,
+        view_navigation: false,
         max_prompt_length: 500,
         merge_mode: 'merge',
         example_prompts: [],
@@ -681,6 +683,9 @@ export function createTablePayload(
             : {}),
         ...(stateOverride?.date_period !== undefined
             ? { date_period: stateOverride.date_period }
+            : {}),
+        ...(stateOverride?.view_options !== undefined
+            ? { view_options: { ...stateOverride.view_options } }
             : {}),
     }
 

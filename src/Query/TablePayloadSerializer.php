@@ -536,6 +536,7 @@ final class TablePayloadSerializer
                     'ai_export_prefill' => false,
                     'ai_schedule_prefill' => false,
                     'ai_alert_prefill' => false,
+                    'ai_view_navigation' => false,
                 ]);
             }
 
@@ -936,6 +937,7 @@ final class TablePayloadSerializer
         $aiExportPrefillEnabled = false;
         $aiSchedulePrefillEnabled = false;
         $aiAlertPrefillEnabled = false;
+        $aiViewNavigationEnabled = false;
         $aiSchema = null;
 
         if ($aiConfig instanceof AiConfig) {
@@ -945,6 +947,7 @@ final class TablePayloadSerializer
             $aiExportPrefillEnabled = $exportsEnabled && $aiConfig->allowsExportPrefill() && PolicyResolver::authorizeAi($aiConfig, 'export_prefill', $table, $config, $request);
             $aiSchedulePrefillEnabled = $exportsEnabled && $aiConfig->allowsSchedulePrefill() && PolicyResolver::authorizeAi($aiConfig, 'schedule_prefill', $table, $config, $request);
             $aiAlertPrefillEnabled = $aiConfig->allowsAlertPrefill() && PolicyResolver::authorizeAi($aiConfig, 'alert_prefill', $table, $config, $request);
+            $aiViewNavigationEnabled = $aiQueryEnabled && $aiConfig->allowsViewNavigation();
 
             if ($aiQueryEnabled
                 || $aiSummarizeEnabled
@@ -960,6 +963,7 @@ final class TablePayloadSerializer
                     'export_prefill' => $aiExportPrefillEnabled,
                     'schedule_prefill' => $aiSchedulePrefillEnabled,
                     'alert_prefill' => $aiAlertPrefillEnabled,
+                    'view_navigation' => $aiViewNavigationEnabled,
                     'max_prompt_length' => $aiConfig->getMaxPromptLength(),
                     'merge_mode' => $aiConfig->getMergeMode(),
                     'example_prompts' => $aiConfig->getExamplePrompts(),
@@ -1089,6 +1093,7 @@ final class TablePayloadSerializer
                 'ai_export_prefill' => $aiExportPrefillEnabled,
                 'ai_schedule_prefill' => $aiSchedulePrefillEnabled,
                 'ai_alert_prefill' => $aiAlertPrefillEnabled,
+                'ai_view_navigation' => $aiViewNavigationEnabled,
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',

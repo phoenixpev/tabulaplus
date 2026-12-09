@@ -13,7 +13,7 @@ final readonly class AiQueryProposal
 {
     /**
      * @param  array<string, mixed>  $patch
-     * @param  list<array{type: string, key: string, label: string, value_label: string}>  $appliedChips
+     * @param  list<array{type: string, key: string, label: string, value_label: string, meta?: array<string, mixed>}>  $appliedChips
      * @param  list<string>  $ambiguities
      * @param  list<string>  $droppedFields
      */

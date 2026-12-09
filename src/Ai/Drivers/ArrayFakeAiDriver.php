@@ -352,6 +352,42 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this;
     }
 
+    public function assertLastQuerySchemaHasViewMode(string $key, ?string $expectedType = null): self
+    {
+        $last = $this->lastQueryRequest();
+        Assert::assertNotNull($last, 'Expected at least one AI query request to be recorded.');
+
+        $matched = null;
+
+        foreach ($last->schema->viewModes as $mode) {
+            if (($mode['key'] ?? null) === $key) {
+                $matched = $mode;
+
+                break;
+            }
+        }
+
+        Assert::assertNotNull($matched, "Expected view mode [{$key}] to be present in last AI query schema.");
+
+        if ($expectedType !== null) {
+            Assert::assertSame($expectedType, $matched['type'] ?? null, "Expected view mode [{$key}] to have type [{$expectedType}].");
+        }
+
+        return $this;
+    }
+
+    public function assertLastQuerySchemaExcludesViewMode(string $key): self
+    {
+        $last = $this->lastQueryRequest();
+        Assert::assertNotNull($last, 'Expected at least one AI query request to be recorded.');
+
+        foreach ($last->schema->viewModes as $mode) {
+            Assert::assertNotSame($key, $mode['key'] ?? null, "View mode [{$key}] must be excluded from AI schema.");
+        }
+
+        return $this;
+    }
+
     private function throwIfFailing(string $capability): void
     {
         if (isset($this->capabilityFailures[$capability])) {

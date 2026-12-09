@@ -370,5 +370,8 @@ return [
         'review_alert' => 'Review alert…',
         'apply_filters_only' => 'Apply filters only',
         'prefill_selected_scope_fallback' => 'No rows are currently selected; switched export scope to all filtered rows.',
+        'view_chip_label' => 'View',
+        'date_window_chip_label' => 'Date window',
+        'undone_notice' => 'Reverted last AI query',
     ],
 ];

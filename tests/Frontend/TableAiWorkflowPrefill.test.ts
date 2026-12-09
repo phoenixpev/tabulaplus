@@ -648,6 +648,149 @@ describe('FEAT-19 AI Workflow Pre-Fill Frontend', () => {
 
             wrapper.unmount()
         })
+
+        it('keeps coupled-mode exclusion parity with prefill and announces undo cleanly after open-prefill', async () => {
+            const transport = createMockTransport()
+            const viewPrefillPayload = createPrefillEnabledPayload({
+                schema: {
+                    capabilities: {
+                        ai_view_navigation: true,
+                    },
+                    ai: {
+                        view_navigation: true,
+                    },
+                    view_modes: [
+                        {
+                            key: 'table',
+                            label: 'Table',
+                            icon: 'list',
+                            component: 'tabula:view-table',
+                            default: true,
+                            date_paginated: false,
+                            props: {},
+                        },
+                        {
+                            key: 'gantt',
+                            label: 'Gantt',
+                            icon: 'clock',
+                            component: 'tabula:view-timeline',
+                            default: false,
+                            date_paginated: true,
+                            props: { orientation: 'horizontal' },
+                        },
+                    ],
+                },
+            })
+
+            const proposal: AiQueryProposalResponse = makeExportProposal({
+                proposal_id: 'prop-view-prefill-1',
+                patch: {
+                    mode: 'gantt',
+                    date_start: '2026-11-01',
+                    date_end: '2026-11-30',
+                    date_period: 'month',
+                    view_options: { orientation: 'horizontal' },
+                },
+                validated_state: {
+                    ...viewPrefillPayload.state,
+                    mode: 'gantt',
+                    date_start: '2026-11-01',
+                    date_end: '2026-11-30',
+                    date_period: 'month',
+                    view_options: { orientation: 'horizontal' },
+                },
+                applied_chips: [
+                    {
+                        type: 'mode',
+                        key: 'gantt',
+                        label: 'View',
+                        value_label: 'Gantt',
+                        meta: { view_type: 'gantt', date_paginated: true },
+                    },
+                    {
+                        type: 'date_window',
+                        key: 'date_window',
+                        label: 'Date window',
+                        value_label: 'Nov 2026',
+                        meta: { mode: 'gantt' },
+                    },
+                    {
+                        type: 'view_option',
+                        key: 'orientation',
+                        label: 'Layout',
+                        value_label: 'Horizontal',
+                        meta: { mode: 'gantt' },
+                    },
+                ],
+                explanation: 'Switch to Gantt for November 2026 and export Excel.',
+            })
+
+            const { client } = createStubHttpClient(() => ({
+                status: 200,
+                headers: {},
+                data: proposal,
+            }))
+
+            const { table } = createScopedTable(viewPrefillPayload, {
+                transport,
+                httpClient: client,
+                syncUrl: false,
+            })
+
+            expect(table.ai.canViewNavigation.value).toBe(true)
+            expect(table.ai.canExportPrefill.value).toBe(true)
+
+            const wrapper = mount(TableAiAssistantBar, {
+                props: { table, open: true },
+                global: { plugins: [TabulaPlugin] },
+            })
+
+            const initialState = JSON.parse(JSON.stringify(table.queryState.value))
+
+            // 1. Excluding mode:gantt coupled-disables date_window & view_option, leaving zero applicable query patch
+            await table.ai.submitAiQuery('gantt nov 2026 export')
+            await flushPromises()
+
+            await wrapper.find('[data-tabula-ai-proposal-chip="mode:gantt"]').trigger('click')
+            await flushPromises()
+
+            const primaryBtn = wrapper.find('[data-tabula-ai-apply-prefill="export"]')
+            const filtersOnlyBtn = wrapper.find('[data-tabula-ai-apply-filters-only]')
+            expect(filtersOnlyBtn.attributes('disabled')).toBeDefined()
+            expect(primaryBtn.text()).toBe('Review export…')
+
+            await primaryBtn.trigger('click')
+            await flushPromises()
+
+            expect(wrapper.emitted('open-prefill')).toEqual([['export']])
+            expect(table.ai.pendingExportPrefill.value?.format).toBe('xlsx')
+            expect(table.queryState.value).toEqual(initialState)
+            expect(table.ai.previousStateSnapshot.value).toBeNull()
+            expect(table.ai.queryStatus.value).toBe('idle')
+            expect(transport.getCalls).toHaveLength(0)
+
+            // 2. Applying with chips enabled sets transitionAnnouncement, and Undo clears it so undone_notice announces
+            table.ai.clearPendingPrefill('export')
+            await table.ai.submitAiQuery('gantt nov 2026 export')
+            await flushPromises()
+
+            await wrapper.find('[data-tabula-ai-apply-prefill="export"]').trigger('click')
+            await flushPromises()
+
+            const liveRegion = wrapper.find('[aria-live="polite"]')
+            expect(liveRegion.text()).toContain('Export:')
+            expect(table.ai.queryStatus.value).toBe('applied')
+            expect(table.queryState.value.mode).toBe('gantt')
+
+            await wrapper.find('[data-tabula-ai-undo]').trigger('click')
+            await flushPromises()
+
+            expect(table.ai.queryStatus.value).toBe('idle')
+            expect(table.queryState.value.mode).toBe('table')
+            expect(liveRegion.text()).toBe('Reverted last AI query')
+
+            wrapper.unmount()
+        })
     })
 
     describe('TableExportModal prefill hydration, layout selector, DLP notice, fallback & reset', () => {

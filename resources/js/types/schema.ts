@@ -74,6 +74,7 @@ export interface TableCapabilities {
     ai_export_prefill?: boolean | undefined
     ai_schedule_prefill?: boolean | undefined
     ai_alert_prefill?: boolean | undefined
+    ai_view_navigation?: boolean | undefined
     scheduled_reports?: boolean | undefined
     table_alerts?: boolean | undefined
 }
@@ -492,6 +493,7 @@ export interface TableAiSchema {
     export_prefill?: boolean | undefined
     schedule_prefill?: boolean | undefined
     alert_prefill?: boolean | undefined
+    view_navigation?: boolean | undefined
     max_prompt_length: number
     merge_mode: 'merge' | 'replace'
     example_prompts: string[]

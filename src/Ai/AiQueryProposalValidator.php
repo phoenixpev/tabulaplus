@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tabula\Ai;
 
+use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
@@ -13,10 +14,16 @@ use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Exceptions\AiProposalException;
 use Tabula\Query\DateWindowResolver;
+use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryState;
 use Tabula\Query\TableRequestValidator;
 use Tabula\Security\PolicyResolver;
+use Tabula\TableBuilder;
 use Tabula\TableConfig;
+use Tabula\Views\Modes\GridView;
+use Tabula\Views\Modes\KanbanView;
+use Tabula\Views\Modes\TableViewMode;
+use Throwable;
 
 /**
  * Sanitizes untrusted AI driver query proposals, validates strictly through TableRequestValidator,
@@ -39,6 +46,15 @@ final class AiQueryProposalValidator
         'per_page',
     ];
 
+    /** @var array<string, string> */
+    private const array VIEW_OPTION_LABELS = [
+        'group_by' => 'Board grouping',
+        'swimlane_by' => 'Swimlane',
+        'orientation' => 'Timeline layout',
+        'resource_filter' => 'Resource',
+        'collapsed_resources' => 'Collapsed resources',
+    ];
+
     public function __construct(
         private readonly TableRequestValidator $requestValidator,
         private readonly ?AiPrefillProposalValidator $prefillValidator = null,
@@ -59,6 +75,7 @@ final class AiQueryProposalValidator
         Request $request,
         bool $cached = false,
         string $intent = 'auto',
+        ?CarbonImmutable $anchorNow = null,
     ): AiQueryProposal {
         $ambiguities = $this->sanitizeAmbiguities($response->ambiguities);
         $droppedFields = [];
@@ -94,10 +111,30 @@ final class AiQueryProposalValidator
         $groupLabels = $this->mapLabels($schema->groupByOptions);
         $modeLabels = $this->mapLabels($schema->viewModes);
         $colLabels = $this->mapLabels($schema->columns);
+        $modeMap = [];
+
+        foreach ($schema->viewModes as $modeDescriptor) {
+            if (is_string($modeDescriptor['key'] ?? null)) {
+                $modeMap[$modeDescriptor['key']] = $modeDescriptor;
+            }
+        }
+
+        $allowedKeys = $schema->viewNavigationEnabled
+            ? [...self::ALLOWED_KEYS, 'date_window_expression', 'view_options']
+            : self::ALLOWED_KEYS;
 
         $patch = [];
+        $rawDateWindowExpression = null;
+        $hasRawDateWindowExpression = false;
+        $rawViewOptions = null;
+        $hasRawViewOptions = false;
+        $deferredGroupBy = null;
+        $deferredPerPage = null;
+        $hasDeferredPerPage = false;
 
-        if (! PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request)) {
+        $queryAuthorized = PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
+
+        if (! $queryAuthorized) {
             foreach ($response->proposedState as $rawKey => $value) {
                 $key = (string) $rawKey;
 
@@ -117,7 +154,7 @@ final class AiQueryProposalValidator
             foreach ($response->proposedState as $rawKey => $value) {
                 $key = (string) $rawKey;
 
-                if (self::isPrototypePollutionKey($key) || ! in_array($key, self::ALLOWED_KEYS, true)) {
+                if (self::isPrototypePollutionKey($key) || ! in_array($key, $allowedKeys, true)) {
                     $droppedFields[] = $key;
 
                     continue;
@@ -332,7 +369,11 @@ final class AiQueryProposalValidator
                     }
 
                     if (! is_string($value) || ! isset($groupLabels[$value])) {
-                        $droppedFields[] = 'group_by';
+                        if ($schema->viewNavigationEnabled && is_string($value)) {
+                            $deferredGroupBy = $value;
+                        } else {
+                            $droppedFields[] = 'group_by';
+                        }
 
                         continue;
                     }
@@ -363,6 +404,13 @@ final class AiQueryProposalValidator
                         continue;
                     }
 
+                    if ($schema->viewNavigationEnabled) {
+                        $deferredPerPage = $value;
+                        $hasDeferredPerPage = true;
+
+                        continue;
+                    }
+
                     $intVal = is_int($value) ? $value : (is_string($value) && ctype_digit($value) ? (int) $value : null);
 
                     if ($intVal === null || ($schema->perPageOptions !== [] && ! in_array($intVal, $schema->perPageOptions, true))) {
@@ -372,6 +420,38 @@ final class AiQueryProposalValidator
                     }
 
                     $patch['per_page'] = $intVal;
+
+                    continue;
+                }
+
+                if ($key === 'date_window_expression') {
+                    if ($value === null || $value === '') {
+                        continue;
+                    }
+
+                    if (! is_string($value)) {
+                        $droppedFields[] = 'date_window_expression';
+
+                        continue;
+                    }
+
+                    $cleanExpr = trim($this->stripControlBytes($value));
+
+                    if ($cleanExpr === '') {
+                        $droppedFields[] = 'date_window_expression';
+
+                        continue;
+                    }
+
+                    $rawDateWindowExpression = $cleanExpr;
+                    $hasRawDateWindowExpression = true;
+
+                    continue;
+                }
+
+                if ($key === 'view_options') {
+                    $rawViewOptions = $value;
+                    $hasRawViewOptions = true;
 
                     continue;
                 }
@@ -427,16 +507,109 @@ final class AiQueryProposalValidator
             }
         }
 
+        $baseState = $mergeMode === 'merge'
+            ? $this->sanitizeBaseState($table, $config, $currentState, $request, $schema->viewNavigationEnabled)
+            : [];
+
+        $datesAutoClearedByModeSwitch = false;
+        $effectiveModeKey = is_string($patch['mode'] ?? null) ? $patch['mode'] : ($baseState['mode'] ?? 'table');
+
+        if ($queryAuthorized && $schema->viewNavigationEnabled) {
+            $builder = TableBuilder::resolve($table, $config, $request);
+            $effectiveTab = array_key_exists('tab', $patch)
+                ? $patch['tab']
+                : ($baseState['tab'] ?? ($currentState['tab'] ?? null));
+            $previousModeObject = TableViewMode::resolveActiveForBuilder(
+                $builder,
+                $request,
+                $currentState['mode'] ?? null,
+                $currentState['tab'] ?? null,
+            );
+            $effectiveModeObject = TableViewMode::resolveActiveForBuilder(
+                $builder,
+                $request,
+                $patch['mode'] ?? ($currentState['mode'] ?? null),
+                $effectiveTab,
+            );
+            $effectiveModeKey = $effectiveModeObject?->key()
+                ?? (is_string($patch['mode'] ?? null) ? $patch['mode'] : ($previousModeObject?->key() ?? 'table'));
+            $previousModeKey = $previousModeObject?->key()
+                ?? (is_string($currentState['mode'] ?? null) ? $currentState['mode'] : 'table');
+            $modeIsSwitching = isset($patch['mode']) && $patch['mode'] !== $previousModeKey;
+
+            // Step 1b: Reconcile deferred per_page and stale inherited baseState['per_page'] across mode transitions.
+            $targetPerPageOptions = $effectiveModeObject instanceof GridView
+                ? TableViewMode::resolvePerPageConfig($config, $effectiveModeObject)['options']
+                : $schema->perPageOptions;
+
+            if ($hasDeferredPerPage) {
+                $intVal = is_int($deferredPerPage)
+                    ? $deferredPerPage
+                    : (is_string($deferredPerPage) && ctype_digit($deferredPerPage) ? (int) $deferredPerPage : null);
+
+                if ($intVal === null || ($targetPerPageOptions !== [] && ! in_array($intVal, $targetPerPageOptions, true))) {
+                    $droppedFields[] = 'per_page';
+                } else {
+                    $patch['per_page'] = $intVal;
+                }
+            }
+
+            if ($modeIsSwitching && ! array_key_exists('per_page', $patch) && array_key_exists('per_page', $baseState)) {
+                $inheritedPerPage = (int) $baseState['per_page'];
+
+                if ($targetPerPageOptions !== [] && ! in_array($inheritedPerPage, $targetPerPageOptions, true)) {
+                    unset($baseState['per_page']);
+                }
+            }
+
+            if ($modeIsSwitching) {
+                unset($baseState['view_options']);
+            }
+
+            $resolvedAnchor = $this->resolveAnchorTimestamp($anchorNow, $currentState, $schema->timezone);
+
+            // Step 2 & Step 3: PHP-authoritative DateWindowResolver + bounds validation + mode-switch cleanup.
+            $datesAutoClearedByModeSwitch = $this->resolveAndValidateDateWindow(
+                table: $table,
+                config: $config,
+                schema: $schema,
+                request: $request,
+                patch: $patch,
+                baseState: $baseState,
+                currentState: $currentState,
+                mergeMode: $mergeMode,
+                effectiveModeObject: $effectiveModeObject,
+                effectiveModeKey: $effectiveModeKey,
+                modeLabels: $modeLabels,
+                modeIsSwitching: $modeIsSwitching,
+                hasRawDateWindowExpression: $hasRawDateWindowExpression,
+                rawDateWindowExpression: $rawDateWindowExpression,
+                resolvedAnchor: $resolvedAnchor,
+                droppedFields: $droppedFields,
+                ambiguities: $ambiguities,
+            );
+
+            // Step 4: Sanitize view_options and apply Kanban group_by ergonomics.
+            $this->resolveAndSanitizeViewOptions(
+                schema: $schema,
+                patch: $patch,
+                currentState: $currentState,
+                mergeMode: $mergeMode,
+                effectiveModeObject: $effectiveModeObject,
+                effectiveModeKey: $effectiveModeKey,
+                deferredGroupBy: $deferredGroupBy,
+                hasRawViewOptions: $hasRawViewOptions,
+                rawViewOptions: $rawViewOptions,
+                droppedFields: $droppedFields,
+            );
+        }
+
         $droppedFields = array_values(array_unique($droppedFields));
         $ambiguities = array_values(array_slice(array_unique($ambiguities), 0, 10));
 
         if ($patch === [] && $prefill === null) {
             throw AiProposalException::emptyProposal($ambiguities, $droppedFields);
         }
-
-        $baseState = $mergeMode === 'merge'
-            ? $this->sanitizeBaseState($table, $config, $currentState, $request)
-            : [];
 
         $strictConfig = (clone $config)->strictApiValidation(true);
 
@@ -466,6 +639,11 @@ final class AiQueryProposalValidator
                 presetLabels: $presetLabels,
                 groupLabels: $groupLabels,
                 modeLabels: $modeLabels,
+                schema: $schema,
+                modeMap: $modeMap,
+                effectiveModeKey: $effectiveModeKey,
+                validatedState: $validatedState,
+                datesAutoClearedByModeSwitch: $datesAutoClearedByModeSwitch,
             );
 
         return new AiQueryProposal(
@@ -580,8 +758,31 @@ final class AiQueryProposalValidator
         $aggregateErrors = [];
 
         foreach (array_keys($errors) as $errorKey) {
-            if (in_array($errorKey, ['filters', 'sort', 'filter_presets'], true)) {
+            if (in_array($errorKey, ['filters', 'sort', 'filter_presets', 'view_options'], true)) {
                 $aggregateErrors[] = $errorKey;
+
+                continue;
+            }
+
+            if (preg_match('/^view_options\.([^.]+)/', $errorKey, $matches) === 1) {
+                $optKey = $matches[1];
+
+                if (isset($patch['view_options']) && is_array($patch['view_options']) && array_key_exists($optKey, $patch['view_options'])) {
+                    unset($patch['view_options'][$optKey]);
+                    $droppedFields[] = "view_options.{$optKey}";
+                    $changed = true;
+
+                    if ($patch['view_options'] === []) {
+                        unset($patch['view_options']);
+                    }
+
+                    continue;
+                }
+
+                if (isset($baseState['view_options']) && is_array($baseState['view_options']) && array_key_exists($optKey, $baseState['view_options'])) {
+                    unset($baseState['view_options'][$optKey]);
+                    $changed = true;
+                }
 
                 continue;
             }
@@ -665,6 +866,18 @@ final class AiQueryProposalValidator
                         unset($baseState['filter_presets']);
                     }
                 }
+
+                continue;
+            }
+
+            if ($errorKey === 'date_end'
+                && array_key_exists('date_end', $patch)
+                && array_key_exists('date_start', $patch)
+                && $this->errorMentionsAfterOrEqual($errors['date_end'])) {
+                unset($patch['date_start'], $patch['date_end']);
+                $droppedFields[] = 'date_start';
+                $droppedFields[] = 'date_end';
+                $changed = true;
 
                 continue;
             }
@@ -757,6 +970,22 @@ final class AiQueryProposalValidator
                         unset($baseState['filter_presets']);
                     }
                 }
+
+                continue;
+            }
+
+            if ($errorKey === 'view_options') {
+                if (isset($patch['view_options']) && is_array($patch['view_options']) && $patch['view_options'] !== []) {
+                    foreach (array_keys($patch['view_options']) as $optKey) {
+                        $droppedFields[] = 'view_options.'.(string) $optKey;
+                    }
+
+                    unset($patch['view_options']);
+                    $changed = true;
+                } elseif (isset($baseState['view_options'])) {
+                    unset($baseState['view_options']);
+                    $changed = true;
+                }
             }
         }
 
@@ -773,10 +1002,12 @@ final class AiQueryProposalValidator
         TableConfig $config,
         array $currentState,
         Request $request,
+        bool $includeViewOptions = false,
     ): array {
         $filtered = [];
+        $baseKeys = $includeViewOptions ? [...self::ALLOWED_KEYS, 'view_options'] : self::ALLOWED_KEYS;
 
-        foreach (self::ALLOWED_KEYS as $key) {
+        foreach ($baseKeys as $key) {
             if (array_key_exists($key, $currentState)) {
                 $filtered[$key] = $currentState[$key];
             }
@@ -796,7 +1027,7 @@ final class AiQueryProposalValidator
 
             $arr = $validated->toArray();
 
-            return [
+            $base = [
                 'search' => $arr['search'],
                 'filters' => $arr['filters'],
                 'sort' => $arr['sort'],
@@ -809,6 +1040,12 @@ final class AiQueryProposalValidator
                 'date_end' => $arr['date_end'],
                 'date_period' => $arr['date_period'],
             ];
+
+            if ($includeViewOptions && isset($arr['view_options']) && is_array($arr['view_options']) && $arr['view_options'] !== []) {
+                $base['view_options'] = $arr['view_options'];
+            }
+
+            return $base;
         } catch (ValidationException) {
             return [];
         }
@@ -854,6 +1091,21 @@ final class AiQueryProposalValidator
                 continue;
             }
 
+            if ($key === 'view_options' && is_array($value)) {
+                $baseOptions = is_array($candidate['view_options'] ?? null) ? $candidate['view_options'] : [];
+                $mergedOptions = array_merge($baseOptions, $value);
+
+                foreach ($mergedOptions as $optKey => $optVal) {
+                    if ($optVal === null || $optVal === '') {
+                        unset($mergedOptions[$optKey]);
+                    }
+                }
+
+                $candidate['view_options'] = $mergedOptions;
+
+                continue;
+            }
+
             $candidate[$key] = $value;
         }
 
@@ -871,7 +1123,8 @@ final class AiQueryProposalValidator
      * @param  array<string, string>  $presetLabels
      * @param  array<string, string>  $groupLabels
      * @param  array<string, string>  $modeLabels
-     * @return list<array{type: string, key: string, label: string, value_label: string}>
+     * @param  array<string, array<string, mixed>>  $modeMap
+     * @return list<array{type: string, key: string, label: string, value_label: string, meta?: array<string, mixed>}>
      */
     private function buildAppliedChips(
         array $patch,
@@ -881,6 +1134,11 @@ final class AiQueryProposalValidator
         array $presetLabels,
         array $groupLabels,
         array $modeLabels,
+        ?AiTableSchema $schema = null,
+        array $modeMap = [],
+        string $effectiveModeKey = 'table',
+        ?TableQueryState $validatedState = null,
+        bool $datesAutoClearedByModeSwitch = false,
     ): array {
         $chips = [];
 
@@ -895,13 +1153,13 @@ final class AiQueryProposalValidator
 
         if (isset($patch['filters']) && is_array($patch['filters'])) {
             foreach ($patch['filters'] as $filterKey => $filterValue) {
-                $schema = $filtersByKey[$filterKey] ?? [];
-                $label = is_string($schema['label'] ?? null) ? $schema['label'] : Str::headline((string) $filterKey);
+                $filterSchema = $filtersByKey[$filterKey] ?? [];
+                $label = is_string($filterSchema['label'] ?? null) ? $filterSchema['label'] : Str::headline((string) $filterKey);
                 $chips[] = [
                     'type' => 'filter',
                     'key' => (string) $filterKey,
                     'label' => $label,
-                    'value_label' => $this->formatFilterChipValue($schema, $filterValue),
+                    'value_label' => $this->formatFilterChipValue($filterSchema, $filterValue),
                 ];
             }
         }
@@ -960,31 +1218,95 @@ final class AiQueryProposalValidator
 
         if (isset($patch['mode']) && is_string($patch['mode'])) {
             $modeKey = $patch['mode'];
-            $chips[] = [
+            $modeChip = [
                 'type' => 'mode',
                 'key' => $modeKey,
                 'label' => 'View',
-                'value_label' => $modeLabels[$modeKey] ?? Str::headline($modeKey),
+                'value_label' => $this->sanitizeText($modeLabels[$modeKey] ?? Str::headline($modeKey), 200),
             ];
+
+            if ($schema?->viewNavigationEnabled === true) {
+                $modeChip['meta'] = [
+                    'view_type' => (string) ($modeMap[$modeKey]['type'] ?? 'custom'),
+                    'date_paginated' => (bool) ($modeMap[$modeKey]['date_paginated'] ?? false),
+                ];
+            }
+
+            $chips[] = $modeChip;
         }
 
-        if (array_key_exists('date_start', $patch) || array_key_exists('date_end', $patch) || array_key_exists('date_period', $patch)) {
-            $parts = [];
-
-            if (is_string($patch['date_period'] ?? null) && $patch['date_period'] !== '') {
-                $parts[] = ucfirst($patch['date_period']);
+        if ($schema?->viewNavigationEnabled === true && isset($patch['view_options']) && is_array($patch['view_options'])) {
+            foreach ($patch['view_options'] as $optKey => $optVal) {
+                $strOptKey = (string) $optKey;
+                $chipLabel = self::VIEW_OPTION_LABELS[$strOptKey] ?? Str::headline($strOptKey);
+                $chips[] = [
+                    'type' => 'view_option',
+                    'key' => $strOptKey,
+                    'label' => $this->sanitizeText($chipLabel, 120),
+                    'value_label' => $this->formatViewOptionChipValue($strOptKey, $optVal, $colLabels, $groupLabels),
+                    'meta' => [
+                        'mode' => $effectiveModeKey,
+                    ],
+                ];
             }
+        }
 
-            if (is_string($patch['date_start'] ?? null) || is_string($patch['date_end'] ?? null)) {
-                $parts[] = sprintf('%s to %s', (string) ($patch['date_start'] ?? '...'), (string) ($patch['date_end'] ?? '...'));
+        if (! $datesAutoClearedByModeSwitch
+            && (array_key_exists('date_start', $patch) || array_key_exists('date_end', $patch) || array_key_exists('date_period', $patch))) {
+            if ($schema?->viewNavigationEnabled === true) {
+                $resolvedStart = is_string($patch['date_start'] ?? null) ? $patch['date_start'] : $validatedState?->dateStart;
+                $resolvedEnd = is_string($patch['date_end'] ?? null) ? $patch['date_end'] : $validatedState?->dateEnd;
+                $resolvedPeriod = is_string($patch['date_period'] ?? null) ? $patch['date_period'] : $validatedState?->datePeriod;
+
+                if ($resolvedStart === null && $resolvedEnd === null && $resolvedPeriod === null) {
+                    $chips[] = [
+                        'type' => 'date_window',
+                        'key' => 'date_window',
+                        'label' => 'Date window',
+                        'value_label' => 'Cleared',
+                    ];
+                } else {
+                    $valueLabel = $resolvedStart !== null && $resolvedEnd !== null
+                        ? DateWindowResolver::formatChipLabel($resolvedStart, $resolvedEnd, $resolvedPeriod, $schema->timezone)
+                        : ($resolvedPeriod !== null ? ucfirst($resolvedPeriod) : 'Date range');
+
+                    $dateChip = [
+                        'type' => 'date_window',
+                        'key' => 'date_window',
+                        'label' => 'Date window',
+                        'value_label' => $this->sanitizeText($valueLabel, 200),
+                    ];
+
+                    if ($resolvedStart !== null && $resolvedEnd !== null) {
+                        $dateChip['meta'] = [
+                            'start' => $resolvedStart,
+                            'end' => $resolvedEnd,
+                            'period' => $resolvedPeriod,
+                            'timezone' => $schema->timezone,
+                            'mode' => $effectiveModeKey,
+                        ];
+                    }
+
+                    $chips[] = $dateChip;
+                }
+            } else {
+                $parts = [];
+
+                if (is_string($patch['date_period'] ?? null) && $patch['date_period'] !== '') {
+                    $parts[] = ucfirst($patch['date_period']);
+                }
+
+                if (is_string($patch['date_start'] ?? null) || is_string($patch['date_end'] ?? null)) {
+                    $parts[] = sprintf('%s to %s', (string) ($patch['date_start'] ?? '...'), (string) ($patch['date_end'] ?? '...'));
+                }
+
+                $chips[] = [
+                    'type' => 'date_window',
+                    'key' => 'date_window',
+                    'label' => 'Date window',
+                    'value_label' => $parts !== [] ? implode(' · ', $parts) : 'Cleared',
+                ];
             }
-
-            $chips[] = [
-                'type' => 'date_window',
-                'key' => 'date_window',
-                'label' => 'Date window',
-                'value_label' => $parts !== [] ? implode(' · ', $parts) : 'Cleared',
-            ];
         }
 
         return $chips;
@@ -1153,6 +1475,427 @@ final class AiQueryProposalValidator
         }
 
         return $map;
+    }
+
+    /**
+     * @param  array<string, mixed>  $currentState
+     */
+    private function resolveAnchorTimestamp(
+        ?CarbonImmutable $anchorNow,
+        array $currentState,
+        string $timezone,
+    ): CarbonImmutable {
+        if ($anchorNow !== null) {
+            return $anchorNow;
+        }
+
+        if (is_string($currentState['now'] ?? null) && trim($currentState['now']) !== '') {
+            try {
+                return CarbonImmutable::parse(trim($currentState['now']), $timezone);
+            } catch (Throwable) {
+                // Fall back to live UTC clock below.
+            }
+        }
+
+        return CarbonImmutable::now('UTC');
+    }
+
+    /**
+     * Execute Steps 2 & 3 of the FEAT-22 pipeline: resolve natural expressions via DateWindowResolver,
+     * validate raw date_start/date_end/date_period bounds, and clear stale dates on mode switch.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $patch
+     * @param  array<string, mixed>  $baseState
+     * @param  array<string, mixed>  $currentState
+     * @param  array<string, string>  $modeLabels
+     * @param  list<string>  $droppedFields
+     * @param  list<string>  $ambiguities
+     */
+    private function resolveAndValidateDateWindow(
+        AbstractTable $table,
+        TableConfig $config,
+        AiTableSchema $schema,
+        Request $request,
+        array &$patch,
+        array &$baseState,
+        array $currentState,
+        string $mergeMode,
+        ?TableViewMode $effectiveModeObject,
+        string $effectiveModeKey,
+        array $modeLabels,
+        bool $modeIsSwitching,
+        bool $hasRawDateWindowExpression,
+        ?string $rawDateWindowExpression,
+        CarbonImmutable $resolvedAnchor,
+        array &$droppedFields,
+        array &$ambiguities,
+    ): bool {
+        $isDatePaginated = $effectiveModeObject !== null && $effectiveModeObject->isDatePaginated();
+
+        if ($hasRawDateWindowExpression && $rawDateWindowExpression !== null) {
+            if (! $isDatePaginated) {
+                $droppedFields[] = 'date_window';
+                $ambiguities[] = 'The active view mode does not support date-window navigation.';
+                unset($patch['date_start'], $patch['date_end'], $patch['date_period']);
+
+                return $this->clearInheritedDatesOnNonDateMode($patch, $baseState, $currentState, $modeIsSwitching, $isDatePaginated);
+            }
+
+            $resolved = DateWindowResolver::resolveNaturalExpression(
+                expression: $rawDateWindowExpression,
+                timezone: $schema->timezone,
+                anchorNow: $resolvedAnchor,
+                viewMode: $effectiveModeObject,
+            );
+
+            if ($resolved === null) {
+                $droppedFields[] = 'date_window_expression';
+                $ambiguities[] = $this->sanitizeText(
+                    "Could not resolve date window \"{$rawDateWindowExpression}\" within the supported 366-day calendar range (1970–2100).",
+                    240,
+                );
+                unset($patch['date_start'], $patch['date_end'], $patch['date_period']);
+
+                return false;
+            }
+
+            $patch['date_start'] = $resolved['start'];
+            $patch['date_end'] = $resolved['end'];
+            $patch['date_period'] = $resolved['period'];
+
+            if ($resolved['clamped_period']) {
+                $modeLabel = $modeLabels[$effectiveModeKey] ?? Str::headline($effectiveModeKey);
+                $supportedLabels = array_map('ucfirst', $effectiveModeObject->supportedDatePeriods());
+                $supportedText = count($supportedLabels) > 1
+                    ? implode(', ', array_slice($supportedLabels, 0, -1)).', and '.end($supportedLabels)
+                    : ($supportedLabels[0] ?? 'Month');
+                $periodDisplay = ucfirst($resolved['period']);
+                $ambiguities[] = $this->sanitizeText(
+                    "{$modeLabel} view supports {$supportedText} granularities; displaying {$resolved['label']} ({$resolved['start']} – {$resolved['end']}) in {$periodDisplay} view.",
+                    240,
+                );
+            }
+
+            return false;
+        }
+
+        $hasAnyRawDateKey = array_key_exists('date_start', $patch)
+            || array_key_exists('date_end', $patch)
+            || array_key_exists('date_period', $patch);
+
+        if ($hasAnyRawDateKey) {
+            $nonNullKeys = [];
+
+            foreach (['date_start', 'date_end', 'date_period'] as $dateKey) {
+                if (isset($patch[$dateKey]) && $patch[$dateKey] !== '') {
+                    $nonNullKeys[] = $dateKey;
+                }
+            }
+
+            if ($nonNullKeys === []) {
+                return false;
+            }
+
+            if (! $isDatePaginated) {
+                foreach ($nonNullKeys as $dateKey) {
+                    $droppedFields[] = $dateKey;
+                    unset($patch[$dateKey]);
+                }
+
+                $ambiguities[] = 'The active view mode does not support date-window navigation.';
+
+                return $this->clearInheritedDatesOnNonDateMode($patch, $baseState, $currentState, $modeIsSwitching, $isDatePaginated);
+            }
+
+            $startDt = isset($patch['date_start'])
+                ? DateWindowResolver::parseStrictIsoDate((string) $patch['date_start'], $schema->timezone)
+                : null;
+            $endDt = isset($patch['date_end'])
+                ? DateWindowResolver::parseStrictIsoDate((string) $patch['date_end'], $schema->timezone)
+                : null;
+
+            $invalidStart = isset($patch['date_start']) && $startDt === null;
+            $invalidEnd = isset($patch['date_end']) && $endDt === null;
+
+            if ($invalidStart || $invalidEnd) {
+                unset($patch['date_start'], $patch['date_end'], $patch['date_period']);
+                $droppedFields[] = 'date_window';
+                $ambiguities[] = 'Date window bounds must be valid YYYY-MM-DD dates between 1970 and 2100.';
+
+                return false;
+            }
+
+            if ($startDt !== null && $endDt !== null) {
+                if ($endDt->lt($startDt)) {
+                    unset($patch['date_start'], $patch['date_end'], $patch['date_period']);
+                    $droppedFields[] = 'date_window';
+                    $ambiguities[] = 'Date window end date cannot precede start date.';
+
+                    return false;
+                }
+
+                $days = DateWindowResolver::countInclusiveCalendarDays($startDt, $endDt);
+
+                if ($days < 1 || $days > DateWindowResolver::MAX_NATURAL_WINDOW_DAYS) {
+                    unset($patch['date_start'], $patch['date_end'], $patch['date_period']);
+                    $droppedFields[] = 'date_window';
+                    $ambiguities[] = 'Date window span must not exceed '.DateWindowResolver::MAX_NATURAL_WINDOW_DAYS.' days.';
+
+                    return false;
+                }
+            }
+
+            $supportedPeriods = $effectiveModeObject->supportedDatePeriods();
+
+            if (isset($patch['date_period']) && $supportedPeriods !== [] && ! in_array($patch['date_period'], $supportedPeriods, true)) {
+                /** @var 'day'|'week'|'month'|'quarter' $origPeriod */
+                $origPeriod = $patch['date_period'];
+                $clamped = DateWindowResolver::clampPeriodToAllowed($origPeriod, $supportedPeriods);
+                $patch['date_period'] = $clamped;
+                $modeLabel = $modeLabels[$effectiveModeKey] ?? Str::headline($effectiveModeKey);
+                $ambiguities[] = $this->sanitizeText(
+                    "{$modeLabel} view does not support ".ucfirst($origPeriod).' granularity; using '.ucfirst($clamped).' view.',
+                    240,
+                );
+            }
+
+            $seedStart = isset($patch['date_start'])
+                ? (string) $patch['date_start']
+                : ($mergeMode === 'merge' && is_string($baseState['date_start'] ?? null) ? $baseState['date_start'] : null);
+            $seedEnd = isset($patch['date_end'])
+                ? (string) $patch['date_end']
+                : ($mergeMode === 'merge' && is_string($baseState['date_end'] ?? null) ? $baseState['date_end'] : null);
+            $seedPeriod = isset($patch['date_period'])
+                ? (string) $patch['date_period']
+                : ($mergeMode === 'merge' && is_string($baseState['date_period'] ?? null) ? $baseState['date_period'] : null);
+
+            $tempContext = new TableQueryContext(
+                table: $table,
+                config: $config,
+                state: new TableQueryState(
+                    mode: $effectiveModeKey,
+                    now: $resolvedAnchor->utc()->toIso8601ZuluString(),
+                    timezone: $schema->timezone,
+                    dateStart: $seedStart,
+                    dateEnd: $seedEnd,
+                    datePeriod: $seedPeriod,
+                ),
+                request: $request,
+                visibleColumns: [],
+                visibleFilters: [],
+                endpoint: 'ai_query',
+            );
+
+            $resolved = DateWindowResolver::resolve($tempContext, $effectiveModeObject);
+            $resolvedStartDt = DateWindowResolver::parseStrictIsoDate($resolved['start'], $schema->timezone);
+            $resolvedEndDt = DateWindowResolver::parseStrictIsoDate($resolved['end'], $schema->timezone);
+
+            if ($resolvedStartDt === null
+                || $resolvedEndDt === null
+                || DateWindowResolver::countInclusiveCalendarDays($resolvedStartDt, $resolvedEndDt) > DateWindowResolver::MAX_NATURAL_WINDOW_DAYS) {
+                unset($patch['date_start'], $patch['date_end'], $patch['date_period']);
+                $droppedFields[] = 'date_window';
+                $ambiguities[] = 'Date window span must not exceed '.DateWindowResolver::MAX_NATURAL_WINDOW_DAYS.' days.';
+
+                return false;
+            }
+
+            $patch['date_start'] = $resolved['start'];
+            $patch['date_end'] = $resolved['end'];
+            $patch['date_period'] = in_array($resolved['period'], $supportedPeriods, true) || $supportedPeriods === []
+                ? $resolved['period']
+                : DateWindowResolver::clampPeriodToAllowed(
+                    /** @var 'day'|'week'|'month'|'quarter' */ $resolved['period'],
+                    $supportedPeriods,
+                );
+
+            return false;
+        }
+
+        return $this->clearInheritedDatesOnNonDateMode($patch, $baseState, $currentState, $modeIsSwitching, $isDatePaginated);
+    }
+
+    /**
+     * @param  array<string, mixed>  $patch
+     * @param  array<string, mixed>  $baseState
+     * @param  array<string, mixed>  $currentState
+     */
+    private function clearInheritedDatesOnNonDateMode(
+        array &$patch,
+        array &$baseState,
+        array $currentState,
+        bool $modeIsSwitching,
+        bool $isDatePaginated,
+    ): bool {
+        if (! $modeIsSwitching || $isDatePaginated) {
+            return false;
+        }
+
+        $hadDates = false;
+
+        foreach (['date_start', 'date_end', 'date_period'] as $dateKey) {
+            if ((is_string($baseState[$dateKey] ?? null) && $baseState[$dateKey] !== '')
+                || (is_string($currentState[$dateKey] ?? null) && $currentState[$dateKey] !== '')) {
+                $hadDates = true;
+            }
+
+            unset($baseState[$dateKey]);
+        }
+
+        if ($hadDates) {
+            $patch['date_start'] = null;
+            $patch['date_end'] = null;
+            $patch['date_period'] = null;
+
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Execute Step 4: sanitize view_options against mode schema and handle Kanban group_by ergonomics.
+     *
+     * @param  array<string, mixed>  $patch
+     * @param  array<string, mixed>  $currentState
+     * @param  list<string>  $droppedFields
+     */
+    private function resolveAndSanitizeViewOptions(
+        AiTableSchema $schema,
+        array &$patch,
+        array $currentState,
+        string $mergeMode,
+        ?TableViewMode $effectiveModeObject,
+        string $effectiveModeKey,
+        ?string $deferredGroupBy,
+        bool $hasRawViewOptions,
+        mixed $rawViewOptions,
+        array &$droppedFields,
+    ): void {
+        $allowedModeOptSchemas = $schema->viewOptionSchemas[$effectiveModeKey] ?? [];
+
+        if ($deferredGroupBy !== null) {
+            if ($effectiveModeObject instanceof KanbanView) {
+                $allowedDynamicGroupBy = is_array($allowedModeOptSchemas['group_by']['enum'] ?? null)
+                    ? $allowedModeOptSchemas['group_by']['enum']
+                    : [];
+
+                if ($allowedDynamicGroupBy !== [] && in_array($deferredGroupBy, $allowedDynamicGroupBy, true)) {
+                    $rawViewOptions = is_array($rawViewOptions) ? $rawViewOptions : [];
+
+                    if (! array_key_exists('group_by', $rawViewOptions)) {
+                        $rawViewOptions['group_by'] = $deferredGroupBy;
+                    }
+
+                    $hasRawViewOptions = true;
+                } elseif ($deferredGroupBy !== $effectiveModeObject->getGroupByColumn()) {
+                    $droppedFields[] = 'group_by';
+                }
+            } else {
+                $droppedFields[] = 'group_by';
+            }
+        }
+
+        if (! $hasRawViewOptions || $rawViewOptions === null) {
+            return;
+        }
+
+        if (! is_array($rawViewOptions)) {
+            $droppedFields[] = 'view_options';
+
+            return;
+        }
+
+        $currentOptions = is_array($currentState['view_options'] ?? null) ? $currentState['view_options'] : [];
+        $sanitized = [];
+
+        foreach ($rawViewOptions as $rawOptKey => $optValue) {
+            $optKey = (string) $rawOptKey;
+
+            if (self::isPrototypePollutionKey($optKey) || (is_array($optValue) && self::hasPrototypePollutionKeys($optValue))) {
+                $droppedFields[] = "view_options.{$optKey}";
+
+                continue;
+            }
+
+            if (! isset($allowedModeOptSchemas[$optKey])) {
+                $droppedFields[] = "view_options.{$optKey}";
+
+                continue;
+            }
+
+            if ($optValue === null || $optValue === '') {
+                if ($mergeMode === 'merge' && array_key_exists($optKey, $currentOptions)) {
+                    $sanitized[$optKey] = null;
+                }
+
+                continue;
+            }
+
+            $optSchema = $allowedModeOptSchemas[$optKey];
+
+            if (isset($optSchema['enum']) && is_array($optSchema['enum']) && ! in_array($optValue, $optSchema['enum'], true)) {
+                $droppedFields[] = "view_options.{$optKey}";
+
+                continue;
+            }
+
+            if (is_string($optValue)) {
+                $clean = trim($this->stripControlBytes($optValue));
+
+                if ($clean === '') {
+                    continue;
+                }
+
+                $sanitized[$optKey] = $clean;
+            } elseif (is_bool($optValue) || is_int($optValue) || is_float($optValue)) {
+                $sanitized[$optKey] = $optValue;
+            } else {
+                $droppedFields[] = "view_options.{$optKey}";
+            }
+        }
+
+        if ($sanitized !== []) {
+            $patch['view_options'] = $sanitized;
+        }
+    }
+
+    /**
+     * @param  array<string, string>  $colLabels
+     * @param  array<string, string>  $groupLabels
+     */
+    private function formatViewOptionChipValue(string $optKey, mixed $optVal, array $colLabels, array $groupLabels): string
+    {
+        if ($optVal === null || $optVal === '') {
+            return 'Cleared';
+        }
+
+        if (is_bool($optVal)) {
+            return $optVal ? 'Yes' : 'No';
+        }
+
+        $strVal = (string) $optVal;
+
+        if ($optKey === 'group_by' || $optKey === 'swimlane_by') {
+            return $this->sanitizeText($colLabels[$strVal] ?? $groupLabels[$strVal] ?? Str::headline($strVal), 200);
+        }
+
+        return $this->sanitizeText(Str::headline($strVal), 200);
+    }
+
+    /**
+     * @param  list<string>  $messages
+     */
+    private function errorMentionsAfterOrEqual(array $messages): bool
+    {
+        foreach ($messages as $message) {
+            if (str_contains(strtolower($message), 'after') || str_contains(strtolower($message), 'date')) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
