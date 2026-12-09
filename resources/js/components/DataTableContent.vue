@@ -65,6 +65,7 @@ const TableAiSummaryDrawer = defineAsyncComponent(() => import('@tabula/componen
 const TableAiSavedViewPreview = defineAsyncComponent(
     () => import('@tabula/components/TableAiSavedViewPreview.vue'),
 )
+const TableAiWhatIfDrawer = defineAsyncComponent(() => import('@tabula/components/TableAiWhatIfDrawer.vue'))
 
 const props = withDefaults(
     defineProps<{
@@ -133,6 +134,8 @@ const isAiSummaryOpen = shallowRef(false)
 const hasOpenedAiSummary = shallowRef(false)
 const isAiSavedViewOpen = shallowRef(false)
 const hasOpenedAiSavedView = shallowRef(false)
+const isAiWhatIfOpen = shallowRef(false)
+const hasOpenedAiWhatIf = shallowRef(false)
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
 const hasOpenedActionModal = shallowRef(
     tableState.pendingInteractionConfirm.value !== null ||
@@ -227,7 +230,10 @@ const canOpenAiQueryOrPrefill = computed<boolean>(() =>
 )
 
 const canOpenAiBar = computed<boolean>(
-    () => canOpenAiQueryOrPrefill.value || tableState.ai.canQuickCreatePrefill.value,
+    () =>
+        canOpenAiQueryOrPrefill.value ||
+        tableState.ai.canQuickCreatePrefill.value ||
+        tableState.ai.canInvestigateOutliers.value,
 )
 
 function resolveOptionalBridgeModal(key: string): Component | null {
@@ -300,7 +306,7 @@ function openAiAssistantBar(
     }
     if (mode === 'quick-create' && tableState.ai.canQuickCreatePrefill.value) {
         aiAssistantMode.value = 'quick-create'
-    } else if (canOpenAiQueryOrPrefill.value) {
+    } else if (canOpenAiQueryOrPrefill.value || tableState.ai.canInvestigateOutliers.value) {
         aiAssistantMode.value = 'query'
     } else if (tableState.ai.canQuickCreatePrefill.value) {
         aiAssistantMode.value = 'quick-create'
@@ -314,7 +320,9 @@ function openAiAssistantBar(
     ) {
         const trimmed = initialPrompt.trim()
         tableState.ai.setPrompt(trimmed)
-        void tableState.ai.submitAiQuery(trimmed)
+        if (canOpenAiQueryOrPrefill.value) {
+            void tableState.ai.submitAiQuery(trimmed)
+        }
     }
 }
 
@@ -330,8 +338,12 @@ function closeAiAssistantBar(): void {
                     ? (rootRef.value?.querySelector<HTMLElement>(
                           '[data-tabula-quick-create-ai-trigger]',
                       ) ??
-                      rootRef.value?.querySelector<HTMLElement>('[data-tabula-ai-query-trigger]'))
-                    : (rootRef.value?.querySelector<HTMLElement>('[data-tabula-ai-query-trigger]') ??
+                      rootRef.value?.querySelector<HTMLElement>(
+                          '[data-tabula-ai-query-trigger], [data-tabula-ai-investigate-trigger]',
+                      ))
+                    : (rootRef.value?.querySelector<HTMLElement>(
+                          '[data-tabula-ai-query-trigger], [data-tabula-ai-investigate-trigger]',
+                      ) ??
                       rootRef.value?.querySelector<HTMLElement>(
                           '[data-tabula-quick-create-ai-trigger]',
                       ))
@@ -397,6 +409,46 @@ function onRunSummaryFollowUp(followUpPrompt: string): void {
     isAiSummaryOpen.value = false
     if (canOpenAiQueryOrPrefill.value) {
         openAiAssistantBar(followUpPrompt)
+    }
+}
+
+function onInspectSummaryOutlier(): void {
+    isAiSummaryOpen.value = false
+    aiAssistantMode.value = 'query'
+    hasOpenedAiBar.value = true
+    isAiBarOpen.value = true
+}
+
+function openAiWhatIfDrawer(): void {
+    if (!tableState.ai.canWhatIfSimulation.value) {
+        return
+    }
+    hasOpenedAiWhatIf.value = true
+    isAiWhatIfOpen.value = true
+}
+
+function closeAiWhatIfDrawer(): void {
+    isAiWhatIfOpen.value = false
+}
+
+function onWhatIfApplyScope(): void {
+    tableState.ai.applyWhatIfScopeToView()
+}
+
+function onWhatIfHandoffBatchEdit(): void {
+    isAiWhatIfOpen.value = false
+    if (tableState.ai.whatIfResult.value?.handoffs.filter_view.available) {
+        tableState.ai.applyWhatIfScopeToView()
+    }
+    if (tableState.schema.value.capabilities.batch_cell_editing) {
+        tableState.toggleBatchEditMode(true)
+    }
+}
+
+function onWhatIfHandoffBulkAction(): void {
+    isAiWhatIfOpen.value = false
+    if (tableState.ai.whatIfResult.value?.handoffs.filter_view.available) {
+        tableState.ai.applyWhatIfScopeToView()
     }
 }
 
@@ -725,6 +777,8 @@ function onRootKeydown(event: KeyboardEvent): void {
             @toggle-sidebar="isSidebarOpen = !isSidebarOpen"
             @open-ai-query="openAiAssistantBar()"
             @open-ai-summary="openAiSummaryDrawer()"
+            @open-ai-investigate="openAiAssistantBar()"
+            @open-ai-what-if="openAiWhatIfDrawer()"
         >
             <template v-if="slots.filters" #filters="slotProps">
                 <slot name="filters" v-bind="slotProps" />
@@ -1097,6 +1151,8 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-ai-summary="openAiSummaryDrawer()"
             @open-ai-saved-view="openAiSavedViewPreview()"
             @open-ai-quick-create="openAiAssistantBar(undefined, 'quick-create')"
+            @open-ai-investigate="openAiAssistantBar()"
+            @open-ai-what-if="openAiWhatIfDrawer()"
         />
         <slot
             v-if="slots['ai-summary']"
@@ -1115,6 +1171,27 @@ function onRootKeydown(event: KeyboardEvent): void {
             :ui="effectiveUi"
             @close="closeAiSummaryDrawer"
             @run-follow-up="onRunSummaryFollowUp"
+            @inspect-outlier="onInspectSummaryOutlier"
+        />
+        <slot
+            v-if="slots['ai-what-if']"
+            name="ai-what-if"
+            :table="tableState"
+            :ai="tableState.ai"
+        />
+        <TableAiWhatIfDrawer
+            v-else-if="
+                hasOpenedAiWhatIf &&
+                tableState.schema.value.ai !== null &&
+                tableState.schema.value.capabilities.ai_what_if_simulation
+            "
+            :table="tableState"
+            :open="isAiWhatIfOpen"
+            :ui="effectiveUi"
+            @close="closeAiWhatIfDrawer"
+            @apply-scope="onWhatIfApplyScope"
+            @handoff-batch-edit="onWhatIfHandoffBatchEdit"
+            @handoff-bulk-action="onWhatIfHandoffBulkAction"
         />
         <slot
             v-if="slots['ai-saved-view']"

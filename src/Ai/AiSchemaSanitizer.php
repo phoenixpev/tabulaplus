@@ -16,21 +16,31 @@ use Tabula\Ai\DTO\AiAggregateSnapshot;
 use Tabula\Ai\DTO\AiImportAssistRequest;
 use Tabula\Ai\DTO\AiQuickCreateSchema;
 use Tabula\Ai\DTO\AiSavedViewContext;
+use Tabula\Ai\DTO\AiSimulatableColumn;
+use Tabula\Ai\DTO\AiSimulationDimension;
 use Tabula\Ai\DTO\AiTableSchema;
+use Tabula\Ai\DTO\AiWhatIfCatalog;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\BooleanColumn;
 use Tabula\Columns\Column;
+use Tabula\Columns\ComputedColumn;
 use Tabula\Columns\CountColumn;
 use Tabula\Columns\DateColumn;
 use Tabula\Columns\EnumColumn;
+use Tabula\Columns\ExistsColumn;
 use Tabula\Columns\MoneyColumn;
 use Tabula\Columns\NumberColumn;
 use Tabula\Columns\SumColumn;
+use Tabula\Columns\TextColumn;
+use Tabula\Components\Cells\BooleanCell;
 use Tabula\Components\Cells\CheckboxCell;
 use Tabula\Components\Cells\DateCell;
+use Tabula\Components\Cells\EditableMoneyCell;
+use Tabula\Components\Cells\EditableNumberCell;
 use Tabula\Components\Cells\EnumCell;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\Cells\MoneyCell;
+use Tabula\Components\Cells\NumberCell;
 use Tabula\Components\Cells\ProgressCell;
 use Tabula\Components\Cells\TagListCell;
 use Tabula\Components\Cells\ToggleCell;
@@ -50,7 +60,10 @@ use Tabula\Imports\ImportConfig;
 use Tabula\Query\TableExecutionResult;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Security\PolicyResolver;
+use Tabula\Support\Bcp47Locale;
 use Tabula\Support\ContainerConfig;
+use Tabula\Support\Iso4217;
+use Tabula\Support\JsonPathSql;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
@@ -70,6 +83,9 @@ final class AiSchemaSanitizer
     /** @var WeakMap<Request, array<string, AiQuickCreateSchema>>|null */
     private static ?WeakMap $requestQuickCreateSchemaCache = null;
 
+    /** @var WeakMap<Request, array<string, AiWhatIfCatalog>>|null */
+    private static ?WeakMap $requestWhatIfCatalogCache = null;
+
     public function __construct(
         private readonly ?AiPrefillSchemaBuilder $prefillSchemaBuilder = null,
     ) {}
@@ -79,6 +95,7 @@ final class AiSchemaSanitizer
         if ($request === null) {
             self::$requestSchemaCache = null;
             self::$requestQuickCreateSchemaCache = null;
+            self::$requestWhatIfCatalogCache = null;
 
             return;
         }
@@ -89,6 +106,10 @@ final class AiSchemaSanitizer
 
         if (self::$requestQuickCreateSchemaCache !== null) {
             unset(self::$requestQuickCreateSchemaCache[$request]);
+        }
+
+        if (self::$requestWhatIfCatalogCache !== null) {
+            unset(self::$requestWhatIfCatalogCache[$request]);
         }
     }
 
@@ -372,6 +393,8 @@ final class AiSchemaSanitizer
                 $alertPrefillSchema = $prefillBuilder->buildAlertSchema($table, $config, $aiConfig, $request);
             }
         }
+
+        $multiLanguageEnabled = $aiConfig->allowsMultiLanguage();
         $hashPayload = [
             'table_name' => $table->name(),
             'locale' => $locale,
@@ -412,6 +435,22 @@ final class AiSchemaSanitizer
             $hashPayload['view_option_schemas'] = $viewOptionSchemas;
         }
 
+        $responseLocaleMode = 'table_locale';
+        $allowedResponseLocales = [];
+        $tableDirection = 'ltr';
+
+        if ($multiLanguageEnabled) {
+            $normalizedLocale = Bcp47Locale::normalize($locale) ?? 'en';
+            $tableDirection = Bcp47Locale::direction($normalizedLocale);
+            $responseLocaleMode = $aiConfig->getResponseLocaleMode();
+            $allowedResponseLocales = $aiConfig->getAllowedResponseLocales();
+
+            $hashPayload['multi_language_enabled'] = true;
+            $hashPayload['response_locale_mode'] = $responseLocaleMode;
+            $hashPayload['allowed_response_locales'] = $allowedResponseLocales;
+            $hashPayload['table_dir'] = $tableDirection;
+        }
+
         $schemaHash = hash('sha256', json_encode($hashPayload, JSON_THROW_ON_ERROR));
 
         $schema = new AiTableSchema(
@@ -433,6 +472,10 @@ final class AiSchemaSanitizer
             viewModes: $viewModes,
             perPageOptions: $perPageOptions,
             systemContext: $systemContext,
+            multiLanguageEnabled: $multiLanguageEnabled,
+            responseLocaleMode: $responseLocaleMode,
+            allowedResponseLocales: $allowedResponseLocales,
+            tableDirection: $tableDirection,
             exportPrefillSchema: $exportPrefillSchema,
             schedulePrefillSchema: $schedulePrefillSchema,
             alertPrefillSchema: $alertPrefillSchema,
@@ -568,6 +611,303 @@ final class AiSchemaSanitizer
         self::$requestQuickCreateSchemaCache[$request] = $bucket;
 
         return $schema;
+    }
+
+    /**
+     * Build the actor-authorized What-If simulation catalog of eligible numeric/currency columns and dimensions.
+     *
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function buildWhatIfCatalog(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+    ): AiWhatIfCatalog {
+        self::$requestWhatIfCatalogCache ??= new WeakMap;
+
+        $locale = app()->getLocale();
+        $user = $request->user();
+        $userKey = $user !== null
+            ? (is_object($user) ? spl_object_id($user).':' : '').(string) $user->getAuthIdentifier()
+            : 'guest';
+
+        $cacheKey = implode("\0", [
+            spl_object_id($table),
+            spl_object_id($config),
+            spl_object_id($aiConfig),
+            $locale,
+            $userKey,
+        ]);
+
+        $bucket = self::$requestWhatIfCatalogCache[$request] ?? [];
+
+        if (isset($bucket[$cacheKey])) {
+            return $bucket[$cacheKey];
+        }
+
+        $builder = TableBuilder::resolve($table, $config, $request);
+        $targets = TableQueryEngine::resolveSensitiveColumnTargets($builder);
+        $sensitiveKeys = $targets['keys'];
+        $sensitiveAttributes = $targets['attributes'];
+        $excludedColumns = array_flip($aiConfig->getExcludedColumns());
+        $excludedSimColumns = array_flip($aiConfig->getWhatIfSimulationExcludedColumns());
+        $hasCustomDataSource = $table->dataSource() !== null;
+
+        $isBlockedTarget = static function (string $key, ?string $attribute = null, ?string $jsonPath = null) use (
+            $sensitiveKeys,
+            $sensitiveAttributes,
+            $excludedColumns,
+            $excludedSimColumns,
+        ): bool {
+            if (isset($sensitiveKeys[$key]) || isset($excludedColumns[$key]) || isset($excludedSimColumns[$key])) {
+                return true;
+            }
+
+            if (TableQueryEngine::matchesSensitiveTarget($key, $sensitiveAttributes)
+                || TableQueryEngine::matchesSensitiveTarget($attribute, $sensitiveAttributes)
+                || TableQueryEngine::matchesSensitiveTarget($jsonPath, $sensitiveAttributes)) {
+                return true;
+            }
+
+            if ($attribute !== null && (isset($excludedColumns[$attribute]) || isset($excludedSimColumns[$attribute]))) {
+                return true;
+            }
+
+            return false;
+        };
+
+        $simulatableColumns = [];
+
+        foreach ($builder->columns() as $column) {
+            if (! $column->isVisible($request)) {
+                continue;
+            }
+
+            $component = $column->getComponent();
+
+            if ($component instanceof MaskedTextCell) {
+                continue;
+            }
+
+            $colKey = $column->getKey();
+
+            if ($isBlockedTarget($colKey, $column->getAttribute(), $column->getJsonPath())) {
+                continue;
+            }
+
+            if ($column instanceof CountColumn
+                || $column instanceof SumColumn
+                || $column instanceof ExistsColumn
+                || $column->isRelationAggregate()
+                || $column instanceof BooleanColumn
+                || $column instanceof DateColumn
+                || $column instanceof EnumColumn
+                || $column instanceof TextColumn
+                || $component instanceof ProgressCell) {
+                continue;
+            }
+
+            $isMoney = $column instanceof MoneyColumn || $component instanceof MoneyCell;
+            $isNumber = $column instanceof NumberColumn || $component instanceof NumberCell;
+
+            if (! $isMoney && ! $isNumber) {
+                continue;
+            }
+
+            $currencyCol = null;
+            $currency = null;
+            $inCents = false;
+
+            if ($component instanceof MoneyCell) {
+                $inCents = $component->isInCents();
+                $currencyCol = $component->getCurrencyColumn();
+
+                if ($currencyCol !== null && $currencyCol !== '') {
+                    if ($isBlockedTarget($currencyCol, $currencyCol)) {
+                        continue;
+                    }
+                } else {
+                    $currencyCol = null;
+                    $currency = strtoupper(trim($component->getCurrency()));
+                }
+            }
+
+            $props = $component->schemaProps($request);
+            $minProp = $props['min'] ?? null;
+            $hasNonNegativeMin = is_numeric($minProp) && (float) $minProp >= 0;
+
+            if ($component instanceof EditableMoneyCell) {
+                $allowNegative = (($props['allow_negative'] ?? false) === true) && ! $hasNonNegativeMin;
+            } else {
+                $allowNegative = ! $hasNonNegativeMin;
+            }
+
+            $rawDecimals = is_int($props['decimals'] ?? null) ? $props['decimals'] : 0;
+            $decimals = $isMoney
+                ? ($rawDecimals > 0 ? $rawDecimals : Iso4217::exponent($component instanceof MoneyCell ? $component->getCurrency() : 'USD'))
+                : $rawDecimals;
+
+            $sqlSafeCurrencyCol = $currencyCol === null
+                || ! str_contains($currencyCol, '.')
+                || JsonPathSql::isJsonPath($currencyCol);
+            $sqlSafeComputed = ! ($column instanceof ComputedColumn) || $column->getSelectRaw() !== null;
+            $executionStrategy = ! $hasCustomDataSource
+                && $column->getValueResolver() === null
+                && ! $column->usesDotRelation()
+                && $sqlSafeCurrencyCol
+                && $sqlSafeComputed
+                    ? 'sql'
+                    : 'chunked_php';
+
+            $simulatableColumns[] = new AiSimulatableColumn(
+                key: $colKey,
+                label: $column->getLabel(),
+                kind: $isMoney ? 'money' : 'number',
+                inCents: $inCents,
+                currency: $currency,
+                currencyColumn: $currencyCol,
+                decimals: $decimals,
+                prefix: is_string($props['prefix'] ?? null) ? $props['prefix'] : null,
+                suffix: is_string($props['suffix'] ?? null) ? $props['suffix'] : null,
+                unit: $column->getUnit(),
+                allowNegative: $allowNegative,
+                editable: $component instanceof EditableMoneyCell || $component instanceof EditableNumberCell,
+                executionStrategy: $executionStrategy,
+                locale: is_string($props['locale'] ?? null) ? $props['locale'] : null,
+            );
+        }
+
+        $dimensions = [];
+        $seenDimKeys = [];
+
+        foreach ($builder->groupByOptions() as $group) {
+            if (! $group instanceof RowGroup || ! $group->isAuthorized($request)) {
+                continue;
+            }
+
+            $groupKey = $group->getKey();
+
+            if ($isBlockedTarget($groupKey, $group->getColumn(), $group->getJsonPath())) {
+                continue;
+            }
+
+            $seenDimKeys[$groupKey] = true;
+            $attribute = $group->getColumn();
+            $jsonPath = $group->getJsonPath();
+            $sqlGroupable = ! $hasCustomDataSource && ($jsonPath !== null || ! str_contains($attribute, '.'));
+
+            $dimensions[] = new AiSimulationDimension(
+                key: $groupKey,
+                label: $group->getLabel(),
+                source: 'row_group',
+                attribute: $attribute,
+                jsonPath: $jsonPath,
+                optionLabels: [],
+                sqlGroupable: $sqlGroupable,
+            );
+
+            if (count($dimensions) >= 20) {
+                break;
+            }
+        }
+
+        if (count($dimensions) < 20) {
+            foreach ($builder->columns() as $column) {
+                if (! $column->isVisible($request)) {
+                    continue;
+                }
+
+                $component = $column->getComponent();
+
+                if ($component instanceof MaskedTextCell) {
+                    continue;
+                }
+
+                if ($column instanceof CountColumn
+                    || $column instanceof SumColumn
+                    || $column instanceof ExistsColumn
+                    || $column->isRelationAggregate()) {
+                    continue;
+                }
+
+                if (! ($column instanceof EnumColumn
+                    || $column instanceof BooleanColumn
+                    || $component instanceof EnumCell
+                    || $component instanceof BooleanCell)) {
+                    continue;
+                }
+
+                $colKey = $column->getKey();
+
+                if (isset($seenDimKeys[$colKey])) {
+                    continue;
+                }
+
+                if ($isBlockedTarget($colKey, $column->getAttribute(), $column->getJsonPath())) {
+                    continue;
+                }
+
+                $optionLabels = [];
+
+                if ($component instanceof EnumCell) {
+                    $props = $component->schemaProps($request);
+                    $labels = is_array($props['labels'] ?? null) ? $props['labels'] : [];
+
+                    foreach ($labels as $optKey => $optLabel) {
+                        $optionLabels[(string) $optKey] = (string) $optLabel;
+                    }
+                } elseif ($component instanceof BooleanCell) {
+                    $props = $component->schemaProps($request);
+                    $optionLabels = [
+                        '1' => is_string($props['true_label'] ?? null) ? $props['true_label'] : 'Yes',
+                        '0' => is_string($props['false_label'] ?? null) ? $props['false_label'] : 'No',
+                    ];
+                }
+
+                $attribute = $column->getAttribute();
+                $jsonPath = $column->getJsonPath();
+                $sqlGroupable = ! $hasCustomDataSource
+                    && $column->getValueResolver() === null
+                    && (! ($column instanceof ComputedColumn) || $column->getSelectRaw() !== null)
+                    && ($jsonPath !== null || ! str_contains($attribute, '.'));
+
+                $seenDimKeys[$colKey] = true;
+                $dimensions[] = new AiSimulationDimension(
+                    key: $colKey,
+                    label: $column->getLabel(),
+                    source: 'column',
+                    attribute: $attribute,
+                    jsonPath: $jsonPath,
+                    optionLabels: $optionLabels,
+                    sqlGroupable: $sqlGroupable,
+                );
+
+                if (count($dimensions) >= 20) {
+                    break;
+                }
+            }
+        }
+
+        $catalogHash = hash('sha256', json_encode([
+            'columns' => array_map(static fn (AiSimulatableColumn $c): array => $c->toArray(), $simulatableColumns),
+            'dimensions' => array_map(static fn (AiSimulationDimension $d): array => [
+                ...$d->toArray(),
+                'sql_groupable' => $d->sqlGroupable,
+            ], $dimensions),
+        ], JSON_THROW_ON_ERROR));
+
+        $catalog = new AiWhatIfCatalog(
+            catalogHash: $catalogHash,
+            columns: $simulatableColumns,
+            dimensions: $dimensions,
+        );
+
+        $bucket = self::$requestWhatIfCatalogCache[$request] ?? [];
+        $bucket[$cacheKey] = $catalog;
+        self::$requestWhatIfCatalogCache[$request] = $bucket;
+
+        return $catalog;
     }
 
     /**
@@ -927,14 +1267,22 @@ final class AiSchemaSanitizer
             }
         }
 
+        $rawLocale = app()->getLocale();
+        $multiLanguage = $aiConfig->allowsMultiLanguage();
+        $responseLocale = $multiLanguage
+            ? Bcp47Locale::resolveAllowedFallback($rawLocale, $aiConfig->getAllowedResponseLocales())
+            : null;
+
         return new AiImportAssistRequest(
             tableName: $tableName,
             headers: $headers,
             targetColumns: $targetColumns,
             heuristicMapping: $heuristicMapping,
             sampleValuesByHeader: $sampleValuesByHeader,
-            locale: app()->getLocale(),
+            locale: $rawLocale,
             maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+            responseLocale: $responseLocale,
+            multiLanguage: $multiLanguage,
         );
     }
 
@@ -1557,6 +1905,10 @@ final class AiSchemaSanitizer
                 ? array_slice(array_values($schema['options']), 0, $aiConfig->getMaxEnumOptions())
                 : [];
 
+            if ($aiConfig->allowsMultiLanguage()) {
+                $options = $this->attachEnumSynonyms($options, $filter->getKey(), $aiConfig);
+            }
+
             return [
                 'key' => $filter->getKey(),
                 'label' => $filter->getLabel(),
@@ -1584,7 +1936,10 @@ final class AiSchemaSanitizer
         } elseif ($filter instanceof HasRelationFilter) {
             $entry['allow_count'] = (bool) ($schema['allow_count'] ?? true);
         } elseif (isset($schema['options']) && is_array($schema['options'])) {
-            $entry['options'] = array_slice(array_values($schema['options']), 0, $aiConfig->getMaxEnumOptions());
+            $options = array_slice(array_values($schema['options']), 0, $aiConfig->getMaxEnumOptions());
+            $entry['options'] = $aiConfig->allowsMultiLanguage()
+                ? $this->attachEnumSynonyms($options, $filter->getKey(), $aiConfig)
+                : $options;
         } elseif ($filter instanceof CallbackFilter && isset($schema['input_type'])) {
             $entry['input_type'] = $schema['input_type'];
         }
@@ -1700,15 +2055,37 @@ final class AiSchemaSanitizer
         return $value;
     }
 
-    private function stripControlBytes(string $value): string
+    /**
+     * @param  list<mixed>  $options
+     * @return list<mixed>
+     */
+    private function attachEnumSynonyms(array $options, string $filterKey, AiConfig $aiConfig): array
     {
-        $cleaned = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/u', '', $value);
+        $filterSynonyms = $aiConfig->getEnumSynonyms()[$filterKey] ?? null;
 
-        if ($cleaned === null) {
-            $cleaned = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $value);
+        if (! is_array($filterSynonyms) || $filterSynonyms === []) {
+            return $options;
         }
 
-        return (string) $cleaned;
+        foreach ($options as $index => $opt) {
+            if (! is_array($opt) || ! array_key_exists('value', $opt) || ! is_scalar($opt['value'])) {
+                continue;
+            }
+
+            $valueKey = (string) $opt['value'];
+
+            if (isset($filterSynonyms[$valueKey]) && $filterSynonyms[$valueKey] !== []) {
+                $opt['synonyms'] = $filterSynonyms[$valueKey];
+                $options[$index] = $opt;
+            }
+        }
+
+        return $options;
+    }
+
+    private function stripControlBytes(string $value): string
+    {
+        return Bcp47Locale::stripUnsafeBidiAndControl($value);
     }
 
     private function scrubPii(string $value): string

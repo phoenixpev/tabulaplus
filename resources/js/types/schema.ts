@@ -79,6 +79,10 @@ export interface TableCapabilities {
     ai_view_navigation?: boolean | undefined
     scheduled_reports?: boolean | undefined
     table_alerts?: boolean | undefined
+    ai_multi_turn?: boolean | undefined
+    ai_multi_language?: boolean | undefined
+    ai_outlier_investigation?: boolean | undefined
+    ai_what_if_simulation?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -495,6 +499,8 @@ export interface GroupByOptionSchema {
     label: string
 }
 
+export type AiResponseLocaleMode = 'table_locale' | 'match_prompt'
+
 export interface TableAiSchema {
     query: boolean
     summarize: boolean
@@ -505,12 +511,19 @@ export interface TableAiSchema {
     schedule_prefill?: boolean | undefined
     alert_prefill?: boolean | undefined
     view_navigation?: boolean | undefined
+    multi_language?: boolean | undefined
+    response_locale_mode?: AiResponseLocaleMode | undefined
+    outlier_investigation?: boolean | undefined
+    what_if_simulation?: boolean | undefined
     max_prompt_length: number
     max_quick_create_snippet_length?: number | undefined
     merge_mode: 'merge' | 'replace'
     example_prompts: string[]
     quick_create_example_snippets?: readonly string[] | undefined
+    what_if_example_prompts?: readonly string[] | undefined
     allow_row_sample: boolean
+    multi_turn?: boolean | undefined
+    max_turns?: number | undefined
 }
 
 export interface TableSchema {

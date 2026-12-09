@@ -541,6 +541,10 @@ final class TablePayloadSerializer
                     'ai_schedule_prefill' => false,
                     'ai_alert_prefill' => false,
                     'ai_view_navigation' => false,
+                    'ai_multi_turn' => false,
+                    'ai_multi_language' => false,
+                    'ai_outlier_investigation' => false,
+                    'ai_what_if_simulation' => false,
                 ]);
             }
 
@@ -710,6 +714,8 @@ final class TablePayloadSerializer
             'ai_import_assist' => null,
             'ai_saved_views' => null,
             'ai_quick_create' => null,
+            'ai_investigate' => null,
+            'ai_what_if' => null,
         ];
 
         return $payload;
@@ -951,6 +957,10 @@ final class TablePayloadSerializer
         $aiSchedulePrefillEnabled = false;
         $aiAlertPrefillEnabled = false;
         $aiViewNavigationEnabled = false;
+        $aiMultiTurnEnabled = false;
+        $aiMultiLanguageEnabled = false;
+        $aiOutlierInvestigationEnabled = false;
+        $aiWhatIfEnabled = false;
         $aiSchema = null;
 
         if ($aiConfig instanceof AiConfig) {
@@ -975,6 +985,9 @@ final class TablePayloadSerializer
             $aiSchedulePrefillEnabled = $exportsEnabled && $aiConfig->allowsSchedulePrefill() && PolicyResolver::authorizeAi($aiConfig, 'schedule_prefill', $table, $config, $request);
             $aiAlertPrefillEnabled = $aiConfig->allowsAlertPrefill() && PolicyResolver::authorizeAi($aiConfig, 'alert_prefill', $table, $config, $request);
             $aiViewNavigationEnabled = $aiQueryEnabled && $aiConfig->allowsViewNavigation();
+            $aiMultiTurnEnabled = $aiQueryEnabled && $aiConfig->allowsMultiTurn();
+            $aiOutlierInvestigationEnabled = $aiConfig->allowsOutlierInvestigation() && PolicyResolver::authorizeAi($aiConfig, 'outlier_investigation', $table, $config, $request);
+            $aiWhatIfEnabled = $aiConfig->allowsWhatIfSimulation() && PolicyResolver::authorizeAi($aiConfig, 'what_if_simulation', $table, $config, $request);
 
             if ($aiQueryEnabled
                 || $aiSummarizeEnabled
@@ -984,7 +997,10 @@ final class TablePayloadSerializer
                 || $aiExportPrefillEnabled
                 || $aiSchedulePrefillEnabled
                 || $aiAlertPrefillEnabled
+                || $aiOutlierInvestigationEnabled
+                || $aiWhatIfEnabled
             ) {
+                $aiMultiLanguageEnabled = $aiConfig->allowsMultiLanguage();
                 $aiSchema = [
                     'query' => $aiQueryEnabled,
                     'summarize' => $aiSummarizeEnabled,
@@ -995,13 +1011,26 @@ final class TablePayloadSerializer
                     'schedule_prefill' => $aiSchedulePrefillEnabled,
                     'alert_prefill' => $aiAlertPrefillEnabled,
                     'view_navigation' => $aiViewNavigationEnabled,
+                    'multi_language' => $aiMultiLanguageEnabled,
+                    'outlier_investigation' => $aiOutlierInvestigationEnabled,
                     'max_prompt_length' => $aiConfig->getMaxPromptLength(),
                     'max_quick_create_snippet_length' => $aiConfig->getMaxQuickCreateSnippetLength(),
                     'merge_mode' => $aiConfig->getMergeMode(),
                     'example_prompts' => $aiConfig->getExamplePrompts(),
                     'quick_create_example_snippets' => $aiConfig->getQuickCreateExampleSnippets(),
                     'allow_row_sample' => $aiConfig->allowsRowSample(),
+                    'multi_turn' => $aiMultiTurnEnabled,
+                    'max_turns' => $aiMultiTurnEnabled ? $aiConfig->getMaxTurns() : 0,
                 ];
+
+                if ($aiMultiLanguageEnabled) {
+                    $aiSchema['response_locale_mode'] = $aiConfig->getResponseLocaleMode();
+                }
+
+                if ($aiWhatIfEnabled) {
+                    $aiSchema['what_if_simulation'] = true;
+                    $aiSchema['what_if_example_prompts'] = $aiConfig->getWhatIfSimulationExamplePrompts();
+                }
             }
         }
 
@@ -1124,6 +1153,10 @@ final class TablePayloadSerializer
                 'ai_schedule_prefill' => $aiSchedulePrefillEnabled,
                 'ai_alert_prefill' => $aiAlertPrefillEnabled,
                 'ai_view_navigation' => $aiViewNavigationEnabled,
+                'ai_multi_turn' => $aiMultiTurnEnabled,
+                'ai_multi_language' => $aiMultiLanguageEnabled,
+                'ai_outlier_investigation' => $aiOutlierInvestigationEnabled,
+                'ai_what_if_simulation' => $aiWhatIfEnabled,
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',

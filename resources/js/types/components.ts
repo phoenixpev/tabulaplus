@@ -51,7 +51,10 @@ import type {
     AiAlertPrefill,
     AiExportPrefill,
     AiImportAssistResponse,
+    AiOutlierInvestigationCard,
+    AiOutlierInvestigationResponse,
     AiQueryIntent,
+    AiQueryPatch,
     AiQueryProposalResponse,
     AiQuickCreateFieldMeta,
     AiQuickCreateMergeMode,
@@ -60,6 +63,8 @@ import type {
     AiSavedViewProposalResponse,
     AiSchedulePrefill,
     AiSummaryResponse,
+    AiWhatIfSimulationResponse,
+    AiWhatIfSpecOverride,
     AiWorkflowPrefill,
     BatchComponentInteractionItem,
     BatchComponentInteractionResponse,
@@ -221,10 +226,13 @@ export interface DataTableUiClasses {
     compareModal?: string | undefined
     aiBar?: string | undefined
     aiProposal?: string | undefined
+    aiThread?: string | undefined
     aiSummaryDrawer?: string | undefined
     aiSavedViewModal?: string | undefined
     quickCreateAiPanel?: string | undefined
     quickCreateAiBanner?: string | undefined
+    aiOutlierCards?: string | undefined
+    aiWhatIfDrawer?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -558,6 +566,17 @@ export interface UseTableAiOptions {
     onError?: ((error: Error) => void) | undefined
 }
 
+export interface AiConversationTurnEntry {
+    id: string
+    prompt: string
+    applied_explanation: string
+    applied_patch: AiQueryPatch
+    previous_state: TableQueryState
+    applied_at: number
+    response_locale?: string | null | undefined
+    response_dir?: 'ltr' | 'rtl' | null | undefined
+}
+
 export interface UseTableAiReturn {
     canQuery: ComputedRef<boolean>
     canSummarize: ComputedRef<boolean>
@@ -568,12 +587,20 @@ export interface UseTableAiReturn {
     canSchedulePrefill: ComputedRef<boolean>
     canAlertPrefill: ComputedRef<boolean>
     canViewNavigation: ComputedRef<boolean>
+    canMultiTurn: ComputedRef<boolean>
+    maxTurns: ComputedRef<number>
+    canMultiLanguage: ComputedRef<boolean>
+    canWhatIfSimulation: ComputedRef<boolean>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
     proposal: Readonly<Ref<AiQueryProposalResponse | null>>
     excludedChipKeys: Readonly<Ref<ReadonlySet<string>>>
     previousStateSnapshot: Readonly<Ref<TableQueryState | null>>
     lastAppliedExplanation: Readonly<Ref<string | null>>
+    conversationHistory: Readonly<Ref<readonly AiConversationTurnEntry[]>>
+    turnCount: ComputedRef<number>
+    lastAppliedLocale: Readonly<Ref<string | null>>
+    lastAppliedDir: Readonly<Ref<'ltr' | 'rtl' | null>>
     queryError: Readonly<Ref<string | null>>
     queryErrorDetail: Readonly<Ref<string | null>>
     pendingExportPrefill: Readonly<Ref<AiExportPrefill | null>>
@@ -603,12 +630,24 @@ export interface UseTableAiReturn {
     quickCreateError: Readonly<Ref<string | null>>
     quickCreateErrorDetail: Readonly<Ref<string | null>>
     canUndoQuickCreatePrefill: ComputedRef<boolean>
+    canInvestigateOutliers: ComputedRef<boolean>
+    outlierStatus: Readonly<Ref<AiAsyncStatus>>
+    outlierInvestigation: Readonly<Ref<AiOutlierInvestigationResponse | null>>
+    outlierError: Readonly<Ref<string | null>>
+    outlierErrorDetail: Readonly<Ref<string | null>>
+    activeOutlierCardId: Readonly<Ref<string | null>>
+    whatIfStatus: Readonly<Ref<AiAsyncStatus>>
+    whatIfPrompt: Readonly<Ref<string>>
+    whatIfResult: Readonly<Ref<AiWhatIfSimulationResponse | null>>
+    whatIfError: Readonly<Ref<string | null>>
+    whatIfErrorDetail: Readonly<Ref<string | null>>
     setPrompt: (value: string) => void
     submitAiQuery: (
         prompt: string,
         options?: {
             mergeMode?: 'merge' | 'replace' | undefined
             intent?: AiQueryIntent | undefined
+            responseLocale?: string | null | undefined
         },
     ) => Promise<AiQueryProposalResponse | null>
     toggleProposalChip: (chipKey: string) => void
@@ -617,7 +656,12 @@ export interface UseTableAiReturn {
     clearPendingPrefill: (kind?: 'export' | 'schedule' | 'alert') => void
     discardAiProposal: () => void
     undoLastAiQuery: () => void
-    requestAiSummary: (focusPrompt?: string) => Promise<AiSummaryResponse | null>
+    stepBackToTurn: (turnIndex: number) => void
+    resetConversation: (options?: { restoreInitialState?: boolean | undefined }) => void
+    requestAiSummary: (
+        focusPrompt?: string,
+        options?: { responseLocale?: string | null | undefined },
+    ) => Promise<AiSummaryResponse | null>
     clearAiSummary: () => void
     requestAiImportAssist: (importToken: string) => Promise<AiImportAssistResponse | null>
     applyAiImportSuggestions: (minConfidence?: number) => Record<string, string>
@@ -635,6 +679,18 @@ export interface UseTableAiReturn {
     clearQuickCreateFieldHighlight: (fieldName: string) => void
     undoQuickCreatePrefill: () => void
     dismissQuickCreatePrefill: () => void
+    requestOutlierInvestigation: (
+        prompt?: string | null,
+    ) => Promise<AiOutlierInvestigationResponse | null>
+    applyOutlierCard: (card: AiOutlierInvestigationCard) => void
+    clearOutlierInvestigation: () => void
+    setWhatIfPrompt: (value: string) => void
+    submitWhatIfSimulation: (prompt?: string) => Promise<AiWhatIfSimulationResponse | null>
+    recalculateWhatIfSimulation: (
+        override: AiWhatIfSpecOverride,
+    ) => Promise<AiWhatIfSimulationResponse | null>
+    applyWhatIfScopeToView: () => boolean
+    clearWhatIfSimulation: () => void
     cancelAiRequests: () => void
 }
 
@@ -1089,6 +1145,12 @@ export type DataTableNamedSlots<
               ai: UseTableAiReturn
               open: boolean
               close: () => void
+          }) => unknown)
+        | undefined
+    'ai-what-if'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              ai: UseTableAiReturn
           }) => unknown)
         | undefined
 }

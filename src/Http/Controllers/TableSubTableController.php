@@ -172,6 +172,22 @@ final class TableSubTableController
         );
     }
 
+    public function aiInvestigate(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleInvestigateForTable($table, $request),
+        );
+    }
+
+    public function aiWhatIf(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleWhatIfForTable($table, $request),
+        );
+    }
+
     private function resolveAiController(): TableAiController
     {
         return $this->aiController ?? Container::getInstance()->make(TableAiController::class);

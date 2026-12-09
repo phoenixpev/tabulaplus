@@ -7,6 +7,7 @@ namespace Tabula\DataSources;
 use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Container\Container;
+use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Pagination\Cursor;
 use Illuminate\Support\Collection;
@@ -15,12 +16,15 @@ use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use ReflectionFunction;
 use ReflectionNamedType;
+use Tabula\Ai\DTO\AiColumnProfileSpec;
+use Tabula\Ai\DTO\AiDistributionProfile;
 use Tabula\Charts\ChartDataResolver;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
 use Tabula\Contracts\DataSource;
 use Tabula\Contracts\DataSourceCapabilities;
 use Tabula\Contracts\DataSourceResult;
+use Tabula\Contracts\SupportsOutlierProfiling;
 use Tabula\Enums\CountStrategy;
 use Tabula\Enums\DatePreset;
 use Tabula\Enums\PaginationMode;
@@ -33,6 +37,7 @@ use Tabula\Filters\SelectFilter;
 use Tabula\Grouping\GroupSummaryResolver;
 use Tabula\Grouping\RowGroup;
 use Tabula\Query\QueryCacheBuffer;
+use Tabula\Query\SqlOutlierProfileCompiler;
 use Tabula\Query\SqlQueryHelpers;
 use Tabula\Query\SqlSummaryCompiler;
 use Tabula\Query\TableQueryContext;
@@ -50,7 +55,7 @@ use Tabula\Tabs\TableTab;
  *
  * @implements DataSource<TRow>
  */
-class QueryBuilderDataSource implements DataSource
+class QueryBuilderDataSource implements DataSource, SupportsOutlierProfiling
 {
     private const string NULL_SENTINEL = '__TABULA_NULL__';
 
@@ -898,5 +903,68 @@ class QueryBuilderDataSource implements DataSource
         }
 
         return $context;
+    }
+
+    /**
+     * @param  list<AiColumnProfileSpec>  $columnSpecs
+     * @param  list<array{enum_key: string, enum_attribute: string, enum_values: list<string>, target_key: string, target_attribute: string}>  $crossNullPairs
+     */
+    public function profileOutlierDistributions(
+        TableQueryContext $context,
+        array $columnSpecs,
+        array $crossNullPairs,
+        int $rowScanCap,
+        float $sigmaThreshold,
+        ?int $maxExecutionMs = null,
+    ): AiDistributionProfile {
+        $query = $this->buildScopedQuery($context, forListing: false);
+        $this->applyReadConnection($query, $context);
+
+        return SqlOutlierProfileCompiler::compileAndExecute(
+            query: $query,
+            context: $context,
+            columnSpecs: $columnSpecs,
+            crossNullPairs: $crossNullPairs,
+            rowScanCap: $rowScanCap,
+            sigmaThreshold: $sigmaThreshold,
+            maxExecutionMs: $maxExecutionMs,
+        );
+    }
+
+    public function countScoped(TableQueryContext $context, ?int $maxExecutionMs = null): int
+    {
+        $query = $this->buildScopedQuery($context, forListing: false);
+        $this->applyReadConnection($query, $context);
+        $connection = $query->getConnection();
+        $effectiveGuardrails = (clone $context->config->resolveGuardrails())->maxExecutionMs($maxExecutionMs);
+
+        return (int) $effectiveGuardrails->runWithTimeout(
+            $connection,
+            static fn (): int => SqlOutlierProfileCompiler::countQueryRows($query),
+            $context->table::class,
+        );
+    }
+
+    private function applyReadConnection(Builder $query, TableQueryContext $context): void
+    {
+        $readConnection = $context->config->getReadConnection();
+
+        if ($readConnection === null || TableQueryEngine::shouldBypassReadConnection($context->request, $context->table, $context->config)) {
+            return;
+        }
+
+        $container = Container::getInstance();
+
+        if (! $container->bound('db')) {
+            return;
+        }
+
+        $connection = $container->make('db')->connection($readConnection);
+
+        if ($connection instanceof ConnectionInterface) {
+            $query->connection = $connection;
+            $query->grammar = $connection->getQueryGrammar();
+            $query->processor = $connection->getPostProcessor();
+        }
     }
 }

@@ -14,8 +14,11 @@ use Tabula\Ai\AiManager;
 use Tabula\Ai\Drivers\GeminiAiDriver;
 use Tabula\Ai\Drivers\NullAiDriver;
 use Tabula\Ai\DTO\AiAggregateSnapshot;
+use Tabula\Ai\DTO\AiColumnDistribution;
+use Tabula\Ai\DTO\AiDistributionProfile;
 use Tabula\Ai\DTO\AiImportAssistDriverResponse;
 use Tabula\Ai\DTO\AiImportAssistRequest;
+use Tabula\Ai\DTO\AiOutlierInvestigationRequest;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
 use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiSavedViewContext;
@@ -1119,6 +1122,96 @@ final class GeminiAiDriverTest extends TestCase
         }
     }
 
+    public function test_investigate_outliers_reuses_proposed_state_schema_separates_untrusted_prompt_and_handles_errors(): void
+    {
+        Http::fakeSequence()
+            ->push([
+                'modelVersion' => 'gemini-3.5-flash-lite-001',
+                'candidates' => [[
+                    'finishReason' => 'STOP',
+                    'content' => ['parts' => [[
+                        'text' => json_encode([
+                            'status' => 'findings',
+                            'summary' => 'Detected extreme high-value orders.',
+                            'cards' => [
+                                [
+                                    'category' => 'numeric_outlier',
+                                    'severity' => 'warning',
+                                    'title' => 'High amount outliers',
+                                    'explanation' => '3 orders exceed the upper Tukey fence.',
+                                    'column_keys' => ['amount_cents'],
+                                    'metric_badge' => '> $500 · 3 rows',
+                                    'estimated_row_count' => 3,
+                                    'confidence' => 0.92,
+                                    'patch' => [
+                                        'filters' => ['status' => 'paid'],
+                                        'sort' => [['column' => 'amount_cents', 'direction' => 'desc']],
+                                    ],
+                                ],
+                            ],
+                        ], JSON_THROW_ON_ERROR),
+                    ]]],
+                ]],
+                'usageMetadata' => [
+                    'promptTokenCount' => 310,
+                    'candidatesTokenCount' => 110,
+                    'totalTokenCount' => 420,
+                ],
+            ], 200)
+            ->push([
+                'candidates' => [[
+                    'finishReason' => 'STOP',
+                    'content' => ['parts' => [[
+                        'text' => json_encode(['status' => 'findings', 'summary' => 'Missing cards array'], JSON_THROW_ON_ERROR),
+                    ]]],
+                ]],
+            ], 200);
+
+        // Blank API key rejects preflight before any HTTP calls
+        try {
+            (new GeminiAiDriver(apiKey: '  '))->investigateOutliers($this->makeOutlierRequest());
+            $this->fail('Expected AiDriverUnavailableException on blank key.');
+        } catch (AiDriverUnavailableException $e) {
+            $this->assertSame('missing_api_key', $e->reason);
+        }
+        Http::assertNothingSent();
+
+        $driver = new GeminiAiDriver(apiKey: 'test-outlier-key');
+        $response = $driver->investigateOutliers($this->makeOutlierRequest());
+
+        $this->assertSame('findings', $response->status);
+        $this->assertSame('Detected extreme high-value orders.', $response->summary);
+        $this->assertCount(1, $response->cards);
+        $this->assertSame('gemini-3.5-flash-lite-001', $response->model);
+        $this->assertSame(420, $response->usage?->totalTokens);
+
+        $recorded = Http::recorded();
+        $this->assertCount(1, $recorded);
+        $sent = $recorded[0][0]->data();
+
+        $systemText = (string) ($sent['systemInstruction']['parts'][0]['text'] ?? '');
+        $userText = (string) ($sent['contents'][0]['parts'][0]['text'] ?? '');
+
+        $this->assertStringContainsString('distribution_profile', $systemText);
+        $this->assertStringContainsString('filter_meta.filter_multiplier', $systemText);
+        $this->assertStringNotContainsString('Find suspicious spikes', $systemText);
+        $this->assertStringContainsString('Find suspicious spikes', $userText);
+
+        $schema = $sent['generationConfig']['responseJsonSchema'] ?? [];
+        $this->assertSame(['status', 'summary', 'cards'], $schema['required'] ?? null);
+        $cardSchema = $schema['properties']['cards']['items'] ?? [];
+        $this->assertSame(
+            json_decode(json_encode($this->makeSchema()->toProposedStateJsonSchema(), JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR),
+            $cardSchema['properties']['patch'] ?? null,
+        );
+        $this->assertSame(['order_number', 'amount_cents'], $cardSchema['properties']['column_keys']['items']['enum'] ?? null);
+        $this->assertSame(3, $schema['properties']['cards']['maxItems'] ?? null);
+
+        // Invalid structured response throws 502 AiProposalException
+        $this->expectException(AiProposalException::class);
+        $driver->investigateOutliers($this->makeOutlierRequest());
+    }
+
     private function makeSchema(): AiTableSchema
     {
         return new AiTableSchema(
@@ -1186,6 +1279,39 @@ final class GeminiAiDriverTest extends TestCase
             ),
             sampleRows: [],
             maxOutputTokens: $maxOutputTokens,
+        );
+    }
+
+    private function makeOutlierRequest(): AiOutlierInvestigationRequest
+    {
+        return new AiOutlierInvestigationRequest(
+            tableName: 'orders',
+            prompt: 'Find suspicious spikes',
+            schema: $this->makeSchema(),
+            activeState: [],
+            profile: new AiDistributionProfile(
+                totalRows: 25,
+                profiledRows: 25,
+                truncated: false,
+                profileSource: 'sql',
+                columns: [
+                    new AiColumnDistribution(
+                        key: 'amount_cents',
+                        label: 'Amount',
+                        kind: 'money',
+                        nonNullCount: 25,
+                        nullCount: 0,
+                        nullRate: 0.0,
+                        min: 1000,
+                        max: 90000,
+                        avg: 6500.0,
+                        stddev: 12000.0,
+                    ),
+                ],
+                crossColumnNullAnomalies: [],
+            ),
+            maxCards: 3,
+            maxOutputTokens: 1024,
         );
     }
 

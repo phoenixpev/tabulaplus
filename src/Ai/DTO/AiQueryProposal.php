@@ -29,6 +29,8 @@ final readonly class AiQueryProposal
         public bool $cached,
         public string $schemaHash,
         public ?AiTokenUsage $usage = null,
+        public ?string $responseLocale = null,
+        public ?string $responseDir = null,
         public ?AiWorkflowPrefill $prefill = null,
     ) {}
 
@@ -46,6 +48,8 @@ final readonly class AiQueryProposal
             cached: $cached,
             schemaHash: $this->schemaHash,
             usage: $this->usage,
+            responseLocale: $this->responseLocale,
+            responseDir: $this->responseDir,
             prefill: $this->prefill,
         );
     }
@@ -70,6 +74,11 @@ final readonly class AiQueryProposal
 
         if ($this->prefill !== null) {
             $data['prefill'] = $this->prefill->toArray();
+        }
+
+        if ($this->responseLocale !== null) {
+            $data['response_locale'] = $this->responseLocale;
+            $data['response_dir'] = $this->responseDir;
         }
 
         return $data;

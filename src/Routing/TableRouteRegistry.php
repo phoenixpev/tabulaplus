@@ -184,6 +184,8 @@ final class TableRouteRegistry
                 'ai.import_assist' => 'ai_import_assist',
                 'ai.saved_views' => 'ai_saved_views',
                 'ai.quick_create' => 'ai_quick_create',
+                'ai.investigate' => 'ai_investigate',
+                'ai.what_if' => 'ai_what_if',
                 'scoped.get' => 'scoped',
                 default => $capability,
             };
@@ -212,6 +214,8 @@ final class TableRouteRegistry
             'ai_import_assist' => $aiUrls['ai_import_assist'],
             'ai_saved_views' => $aiUrls['ai_saved_views'],
             'ai_quick_create' => $aiUrls['ai_quick_create'],
+            'ai_investigate' => $aiUrls['ai_investigate'],
+            'ai_what_if' => $aiUrls['ai_what_if'],
         ];
     }
 
@@ -257,6 +261,8 @@ final class TableRouteRegistry
                 'ai.import_assist' => 'ai_import_assist',
                 'ai.saved_views' => 'ai_saved_views',
                 'ai.quick_create' => 'ai_quick_create',
+                'ai.investigate' => 'ai_investigate',
+                'ai.what_if' => 'ai_what_if',
                 default => $short,
             };
 
@@ -287,13 +293,15 @@ final class TableRouteRegistry
             'ai_import_assist' => $aiUrls['ai_import_assist'],
             'ai_saved_views' => $aiUrls['ai_saved_views'],
             'ai_quick_create' => $aiUrls['ai_quick_create'],
+            'ai_investigate' => $aiUrls['ai_investigate'],
+            'ai_what_if' => $aiUrls['ai_what_if'],
         ];
     }
 
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, string>  $urls
-     * @return array{ai_query: string|null, ai_summarize: string|null, ai_import_assist: string|null, ai_saved_views: string|null, ai_quick_create: string|null}
+     * @return array{ai_query: string|null, ai_summarize: string|null, ai_import_assist: string|null, ai_saved_views: string|null, ai_quick_create: string|null, ai_investigate: string|null, ai_what_if: string|null}
      */
     private function resolveAiEndpointUrls(
         AbstractTable $table,
@@ -310,6 +318,8 @@ final class TableRouteRegistry
                 'ai_import_assist' => null,
                 'ai_saved_views' => null,
                 'ai_quick_create' => null,
+                'ai_investigate' => null,
+                'ai_what_if' => null,
             ];
         }
 
@@ -350,12 +360,22 @@ final class TableRouteRegistry
             }
         }
 
+        $canInvestigate = isset($urls['ai_investigate'])
+            && $aiConfig->allowsOutlierInvestigation()
+            && PolicyResolver::authorizeAi($aiConfig, 'outlier_investigation', $table, $config, $request);
+
+        $canWhatIf = isset($urls['ai_what_if'])
+            && $aiConfig->allowsWhatIfSimulation()
+            && PolicyResolver::authorizeAi($aiConfig, 'what_if_simulation', $table, $config, $request);
+
         return [
             'ai_query' => $canQuery ? $urls['ai_query'] : null,
             'ai_summarize' => $canSummarize ? $urls['ai_summarize'] : null,
             'ai_import_assist' => $canImportAssist ? $urls['ai_import_assist'] : null,
             'ai_saved_views' => $canSavedViews ? $urls['ai_saved_views'] : null,
             'ai_quick_create' => $canQuickCreate ? $urls['ai_quick_create'] : null,
+            'ai_investigate' => $canInvestigate ? $urls['ai_investigate'] : null,
+            'ai_what_if' => $canWhatIf ? $urls['ai_what_if'] : null,
         ];
     }
 

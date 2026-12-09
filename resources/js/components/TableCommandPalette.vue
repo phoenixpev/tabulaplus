@@ -29,6 +29,8 @@ const emit = defineEmits<{
     'open-ai-summary': []
     'open-ai-saved-view': []
     'open-ai-quick-create': []
+    'open-ai-investigate': []
+    'open-ai-what-if': []
 }>()
 
 const plugin = useTabulaContext()
@@ -283,6 +285,26 @@ const allCommands = computed<CommandItem[]>(() => {
             label: 'Draft new row with AI',
             keywords: 'ai quick create draft prefill extract snippet new row',
             execute: () => emit('open-ai-quick-create'),
+        })
+    }
+
+    if (props.table.ai?.canInvestigateOutliers.value) {
+        list.push({
+            id: 'ai:investigate',
+            category: 'AI',
+            label: translate(schema, plugin.t, 'ai.investigate_outliers_label'),
+            keywords: 'ai investigate outliers anomalies data quality diagnostics',
+            execute: () => emit('open-ai-investigate'),
+        })
+    }
+
+    if (props.table.ai?.canWhatIfSimulation.value) {
+        list.push({
+            id: 'ai:what-if',
+            category: 'AI',
+            label: 'Run AI What-If simulation',
+            keywords: 'ai what if simulate impact forecast discount markup scenario',
+            execute: () => emit('open-ai-what-if'),
         })
     }
 

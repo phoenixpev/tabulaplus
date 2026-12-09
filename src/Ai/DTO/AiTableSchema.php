@@ -21,6 +21,7 @@ final readonly class AiTableSchema
      * @param  list<array{key: string, label: string}>  $groupByOptions
      * @param  list<array<string, mixed>>  $viewModes
      * @param  list<int>  $perPageOptions
+     * @param  list<string>  $allowedResponseLocales
      * @param  array<string, mixed>|null  $exportPrefillSchema
      * @param  array<string, mixed>|null  $schedulePrefillSchema
      * @param  array<string, mixed>|null  $alertPrefillSchema
@@ -45,6 +46,10 @@ final readonly class AiTableSchema
         public array $viewModes,
         public array $perPageOptions,
         public ?string $systemContext = null,
+        public bool $multiLanguageEnabled = false,
+        public string $responseLocaleMode = 'table_locale',
+        public array $allowedResponseLocales = [],
+        public string $tableDirection = 'ltr',
         public ?array $exportPrefillSchema = null,
         public ?array $schedulePrefillSchema = null,
         public ?array $alertPrefillSchema = null,
@@ -78,6 +83,15 @@ final readonly class AiTableSchema
             'system_context' => $this->systemContext,
         ];
 
+        if ($this->multiLanguageEnabled) {
+            $data['multi_language'] = [
+                'enabled' => true,
+                'response_locale_mode' => $this->responseLocaleMode,
+                'allowed_response_locales' => $this->allowedResponseLocales,
+                'table_dir' => $this->tableDirection,
+            ];
+        }
+
         if ($this->exportPrefillSchema !== null) {
             $data['export_prefill'] = $this->exportPrefillSchema;
         }
@@ -108,22 +122,13 @@ final readonly class AiTableSchema
      */
     public function toOutputJsonSchema(): array
     {
-        $proposedStateProps = $this->buildStatePatchProperties(
-            includeDateWindow: true,
-            includeViewNavigation: $this->viewNavigationEnabled,
-        );
-
+        $required = ['explanation', 'proposed_state', 'confidence', 'ambiguities'];
         $rootProperties = [
             'explanation' => [
                 'type' => 'string',
                 'maxLength' => 500,
             ],
-            'proposed_state' => [
-                'type' => 'object',
-                'description' => 'Target table state patch implementing every filter, sort, search, tab, group_by, mode, or per_page mentioned in explanation; in merge mode, include only fields requested by the user.',
-                'additionalProperties' => false,
-                'properties' => $proposedStateProps === [] ? new stdClass : $proposedStateProps,
-            ],
+            'proposed_state' => $this->toProposedStateJsonSchema(),
             'confidence' => [
                 'type' => 'number',
                 'minimum' => 0,
@@ -150,12 +155,47 @@ final readonly class AiTableSchema
             ];
         }
 
+        if ($this->multiLanguageEnabled) {
+            $responseLocaleSchema = [
+                'type' => 'string',
+                'description' => 'BCP-47 language tag (e.g. "en", "es", "fr", "ja", "ar", "he") of the language used in explanation and ambiguities.',
+                'maxLength' => 35,
+            ];
+
+            if ($this->allowedResponseLocales !== []) {
+                $responseLocaleSchema['enum'] = $this->allowedResponseLocales;
+            }
+
+            $rootProperties['response_locale'] = $responseLocaleSchema;
+            $required[] = 'response_locale';
+        }
+
         return [
             '$schema' => 'https://json-schema.org/draft/2020-12/schema',
             'type' => 'object',
             'additionalProperties' => false,
-            'required' => ['explanation', 'proposed_state', 'confidence', 'ambiguities'],
+            'required' => $required,
             'properties' => $rootProperties,
+        ];
+    }
+
+    /**
+     * Generate a strict Draft 2020-12 JSON Schema for a TableQueryState patch object.
+     *
+     * @return array<string, mixed>
+     */
+    public function toProposedStateJsonSchema(): array
+    {
+        $props = $this->buildStatePatchProperties(
+            includeDateWindow: true,
+            includeViewNavigation: $this->viewNavigationEnabled,
+        );
+
+        return [
+            'type' => 'object',
+            'description' => 'Target table state patch implementing every filter, sort, search, tab, group_by, mode, or per_page mentioned in explanation; in merge mode, include only fields requested by the user.',
+            'additionalProperties' => false,
+            'properties' => $props === [] ? new stdClass : $props,
         ];
     }
 
@@ -652,7 +692,7 @@ final readonly class AiTableSchema
                 continue;
             }
 
-            $filterProperties[$key] = $this->filterJsonSchema($filter);
+            $filterProperties[$key] = $this->filterJsonSchemaFor($filter);
         }
 
         $props['filters'] = [
@@ -849,7 +889,7 @@ final readonly class AiTableSchema
      * @param  array<string, mixed>  $filter
      * @return array<string, mixed>
      */
-    private function filterJsonSchema(array $filter): array
+    public function filterJsonSchemaFor(array $filter): array
     {
         $type = is_string($filter['type'] ?? null) ? $filter['type'] : 'callback';
 

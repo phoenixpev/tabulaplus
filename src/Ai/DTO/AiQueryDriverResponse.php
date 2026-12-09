@@ -21,6 +21,7 @@ final readonly class AiQueryDriverResponse
         public array $ambiguities = [],
         public ?AiTokenUsage $usage = null,
         public ?string $model = null,
+        public ?string $responseLocale = null,
         public ?array $proposedPrefill = null,
     ) {}
 
@@ -40,6 +41,10 @@ final readonly class AiQueryDriverResponse
 
         if ($this->proposedPrefill !== null) {
             $data['proposed_prefill'] = $this->proposedPrefill;
+        }
+
+        if ($this->responseLocale !== null) {
+            $data['response_locale'] = $this->responseLocale;
         }
 
         return $data;
