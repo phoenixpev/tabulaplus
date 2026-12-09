@@ -533,6 +533,7 @@ final class TablePayloadSerializer
                     'ai_query' => false,
                     'ai_summarize' => false,
                     'ai_import_assist' => false,
+                    'ai_what_if_simulation' => false,
                 ]);
             }
 
@@ -700,6 +701,7 @@ final class TablePayloadSerializer
             'ai_query' => null,
             'ai_summarize' => null,
             'ai_import_assist' => null,
+            'ai_what_if' => null,
         ];
 
         return $payload;
@@ -930,14 +932,16 @@ final class TablePayloadSerializer
         $aiQueryEnabled = false;
         $aiSummarizeEnabled = false;
         $aiImportAssistEnabled = false;
+        $aiWhatIfEnabled = false;
         $aiSchema = null;
 
         if ($aiConfig instanceof AiConfig) {
             $aiQueryEnabled = $aiConfig->allowsQuery() && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
             $aiSummarizeEnabled = $aiConfig->allowsSummarize() && PolicyResolver::authorizeAi($aiConfig, 'summarize', $table, $config, $request);
             $aiImportAssistEnabled = $importsEnabled && $aiConfig->allowsImportAssist() && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
+            $aiWhatIfEnabled = $aiConfig->allowsWhatIfSimulation() && PolicyResolver::authorizeAi($aiConfig, 'what_if_simulation', $table, $config, $request);
 
-            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled) {
+            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled || $aiWhatIfEnabled) {
                 $aiSchema = [
                     'query' => $aiQueryEnabled,
                     'summarize' => $aiSummarizeEnabled,
@@ -947,6 +951,11 @@ final class TablePayloadSerializer
                     'example_prompts' => $aiConfig->getExamplePrompts(),
                     'allow_row_sample' => $aiConfig->allowsRowSample(),
                 ];
+
+                if ($aiWhatIfEnabled) {
+                    $aiSchema['what_if_simulation'] = true;
+                    $aiSchema['what_if_example_prompts'] = $aiConfig->getWhatIfSimulationExamplePrompts();
+                }
             }
         }
 
@@ -1068,6 +1077,7 @@ final class TablePayloadSerializer
                 'ai_query' => $aiQueryEnabled,
                 'ai_summarize' => $aiSummarizeEnabled,
                 'ai_import_assist' => $aiImportAssistEnabled,
+                'ai_what_if_simulation' => $aiWhatIfEnabled,
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',

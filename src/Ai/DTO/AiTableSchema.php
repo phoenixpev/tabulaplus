@@ -95,7 +95,7 @@ final readonly class AiTableSchema
                 continue;
             }
 
-            $filterProperties[$key] = $this->filterJsonSchema($filter);
+            $filterProperties[$key] = $this->filterJsonSchemaFor($filter);
         }
 
         $proposedStateProps['filters'] = [
@@ -235,7 +235,7 @@ final readonly class AiTableSchema
      * @param  array<string, mixed>  $filter
      * @return array<string, mixed>
      */
-    private function filterJsonSchema(array $filter): array
+    public function filterJsonSchemaFor(array $filter): array
     {
         $type = is_string($filter['type'] ?? null) ? $filter['type'] : 'callback';
 
