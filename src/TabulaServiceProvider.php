@@ -14,6 +14,9 @@ use Tabula\Ai\AiManager;
 use Tabula\Ai\AiQueryProposalValidator;
 use Tabula\Ai\AiSchemaSanitizer;
 use Tabula\Ai\TableAiService;
+use Tabula\Ai\TokenBudgets\AiTokenBudgetEnforcer;
+use Tabula\Ai\TokenBudgets\AiTokenBudgetManager;
+use Tabula\Ai\TokenBudgets\AiTokenEstimator;
 use Tabula\Console\DiffComponentsCommand;
 use Tabula\Console\DoctorCommand;
 use Tabula\Console\ExportSchemaCommand;
@@ -215,6 +218,23 @@ final class TabulaServiceProvider extends ServiceProvider
         );
 
         $this->app->singleton(
+            AiTokenBudgetManager::class,
+            static fn (Container $app): AiTokenBudgetManager => new AiTokenBudgetManager($app->make(TabulaManager::class)),
+        );
+
+        $this->app->singleton(AiTokenEstimator::class);
+
+        $this->app->singleton(
+            AiTokenBudgetEnforcer::class,
+            static fn (Container $app): AiTokenBudgetEnforcer => new AiTokenBudgetEnforcer(
+                $app->make(AiTokenBudgetManager::class),
+                $app->make(AiTokenEstimator::class),
+                $app->make(TabulaManager::class),
+                $app->make(PreferenceManager::class),
+            ),
+        );
+
+        $this->app->singleton(
             TableAiService::class,
             static fn (Container $app): TableAiService => new TableAiService(
                 $app->make(AiManager::class),
@@ -225,6 +245,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(ImportPreviewService::class),
                 $app->make(ActorResolver::class),
                 $app->make(PreferenceManager::class),
+                $app->make(AiTokenBudgetEnforcer::class),
             ),
         );
     }
@@ -315,6 +336,18 @@ final class TabulaServiceProvider extends ServiceProvider
         self::$publishGroups['tabula-migrations'] = $migrationPublishes;
 
         foreach ($migrationPublishes as $from => $to) {
+            self::$publishes[self::class][$from] = $to;
+        }
+
+        $aiBudgetStub = 'create_tabula_ai_token_usage_table.php.stub';
+        $aiBudgetTimestamp = date('Y_m_d_His', $baseTimestamp + count($migrationStubs));
+        $aiBudgetTarget = str_replace('.php.stub', '.php', $aiBudgetStub);
+        $aiBudgetPublishes = [
+            __DIR__."/../database/migrations/{$aiBudgetStub}" => $this->app->databasePath("migrations/{$aiBudgetTimestamp}_{$aiBudgetTarget}"),
+        ];
+        self::$publishGroups['tabula-ai-token-budgets-migration'] = $aiBudgetPublishes;
+
+        foreach ($aiBudgetPublishes as $from => $to) {
             self::$publishes[self::class][$from] = $to;
         }
 
