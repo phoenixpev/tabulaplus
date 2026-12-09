@@ -18,7 +18,9 @@ use ReflectionNamedType;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
+use Tabula\Actions\QuickCreateConfig;
 use Tabula\Ai\AiConfig;
+use Tabula\Ai\AiSchemaSanitizer;
 use Tabula\Exceptions\AmbiguousTableRouteException;
 use Tabula\Query\TablePrefill;
 use Tabula\Security\PolicyResolver;
@@ -181,6 +183,7 @@ final class TableRouteRegistry
                 'ai.summarize' => 'ai_summarize',
                 'ai.import_assist' => 'ai_import_assist',
                 'ai.saved_views' => 'ai_saved_views',
+                'ai.quick_create' => 'ai_quick_create',
                 'scoped.get' => 'scoped',
                 default => $capability,
             };
@@ -208,6 +211,7 @@ final class TableRouteRegistry
             'ai_summarize' => $aiUrls['ai_summarize'],
             'ai_import_assist' => $aiUrls['ai_import_assist'],
             'ai_saved_views' => $aiUrls['ai_saved_views'],
+            'ai_quick_create' => $aiUrls['ai_quick_create'],
         ];
     }
 
@@ -252,6 +256,7 @@ final class TableRouteRegistry
                 'ai.summarize' => 'ai_summarize',
                 'ai.import_assist' => 'ai_import_assist',
                 'ai.saved_views' => 'ai_saved_views',
+                'ai.quick_create' => 'ai_quick_create',
                 default => $short,
             };
 
@@ -281,13 +286,14 @@ final class TableRouteRegistry
             'ai_summarize' => $aiUrls['ai_summarize'],
             'ai_import_assist' => $aiUrls['ai_import_assist'],
             'ai_saved_views' => $aiUrls['ai_saved_views'],
+            'ai_quick_create' => $aiUrls['ai_quick_create'],
         ];
     }
 
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, string>  $urls
-     * @return array{ai_query: string|null, ai_summarize: string|null, ai_import_assist: string|null, ai_saved_views: string|null}
+     * @return array{ai_query: string|null, ai_summarize: string|null, ai_import_assist: string|null, ai_saved_views: string|null, ai_quick_create: string|null}
      */
     private function resolveAiEndpointUrls(
         AbstractTable $table,
@@ -303,6 +309,7 @@ final class TableRouteRegistry
                 'ai_summarize' => null,
                 'ai_import_assist' => null,
                 'ai_saved_views' => null,
+                'ai_quick_create' => null,
             ];
         }
 
@@ -322,11 +329,29 @@ final class TableRouteRegistry
             && $aiConfig->allowsSavedViews()
             && PolicyResolver::authorizeAi($aiConfig, 'saved_views', $table, $config, $request);
 
+        $canQuickCreate = false;
+
+        if (isset($urls['ai_quick_create']) && $aiConfig->allowsQuickCreate()) {
+            $quickCreate = $table->quickCreate();
+
+            if ($quickCreate instanceof QuickCreateConfig
+                && $quickCreate->getFields() !== []
+                && PolicyResolver::authorizeAi($aiConfig, 'quick_create', $table, $config, $request)
+            ) {
+                $container = Container::getInstance();
+                $sanitizer = $container->bound(AiSchemaSanitizer::class)
+                    ? $container->make(AiSchemaSanitizer::class)
+                    : new AiSchemaSanitizer;
+                $canQuickCreate = $sanitizer->buildQuickCreateSchema($table, $config, $quickCreate, $aiConfig, $request)->fields !== [];
+            }
+        }
+
         return [
             'ai_query' => $canQuery ? $urls['ai_query'] : null,
             'ai_summarize' => $canSummarize ? $urls['ai_summarize'] : null,
             'ai_import_assist' => $canImportAssist ? $urls['ai_import_assist'] : null,
             'ai_saved_views' => $canSavedViews ? $urls['ai_saved_views'] : null,
+            'ai_quick_create' => $canQuickCreate ? $urls['ai_quick_create'] : null,
         ];
     }
 

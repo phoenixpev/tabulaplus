@@ -14,14 +14,19 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
+use Tabula\Actions\QuickCreateConfig;
 use Tabula\Ai\Drivers\NullAiDriver;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiQueryRequest;
+use Tabula\Ai\DTO\AiQuickCreateFieldResult;
+use Tabula\Ai\DTO\AiQuickCreateProposal;
+use Tabula\Ai\DTO\AiQuickCreateRequest;
 use Tabula\Ai\DTO\AiSavedViewProposal;
 use Tabula\Ai\DTO\AiSavedViewRequest;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTokenUsage;
 use Tabula\Contracts\PreferenceStore;
+use Tabula\Contracts\SupportsAiQuickCreate;
 use Tabula\Contracts\SupportsAiSavedViews;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Drivers\Preferences\PreferenceManager;
@@ -69,6 +74,7 @@ final class TableAiService
         private readonly ActorResolver $actorResolver,
         private readonly ?PreferenceManager $preferenceManager = null,
         private readonly ?AiSavedViewProposalValidator $savedViewProposalValidator = null,
+        private readonly ?AiQuickCreateProposalValidator $quickCreateValidator = null,
     ) {}
 
     /**
@@ -839,6 +845,213 @@ final class TableAiService
         ];
     }
 
+    /**
+     * Extract and dry-run validate a QuickCreate draft proposal from an untrusted text snippet.
+     * Strictly read-only: NEVER invokes createUsing(), Model::save(), or database inserts.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $rawExistingValues
+     */
+    public function quickCreatePrefill(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+        string $rawSnippet,
+        array $rawExistingValues = [],
+        ?string $mergeMode = null,
+    ): AiQuickCreateProposal {
+        $start = hrtime(true);
+        $snippet = $this->sanitizeQuickCreateSnippet($rawSnippet, $aiConfig);
+        $promptHash = hash('sha256', $snippet);
+        $actorId = $this->actorResolver->resolve($request);
+
+        $quickCreate = $table->quickCreate();
+
+        if (! $quickCreate instanceof QuickCreateConfig || $quickCreate->getFields() === []) {
+            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+        }
+
+        if (! PolicyResolver::authorizeQuickCreate($quickCreate, $table, $config, $request)) {
+            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+        }
+
+        $schema = $this->sanitizer->buildQuickCreateSchema($table, $config, $quickCreate, $aiConfig, $request);
+
+        if ($schema->fields === []) {
+            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+        }
+
+        $effectiveMergeMode = $mergeMode !== null ? strtolower(trim($mergeMode)) : 'fill_empty';
+
+        if (! in_array($effectiveMergeMode, ['fill_empty', 'overwrite'], true)) {
+            $effectiveMergeMode = 'fill_empty';
+        }
+
+        $allowedFieldNames = [];
+        foreach ($schema->fields as $fieldSchema) {
+            $name = is_string($fieldSchema['name'] ?? null) ? $fieldSchema['name'] : '';
+
+            if ($name !== '') {
+                $allowedFieldNames[$name] = true;
+            }
+        }
+
+        $existingValues = $this->sanitizeQuickCreateExistingValues($rawExistingValues, $allowedFieldNames);
+        $promptExistingValues = $this->filterVisibleQuickCreateExistingValues($quickCreate, $existingValues);
+
+        $driverName = $this->aiManager->resolveDriverName($config);
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'quick_create', $actorId, $promptHash, $start, $request);
+
+        if (! $driver instanceof SupportsAiQuickCreate) {
+            $this->dispatchEvent($table, 'quick_create', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw AiDriverUnavailableException::unsupportedCapability(
+                driver: $driverName,
+                capability: 'quick_create',
+                model: $this->resolveDriverModel($driverName),
+            );
+        }
+
+        $cacheTtl = $aiConfig->getQuickCreateCacheTtlSeconds();
+        $cacheRepo = $cacheTtl > 0 ? $this->resolveCacheRepository($aiConfig) : null;
+        $cacheKey = $cacheRepo !== null
+            ? $this->buildQuickCreateCacheKey(
+                table: $table,
+                actorId: $actorId,
+                driverName: $driverName,
+                schemaHash: $schema->schemaHash,
+                snippet: $snippet,
+                existingValues: $existingValues,
+                mergeMode: $effectiveMergeMode,
+                request: $request,
+            )
+            : null;
+
+        if ($cacheRepo !== null && $cacheKey !== null) {
+            $cachedPayload = $cacheRepo->get($cacheKey);
+
+            if (is_array($cachedPayload)) {
+                $proposal = $this->hydrateCachedQuickCreateProposal($cachedPayload, $schema->schemaHash, $effectiveMergeMode);
+
+                $this->dispatchEvent(
+                    table: $table,
+                    capability: 'quick_create',
+                    driver: $driverName,
+                    actorId: $actorId,
+                    promptHash: $promptHash,
+                    cacheHit: true,
+                    startHrTime: $start,
+                    droppedFields: $proposal->droppedFields,
+                    usage: null,
+                    status: 'ok',
+                    request: $request,
+                );
+
+                return $proposal;
+            }
+        }
+
+        $this->enforceDailyLimit($table, $aiConfig, 'quick_create', $driverName, $actorId, $promptHash, $start, $request);
+
+        $aiRequest = new AiQuickCreateRequest(
+            tableName: $table->name(),
+            snippet: $snippet,
+            schema: $schema,
+            existingValues: $promptExistingValues,
+            mergeMode: $effectiveMergeMode,
+            maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+        );
+
+        try {
+            $driverResponse = $driver->extractQuickCreateFields($aiRequest);
+        } catch (AiDriverUnavailableException|AiRateLimitException $e) {
+            $this->dispatchEvent($table, 'quick_create', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $this->resolveDriverModel($driverName),
+            );
+        } catch (AiProposalException $e) {
+            $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
+            $this->dispatchEvent($table, 'quick_create', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, null, $status, $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $this->resolveDriverModel($driverName),
+            );
+        } catch (Throwable $e) {
+            $this->dispatchEvent($table, 'quick_create', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $this->wrapDriverFailure($e, $driverName);
+        }
+
+        try {
+            $proposal = $this->resolveQuickCreateValidator()->validate(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                quickCreate: $quickCreate,
+                schema: $schema,
+                response: $driverResponse,
+                existingValues: $existingValues,
+                mergeMode: $effectiveMergeMode,
+                request: $request,
+                cached: false,
+            );
+        } catch (AiProposalException $e) {
+            $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
+            $this->dispatchEvent($table, 'quick_create', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $driverResponse->usage, $status, $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $driverResponse->model ?? $this->resolveDriverModel($driverName),
+            );
+        }
+
+        if ($cacheRepo !== null && $cacheKey !== null && $cacheTtl > 0) {
+            $cacheRepo->put($cacheKey, $proposal->toArray(), now()->addSeconds($cacheTtl));
+        }
+
+        $this->dispatchEvent(
+            table: $table,
+            capability: 'quick_create',
+            driver: $driverName,
+            actorId: $actorId,
+            promptHash: $promptHash,
+            cacheHit: false,
+            startHrTime: $start,
+            droppedFields: $proposal->droppedFields,
+            usage: $proposal->usage,
+            status: 'ok',
+            request: $request,
+        );
+
+        return $proposal;
+    }
+
+    public function sanitizeQuickCreateSnippet(string $rawSnippet, AiConfig $aiConfig): string
+    {
+        $normalizedLines = str_replace(["\r\n", "\r"], "\n", $rawSnippet);
+        $clean = trim($this->stripControlBytes($normalizedLines));
+
+        if ($clean === '') {
+            throw ValidationException::withMessages([
+                'snippet' => ['The snippet field is required.'],
+            ]);
+        }
+
+        $maxLength = $aiConfig->getMaxQuickCreateSnippetLength();
+
+        if (mb_strlen($clean) > $maxLength) {
+            throw ValidationException::withMessages([
+                'snippet' => ["The snippet must not exceed {$maxLength} characters."],
+            ]);
+        }
+
+        return $clean;
+    }
+
     public function sanitizePrompt(string $rawPrompt, AiConfig $aiConfig, bool $required = true): string
     {
         $clean = trim($this->stripControlBytes($rawPrompt));
@@ -1310,7 +1523,218 @@ final class TableAiService
 
     /**
      * @param  AbstractTable<mixed>  $table
-     * @param  'query'|'summarize'|'import_assist'|'saved_views'  $capability
+     * @param  array<string, mixed>  $existingValues
+     */
+    private function buildQuickCreateCacheKey(
+        AbstractTable $table,
+        string $actorId,
+        string $driverName,
+        string $schemaHash,
+        string $snippet,
+        array $existingValues,
+        string $mergeMode,
+        Request $request,
+    ): string {
+        $components = [
+            'actor_id' => $actorId,
+            'tenant' => $this->resolveTenantScope($request),
+            'scope' => $table->context()->scopeToken(),
+            'route_params' => $table->context()->routeParameters(),
+            'table_class' => $table::class,
+            'table_name' => $table->name(),
+            'capability' => 'quick_create',
+            'driver' => $driverName,
+            'actor_schema_hash' => $schemaHash,
+            'merge_mode' => $mergeMode,
+            'snippet_hash' => hash('sha256', $snippet),
+            'existing_values_hash' => hash('sha256', json_encode($existingValues, JSON_THROW_ON_ERROR)),
+        ];
+
+        return 'tabula:ai:v1:'.sha1(json_encode($components, JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * @param  array<string, mixed>  $cachedPayload
+     * @param  'fill_empty'|'overwrite'  $fallbackMergeMode
+     */
+    private function hydrateCachedQuickCreateProposal(
+        array $cachedPayload,
+        string $schemaHash,
+        string $fallbackMergeMode,
+    ): AiQuickCreateProposal {
+        /** @var array<string, mixed> $values */
+        $values = is_array($cachedPayload['values'] ?? null) ? $cachedPayload['values'] : [];
+
+        /** @var array<string, AiQuickCreateFieldResult> $fields */
+        $fields = [];
+
+        if (is_array($cachedPayload['fields'] ?? null)) {
+            foreach ($cachedPayload['fields'] as $fieldName => $rawResult) {
+                if (! is_array($rawResult)) {
+                    continue;
+                }
+
+                $name = is_string($rawResult['field'] ?? null) ? $rawResult['field'] : (string) $fieldName;
+                $rawStatus = is_string($rawResult['status'] ?? null) ? $rawResult['status'] : 'unchanged';
+                $status = in_array($rawStatus, ['filled', 'needs_review', 'missing_required', 'rejected', 'unchanged'], true)
+                    ? $rawStatus
+                    : 'unchanged';
+
+                /** @var list<string> $fieldWarnings */
+                $fieldWarnings = is_array($rawResult['warnings'] ?? null)
+                    ? array_values(array_map('strval', $rawResult['warnings']))
+                    : [];
+                /** @var list<string> $fieldErrors */
+                $fieldErrors = is_array($rawResult['validation_errors'] ?? null)
+                    ? array_values(array_map('strval', $rawResult['validation_errors']))
+                    : [];
+
+                $fields[$name] = new AiQuickCreateFieldResult(
+                    field: $name,
+                    label: is_string($rawResult['label'] ?? null) ? $rawResult['label'] : $name,
+                    status: $status,
+                    value: $rawResult['value'] ?? null,
+                    confidence: is_numeric($rawResult['confidence'] ?? null) ? (float) $rawResult['confidence'] : 0.0,
+                    sourceExcerpt: is_string($rawResult['source_excerpt'] ?? null) ? $rawResult['source_excerpt'] : null,
+                    normalizedNote: is_string($rawResult['normalized_note'] ?? null) ? $rawResult['normalized_note'] : null,
+                    warnings: $fieldWarnings,
+                    validationErrors: $fieldErrors,
+                );
+            }
+        }
+
+        /** @var array<string, list<string>> $validationErrors */
+        $validationErrors = [];
+        if (is_array($cachedPayload['validation_errors'] ?? null)) {
+            foreach ($cachedPayload['validation_errors'] as $key => $errs) {
+                if (is_array($errs)) {
+                    $validationErrors[(string) $key] = array_values(array_map('strval', $errs));
+                }
+            }
+        }
+
+        /** @var list<array{field: string, label: string, reason: string}> $missingRequired */
+        $missingRequired = [];
+        if (is_array($cachedPayload['missing_required_fields'] ?? null)) {
+            foreach ($cachedPayload['missing_required_fields'] as $item) {
+                if (is_array($item) && is_string($item['field'] ?? null)) {
+                    $missingRequired[] = [
+                        'field' => $item['field'],
+                        'label' => is_string($item['label'] ?? null) ? $item['label'] : $item['field'],
+                        'reason' => is_string($item['reason'] ?? null) ? $item['reason'] : '',
+                    ];
+                }
+            }
+        }
+
+        /** @var list<string> $droppedFields */
+        $droppedFields = is_array($cachedPayload['dropped_fields'] ?? null)
+            ? array_values(array_map('strval', $cachedPayload['dropped_fields']))
+            : [];
+        /** @var list<string> $warnings */
+        $warnings = is_array($cachedPayload['warnings'] ?? null)
+            ? array_values(array_map('strval', $cachedPayload['warnings']))
+            : [];
+
+        $mergeMode = $cachedPayload['merge_mode'] === 'overwrite' ? 'overwrite' : $fallbackMergeMode;
+
+        return new AiQuickCreateProposal(
+            proposalId: (string) Str::ulid(),
+            schemaHash: is_string($cachedPayload['schema_hash'] ?? null) ? $cachedPayload['schema_hash'] : $schemaHash,
+            mergeMode: $mergeMode,
+            values: $values,
+            fields: $fields,
+            validationErrors: $validationErrors,
+            missingRequiredFields: $missingRequired,
+            droppedFields: $droppedFields,
+            warnings: $warnings,
+            explanation: is_string($cachedPayload['explanation'] ?? null) ? $cachedPayload['explanation'] : '',
+            confidence: is_numeric($cachedPayload['confidence'] ?? null) ? (float) $cachedPayload['confidence'] : 1.0,
+            readyToCreate: (bool) ($cachedPayload['ready_to_create'] ?? false),
+            cached: true,
+            usage: null,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $rawExistingValues
+     * @param  array<string, true>  $allowedFieldNames
+     * @return array<string, mixed>
+     */
+    private function sanitizeQuickCreateExistingValues(array $rawExistingValues, array $allowedFieldNames): array
+    {
+        $clean = [];
+
+        foreach ($rawExistingValues as $rawKey => $value) {
+            $key = (string) $rawKey;
+
+            if (in_array($key, ['__proto__', 'constructor', 'prototype'], true) || ! isset($allowedFieldNames[$key])) {
+                continue;
+            }
+
+            if (is_array($value) || is_object($value)) {
+                continue;
+            }
+
+            if (is_string($value)) {
+                $clean[$key] = $this->stripControlBytes($value);
+
+                continue;
+            }
+
+            if ($value === null || is_bool($value) || is_int($value) || (is_float($value) && is_finite($value))) {
+                $clean[$key] = $value;
+            }
+        }
+
+        return $clean;
+    }
+
+    /**
+     * @param  array<string, mixed>  $existingValues
+     * @return array<string, mixed>
+     */
+    private function filterVisibleQuickCreateExistingValues(QuickCreateConfig $quickCreate, array $existingValues): array
+    {
+        if ($existingValues === []) {
+            return [];
+        }
+
+        $visible = [];
+
+        foreach ($quickCreate->getFields() as $field) {
+            $name = $field->getName();
+
+            if (! array_key_exists($name, $existingValues)) {
+                continue;
+            }
+
+            if (! $field->isVisible($existingValues)) {
+                continue;
+            }
+
+            $visible[$name] = $existingValues[$name];
+        }
+
+        return $visible;
+    }
+
+    private function resolveQuickCreateValidator(): AiQuickCreateProposalValidator
+    {
+        if ($this->quickCreateValidator !== null) {
+            return $this->quickCreateValidator;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(AiQuickCreateProposalValidator::class)
+            ? $container->make(AiQuickCreateProposalValidator::class)
+            : new AiQuickCreateProposalValidator;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  'query'|'summarize'|'import_assist'|'saved_views'|'quick_create'  $capability
      * @param  list<string>  $droppedFields
      * @param  'ok'|'empty'|'error'|'rate_limited'  $status
      */

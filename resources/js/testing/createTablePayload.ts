@@ -137,6 +137,7 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_summarize: false,
         ai_import_assist: false,
         ai_saved_views: false,
+        ai_quick_create: false,
     }
 }
 
@@ -146,9 +147,12 @@ function createDefaultAiSchema(): TableAiSchema {
         summarize: false,
         import_assist: false,
         saved_views: false,
+        quick_create: false,
         max_prompt_length: 500,
+        max_quick_create_snippet_length: 2000,
         merge_mode: 'merge',
         example_prompts: [],
+        quick_create_example_snippets: [],
         allow_row_sample: false,
     }
 }
@@ -735,6 +739,7 @@ export function createTablePayload(
         ai_summarize: '/tabula/test-table/ai/summarize',
         ai_import_assist: '/tabula/test-table/ai/import-assist',
         ai_saved_views: '/tabula/test-table/ai/saved-views',
+        ai_quick_create: '/tabula/test-table/ai/quick-create',
         ...(overrides.endpoints ?? {}),
     }
 

@@ -49,6 +49,10 @@ import type {
     ActionResult,
     AiImportAssistResponse,
     AiQueryProposalResponse,
+    AiQuickCreateFieldMeta,
+    AiQuickCreateMergeMode,
+    AiQuickCreateMissingField,
+    AiQuickCreateProposalResponse,
     AiSavedViewProposalResponse,
     AiSummaryResponse,
     BatchComponentInteractionItem,
@@ -213,6 +217,8 @@ export interface DataTableUiClasses {
     aiProposal?: string | undefined
     aiSummaryDrawer?: string | undefined
     aiSavedViewModal?: string | undefined
+    quickCreateAiPanel?: string | undefined
+    quickCreateAiBanner?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -536,6 +542,11 @@ export interface UseTableAiOptions {
     updateView?: ((viewId: string, input: UpdateViewInput) => Promise<SavedViewSchema | null>) | undefined
     applyView?: ((viewId: string | null) => void) | undefined
     getViewError?: (() => string | null) | undefined
+    getQuickCreateValues?: (() => Record<string, unknown>) | undefined
+    getQuickCreateErrors?: (() => Record<string, string[]>) | undefined
+    applyQuickCreatePrefill?:
+        | ((values: Record<string, unknown>, errors: Record<string, string[]>) => void)
+        | undefined
     pluginTranslator?: TabulaTranslator | undefined
     onError?: ((error: Error) => void) | undefined
 }
@@ -545,6 +556,7 @@ export interface UseTableAiReturn {
     canSummarize: ComputedRef<boolean>
     canImportAssist: ComputedRef<boolean>
     canSavedViews: ComputedRef<boolean>
+    canQuickCreatePrefill: ComputedRef<boolean>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
     proposal: Readonly<Ref<AiQueryProposalResponse | null>>
@@ -569,6 +581,14 @@ export interface UseTableAiReturn {
     savedViewError: Readonly<Ref<string | null>>
     savedViewErrorDetail: Readonly<Ref<string | null>>
     lastSavedView: Readonly<Ref<SavedViewSchema | null>>
+    quickCreateStatus: Readonly<Ref<AiAsyncStatus>>
+    quickCreateSnippet: Readonly<Ref<string>>
+    quickCreateProposal: Readonly<Ref<AiQuickCreateProposalResponse | null>>
+    quickCreateFilledFields: Readonly<Ref<Readonly<Record<string, AiQuickCreateFieldMeta>>>>
+    quickCreateMissingFields: ComputedRef<readonly AiQuickCreateMissingField[]>
+    quickCreateError: Readonly<Ref<string | null>>
+    quickCreateErrorDetail: Readonly<Ref<string | null>>
+    canUndoQuickCreatePrefill: ComputedRef<boolean>
     setPrompt: (value: string) => void
     submitAiQuery: (
         prompt: string,
@@ -588,6 +608,14 @@ export interface UseTableAiReturn {
     toggleSavedViewProposalChip: (chipKey: string) => void
     confirmAiSavedView: () => Promise<SavedViewSchema | null>
     discardAiSavedViewProposal: () => void
+    setQuickCreateSnippet: (value: string) => void
+    submitAiQuickCreate: (
+        snippet: string,
+        options?: { mergeMode?: AiQuickCreateMergeMode | undefined },
+    ) => Promise<AiQuickCreateProposalResponse | null>
+    clearQuickCreateFieldHighlight: (fieldName: string) => void
+    undoQuickCreatePrefill: () => void
+    dismissQuickCreatePrefill: () => void
     cancelAiRequests: () => void
 }
 

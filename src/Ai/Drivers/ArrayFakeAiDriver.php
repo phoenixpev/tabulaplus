@@ -11,12 +11,15 @@ use Tabula\Ai\DTO\AiImportAssistDriverResponse;
 use Tabula\Ai\DTO\AiImportAssistRequest;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
 use Tabula\Ai\DTO\AiQueryRequest;
+use Tabula\Ai\DTO\AiQuickCreateDriverResponse;
+use Tabula\Ai\DTO\AiQuickCreateRequest;
 use Tabula\Ai\DTO\AiSavedViewDriverResponse;
 use Tabula\Ai\DTO\AiSavedViewRequest;
 use Tabula\Ai\DTO\AiSummaryDriverResponse;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Ai\DTO\AiTokenUsage;
+use Tabula\Contracts\SupportsAiQuickCreate;
 use Tabula\Contracts\SupportsAiSavedViews;
 use Tabula\Contracts\TableAiDriver;
 use Throwable;
@@ -24,7 +27,7 @@ use Throwable;
 /**
  * Deterministic in-memory test double for TableAiDriver with fluent stubbing, request recording, and privacy assertions.
  */
-final class ArrayFakeAiDriver implements SupportsAiSavedViews, TableAiDriver
+final class ArrayFakeAiDriver implements SupportsAiQuickCreate, SupportsAiSavedViews, TableAiDriver
 {
     private AiQueryDriverResponse|Closure|null $queryResponder = null;
 
@@ -33,6 +36,8 @@ final class ArrayFakeAiDriver implements SupportsAiSavedViews, TableAiDriver
     private AiImportAssistDriverResponse|Closure|null $importAssistResponder = null;
 
     private AiSavedViewDriverResponse|Closure|null $savedViewResponder = null;
+
+    private AiQuickCreateDriverResponse|Closure|null $quickCreateResponder = null;
 
     private ?Throwable $globalFailure = null;
 
@@ -50,6 +55,9 @@ final class ArrayFakeAiDriver implements SupportsAiSavedViews, TableAiDriver
 
     /** @var list<AiSavedViewRequest> */
     private array $recordedSavedViews = [];
+
+    /** @var list<AiQuickCreateRequest> */
+    private array $recordedQuickCreates = [];
 
     /**
      * @param  AiQueryDriverResponse|Closure(AiQueryRequest): (AiQueryDriverResponse|array<string, mixed>)|array<string, mixed>  $response
@@ -127,6 +135,25 @@ final class ArrayFakeAiDriver implements SupportsAiSavedViews, TableAiDriver
         return $this;
     }
 
+    /**
+     * @param  AiQuickCreateDriverResponse|Closure(AiQuickCreateRequest): (AiQuickCreateDriverResponse|array<string, mixed>)|array<string, mixed>  $response
+     */
+    public function respondWithQuickCreate(AiQuickCreateDriverResponse|Closure|array $response): self
+    {
+        unset($this->capabilityFailures['quick_create']);
+        $this->globalFailure = null;
+
+        if ($response instanceof AiQuickCreateDriverResponse || $response instanceof Closure) {
+            $this->quickCreateResponder = $response;
+
+            return $this;
+        }
+
+        $this->quickCreateResponder = $this->normalizeQuickCreateResponse($response);
+
+        return $this;
+    }
+
     public function failWith(Throwable|string $exception, ?string $capability = null): self
     {
         $throwable = is_string($exception) ? new RuntimeException($exception) : $exception;
@@ -148,12 +175,14 @@ final class ArrayFakeAiDriver implements SupportsAiSavedViews, TableAiDriver
         $this->summaryResponder = null;
         $this->importAssistResponder = null;
         $this->savedViewResponder = null;
+        $this->quickCreateResponder = null;
         $this->globalFailure = null;
         $this->capabilityFailures = [];
         $this->recordedQueries = [];
         $this->recordedSummaries = [];
         $this->recordedImportAssists = [];
         $this->recordedSavedViews = [];
+        $this->recordedQuickCreates = [];
 
         return $this;
     }
@@ -249,6 +278,30 @@ final class ArrayFakeAiDriver implements SupportsAiSavedViews, TableAiDriver
         );
     }
 
+    public function extractQuickCreateFields(AiQuickCreateRequest $request): AiQuickCreateDriverResponse
+    {
+        $this->recordedQuickCreates[] = $request;
+        $this->throwIfFailing('quick_create');
+
+        if ($this->quickCreateResponder instanceof Closure) {
+            $result = ($this->quickCreateResponder)($request);
+
+            return $result instanceof AiQuickCreateDriverResponse
+                ? $result
+                : $this->normalizeQuickCreateResponse(is_array($result) ? $result : []);
+        }
+
+        if ($this->quickCreateResponder instanceof AiQuickCreateDriverResponse) {
+            return $this->quickCreateResponder;
+        }
+
+        return new AiQuickCreateDriverResponse(
+            extractedValues: [],
+            explanation: 'No quick-create proposal configured.',
+            confidence: 0.0,
+        );
+    }
+
     /**
      * @return list<AiQueryRequest>
      */
@@ -279,6 +332,14 @@ final class ArrayFakeAiDriver implements SupportsAiSavedViews, TableAiDriver
     public function recordedSavedViews(): array
     {
         return $this->recordedSavedViews;
+    }
+
+    /**
+     * @return list<AiQuickCreateRequest>
+     */
+    public function recordedQuickCreates(): array
+    {
+        return $this->recordedQuickCreates;
     }
 
     public function lastQueryRequest(): ?AiQueryRequest
@@ -342,6 +403,11 @@ final class ArrayFakeAiDriver implements SupportsAiSavedViews, TableAiDriver
         return $this;
     }
 
+    public function lastQuickCreateRequest(): ?AiQuickCreateRequest
+    {
+        return $this->recordedQuickCreates === [] ? null : $this->recordedQuickCreates[array_key_last($this->recordedQuickCreates)];
+    }
+
     public function assertNoRowDataSent(): self
     {
         Assert::assertNotEmpty($this->recordedSummaries, 'Expected at least one AI summary request to be recorded.');
@@ -393,6 +459,37 @@ final class ArrayFakeAiDriver implements SupportsAiSavedViews, TableAiDriver
             foreach ($schema->filters as $filter) {
                 Assert::assertNotSame($filterKey, $filter['key'] ?? null, "Filter [{$filterKey}] must be excluded from AI schema.");
             }
+        }
+
+        return $this;
+    }
+
+    public function assertQuickCreateFieldExcluded(string $fieldName): self
+    {
+        Assert::assertNotEmpty($this->recordedQuickCreates, 'Expected at least one AI quick-create request to be recorded.');
+
+        foreach ($this->recordedQuickCreates as $req) {
+            foreach ($req->schema->fields as $field) {
+                Assert::assertNotSame($fieldName, $field['name'] ?? null, "Quick-create field [{$fieldName}] must be excluded from AI schema.");
+            }
+
+            Assert::assertArrayNotHasKey($fieldName, $req->existingValues, "Excluded quick-create field [{$fieldName}] must not appear in existing_values.");
+        }
+
+        return $this;
+    }
+
+    public function assertQuickCreateSchemaDoesNotContain(string $needle): self
+    {
+        Assert::assertNotEmpty($this->recordedQuickCreates, 'Expected at least one AI quick-create request to be recorded.');
+
+        foreach ($this->recordedQuickCreates as $req) {
+            $schemaJson = json_encode([
+                'schema' => $req->schema->toArray(),
+                'output_schema' => $req->schema->toOutputJsonSchema(),
+            ], JSON_THROW_ON_ERROR);
+
+            Assert::assertStringNotContainsString($needle, $schemaJson, "Quick-create AI schema must not contain [{$needle}].");
         }
 
         return $this;
@@ -557,6 +654,47 @@ final class ArrayFakeAiDriver implements SupportsAiSavedViews, TableAiDriver
             explanation: is_string($data['explanation'] ?? null) ? $data['explanation'] : 'Proposed saved view.',
             confidence: is_numeric($data['confidence'] ?? null) ? (float) $data['confidence'] : 1.0,
             ambiguities: $ambiguities,
+            usage: $usage,
+            model: is_string($data['model'] ?? null) ? $data['model'] : null,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function normalizeQuickCreateResponse(array $data): AiQuickCreateDriverResponse
+    {
+        $extractedValues = match (true) {
+            array_key_exists('extracted_values', $data) && is_array($data['extracted_values']) => $data['extracted_values'],
+            array_key_exists('values', $data) && is_array($data['values']) => $data['values'],
+            array_key_exists('extracted', $data) && is_array($data['extracted']) => $data['extracted'],
+            default => $data,
+        };
+
+        /** @var array<string, array{confidence?: float, source_excerpt?: ?string, warning?: ?string}> $fieldMeta */
+        $fieldMeta = is_array($data['field_meta'] ?? null)
+            ? array_filter($data['field_meta'], 'is_array')
+            : [];
+
+        $explanation = is_string($data['explanation'] ?? null)
+            ? $data['explanation']
+            : 'Extracted quick-create fields from snippet.';
+
+        $confidence = is_numeric($data['confidence'] ?? null) ? (float) $data['confidence'] : 1.0;
+
+        /** @var list<string> $warnings */
+        $warnings = is_array($data['warnings'] ?? null)
+            ? array_values(array_map('strval', $data['warnings']))
+            : [];
+
+        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+
+        return new AiQuickCreateDriverResponse(
+            extractedValues: $extractedValues,
+            fieldMeta: $fieldMeta,
+            explanation: $explanation,
+            confidence: $confidence,
+            warnings: $warnings,
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
         );

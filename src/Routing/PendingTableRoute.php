@@ -255,6 +255,7 @@ final class PendingTableRoute
         $aiSummarizeUri = $baseUri === '' ? 'ai/summarize' : "{$baseUri}/ai/summarize";
         $aiImportAssistUri = $baseUri === '' ? 'ai/import-assist' : "{$baseUri}/ai/import-assist";
         $aiSavedViewsUri = $baseUri === '' ? 'ai/saved-views' : "{$baseUri}/ai/saved-views";
+        $aiQuickCreateUri = $baseUri === '' ? 'ai/quick-create' : "{$baseUri}/ai/quick-create";
         $scopedUri = $baseUri === '' ? 'scoped/{scope}' : "{$baseUri}/scoped/{scope}";
 
         $enabled = $this->resolveEnabledEndpoints();
@@ -290,6 +291,7 @@ final class PendingTableRoute
             $aiSummarizeUri,
             $aiImportAssistUri,
             $aiSavedViewsUri,
+            $aiQuickCreateUri,
             $scopedUri,
             $getThrottle,
             $aiThrottle,
@@ -429,6 +431,12 @@ final class PendingTableRoute
                 $endpoints['ai.saved_views'] = (string) $aiSavedViewsRoute->getName();
             }
 
+            if ($enabled['ai.quick_create']) {
+                $aiQuickCreateRoute = $this->router->post($aiQuickCreateUri, [TableAiController::class, 'quickCreate'])->name('ai.quick_create');
+                $this->applyRouteOptions($aiQuickCreateRoute, 'ai.quick_create', $getThrottle, $aiThrottle);
+                $endpoints['ai.quick_create'] = (string) $aiQuickCreateRoute->getName();
+            }
+
             $this->registerScopedRoutes($scopedUri, $enabled, $getThrottle, $aiThrottle, $endpoints);
         });
 
@@ -485,6 +493,7 @@ final class PendingTableRoute
             'scoped.ai.summarize' => ['post', "{$scopedUri}/ai/summarize", 'aiSummarize'],
             'scoped.ai.import_assist' => ['post', "{$scopedUri}/ai/import-assist", 'aiImportAssist'],
             'scoped.ai.saved_views' => ['post', "{$scopedUri}/ai/saved-views", 'aiSavedViews'],
+            'scoped.ai.quick_create' => ['post', "{$scopedUri}/ai/quick-create", 'aiQuickCreate'],
         ];
 
         foreach ($definitions as $key => [$method, $uri, $actionMethod]) {
@@ -529,6 +538,7 @@ final class PendingTableRoute
             'ai.summarize' => true,
             'ai.import_assist' => true,
             'ai.saved_views' => true,
+            'ai.quick_create' => true,
             'scoped.get' => true,
             'scoped.set' => true,
             'scoped.lock.release' => true,
@@ -549,6 +559,7 @@ final class PendingTableRoute
             'scoped.ai.summarize' => true,
             'scoped.ai.import_assist' => true,
             'scoped.ai.saved_views' => true,
+            'scoped.ai.quick_create' => true,
         ];
 
         if ($this->only !== null) {
@@ -582,6 +593,7 @@ final class PendingTableRoute
             $enabled['ai.summarize'] = $aiGroupEnabled || in_array('ai.summarize', $this->only, true);
             $enabled['ai.import_assist'] = $aiGroupEnabled || in_array('ai.import_assist', $this->only, true);
             $enabled['ai.saved_views'] = $aiGroupEnabled || in_array('ai.saved_views', $this->only, true);
+            $enabled['ai.quick_create'] = $aiGroupEnabled || in_array('ai.quick_create', $this->only, true);
 
             $scopedEnabled = in_array('scoped', $this->only, true);
             $scopedAiWildcard = in_array('scoped.ai.*', $this->only, true);
@@ -661,7 +673,7 @@ final class PendingTableRoute
             $enabled['scoped.import.status'] = false;
         }
 
-        foreach (['import.template', 'import.preview', 'import.errors', 'import.status', 'filter.options', 'row.details', 'ai.query', 'ai.summarize', 'ai.import_assist', 'ai.saved_views'] as $sub) {
+        foreach (['import.template', 'import.preview', 'import.errors', 'import.status', 'filter.options', 'row.details', 'ai.query', 'ai.summarize', 'ai.import_assist', 'ai.saved_views', 'ai.quick_create'] as $sub) {
             if (in_array($sub, $this->except, true)) {
                 $enabled[$sub] = false;
             }
@@ -672,10 +684,12 @@ final class PendingTableRoute
             $enabled['ai.summarize'] = false;
             $enabled['ai.import_assist'] = false;
             $enabled['ai.saved_views'] = false;
+            $enabled['ai.quick_create'] = false;
             $enabled['scoped.ai.query'] = false;
             $enabled['scoped.ai.summarize'] = false;
             $enabled['scoped.ai.import_assist'] = false;
             $enabled['scoped.ai.saved_views'] = false;
+            $enabled['scoped.ai.quick_create'] = false;
         }
 
         if (in_array('scoped.ai.*', $this->except, true)) {
@@ -683,6 +697,7 @@ final class PendingTableRoute
             $enabled['scoped.ai.summarize'] = false;
             $enabled['scoped.ai.import_assist'] = false;
             $enabled['scoped.ai.saved_views'] = false;
+            $enabled['scoped.ai.quick_create'] = false;
         }
 
         if (in_array('scoped', $this->except, true)) {
@@ -771,7 +786,7 @@ final class PendingTableRoute
             }
         }
 
-        if (in_array($endpoint, ['ai.query', 'ai.summarize', 'ai.import_assist', 'ai.saved_views', 'scoped.ai.query', 'scoped.ai.summarize', 'scoped.ai.import_assist', 'scoped.ai.saved_views'], true)) {
+        if (in_array($endpoint, ['ai.query', 'ai.summarize', 'ai.import_assist', 'ai.saved_views', 'ai.quick_create', 'scoped.ai.query', 'scoped.ai.summarize', 'scoped.ai.import_assist', 'scoped.ai.saved_views', 'scoped.ai.quick_create'], true)) {
             $throttle = $aiThrottle ?? $this->resolveConfiguredThrottle('tabula.routing.ai_throttle', '20,1');
 
             if ($throttle !== null) {

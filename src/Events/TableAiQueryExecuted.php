@@ -17,7 +17,7 @@ final class TableAiQueryExecuted
 
     /**
      * @param  class-string<AbstractTable>  $tableClass
-     * @param  'query'|'summarize'|'import_assist'|'saved_views'  $capability
+     * @param  'query'|'summarize'|'import_assist'|'saved_views'|'quick_create'  $capability
      * @param  'ok'|'empty'|'error'|'rate_limited'  $status
      * @param  list<string>  $droppedFields
      */
