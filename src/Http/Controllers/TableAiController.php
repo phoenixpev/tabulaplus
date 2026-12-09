@@ -54,11 +54,21 @@ final class TableAiController
             $config = $table->resolveConfig();
             $aiConfig = $config->getAiConfig();
 
-            if (! $aiConfig instanceof AiConfig || ! $aiConfig->allowsQuery()) {
+            if (! $aiConfig instanceof AiConfig) {
                 return $this->aiNotFoundResponse();
             }
 
-            if (! PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request)) {
+            $queryEnabledInConfig = $aiConfig->allowsQuery();
+            $pinRowsEnabledInConfig = $config->allowsRowPinning() && $aiConfig->allowsPinRows();
+
+            if (! $queryEnabledInConfig && ! $pinRowsEnabledInConfig) {
+                return $this->aiNotFoundResponse();
+            }
+
+            $canQuery = $queryEnabledInConfig && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
+            $canPinRows = $pinRowsEnabledInConfig && PolicyResolver::authorizeAi($aiConfig, 'pin_rows', $table, $config, $request);
+
+            if (! $canQuery && ! $canPinRows) {
                 return $this->aiUnauthorizedResponse();
             }
 
@@ -66,6 +76,11 @@ final class TableAiController
                 'prompt' => ['required', 'string'],
                 'state' => ['sometimes', 'array'],
                 'merge_mode' => ['nullable', 'string', 'in:merge,replace'],
+                'pinned_rows' => ['sometimes', 'array'],
+                'pinned_rows.top' => ['sometimes', 'array', 'max:50'],
+                'pinned_rows.top.*' => ['string', 'max:128'],
+                'pinned_rows.bottom' => ['sometimes', 'array', 'max:50'],
+                'pinned_rows.bottom.*' => ['string', 'max:128'],
             ]);
 
             if ($validator->fails()) {
@@ -77,6 +92,17 @@ final class TableAiController
             /** @var array<string, mixed> $state */
             $state = is_array($validated['state'] ?? null) ? $validated['state'] : [];
             $mergeMode = is_string($validated['merge_mode'] ?? null) ? $validated['merge_mode'] : null;
+            $rawPinnedRows = is_array($validated['pinned_rows'] ?? null) ? $validated['pinned_rows'] : [];
+            $clientPinnedRows = [
+                'top' => array_values(array_map(
+                    'strval',
+                    is_array($rawPinnedRows['top'] ?? null) ? $rawPinnedRows['top'] : [],
+                )),
+                'bottom' => array_values(array_map(
+                    'strval',
+                    is_array($rawPinnedRows['bottom'] ?? null) ? $rawPinnedRows['bottom'] : [],
+                )),
+            ];
 
             $proposal = $this->aiService->query(
                 table: $table,
@@ -86,6 +112,7 @@ final class TableAiController
                 rawPrompt: (string) $validated['prompt'],
                 rawCurrentState: $state,
                 mergeMode: $mergeMode,
+                clientPinnedRows: $clientPinnedRows,
             );
 
             return response()->json($proposal->toArray());

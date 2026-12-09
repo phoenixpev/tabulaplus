@@ -10,6 +10,7 @@ import {
 import type {
     AiAsyncStatus,
     AiQueryStatus,
+    RowPinningUndoSnapshot,
     UseTableAiOptions,
     UseTableAiReturn,
 } from '../types/components'
@@ -17,6 +18,7 @@ import type { FilterValue, TableQueryState } from '../types/state'
 import type {
     AiImportAssistRequestPayload,
     AiImportAssistResponse,
+    AiPinnedRowsInput,
     AiProposedChip,
     AiQueryPatch,
     AiQueryProposalResponse,
@@ -24,6 +26,8 @@ import type {
     AiSummaryRequestPayload,
     AiSummaryResponse,
 } from '../types/wire'
+
+const MAX_CLIENT_PINNED_ROWS_PER_BAND = 50
 
 const GENERIC_HTTP_STATUS_MESSAGES = new Set([
     'bad gateway',
@@ -225,13 +229,22 @@ function buildAppliedPatch(
     return nextPatch
 }
 
-export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
+export function useTableAi<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+>(options: UseTableAiOptions<TCells>): UseTableAiReturn<TCells> {
     const queryStatus = shallowRef<AiQueryStatus>('idle')
     const prompt = shallowRef('')
-    const proposal = shallowRef<AiQueryProposalResponse | null>(null)
+    const proposal = shallowRef<AiQueryProposalResponse<TCells> | null>(null)
     const excludedChipKeys = shallowRef<ReadonlySet<string>>(new Set())
+    const excludedPinRowKeys = shallowRef<ReadonlySet<string>>(new Set())
     const previousStateSnapshot = shallowRef<TableQueryState | null>(null)
+    const previousRowPinningSnapshot = shallowRef<RowPinningUndoSnapshot<TCells> | null>(null)
     const lastAppliedExplanation = shallowRef<string | null>(null)
+    const lastAppliedPinSummary = shallowRef<{
+        action: 'pin' | 'unpin'
+        position: 'top' | 'bottom' | null
+        count: number
+    } | null>(null)
     const queryError = shallowRef<string | null>(null)
     const queryErrorDetail = shallowRef<string | null>(null)
 
@@ -263,6 +276,20 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
                 options.endpoints.value.ai_query,
         )
     })
+
+    const canPinRows = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            s.ai !== null &&
+                s.ai !== undefined &&
+                s.ai.pin_rows &&
+                s.capabilities.ai_pin_rows &&
+                s.capabilities.row_pinning &&
+                options.endpoints.value.ai_query,
+        )
+    })
+
+    const canOpenAssistant = computed<boolean>(() => canQuery.value || canPinRows.value)
 
     const canSummarize = computed<boolean>(() => {
         const s = options.schema.value
@@ -356,11 +383,11 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     async function submitAiQuery(
         rawPrompt: string,
         requestOptions?: { mergeMode?: 'merge' | 'replace' | undefined },
-    ): Promise<AiQueryProposalResponse | null> {
+    ): Promise<AiQueryProposalResponse<TCells> | null> {
         prompt.value = rawPrompt
         const trimmed = rawPrompt.trim()
         const endpoint = options.endpoints.value.ai_query
-        if (trimmed === '' || !canQuery.value || !endpoint) {
+        if (trimmed === '' || !canOpenAssistant.value || !endpoint) {
             return null
         }
 
@@ -377,15 +404,27 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         queryError.value = null
         queryErrorDetail.value = null
         excludedChipKeys.value = new Set()
+        excludedPinRowKeys.value = new Set()
+
+        let pinnedRowsPayload: AiPinnedRowsInput | undefined
+        if (canPinRows.value && options.getRowPinning) {
+            const currentPins = options.getRowPinning()
+            const top = currentPins.top.slice(0, MAX_CLIENT_PINNED_ROWS_PER_BAND)
+            const bottom = currentPins.bottom.slice(0, MAX_CLIENT_PINNED_ROWS_PER_BAND)
+            if (top.length > 0 || bottom.length > 0) {
+                pinnedRowsPayload = { top, bottom }
+            }
+        }
 
         const body: AiQueryRequestPayload = {
             prompt: trimmed,
             state: toNonPaginatedQueryState(options.queryState.value),
             merge_mode: mergeMode,
+            ...(pinnedRowsPayload !== undefined ? { pinned_rows: pinnedRowsPayload } : {}),
         }
 
         try {
-            const response = await options.httpClient.request<AiQueryProposalResponse>({
+            const response = await options.httpClient.request<AiQueryProposalResponse<TCells>>({
                 url: endpoint,
                 method: 'POST',
                 body,
@@ -399,6 +438,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             queryController = null
             proposal.value = response.data
             excludedChipKeys.value = new Set()
+            excludedPinRowKeys.value = new Set()
             queryError.value = null
             queryErrorDetail.value = null
             queryStatus.value = 'proposal'
@@ -430,6 +470,25 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         excludedChipKeys.value = next
     }
 
+    function toggleProposalPinRow(rowKey: string): void {
+        const next = new Set(excludedPinRowKeys.value)
+        if (next.has(rowKey)) {
+            next.delete(rowKey)
+        } else {
+            next.add(rowKey)
+        }
+        excludedPinRowKeys.value = next
+    }
+
+    function setAllProposalPinRows(included: boolean): void {
+        if (included) {
+            excludedPinRowKeys.value = new Set()
+            return
+        }
+        const rows = proposal.value?.row_pinning?.rows ?? []
+        excludedPinRowKeys.value = new Set(rows.map((row) => row.key))
+    }
+
     function applyAiProposal(): void {
         const currentProposal = proposal.value
         if (!currentProposal) {
@@ -442,62 +501,133 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             lastProposalMergeMode ?? options.schema.value.ai?.merge_mode ?? 'merge'
         const defaultTab = options.schema.value.tabs[0]?.key ?? null
 
-        const appliedPatch = buildAppliedPatch(
-            currentProposal.patch,
-            snapshot,
-            excludedChipKeys.value,
-            mergeMode,
-            options.schema.value.default_sort,
-            defaultTab,
-        )
+        const pinPayload = currentProposal.row_pinning ?? null
+        const includedPinRows = pinPayload
+            ? pinPayload.rows.filter((row) => !excludedPinRowKeys.value.has(row.key))
+            : []
 
-        previousStateSnapshot.value = snapshot
+        const hasPatchFields = Object.values(currentProposal.patch).some((v) => v !== undefined)
+        const hasUnexcludedChips = currentProposal.applied_chips.some(
+            (chip) => !excludedChipKeys.value.has(buildProposalChipKey(chip)),
+        )
+        const shouldBuildQueryPatch =
+            canQuery.value &&
+            (currentProposal.applied_chips.length > 0
+                ? hasUnexcludedChips
+                : hasPatchFields || (mergeMode === 'replace' && pinPayload === null))
+
+        const appliedPatch = shouldBuildQueryPatch
+            ? buildAppliedPatch(
+                  currentProposal.patch,
+                  snapshot,
+                  excludedChipKeys.value,
+                  mergeMode,
+                  options.schema.value.default_sort,
+                  defaultTab,
+              )
+            : null
+
+        const hasQueryChanges =
+            appliedPatch !== null &&
+            (Object.keys(appliedPatch).some((k) => k !== 'page' && k !== 'cursor') ||
+                (mergeMode === 'replace' && pinPayload === null))
+
+        if (!hasQueryChanges && includedPinRows.length === 0) {
+            return
+        }
+
+        const pinSnapshot =
+            includedPinRows.length > 0 && options.captureRowPinningSnapshot
+                ? options.captureRowPinningSnapshot()
+                : null
+
+        previousStateSnapshot.value = hasQueryChanges ? snapshot : null
+        previousRowPinningSnapshot.value = pinSnapshot
         lastAppliedExplanation.value = currentProposal.explanation
+        lastAppliedPinSummary.value =
+            pinPayload !== null && includedPinRows.length > 0
+                ? {
+                      action: pinPayload.action,
+                      position: pinPayload.position,
+                      count: includedPinRows.length,
+                  }
+                : null
+
         proposal.value = null
         excludedChipKeys.value = new Set()
+        excludedPinRowKeys.value = new Set()
         queryError.value = null
         queryErrorDetail.value = null
         queryStatus.value = 'applied'
 
-        options.applyQueryState(appliedPatch)
+        if (hasQueryChanges && appliedPatch !== null) {
+            options.applyQueryState(appliedPatch)
+        }
+
+        if (pinPayload !== null && includedPinRows.length > 0 && options.applyRowPinningBatch) {
+            options.applyRowPinningBatch({
+                action: pinPayload.action,
+                ...(pinPayload.position !== null ? { position: pinPayload.position } : {}),
+                rows: includedPinRows.map((item) => ({
+                    key: item.key,
+                    ...(item.row !== undefined ? { row: item.row } : {}),
+                })),
+            })
+        }
     }
 
     function discardAiProposal(): void {
         abortQueryRequest()
         proposal.value = null
         excludedChipKeys.value = new Set()
+        excludedPinRowKeys.value = new Set()
         queryError.value = null
         queryErrorDetail.value = null
-        queryStatus.value = previousStateSnapshot.value !== null ? 'applied' : 'idle'
+        queryStatus.value =
+            previousStateSnapshot.value !== null || previousRowPinningSnapshot.value !== null
+                ? 'applied'
+                : 'idle'
     }
 
     function undoLastAiQuery(): void {
         const snapshot = previousStateSnapshot.value
-        if (!snapshot) {
+        const pinSnapshot = previousRowPinningSnapshot.value
+        if (snapshot === null && pinSnapshot === null) {
             return
         }
 
-        const currentState = options.queryState.value
-        const restored = cloneQueryState(snapshot)
-        if (currentState.date_start !== undefined && snapshot.date_start === undefined) {
-            restored.date_start = undefined
-        }
-        if (currentState.date_end !== undefined && snapshot.date_end === undefined) {
-            restored.date_end = undefined
-        }
-        if (currentState.date_period !== undefined && snapshot.date_period === undefined) {
-            restored.date_period = undefined
+        let restored: TableQueryState | null = null
+        if (snapshot !== null) {
+            const currentState = options.queryState.value
+            restored = cloneQueryState(snapshot)
+            if (currentState.date_start !== undefined && snapshot.date_start === undefined) {
+                restored.date_start = undefined
+            }
+            if (currentState.date_end !== undefined && snapshot.date_end === undefined) {
+                restored.date_end = undefined
+            }
+            if (currentState.date_period !== undefined && snapshot.date_period === undefined) {
+                restored.date_period = undefined
+            }
         }
 
         previousStateSnapshot.value = null
+        previousRowPinningSnapshot.value = null
         lastAppliedExplanation.value = null
+        lastAppliedPinSummary.value = null
         proposal.value = null
         excludedChipKeys.value = new Set()
+        excludedPinRowKeys.value = new Set()
         queryError.value = null
         queryErrorDetail.value = null
         queryStatus.value = 'idle'
 
-        options.applyQueryState(restored)
+        if (pinSnapshot !== null) {
+            options.restoreRowPinningSnapshot?.(pinSnapshot)
+        }
+        if (restored !== null) {
+            options.applyQueryState(restored)
+        }
     }
 
     async function requestAiSummary(
@@ -653,7 +783,8 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             queryStatus.value =
                 proposal.value !== null
                     ? 'proposal'
-                    : previousStateSnapshot.value !== null
+                    : previousStateSnapshot.value !== null ||
+                        previousRowPinningSnapshot.value !== null
                       ? 'applied'
                       : 'idle'
         }
@@ -671,14 +802,23 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
 
     return {
         canQuery,
+        canPinRows,
+        canOpenAssistant,
         canSummarize,
         canImportAssist,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,
         prompt: prompt as Readonly<Ref<string>>,
-        proposal: proposal as Readonly<Ref<AiQueryProposalResponse | null>>,
+        proposal: proposal as Readonly<Ref<AiQueryProposalResponse<TCells> | null>>,
         excludedChipKeys: excludedChipKeys as Readonly<Ref<ReadonlySet<string>>>,
+        excludedPinRowKeys: excludedPinRowKeys as Readonly<Ref<ReadonlySet<string>>>,
         previousStateSnapshot: previousStateSnapshot as Readonly<Ref<TableQueryState | null>>,
+        previousRowPinningSnapshot: previousRowPinningSnapshot as Readonly<
+            Ref<RowPinningUndoSnapshot<TCells> | null>
+        >,
         lastAppliedExplanation: lastAppliedExplanation as Readonly<Ref<string | null>>,
+        lastAppliedPinSummary: lastAppliedPinSummary as Readonly<
+            Ref<{ action: 'pin' | 'unpin'; position: 'top' | 'bottom' | null; count: number } | null>
+        >,
         queryError: queryError as Readonly<Ref<string | null>>,
         queryErrorDetail: queryErrorDetail as Readonly<Ref<string | null>>,
         summaryStatus: summaryStatus as Readonly<Ref<AiAsyncStatus>>,
@@ -692,6 +832,8 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         setPrompt,
         submitAiQuery,
         toggleProposalChip,
+        toggleProposalPinRow,
+        setAllProposalPinRows,
         applyAiProposal,
         discardAiProposal,
         undoLastAiQuery,

@@ -745,10 +745,21 @@ export interface ImportStatusResponse {
     error: string | null
 }
 
+export interface AiPinnedRowsInput {
+    top: string[]
+    bottom: string[]
+}
+
 export interface AiQueryRequestPayload {
     prompt: string
     state: Partial<TableQueryState>
     merge_mode?: 'merge' | 'replace' | undefined
+    /**
+     * Sent ONLY when schema.capabilities.ai_pin_rows === true and top.length + bottom.length > 0.
+     * Client caps each array at 50 entries; Laravel validates max:50 items, each string max:128.
+     * Used ONLY on PHP server for live unpin resolution and current_pin indicators; NEVER sent to LLM drivers.
+     */
+    pinned_rows?: AiPinnedRowsInput | undefined
 }
 
 export interface AiProposedChip {
@@ -772,12 +783,53 @@ export interface AiQueryPatch {
     date_period?: DatePeriod | null | undefined
 }
 
-export interface AiQueryProposalResponse {
+export interface AiRowPinSummaryCell {
+    key: string
+    label: string
+    value: string
+}
+
+export interface AiRowPinPreviewRow<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    key: string
+    primary_label: string
+    summary_cells: AiRowPinSummaryCell[]
+    current_pin: 'top' | 'bottom' | null
+    row?: TableRow<TCells> | null | undefined
+}
+
+export interface AiRowPinRuleSummary {
+    unpin: boolean
+    unpin_all: boolean
+    position: 'top' | 'bottom' | null
+    limit: number
+    requested_limit: number
+    clamped: boolean
+    rule_chips: AiProposedChip[]
+}
+
+export interface AiRowPinProposalPayload<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    action: 'pin' | 'unpin'
+    position: 'top' | 'bottom' | null
+    rule: AiRowPinRuleSummary
+    rows: AiRowPinPreviewRow<TCells>[]
+    matched_count: number
+    has_more_matches: boolean
+    max_rows: number
+}
+
+export interface AiQueryProposalResponse<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
     proposal_id: string
     schema_hash: string
     patch: AiQueryPatch
     validated_state: TableQueryState
     applied_chips: AiProposedChip[]
+    row_pinning?: AiRowPinProposalPayload<TCells> | null | undefined
     explanation: string
     confidence: number
     ambiguities: string[]

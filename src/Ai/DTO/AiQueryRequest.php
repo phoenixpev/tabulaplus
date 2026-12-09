@@ -19,6 +19,8 @@ final readonly class AiQueryRequest
         public array $currentState,
         public string $mergeMode,
         public int $maxOutputTokens,
+        public int $pinnedTopCount = 0,
+        public int $pinnedBottomCount = 0,
     ) {}
 
     /**
@@ -26,7 +28,7 @@ final readonly class AiQueryRequest
      */
     public function toArray(): array
     {
-        return [
+        $payload = [
             'table_name' => $this->tableName,
             'prompt' => $this->prompt,
             'schema' => $this->schema->toArray(),
@@ -34,5 +36,12 @@ final readonly class AiQueryRequest
             'merge_mode' => $this->mergeMode,
             'max_output_tokens' => $this->maxOutputTokens,
         ];
+
+        if ($this->pinnedTopCount > 0 || $this->pinnedBottomCount > 0) {
+            $payload['pinned_top_count'] = $this->pinnedTopCount;
+            $payload['pinned_bottom_count'] = $this->pinnedBottomCount;
+        }
+
+        return $payload;
     }
 }

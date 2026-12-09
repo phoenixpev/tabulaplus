@@ -17,6 +17,7 @@ use Tabula\AbstractTable;
 use Tabula\Ai\Drivers\NullAiDriver;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiQueryRequest;
+use Tabula\Ai\DTO\AiRowPinRule;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTokenUsage;
 use Tabula\Contracts\TableAiDriver;
@@ -64,11 +65,13 @@ final class TableAiService
         private readonly ImportPreviewService $importPreviewService,
         private readonly ActorResolver $actorResolver,
         private readonly ?PreferenceManager $preferenceManager = null,
+        private readonly ?AiRowPinResolver $rowPinResolver = null,
     ) {}
 
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, mixed>  $rawCurrentState
+     * @param  array{top?: list<string>, bottom?: list<string>}  $clientPinnedRows
      */
     public function query(
         AbstractTable $table,
@@ -78,6 +81,7 @@ final class TableAiService
         string $rawPrompt,
         array $rawCurrentState = [],
         ?string $mergeMode = null,
+        array $clientPinnedRows = ['top' => [], 'bottom' => []],
     ): AiQueryProposal {
         $start = hrtime(true);
         $prompt = $this->sanitizePrompt($rawPrompt, $aiConfig, required: true);
@@ -89,7 +93,19 @@ final class TableAiService
             $effectiveMergeMode = $aiConfig->getMergeMode();
         }
 
+        $normalizedPinnedRows = [
+            'top' => array_values(array_filter(
+                array_map('strval', is_array($clientPinnedRows['top'] ?? null) ? $clientPinnedRows['top'] : []),
+                static fn (string $k): bool => $k !== '',
+            )),
+            'bottom' => array_values(array_filter(
+                array_map('strval', is_array($clientPinnedRows['bottom'] ?? null) ? $clientPinnedRows['bottom'] : []),
+                static fn (string $k): bool => $k !== '',
+            )),
+        ];
+
         $schema = $this->sanitizer->buildSchema($table, $config, $aiConfig, $request);
+        $initialCapability = $schema->queryEnabled ? 'query' : 'pin_rows';
         $currentState = $this->normalizeContextState($table, $config, $rawCurrentState, $request);
         $driverName = $this->aiManager->resolveDriverName($config);
         $cacheTtl = $aiConfig->getCacheTtlSeconds();
@@ -112,28 +128,46 @@ final class TableAiService
             $cachedPayload = $cacheRepo->get($cacheKey);
 
             if (is_array($cachedPayload)) {
-                $proposal = $this->hydrateCachedProposal($cachedPayload, $schema->schemaHash);
+                $proposal = $this->hydrateCachedProposal($cachedPayload, $schema->schemaHash, $config, $table, $request);
 
-                $this->dispatchEvent(
-                    table: $table,
-                    capability: 'query',
-                    driver: $driverName,
-                    actorId: $actorId,
-                    promptHash: $promptHash,
-                    cacheHit: true,
-                    startHrTime: $start,
-                    droppedFields: $proposal->droppedFields,
-                    usage: null,
-                    status: 'ok',
-                    request: $request,
-                );
+                if ($proposal !== null) {
+                    if ($proposal->rowPinRule !== null && $schema->pinRowsEnabled) {
+                        $resolvedPinning = $this->resolveRowPinResolver()->resolve(
+                            table: $table,
+                            config: $config,
+                            aiConfig: $aiConfig,
+                            rule: $proposal->rowPinRule,
+                            request: $request,
+                            clientPinnedRows: $normalizedPinnedRows,
+                        );
+                        $proposal = $proposal->withRowPinning($resolvedPinning);
+                    }
 
-                return $proposal;
+                    $capability = ($proposal->rowPinRule !== null && $proposal->patch === [])
+                        ? 'pin_rows'
+                        : $initialCapability;
+
+                    $this->dispatchEvent(
+                        table: $table,
+                        capability: $capability,
+                        driver: $driverName,
+                        actorId: $actorId,
+                        promptHash: $promptHash,
+                        cacheHit: true,
+                        startHrTime: $start,
+                        droppedFields: $proposal->droppedFields,
+                        usage: null,
+                        status: 'ok',
+                        request: $request,
+                    );
+
+                    return $proposal;
+                }
             }
         }
 
-        $driver = $this->resolveNonNullDriver($driverName, $table, 'query', $actorId, $promptHash, $start, $request);
-        $this->enforceDailyLimit($table, $aiConfig, 'query', $driverName, $actorId, $promptHash, $start, $request);
+        $driver = $this->resolveNonNullDriver($driverName, $table, $initialCapability, $actorId, $promptHash, $start, $request);
+        $this->enforceDailyLimit($table, $aiConfig, $initialCapability, $driverName, $actorId, $promptHash, $start, $request);
 
         $aiRequest = new AiQueryRequest(
             tableName: $table->name(),
@@ -142,12 +176,14 @@ final class TableAiService
             currentState: $currentState,
             mergeMode: $effectiveMergeMode,
             maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+            pinnedTopCount: count($normalizedPinnedRows['top']),
+            pinnedBottomCount: count($normalizedPinnedRows['bottom']),
         );
 
         try {
             $driverResponse = $driver->translateQuery($aiRequest);
         } catch (AiDriverUnavailableException|AiRateLimitException $e) {
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+            $this->dispatchEvent($table, $initialCapability, $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
 
             throw $e->withContext(
                 provider: $e->provider ?? $driverName,
@@ -155,14 +191,14 @@ final class TableAiService
             );
         } catch (AiProposalException $e) {
             $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, null, $status, $request);
+            $this->dispatchEvent($table, $initialCapability, $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, null, $status, $request);
 
             throw $e->withContext(
                 provider: $e->provider ?? $driverName,
                 model: $e->model ?? $this->resolveDriverModel($driverName),
             );
         } catch (Throwable $e) {
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+            $this->dispatchEvent($table, $initialCapability, $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
 
             throw $this->wrapDriverFailure($e, $driverName);
         }
@@ -181,7 +217,7 @@ final class TableAiService
             );
         } catch (AiProposalException $e) {
             $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $driverResponse->usage, $status, $request);
+            $this->dispatchEvent($table, $initialCapability, $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $driverResponse->usage, $status, $request);
 
             throw $e->withContext(
                 provider: $e->provider ?? $driverName,
@@ -190,12 +226,28 @@ final class TableAiService
         }
 
         if ($cacheRepo !== null && $cacheKey !== null && $cacheTtl > 0) {
-            $cacheRepo->put($cacheKey, $proposal->toArray(), now()->addSeconds($cacheTtl));
+            $cacheRepo->put($cacheKey, $proposal->toCacheArray(), now()->addSeconds($cacheTtl));
         }
+
+        if ($proposal->rowPinRule !== null && $schema->pinRowsEnabled) {
+            $resolvedPinning = $this->resolveRowPinResolver()->resolve(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                rule: $proposal->rowPinRule,
+                request: $request,
+                clientPinnedRows: $normalizedPinnedRows,
+            );
+            $proposal = $proposal->withRowPinning($resolvedPinning);
+        }
+
+        $capability = ($proposal->rowPinRule !== null && $proposal->patch === [])
+            ? 'pin_rows'
+            : $initialCapability;
 
         $this->dispatchEvent(
             table: $table,
-            capability: 'query',
+            capability: $capability,
             driver: $driverName,
             actorId: $actorId,
             promptHash: $promptHash,
@@ -898,9 +950,15 @@ final class TableAiService
 
     /**
      * @param  array<string, mixed>  $cachedPayload
+     * @param  AbstractTable<mixed>  $table
      */
-    private function hydrateCachedProposal(array $cachedPayload, string $schemaHash): AiQueryProposal
-    {
+    private function hydrateCachedProposal(
+        array $cachedPayload,
+        string $schemaHash,
+        TableConfig $config,
+        AbstractTable $table,
+        Request $request,
+    ): ?AiQueryProposal {
         $rawState = is_array($cachedPayload['validated_state'] ?? null) ? $cachedPayload['validated_state'] : [];
         $sorts = [];
 
@@ -941,6 +999,20 @@ final class TableAiService
         /** @var list<string> $droppedFields */
         $droppedFields = is_array($cachedPayload['dropped_fields'] ?? null) ? array_values(array_map('strval', $cachedPayload['dropped_fields'])) : [];
 
+        $rowPinRule = null;
+
+        if (is_array($cachedPayload['row_pin_rule'] ?? null)) {
+            $rowPinRule = AiRowPinRule::fromCachedArray($cachedPayload['row_pin_rule'], $config, $table, $request);
+
+            if ($rowPinRule === null && $patch === []) {
+                return null;
+            }
+        }
+
+        if ($patch === [] && $rowPinRule === null) {
+            return null;
+        }
+
         return new AiQueryProposal(
             proposalId: (string) Str::ulid(),
             validatedState: $validatedState,
@@ -953,12 +1025,22 @@ final class TableAiService
             cached: true,
             schemaHash: is_string($cachedPayload['schema_hash'] ?? null) ? $cachedPayload['schema_hash'] : $schemaHash,
             usage: null,
+            rowPinRule: $rowPinRule,
         );
+    }
+
+    private function resolveRowPinResolver(): AiRowPinResolver
+    {
+        if ($this->rowPinResolver !== null) {
+            return $this->rowPinResolver;
+        }
+
+        return Container::getInstance()->make(AiRowPinResolver::class);
     }
 
     /**
      * @param  AbstractTable<mixed>  $table
-     * @param  'query'|'summarize'|'import_assist'  $capability
+     * @param  'query'|'summarize'|'import_assist'|'pin_rows'  $capability
      * @param  list<string>  $droppedFields
      * @param  'ok'|'empty'|'error'|'rate_limited'  $status
      */

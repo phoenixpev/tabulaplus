@@ -29,6 +29,8 @@ final readonly class AiQueryProposal
         public bool $cached,
         public string $schemaHash,
         public ?AiTokenUsage $usage = null,
+        public ?AiRowPinRule $rowPinRule = null,
+        public ?AiRowPinProposal $rowPinning = null,
     ) {}
 
     public function withCached(bool $cached): self
@@ -45,7 +47,49 @@ final readonly class AiQueryProposal
             cached: $cached,
             schemaHash: $this->schemaHash,
             usage: $this->usage,
+            rowPinRule: $this->rowPinRule,
+            rowPinning: $this->rowPinning,
         );
+    }
+
+    public function withRowPinning(?AiRowPinProposal $rowPinning): self
+    {
+        return new self(
+            proposalId: $this->proposalId,
+            validatedState: $this->validatedState,
+            patch: $this->patch,
+            appliedChips: $this->appliedChips,
+            explanation: $this->explanation,
+            confidence: $this->confidence,
+            ambiguities: $this->ambiguities,
+            droppedFields: $this->droppedFields,
+            cached: $this->cached,
+            schemaHash: $this->schemaHash,
+            usage: $this->usage,
+            rowPinRule: $this->rowPinRule,
+            rowPinning: $rowPinning,
+        );
+    }
+
+    /**
+     * Cacheable payload containing only validated query state and pure row-pinning rule (never resolved rows).
+     *
+     * @return array<string, mixed>
+     */
+    public function toCacheArray(): array
+    {
+        return [
+            'proposal_id' => $this->proposalId,
+            'schema_hash' => $this->schemaHash,
+            'patch' => $this->patch,
+            'validated_state' => $this->validatedState->toArray(),
+            'applied_chips' => $this->appliedChips,
+            'row_pin_rule' => $this->rowPinRule?->toCacheArray(),
+            'explanation' => $this->explanation,
+            'confidence' => $this->confidence,
+            'ambiguities' => $this->ambiguities,
+            'dropped_fields' => $this->droppedFields,
+        ];
     }
 
     /**
@@ -59,6 +103,7 @@ final readonly class AiQueryProposal
             'patch' => $this->patch,
             'validated_state' => $this->validatedState->toArray(),
             'applied_chips' => $this->appliedChips,
+            'row_pinning' => $this->rowPinning?->toArray(),
             'explanation' => $this->explanation,
             'confidence' => $this->confidence,
             'ambiguities' => $this->ambiguities,
