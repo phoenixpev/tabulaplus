@@ -327,6 +327,12 @@ return [
     'ai' => [
         'ask_label' => 'Ask AI',
         'ask_placeholder' => 'Describe the records you want to find...',
+        'ask_placeholder_columns' => 'Ask AI to filter, sort, group, or show/hide columns...',
+        'chip_hide' => 'Hide',
+        'chip_show' => 'Show',
+        'chip_column_set' => 'Column Set',
+        'chip_visible_columns' => 'Visible Columns',
+        'min_visible_column_ambiguity' => 'At least one column must remain visible.',
         'summarize_label' => 'Summarize',
         'apply' => 'Apply',
         'refine' => 'Refine',

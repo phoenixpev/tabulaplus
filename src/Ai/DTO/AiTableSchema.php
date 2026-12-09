@@ -21,6 +21,8 @@ final readonly class AiTableSchema
      * @param  list<array{key: string, label: string}>  $groupByOptions
      * @param  list<array{key: string, label: string}>  $viewModes
      * @param  list<int>  $perPageOptions
+     * @param  list<array{key: string, label: string, hidden_by_default: bool}>  $toggleableColumns
+     * @param  list<array{key: string, label: string, columns: list<string>}>  $columnSets
      */
     public function __construct(
         public string $tableName,
@@ -41,6 +43,9 @@ final readonly class AiTableSchema
         public array $viewModes,
         public array $perPageOptions,
         public ?string $systemContext = null,
+        public bool $columnVisibilityEnabled = false,
+        public array $toggleableColumns = [],
+        public array $columnSets = [],
     ) {}
 
     /**
@@ -48,7 +53,7 @@ final readonly class AiTableSchema
      */
     public function toArray(): array
     {
-        return [
+        $data = [
             'table_name' => $this->tableName,
             'schema_hash' => $this->schemaHash,
             'locale' => $this->locale,
@@ -68,6 +73,14 @@ final readonly class AiTableSchema
             'per_page_options' => $this->perPageOptions,
             'system_context' => $this->systemContext,
         ];
+
+        if ($this->columnVisibilityEnabled) {
+            $data['column_visibility_enabled'] = true;
+            $data['toggleable_columns'] = $this->toggleableColumns;
+            $data['column_sets'] = $this->columnSets;
+        }
+
+        return $data;
     }
 
     /**
@@ -199,36 +212,122 @@ final readonly class AiTableSchema
             'enum' => [...DateWindowResolver::PERIODS, null],
         ];
 
+        $proposedStateDescription = $this->columnVisibilityEnabled
+            ? 'Target table state patch implementing every filter, sort, search, tab, group_by, mode, or per_page mentioned in explanation; in merge mode, include only fields requested by the user. For pure column-visibility or ColumnSet requests, leave proposed_state empty ({}) and populate ui_patch.'
+            : 'Target table state patch implementing every filter, sort, search, tab, group_by, mode, or per_page mentioned in explanation; in merge mode, include only fields requested by the user.';
+
+        $rootProperties = [
+            'explanation' => [
+                'type' => 'string',
+                'maxLength' => 500,
+            ],
+            'proposed_state' => [
+                'type' => 'object',
+                'description' => $proposedStateDescription,
+                'additionalProperties' => false,
+                'properties' => $proposedStateProps === [] ? new stdClass : $proposedStateProps,
+            ],
+            'confidence' => [
+                'type' => 'number',
+                'minimum' => 0,
+                'maximum' => 1,
+            ],
+            'ambiguities' => [
+                'type' => 'array',
+                'items' => [
+                    'type' => 'string',
+                    'maxLength' => 240,
+                ],
+            ],
+        ];
+
+        if ($this->columnVisibilityEnabled && ($this->toggleableColumns !== [] || $this->columnSets !== [])) {
+            $uiPatchProps = $this->buildUiPatchJsonSchemaProperties();
+
+            if ($uiPatchProps !== []) {
+                $rootProperties['ui_patch'] = [
+                    'type' => ['object', 'null'],
+                    'description' => 'Optional UI column visibility / ColumnSet patch. Include ONLY when the user explicitly asks to hide/show columns, display a specific subset of columns, or switch to a ColumnSet.',
+                    'additionalProperties' => false,
+                    'properties' => $uiPatchProps,
+                ];
+            }
+        }
+
         return [
             '$schema' => 'https://json-schema.org/draft/2020-12/schema',
             'type' => 'object',
             'additionalProperties' => false,
             'required' => ['explanation', 'proposed_state', 'confidence', 'ambiguities'],
-            'properties' => [
-                'explanation' => [
-                    'type' => 'string',
-                    'maxLength' => 500,
-                ],
-                'proposed_state' => [
-                    'type' => 'object',
-                    'description' => 'Target table state patch implementing every filter, sort, search, tab, group_by, mode, or per_page mentioned in explanation; in merge mode, include only fields requested by the user.',
-                    'additionalProperties' => false,
-                    'properties' => $proposedStateProps === [] ? new stdClass : $proposedStateProps,
-                ],
-                'confidence' => [
-                    'type' => 'number',
-                    'minimum' => 0,
-                    'maximum' => 1,
-                ],
-                'ambiguities' => [
-                    'type' => 'array',
-                    'items' => [
-                        'type' => 'string',
-                        'maxLength' => 240,
-                    ],
-                ],
-            ],
+            'properties' => $rootProperties,
         ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function buildUiPatchJsonSchemaProperties(): array
+    {
+        $toggleableKeys = array_values(array_unique(array_filter(array_map(
+            static fn (array $col): string => is_string($col['key'] ?? null) ? $col['key'] : '',
+            $this->toggleableColumns,
+        ), static fn (string $k): bool => $k !== '')));
+
+        $exposedColumnKeys = array_values(array_unique(array_filter(array_map(
+            static fn (array $col): string => is_string($col['key'] ?? null) ? $col['key'] : '',
+            $this->columns,
+        ), static fn (string $k): bool => $k !== '')));
+
+        $columnSetKeys = array_values(array_unique(array_filter(array_map(
+            static fn (array $set): string => is_string($set['key'] ?? null) ? $set['key'] : '',
+            $this->columnSets,
+        ), static fn (string $k): bool => $k !== '')));
+
+        $uiPatchProps = [];
+
+        if ($toggleableKeys !== []) {
+            $uiPatchProps['show_columns'] = [
+                'type' => 'array',
+                'description' => 'Toggleable column keys to show (make visible).',
+                'maxItems' => count($toggleableKeys),
+                'items' => [
+                    'type' => 'string',
+                    'enum' => $toggleableKeys,
+                ],
+            ];
+            $uiPatchProps['hide_columns'] = [
+                'type' => 'array',
+                'description' => 'Toggleable column keys to hide. Non-toggleable columns are excluded and can never be hidden.',
+                'maxItems' => count($toggleableKeys),
+                'items' => [
+                    'type' => 'string',
+                    'enum' => $toggleableKeys,
+                ],
+            ];
+        }
+
+        if ($exposedColumnKeys !== []) {
+            $uiPatchProps['visible_columns'] = [
+                'type' => 'array',
+                'description' => 'Exact set of visible column keys to display; non-toggleable columns always remain visible. Omit unless the user asks to show only specific columns.',
+                'minItems' => 1,
+                'maxItems' => count($exposedColumnKeys),
+                'items' => [
+                    'type' => 'string',
+                    'enum' => $exposedColumnKeys,
+                ],
+            ];
+        }
+
+        if ($columnSetKeys !== []) {
+            $uiPatchProps['column_set'] = [
+                'type' => ['string', 'null'],
+                'description' => 'Named ColumnSet preset key from allowed column_sets, or null to omit.',
+                'enum' => [...$columnSetKeys, null],
+            ];
+        }
+
+        return $uiPatchProps;
     }
 
     /**

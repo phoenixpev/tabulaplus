@@ -11,6 +11,7 @@ final readonly class AiQueryRequest
 {
     /**
      * @param  array<string, mixed>  $currentState
+     * @param  array{column_visibility?: array<string, bool>}  $currentUiState
      */
     public function __construct(
         public string $tableName,
@@ -19,6 +20,7 @@ final readonly class AiQueryRequest
         public array $currentState,
         public string $mergeMode,
         public int $maxOutputTokens,
+        public array $currentUiState = [],
     ) {}
 
     /**
@@ -26,7 +28,7 @@ final readonly class AiQueryRequest
      */
     public function toArray(): array
     {
-        return [
+        $data = [
             'table_name' => $this->tableName,
             'prompt' => $this->prompt,
             'schema' => $this->schema->toArray(),
@@ -34,5 +36,11 @@ final readonly class AiQueryRequest
             'merge_mode' => $this->mergeMode,
             'max_output_tokens' => $this->maxOutputTokens,
         ];
+
+        if ($this->currentUiState !== []) {
+            $data['current_ui_state'] = $this->currentUiState;
+        }
+
+        return $data;
     }
 }

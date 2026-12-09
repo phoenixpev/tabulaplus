@@ -277,6 +277,30 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this;
     }
 
+    public function assertColumnNotExposedInSchema(string $columnKey): self
+    {
+        $schemas = $this->recordedSchemas();
+        Assert::assertNotEmpty($schemas, 'Expected at least one AI query or summary request to be recorded.');
+
+        foreach ($schemas as $schema) {
+            foreach ($schema->columns as $col) {
+                Assert::assertNotSame($columnKey, $col['key'] ?? null, "Column [{$columnKey}] must not be exposed in AI schema.");
+            }
+
+            Assert::assertNotContains($columnKey, $schema->sortableColumns, "Sortable column [{$columnKey}] must not be exposed in AI schema.");
+
+            foreach ($schema->toggleableColumns as $toggleableCol) {
+                Assert::assertNotSame($columnKey, $toggleableCol['key'] ?? null, "Column [{$columnKey}] must not be exposed in AI schema toggleableColumns.");
+            }
+
+            foreach ($schema->columnSets as $set) {
+                Assert::assertNotContains($columnKey, $set['columns'], "Column [{$columnKey}] must not be exposed in AI schema columnSet [{$set['key']}].");
+            }
+        }
+
+        return $this;
+    }
+
     public function assertFilterExcludedFromSchema(string $filterKey): self
     {
         $schemas = $this->recordedSchemas();
@@ -325,9 +349,24 @@ final class ArrayFakeAiDriver implements TableAiDriver
      */
     private function normalizeQueryResponse(array $data): AiQueryDriverResponse
     {
-        $proposedState = array_key_exists('proposed_state', $data) && is_array($data['proposed_state'])
-            ? $data['proposed_state']
-            : $data;
+        $rawUiPatch = $data['ui_patch'] ?? $data['uiPatch'] ?? null;
+        /** @var array<string, mixed> $uiPatch */
+        $uiPatch = is_array($rawUiPatch) ? $rawUiPatch : [];
+
+        if (array_key_exists('proposed_state', $data) && is_array($data['proposed_state'])) {
+            $proposedState = $data['proposed_state'];
+        } else {
+            $proposedState = array_diff_key($data, array_flip([
+                'proposed_state',
+                'ui_patch',
+                'uiPatch',
+                'explanation',
+                'confidence',
+                'ambiguities',
+                'usage',
+                'model',
+            ]));
+        }
 
         $explanation = is_string($data['explanation'] ?? null)
             ? $data['explanation']
@@ -349,6 +388,7 @@ final class ArrayFakeAiDriver implements TableAiDriver
             ambiguities: $ambiguities,
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
+            uiPatch: $uiPatch,
         );
     }
 

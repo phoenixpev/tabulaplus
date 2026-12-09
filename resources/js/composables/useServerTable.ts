@@ -88,6 +88,7 @@ import {
     type VirtualRenderRange,
 } from '../utils/virtualScroll'
 import type {
+    AiUiSnapshot,
     ClipboardFormat,
     ClipboardScope,
     SaveViewInput,
@@ -1586,12 +1587,35 @@ export function useServerTable<
         commitQueryState(patch)
     }
 
+    function captureAiUiSnapshot(): AiUiSnapshot {
+        return {
+            columnVisibility: { ...columnVisibility.value },
+            columnOrder: [...columnOrder.value],
+        }
+    }
+
+    function applyAiUiSnapshot(snapshot: AiUiSnapshot): void {
+        columnVisibility.value = { ...snapshot.columnVisibility }
+        if (snapshot.columnOrder !== undefined) {
+            columnOrder.value = [...snapshot.columnOrder]
+        }
+
+        const driver = liveSchema.value.preference_driver
+        if (driver !== 'client' && driver !== 'null') {
+            void clientPrefs.savePreferences().catch((err: unknown) => {
+                options.onError?.(err instanceof Error ? err : new Error(String(err)))
+            })
+        }
+    }
+
     const ai = useTableAi({
         schema,
         endpoints,
         queryState: readonlyQueryState,
         httpClient,
         applyQueryState: applyAiStatePatch,
+        getUiSnapshot: captureAiUiSnapshot,
+        applyUiSnapshot: applyAiUiSnapshot,
         getImportMapping: () => tableImport.importState.value.mapping,
         setImportMapping: tableImport.setImportMapping,
         pluginTranslator: pluginContext.t,

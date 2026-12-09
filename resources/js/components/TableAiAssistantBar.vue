@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, shallowRef, useTemplateRef, watch, type Component } from 'vue'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
@@ -23,6 +23,9 @@ const closeIcon = computed(() => resolveIcon('x', plugin.icons))
 const undoIcon = computed(() => resolveIcon('arrowUturnLeft', plugin.icons))
 const checkIcon = computed(() => resolveIcon('check', plugin.icons))
 const alertIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
+const eyeIcon = computed(() => resolveIcon('eye', plugin.icons))
+const eyeOffIcon = computed(() => resolveIcon('eyeOff', plugin.icons))
+const columnsIcon = computed(() => resolveIcon('columns', plugin.icons))
 
 const promptInputRef = useTemplateRef<HTMLInputElement>('promptInputEl')
 const localPrompt = shallowRef(props.table.ai.prompt.value)
@@ -60,14 +63,66 @@ const isLoading = computed<boolean>(() => props.table.ai.queryStatus.value === '
 
 const activeProposal = computed(() => props.table.ai.proposal.value)
 
-const allChipsExcluded = computed<boolean>(() => {
+const promptPlaceholder = computed<string>(() =>
+    translate(
+        props.table.schema.value,
+        plugin.t,
+        props.table.ai.canColumnVisibility.value
+            ? 'ai.ask_placeholder_columns'
+            : 'ai.ask_placeholder',
+    ),
+)
+
+const UI_CHIP_TYPES = new Set<AiProposedChip['type']>([
+    'hide_column',
+    'show_column',
+    'visible_columns',
+    'column_set',
+])
+
+function isUiChip(chip: AiProposedChip): boolean {
+    return UI_CHIP_TYPES.has(chip.type)
+}
+
+function resolveChipIcon(chip: AiProposedChip): Component | null {
+    switch (chip.type) {
+        case 'hide_column':
+            return eyeOffIcon.value
+        case 'show_column':
+            return eyeIcon.value
+        case 'column_set':
+        case 'visible_columns':
+            return columnsIcon.value
+        default:
+            return null
+    }
+}
+
+const chipRenderEntries = computed(() => {
     const current = activeProposal.value
-    if (!current || current.applied_chips.length === 0) {
-        return false
+    if (!current) {
+        return []
     }
     const excluded = props.table.ai.excludedChipKeys.value
-    return current.applied_chips.every((chip) => excluded.has(buildProposalChipKey(chip)))
+    return current.applied_chips.map((chip) => {
+        const chipKey = buildProposalChipKey(chip)
+        const isExcluded = excluded.has(chipKey)
+        const isUi = isUiChip(chip)
+        const icon = resolveChipIcon(chip)
+        const classes = isExcluded
+            ? 'border-tabula-border bg-tabula-surface-subtle text-tabula-muted line-through opacity-65'
+            : isUi
+              ? 'border-tabula-accent/70 bg-tabula-surface-subtle text-tabula-text'
+              : 'border-tabula-accent bg-tabula-accent/10 text-tabula-text'
+        return { chip, chipKey, isExcluded, isUi, icon, classes }
+    })
 })
+
+const allChipsExcluded = computed<boolean>(
+    () =>
+        chipRenderEntries.value.length > 0 &&
+        chipRenderEntries.value.every((entry) => entry.isExcluded),
+)
 
 const liveAnnouncement = computed<string>(() => {
     const status = props.table.ai.queryStatus.value
@@ -87,12 +142,8 @@ const liveAnnouncement = computed<string>(() => {
     return ''
 })
 
-function isChipExcluded(chip: AiProposedChip): boolean {
-    return props.table.ai.excludedChipKeys.value.has(buildProposalChipKey(chip))
-}
-
-function onToggleChip(chip: AiProposedChip): void {
-    props.table.ai.toggleProposalChip(buildProposalChipKey(chip))
+function onToggleChip(chipKey: string): void {
+    props.table.ai.toggleProposalChip(chipKey)
 }
 
 function onPromptInput(event: Event): void {
@@ -170,7 +221,7 @@ function onClose(): void {
                     data-tabula-ai-prompt-input
                     :value="localPrompt"
                     :maxlength="maxPromptLength"
-                    :placeholder="translate(props.table.schema.value, plugin.t, 'ai.ask_placeholder')"
+                    :placeholder="promptPlaceholder"
                     :aria-label="translate(props.table.schema.value, plugin.t, 'ai.ask_label')"
                     class="min-h-9 w-full rounded-md border border-tabula-border bg-tabula-surface ps-9 pe-16 py-1.5 text-sm text-tabula-text placeholder:text-tabula-muted focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-0"
                     @input="onPromptInput"
@@ -283,25 +334,27 @@ function onClose(): void {
             </div>
 
             <div
-                v-if="activeProposal.applied_chips.length > 0"
+                v-if="chipRenderEntries.length > 0"
                 class="mt-2.5 flex flex-wrap items-center gap-1.5"
             >
                 <button
-                    v-for="chip in activeProposal.applied_chips"
-                    :key="buildProposalChipKey(chip)"
+                    v-for="entry in chipRenderEntries"
+                    :key="entry.chipKey"
                     type="button"
-                    :data-tabula-ai-proposal-chip="buildProposalChipKey(chip)"
-                    :aria-pressed="!isChipExcluded(chip)"
+                    :data-tabula-ai-proposal-chip="entry.chipKey"
+                    :data-tabula-ai-chip-kind="entry.isUi ? 'ui' : 'query'"
+                    :aria-pressed="!entry.isExcluded"
                     class="inline-flex min-h-7 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                    :class="
-                        isChipExcluded(chip)
-                            ? 'border-tabula-border bg-tabula-surface-subtle text-tabula-muted line-through opacity-65'
-                            : 'border-tabula-accent bg-tabula-accent/10 text-tabula-text'
-                    "
-                    @click="onToggleChip(chip)"
+                    :class="entry.classes"
+                    @click="onToggleChip(entry.chipKey)"
                 >
-                    <span class="font-medium text-tabula-muted">{{ chip.label }}:</span>
-                    <span>{{ chip.value_label }}</span>
+                    <component
+                        :is="entry.icon"
+                        v-if="entry.icon !== null"
+                        class="h-3.5 w-3.5 shrink-0"
+                    />
+                    <span class="font-medium text-tabula-muted">{{ entry.chip.label }}:</span>
+                    <span>{{ entry.chip.value_label }}</span>
                 </button>
             </div>
 

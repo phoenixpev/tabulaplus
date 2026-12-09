@@ -67,16 +67,22 @@ final readonly class GeminiAiDriver implements TableAiDriver
 
     public function translateQuery(AiQueryRequest $request): AiQueryDriverResponse
     {
+        $rules = [
+            '1. Every filter, numeric/date range, sort clause, search term, tab, or group mentioned in explanation MUST be explicitly populated inside proposed_state (proposed_state.filters, proposed_state.sort, proposed_state.tab, proposed_state.group_by, proposed_state.search).',
+            '2. Obey merge_mode ("merge" patches only requested changes onto current_state; "replace" produces the full target state). In merge mode, include ONLY fields that the user explicitly asked to set or change — do NOT copy unchanged mode or per_page from current_state.',
+            '3. Exact value formats: select/enum filter uses the exact option value string (e.g. "USD"), number_range uses {"min": 500, "max": null} (respecting schema.system_context / multiplier), date_range uses {"preset": "last_30_days"} or {"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}, and sort uses [{"column": "<sortable_column>", "direction": "asc"|"desc"}].',
+            '4. Resolve relative dates using schema.current_date and schema.timezone. Never invent unknown keys or values; if the prompt is ambiguous, explain what was unclear in ambiguities.',
+        ];
+
+        if ($request->schema->columnVisibilityEnabled) {
+            $rules[] = '5. Column visibility and ColumnSet changes belong exclusively in ui_patch (ui_patch.show_columns, ui_patch.hide_columns, ui_patch.visible_columns, ui_patch.column_set) using ONLY allowed keys from schema.toggleable_columns, schema.columns, and schema.column_sets. Never try to hide non-toggleable columns (toggleable: false). For column-only requests, leave proposed_state empty ({}) and populate ui_patch.';
+        }
+
         $systemText = implode("\n\n", [
             'You are a schema-constrained query translator for a Tabula data table.',
             'Translate the untrusted user prompt into a valid table state patch using ONLY the allowed columns, sortable_columns, filters, filter options, tabs, filter_presets, group_by_options, view_modes, per_page_options, and date fields present in the schema.',
             'Rules:',
-            implode("\n", [
-                '1. Every filter, numeric/date range, sort clause, search term, tab, or group mentioned in explanation MUST be explicitly populated inside proposed_state (proposed_state.filters, proposed_state.sort, proposed_state.tab, proposed_state.group_by, proposed_state.search).',
-                '2. Obey merge_mode ("merge" patches only requested changes onto current_state; "replace" produces the full target state). In merge mode, include ONLY fields that the user explicitly asked to set or change — do NOT copy unchanged mode or per_page from current_state.',
-                '3. Exact value formats: select/enum filter uses the exact option value string (e.g. "USD"), number_range uses {"min": 500, "max": null} (respecting schema.system_context / multiplier), date_range uses {"preset": "last_30_days"} or {"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}, and sort uses [{"column": "<sortable_column>", "direction": "asc"|"desc"}].',
-                '4. Resolve relative dates using schema.current_date and schema.timezone. Never invent unknown keys or values; if the prompt is ambiguous, explain what was unclear in ambiguities.',
-            ]),
+            implode("\n", $rules),
             'Trusted table context: '.$this->encodeJson([
                 'table_name' => $request->tableName,
                 'merge_mode' => $request->mergeMode,
@@ -84,10 +90,16 @@ final readonly class GeminiAiDriver implements TableAiDriver
             ]),
         ]);
 
-        $userText = $this->encodeJson([
+        $userPayload = [
             'prompt' => $request->prompt,
             'current_state' => $this->normalizeCurrentStateForJson($request->currentState),
-        ]);
+        ];
+
+        if ($request->schema->columnVisibilityEnabled && $request->currentUiState !== []) {
+            $userPayload['current_ui_state'] = $request->currentUiState;
+        }
+
+        $userText = $this->encodeJson($userPayload);
 
         $result = $this->requestStructuredOutput(
             systemText: $systemText,
@@ -114,6 +126,12 @@ final readonly class GeminiAiDriver implements TableAiDriver
         /** @var array<string, mixed> $proposedState */
         $proposedState = $data['proposed_state'];
 
+        $uiPatch = [];
+        if (array_key_exists('ui_patch', $data) && is_array($data['ui_patch']) && ! array_is_list($data['ui_patch'])) {
+            /** @var array<string, mixed> $uiPatch */
+            $uiPatch = $data['ui_patch'];
+        }
+
         $ambiguities = [];
         foreach ($data['ambiguities'] as $item) {
             if (is_scalar($item)) {
@@ -128,6 +146,7 @@ final readonly class GeminiAiDriver implements TableAiDriver
             ambiguities: $ambiguities,
             usage: $result['usage'],
             model: $result['model'],
+            uiPatch: $uiPatch,
         );
     }
 

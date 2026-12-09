@@ -38,6 +38,14 @@ final class AiQueryProposalValidator
         'per_page',
     ];
 
+    /** @var list<string> */
+    private const array ALLOWED_UI_PATCH_KEYS = [
+        'show_columns',
+        'hide_columns',
+        'visible_columns',
+        'column_set',
+    ];
+
     public function __construct(
         private readonly TableRequestValidator $requestValidator,
     ) {}
@@ -45,6 +53,7 @@ final class AiQueryProposalValidator
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, mixed>  $currentState
+     * @param  array{column_visibility?: array<string, bool>}  $currentUiState
      */
     public function validate(
         AbstractTable $table,
@@ -56,6 +65,7 @@ final class AiQueryProposalValidator
         string $mergeMode,
         Request $request,
         bool $cached = false,
+        array $currentUiState = [],
     ): AiQueryProposal {
         $ambiguities = $this->sanitizeAmbiguities($response->ambiguities);
         $droppedFields = [];
@@ -383,9 +393,22 @@ final class AiQueryProposalValidator
             }
         }
 
+        $columnSetLabels = [];
+        $uiPatch = $this->sanitizeUiPatch(
+            config: $config,
+            aiConfig: $aiConfig,
+            schema: $schema,
+            rawUiPatch: $response->uiPatch,
+            currentUiState: $currentUiState,
+            colLabels: $colLabels,
+            columnSetLabels: $columnSetLabels,
+            droppedFields: $droppedFields,
+            ambiguities: $ambiguities,
+        );
+
         $droppedFields = array_values(array_unique($droppedFields));
 
-        if ($patch === []) {
+        if ($patch === [] && $uiPatch === []) {
             throw AiProposalException::emptyProposal($ambiguities, $droppedFields);
         }
 
@@ -393,17 +416,22 @@ final class AiQueryProposalValidator
             ? $this->sanitizeBaseState($table, $config, $currentState, $request)
             : [];
 
-        $strictConfig = (clone $config)->strictApiValidation(true);
-        $validatedState = $this->validateIteratively(
-            table: $table,
-            strictConfig: $strictConfig,
-            baseState: $baseState,
-            patch: $patch,
-            mergeMode: $mergeMode,
-            request: $request,
-            droppedFields: $droppedFields,
-            ambiguities: $ambiguities,
-        );
+        if ($patch === []) {
+            $validatedState = $this->buildStateForPureUiProposal($table, $config, $baseState, $request);
+        } else {
+            $strictConfig = (clone $config)->strictApiValidation(true);
+            $validatedState = $this->validateIteratively(
+                table: $table,
+                strictConfig: $strictConfig,
+                baseState: $baseState,
+                patch: $patch,
+                mergeMode: $mergeMode,
+                request: $request,
+                droppedFields: $droppedFields,
+                ambiguities: $ambiguities,
+                hasUiPatch: $uiPatch !== [],
+            );
+        }
 
         $appliedChips = $this->buildAppliedChips(
             patch: $patch,
@@ -414,6 +442,13 @@ final class AiQueryProposalValidator
             groupLabels: $groupLabels,
             modeLabels: $modeLabels,
         );
+
+        if ($uiPatch !== []) {
+            $appliedChips = [
+                ...$appliedChips,
+                ...$this->buildUiAppliedChips($uiPatch, $colLabels, $columnSetLabels),
+            ];
+        }
 
         return new AiQueryProposal(
             proposalId: (string) Str::ulid(),
@@ -427,6 +462,7 @@ final class AiQueryProposalValidator
             cached: $cached,
             schemaHash: $schema->schemaHash,
             usage: $response->usage,
+            uiPatch: $uiPatch,
         );
     }
 
@@ -446,11 +482,16 @@ final class AiQueryProposalValidator
         Request $request,
         array &$droppedFields,
         array $ambiguities,
+        bool $hasUiPatch = false,
     ): TableQueryState {
         $maxAttempts = 40;
 
         for ($attempt = 0; $attempt < $maxAttempts; $attempt++) {
             if ($patch === []) {
+                if ($hasUiPatch) {
+                    return $this->buildStateForPureUiProposal($table, $strictConfig, $baseState, $request);
+                }
+
                 throw AiProposalException::emptyProposal($ambiguities, array_values(array_unique($droppedFields)));
             }
 
@@ -468,12 +509,458 @@ final class AiQueryProposalValidator
                     }
                     $patch = [];
 
+                    if ($hasUiPatch) {
+                        return $this->buildStateForPureUiProposal($table, $strictConfig, $baseState, $request);
+                    }
+
                     throw AiProposalException::emptyProposal($ambiguities, array_values(array_unique($droppedFields)));
                 }
             }
         }
 
+        if ($hasUiPatch) {
+            foreach (array_keys($patch) as $remainingKey) {
+                $droppedFields[] = $remainingKey;
+            }
+            $patch = [];
+
+            return $this->buildStateForPureUiProposal($table, $strictConfig, $baseState, $request);
+        }
+
         throw AiProposalException::emptyProposal($ambiguities, array_values(array_unique($droppedFields)));
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $baseState
+     */
+    private function buildStateForPureUiProposal(
+        AbstractTable $table,
+        TableConfig $config,
+        array $baseState,
+        Request $request,
+    ): TableQueryState {
+        $lenientConfig = (clone $config)->strictApiValidation(false);
+
+        try {
+            return $this->requestValidator->validateQueryStateArray($table, $lenientConfig, $baseState, $request);
+        } catch (ValidationException) {
+            return $this->requestValidator->validateQueryStateArray($table, $lenientConfig, [], $request);
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $rawUiPatch
+     * @param  array{column_visibility?: array<string, bool>}  $currentUiState
+     * @param  array<string, string>  $colLabels
+     * @param  array<string, string>  $columnSetLabels
+     * @param  list<string>  $droppedFields
+     * @param  list<string>  $ambiguities
+     * @return array<string, mixed>
+     */
+    private function sanitizeUiPatch(
+        TableConfig $config,
+        AiConfig $aiConfig,
+        AiTableSchema $schema,
+        array $rawUiPatch,
+        array $currentUiState,
+        array &$colLabels,
+        array &$columnSetLabels,
+        array &$droppedFields,
+        array &$ambiguities,
+    ): array {
+        $columnVisibilityEnabled = $schema->columnVisibilityEnabled
+            && $aiConfig->allowsColumnVisibility()
+            && $config->allowsColumnVisibility();
+
+        if (! $columnVisibilityEnabled) {
+            if ($rawUiPatch !== []) {
+                $droppedFields[] = 'ui_patch';
+            }
+
+            return [];
+        }
+
+        if ($rawUiPatch === []) {
+            return [];
+        }
+
+        foreach ($rawUiPatch as $rawKey => $_value) {
+            $key = (string) $rawKey;
+
+            if (self::isPrototypePollutionKey($key) || ! in_array($key, self::ALLOWED_UI_PATCH_KEYS, true)) {
+                $droppedFields[] = "ui_patch.{$key}";
+            }
+        }
+
+        $exposedColumnsByKey = [];
+        foreach ($schema->columns as $col) {
+            $colKey = is_string($col['key'] ?? null) ? $col['key'] : '';
+            if ($colKey !== '') {
+                $exposedColumnsByKey[$colKey] = true;
+            }
+        }
+
+        $toggleableColumnsByKey = [];
+        foreach ($schema->toggleableColumns as $col) {
+            $colKey = is_string($col['key'] ?? null) ? $col['key'] : '';
+            if ($colKey !== '') {
+                $toggleableColumnsByKey[$colKey] = true;
+                if (! isset($colLabels[$colKey]) && is_string($col['label'] ?? null)) {
+                    $colLabels[$colKey] = $col['label'];
+                }
+            }
+        }
+
+        $columnSetsByKey = [];
+        foreach ($schema->columnSets as $set) {
+            $setKey = is_string($set['key'] ?? null) ? $set['key'] : '';
+            if ($setKey === '') {
+                continue;
+            }
+
+            $setCols = is_array($set['columns'] ?? null)
+                ? array_values(array_filter(
+                    $set['columns'],
+                    static fn (mixed $k): bool => is_string($k) && isset($exposedColumnsByKey[$k]),
+                ))
+                : [];
+
+            if ($setCols === []) {
+                continue;
+            }
+
+            $columnSetsByKey[$setKey] = $setCols;
+            $columnSetLabels[$setKey] = is_string($set['label'] ?? null) && $set['label'] !== ''
+                ? $set['label']
+                : Str::headline($setKey);
+        }
+
+        $sanitized = [];
+        $maxColumns = count($schema->columns);
+
+        if (array_key_exists('column_set', $rawUiPatch)) {
+            $setVal = $rawUiPatch['column_set'];
+
+            if ($setVal !== null && $setVal !== '') {
+                if (is_array($setVal) && self::hasPrototypePollutionKeys($setVal)) {
+                    $droppedFields[] = 'ui_patch.column_set';
+                } elseif (! is_string($setVal) || self::isPrototypePollutionKey($setVal) || ! isset($columnSetsByKey[$setVal])) {
+                    $droppedFields[] = 'ui_patch.column_set';
+                } else {
+                    $sanitized['column_set'] = $setVal;
+                }
+            }
+        }
+
+        if (array_key_exists('visible_columns', $rawUiPatch) && $rawUiPatch['visible_columns'] !== null) {
+            if (isset($sanitized['column_set'])) {
+                $droppedFields[] = 'ui_patch.visible_columns';
+            } else {
+                $validVisible = $this->sanitizeUiPatchColumnList(
+                    rawList: $rawUiPatch['visible_columns'],
+                    field: 'visible_columns',
+                    allowedByKey: $exposedColumnsByKey,
+                    maxCount: $maxColumns,
+                    droppedFields: $droppedFields,
+                    dropEmptyArray: true,
+                );
+
+                if ($validVisible !== []) {
+                    $sanitized['visible_columns'] = $validVisible;
+                }
+            }
+        }
+
+        if (array_key_exists('show_columns', $rawUiPatch) && $rawUiPatch['show_columns'] !== null) {
+            $validShow = $this->sanitizeUiPatchColumnList(
+                rawList: $rawUiPatch['show_columns'],
+                field: 'show_columns',
+                allowedByKey: $toggleableColumnsByKey,
+                maxCount: $maxColumns,
+                droppedFields: $droppedFields,
+                dropEmptyArray: false,
+            );
+
+            if ($validShow !== []) {
+                $sanitized['show_columns'] = $validShow;
+            }
+        }
+
+        if (array_key_exists('hide_columns', $rawUiPatch) && $rawUiPatch['hide_columns'] !== null) {
+            $validHide = $this->sanitizeUiPatchColumnList(
+                rawList: $rawUiPatch['hide_columns'],
+                field: 'hide_columns',
+                allowedByKey: $toggleableColumnsByKey,
+                maxCount: $maxColumns,
+                droppedFields: $droppedFields,
+                dropEmptyArray: false,
+            );
+
+            if ($validHide !== []) {
+                $sanitized['hide_columns'] = $validHide;
+            }
+        }
+
+        // Conflict resolution: show_columns takes precedence over hide_columns.
+        if (isset($sanitized['show_columns'], $sanitized['hide_columns'])) {
+            $showLookup = array_flip($sanitized['show_columns']);
+            $filteredHide = [];
+
+            foreach ($sanitized['hide_columns'] as $colKey) {
+                if (isset($showLookup[$colKey])) {
+                    $droppedFields[] = "ui_patch.hide_columns.{$colKey}";
+
+                    continue;
+                }
+
+                $filteredHide[] = $colKey;
+            }
+
+            if ($filteredHide !== []) {
+                $sanitized['hide_columns'] = $filteredHide;
+            } else {
+                unset($sanitized['hide_columns']);
+            }
+        }
+
+        if ($sanitized === []) {
+            return [];
+        }
+
+        // Minimum-1-visible-column guard.
+        if ($schema->columns !== [] && $this->simulateVisibleColumnCount($schema, $sanitized, $currentUiState, $toggleableColumnsByKey, $columnSetsByKey) === 0) {
+            if (isset($sanitized['hide_columns'])) {
+                unset($sanitized['hide_columns']);
+                $droppedFields[] = 'ui_patch.hide_columns';
+            } elseif (isset($sanitized['visible_columns'])) {
+                unset($sanitized['visible_columns']);
+                $droppedFields[] = 'ui_patch.visible_columns';
+            }
+
+            $ambiguities[] = (string) trans('tabula::tabula.ai.min_visible_column_ambiguity');
+        }
+
+        return $sanitized;
+    }
+
+    /**
+     * @param  array<string, true>  $allowedByKey
+     * @param  list<string>  $droppedFields
+     * @return list<string>
+     */
+    private function sanitizeUiPatchColumnList(
+        mixed $rawList,
+        string $field,
+        array $allowedByKey,
+        int $maxCount,
+        array &$droppedFields,
+        bool $dropEmptyArray,
+    ): array {
+        if (! is_array($rawList)) {
+            $droppedFields[] = "ui_patch.{$field}";
+
+            return [];
+        }
+
+        if ($rawList === []) {
+            if ($dropEmptyArray) {
+                $droppedFields[] = "ui_patch.{$field}";
+            }
+
+            return [];
+        }
+
+        $valid = [];
+
+        foreach ($rawList as $itemKey => $item) {
+            if (self::isPrototypePollutionKey($itemKey)) {
+                $droppedFields[] = "ui_patch.{$field}.{$itemKey}";
+
+                continue;
+            }
+
+            if (is_array($item) && self::hasPrototypePollutionKeys($item)) {
+                $droppedFields[] = "ui_patch.{$field}";
+
+                continue;
+            }
+
+            if (! is_string($item) || $item === '' || self::isPrototypePollutionKey($item) || ! isset($allowedByKey[$item])) {
+                $suffix = is_scalar($item) && (string) $item !== '' ? '.'.(string) $item : '';
+                $droppedFields[] = "ui_patch.{$field}{$suffix}";
+
+                continue;
+            }
+
+            if (in_array($item, $valid, true)) {
+                continue;
+            }
+
+            if (count($valid) >= $maxCount) {
+                $droppedFields[] = "ui_patch.{$field}.{$item}";
+
+                continue;
+            }
+
+            $valid[] = $item;
+        }
+
+        return $valid;
+    }
+
+    /**
+     * @param  array<string, mixed>  $uiPatch
+     * @param  array{column_visibility?: array<string, bool>}  $currentUiState
+     * @param  array<string, true>  $toggleableColumnsByKey
+     * @param  array<string, list<string>>  $columnSetsByKey
+     */
+    private function simulateVisibleColumnCount(
+        AiTableSchema $schema,
+        array $uiPatch,
+        array $currentUiState,
+        array $toggleableColumnsByKey,
+        array $columnSetsByKey,
+    ): int {
+        $rawVis = is_array($currentUiState['column_visibility'] ?? null)
+            ? $currentUiState['column_visibility']
+            : [];
+
+        $simulated = [];
+        $lockedVisible = [];
+
+        foreach ($schema->columns as $col) {
+            $colKey = is_string($col['key'] ?? null) ? $col['key'] : '';
+
+            if ($colKey === '') {
+                continue;
+            }
+
+            $isToggleable = (bool) ($col['toggleable'] ?? isset($toggleableColumnsByKey[$colKey]));
+            $hiddenByDefault = (bool) ($col['hidden_by_default'] ?? false);
+
+            if (! $isToggleable && ! $hiddenByDefault) {
+                $lockedVisible[$colKey] = true;
+                $simulated[$colKey] = true;
+            } else {
+                $simulated[$colKey] = array_key_exists($colKey, $rawVis)
+                    ? (bool) $rawVis[$colKey]
+                    : ! $hiddenByDefault;
+            }
+        }
+
+        if (isset($uiPatch['column_set']) && is_string($uiPatch['column_set'])) {
+            $targetSet = array_flip($columnSetsByKey[$uiPatch['column_set']] ?? []);
+
+            foreach (array_keys($simulated) as $colKey) {
+                $simulated[$colKey] = isset($targetSet[$colKey]);
+            }
+        } elseif (isset($uiPatch['visible_columns']) && is_array($uiPatch['visible_columns'])) {
+            $visibleSet = array_flip($uiPatch['visible_columns']);
+
+            foreach (array_keys($simulated) as $colKey) {
+                $simulated[$colKey] = isset($visibleSet[$colKey]);
+            }
+        }
+
+        foreach (is_array($uiPatch['show_columns'] ?? null) ? $uiPatch['show_columns'] : [] as $colKey) {
+            if (is_string($colKey)) {
+                $simulated[$colKey] = true;
+            }
+        }
+
+        foreach (is_array($uiPatch['hide_columns'] ?? null) ? $uiPatch['hide_columns'] : [] as $colKey) {
+            if (is_string($colKey)) {
+                $simulated[$colKey] = false;
+            }
+        }
+
+        foreach (array_keys($lockedVisible) as $colKey) {
+            $simulated[$colKey] = true;
+        }
+
+        $visibleCount = 0;
+
+        foreach ($simulated as $isVisible) {
+            if ($isVisible) {
+                $visibleCount++;
+            }
+        }
+
+        return $visibleCount;
+    }
+
+    /**
+     * @param  array<string, mixed>  $uiPatch
+     * @param  array<string, string>  $colLabels
+     * @param  array<string, string>  $columnSetLabels
+     * @return list<array{type: string, key: string, label: string, value_label: string}>
+     */
+    private function buildUiAppliedChips(
+        array $uiPatch,
+        array $colLabels,
+        array $columnSetLabels,
+    ): array {
+        $chips = [];
+
+        if (isset($uiPatch['column_set']) && is_string($uiPatch['column_set'])) {
+            $setKey = $uiPatch['column_set'];
+            $chips[] = [
+                'type' => 'column_set',
+                'key' => $setKey,
+                'label' => $this->sanitizeText((string) trans('tabula::tabula.ai.chip_column_set'), 120),
+                'value_label' => $this->sanitizeText($columnSetLabels[$setKey] ?? Str::headline($setKey), 200),
+            ];
+        }
+
+        if (isset($uiPatch['visible_columns']) && is_array($uiPatch['visible_columns']) && $uiPatch['visible_columns'] !== []) {
+            $labels = array_map(
+                fn (string $colKey): string => $this->sanitizeText($colLabels[$colKey] ?? Str::headline($colKey), 80),
+                $uiPatch['visible_columns'],
+            );
+            $shown = array_slice($labels, 0, 4);
+            $overflow = count($labels) - count($shown);
+            $formatted = implode(', ', $shown);
+
+            if ($overflow > 0) {
+                $formatted .= " +{$overflow}";
+            }
+
+            $chips[] = [
+                'type' => 'visible_columns',
+                'key' => 'visible_columns',
+                'label' => $this->sanitizeText((string) trans('tabula::tabula.ai.chip_visible_columns'), 120),
+                'value_label' => $this->sanitizeText($formatted, 200),
+            ];
+        }
+
+        foreach (is_array($uiPatch['show_columns'] ?? null) ? $uiPatch['show_columns'] : [] as $colKey) {
+            if (! is_string($colKey)) {
+                continue;
+            }
+
+            $chips[] = [
+                'type' => 'show_column',
+                'key' => $colKey,
+                'label' => $this->sanitizeText((string) trans('tabula::tabula.ai.chip_show'), 120),
+                'value_label' => $this->sanitizeText($colLabels[$colKey] ?? Str::headline($colKey), 200),
+            ];
+        }
+
+        foreach (is_array($uiPatch['hide_columns'] ?? null) ? $uiPatch['hide_columns'] : [] as $colKey) {
+            if (! is_string($colKey)) {
+                continue;
+            }
+
+            $chips[] = [
+                'type' => 'hide_column',
+                'key' => $colKey,
+                'label' => $this->sanitizeText((string) trans('tabula::tabula.ai.chip_hide'), 120),
+                'value_label' => $this->sanitizeText($colLabels[$colKey] ?? Str::headline($colKey), 200),
+            ];
+        }
+
+        return $chips;
     }
 
     /**

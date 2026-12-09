@@ -11,6 +11,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
+use stdClass;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
@@ -66,6 +67,9 @@ final class TableAiController
                 'prompt' => ['required', 'string'],
                 'state' => ['sometimes', 'array'],
                 'merge_mode' => ['nullable', 'string', 'in:merge,replace'],
+                'ui_state' => ['sometimes', 'array'],
+                'ui_state.column_visibility' => ['sometimes', 'array'],
+                'ui_state.column_visibility.*' => ['boolean'],
             ]);
 
             if ($validator->fails()) {
@@ -77,6 +81,8 @@ final class TableAiController
             /** @var array<string, mixed> $state */
             $state = is_array($validated['state'] ?? null) ? $validated['state'] : [];
             $mergeMode = is_string($validated['merge_mode'] ?? null) ? $validated['merge_mode'] : null;
+            /** @var array<string, mixed> $uiState */
+            $uiState = is_array($validated['ui_state'] ?? null) ? $validated['ui_state'] : [];
 
             $proposal = $this->aiService->query(
                 table: $table,
@@ -86,9 +92,16 @@ final class TableAiController
                 rawPrompt: (string) $validated['prompt'],
                 rawCurrentState: $state,
                 mergeMode: $mergeMode,
+                rawUiState: $uiState,
             );
 
-            return response()->json($proposal->toArray());
+            $payload = $proposal->toArray();
+
+            if ($payload['patch'] === []) {
+                $payload['patch'] = new stdClass;
+            }
+
+            return response()->json($payload);
         });
     }
 
