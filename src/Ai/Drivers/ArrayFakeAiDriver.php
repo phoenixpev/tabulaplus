@@ -17,13 +17,16 @@ use Tabula\Ai\DTO\AiSummaryDriverResponse;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Ai\DTO\AiTokenUsage;
+use Tabula\Ai\DTO\AiWhatIfSimulationDriverResponse;
+use Tabula\Ai\DTO\AiWhatIfSimulationRequest;
 use Tabula\Contracts\OutlierInvestigationAiDriver;
+use Tabula\Contracts\TableAiSimulationDriver;
 use Throwable;
 
 /**
- * Deterministic in-memory test double for TableAiDriver with fluent stubbing, request recording, and privacy assertions.
+ * Deterministic in-memory test double for TableAiDriver (including OutlierInvestigationAiDriver and TableAiSimulationDriver) with fluent stubbing, request recording, and privacy assertions.
  */
-final class ArrayFakeAiDriver implements OutlierInvestigationAiDriver
+final class ArrayFakeAiDriver implements OutlierInvestigationAiDriver, TableAiSimulationDriver
 {
     private AiQueryDriverResponse|Closure|null $queryResponder = null;
 
@@ -32,6 +35,8 @@ final class ArrayFakeAiDriver implements OutlierInvestigationAiDriver
     private AiImportAssistDriverResponse|Closure|null $importAssistResponder = null;
 
     private AiOutlierInvestigationDriverResponse|Closure|null $outlierResponder = null;
+
+    private AiWhatIfSimulationDriverResponse|Closure|null $whatIfSimulationResponder = null;
 
     private ?Throwable $globalFailure = null;
 
@@ -49,6 +54,9 @@ final class ArrayFakeAiDriver implements OutlierInvestigationAiDriver
 
     /** @var list<AiOutlierInvestigationRequest> */
     private array $recordedOutlierInvestigations = [];
+
+    /** @var list<AiWhatIfSimulationRequest> */
+    private array $recordedWhatIfSimulations = [];
 
     /**
      * @param  AiQueryDriverResponse|Closure(AiQueryRequest): (AiQueryDriverResponse|array<string, mixed>)|array<string, mixed>  $response
@@ -126,6 +134,25 @@ final class ArrayFakeAiDriver implements OutlierInvestigationAiDriver
         return $this;
     }
 
+    /**
+     * @param  AiWhatIfSimulationDriverResponse|Closure(AiWhatIfSimulationRequest): (AiWhatIfSimulationDriverResponse|array<string, mixed>)|array<string, mixed>  $response
+     */
+    public function respondWithWhatIfSimulation(AiWhatIfSimulationDriverResponse|Closure|array $response): self
+    {
+        unset($this->capabilityFailures['what_if_simulation']);
+        $this->globalFailure = null;
+
+        if ($response instanceof AiWhatIfSimulationDriverResponse || $response instanceof Closure) {
+            $this->whatIfSimulationResponder = $response;
+
+            return $this;
+        }
+
+        $this->whatIfSimulationResponder = $this->normalizeWhatIfSimulationResponse($response);
+
+        return $this;
+    }
+
     public function failWith(Throwable|string $exception, ?string $capability = null): self
     {
         $throwable = is_string($exception) ? new RuntimeException($exception) : $exception;
@@ -147,12 +174,14 @@ final class ArrayFakeAiDriver implements OutlierInvestigationAiDriver
         $this->summaryResponder = null;
         $this->importAssistResponder = null;
         $this->outlierResponder = null;
+        $this->whatIfSimulationResponder = null;
         $this->globalFailure = null;
         $this->capabilityFailures = [];
         $this->recordedQueries = [];
         $this->recordedSummaries = [];
         $this->recordedImportAssists = [];
         $this->recordedOutlierInvestigations = [];
+        $this->recordedWhatIfSimulations = [];
 
         return $this;
     }
@@ -248,6 +277,35 @@ final class ArrayFakeAiDriver implements OutlierInvestigationAiDriver
         );
     }
 
+    public function proposeWhatIfSimulation(AiWhatIfSimulationRequest $request): AiWhatIfSimulationDriverResponse
+    {
+        $this->recordedWhatIfSimulations[] = $request;
+        $this->throwIfFailing('what_if_simulation');
+
+        if ($this->whatIfSimulationResponder instanceof Closure) {
+            $result = ($this->whatIfSimulationResponder)($request);
+
+            return $result instanceof AiWhatIfSimulationDriverResponse
+                ? $result
+                : $this->normalizeWhatIfSimulationResponse(is_array($result) ? $result : []);
+        }
+
+        if ($this->whatIfSimulationResponder instanceof AiWhatIfSimulationDriverResponse) {
+            return $this->whatIfSimulationResponder;
+        }
+
+        $firstCol = $request->catalog->columns[0]->key ?? '';
+
+        return new AiWhatIfSimulationDriverResponse(
+            targetColumn: $firstCol,
+            operation: 'discount_percent',
+            value: 10,
+            scenarioLabel: 'No simulation proposal configured.',
+            explanation: 'No simulation proposal configured.',
+            confidence: 0.0,
+        );
+    }
+
     /**
      * @return list<AiQueryRequest>
      */
@@ -280,6 +338,14 @@ final class ArrayFakeAiDriver implements OutlierInvestigationAiDriver
         return $this->recordedOutlierInvestigations;
     }
 
+    /**
+     * @return list<AiWhatIfSimulationRequest>
+     */
+    public function recordedWhatIfSimulations(): array
+    {
+        return $this->recordedWhatIfSimulations;
+    }
+
     public function lastQueryRequest(): ?AiQueryRequest
     {
         return $this->recordedQueries === [] ? null : $this->recordedQueries[array_key_last($this->recordedQueries)];
@@ -300,6 +366,11 @@ final class ArrayFakeAiDriver implements OutlierInvestigationAiDriver
         return $this->recordedOutlierInvestigations === []
             ? null
             : $this->recordedOutlierInvestigations[array_key_last($this->recordedOutlierInvestigations)];
+    }
+
+    public function lastWhatIfSimulationRequest(): ?AiWhatIfSimulationRequest
+    {
+        return $this->recordedWhatIfSimulations === [] ? null : $this->recordedWhatIfSimulations[array_key_last($this->recordedWhatIfSimulations)];
     }
 
     public function assertNoRowDataSent(): self
@@ -368,6 +439,37 @@ final class ArrayFakeAiDriver implements OutlierInvestigationAiDriver
         return $this;
     }
 
+    public function assertNoRowDataInWhatIfRequests(): self
+    {
+        Assert::assertNotEmpty($this->recordedWhatIfSimulations, 'Expected at least one AI What-If simulation request to be recorded.');
+
+        foreach ($this->recordedWhatIfSimulations as $simRequest) {
+            $payload = $simRequest->toArray();
+            Assert::assertArrayNotHasKey('sample_rows', $payload);
+            Assert::assertArrayNotHasKey('rows', $payload);
+            Assert::assertArrayNotHasKey('aggregates', $payload);
+            Assert::assertArrayNotHasKey('sample_rows', $simRequest->currentState);
+            Assert::assertArrayNotHasKey('rows', $simRequest->currentState);
+            Assert::assertArrayNotHasKey('data', $simRequest->currentState);
+        }
+
+        return $this;
+    }
+
+    public function assertColumnExcludedFromWhatIfCatalog(string $columnKey): self
+    {
+        Assert::assertNotEmpty($this->recordedWhatIfSimulations, 'Expected at least one AI What-If simulation request to be recorded.');
+
+        foreach ($this->recordedWhatIfSimulations as $simRequest) {
+            Assert::assertNull(
+                $simRequest->catalog->findColumn($columnKey),
+                "Column [{$columnKey}] must be excluded from AI What-If catalog.",
+            );
+        }
+
+        return $this;
+    }
+
     public function assertColumnExcludedFromSchema(string $columnKey): self
     {
         $schemas = $this->recordedSchemas();
@@ -425,6 +527,10 @@ final class ArrayFakeAiDriver implements OutlierInvestigationAiDriver
         }
 
         foreach ($this->recordedOutlierInvestigations as $req) {
+            $schemas[] = $req->schema;
+        }
+
+        foreach ($this->recordedWhatIfSimulations as $req) {
             $schemas[] = $req->schema;
         }
 
@@ -551,6 +657,52 @@ final class ArrayFakeAiDriver implements OutlierInvestigationAiDriver
             status: $status,
             summary: $summary,
             cards: $cards,
+            usage: $usage,
+            model: is_string($data['model'] ?? null) ? $data['model'] : null,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function normalizeWhatIfSimulationResponse(array $data): AiWhatIfSimulationDriverResponse
+    {
+        $rawVal = $data['value'] ?? 10;
+        $value = is_int($rawVal) || is_float($rawVal) ? $rawVal : (is_numeric($rawVal) ? (float) $rawVal : 10);
+
+        $rawClampMin = $data['clamp_min'] ?? null;
+        $clampMin = $rawClampMin === null
+            ? null
+            : (is_int($rawClampMin) || is_float($rawClampMin) ? $rawClampMin : (is_numeric($rawClampMin) ? (float) $rawClampMin : null));
+
+        $rawClampMax = $data['clamp_max'] ?? null;
+        $clampMax = $rawClampMax === null
+            ? null
+            : (is_int($rawClampMax) || is_float($rawClampMax) ? $rawClampMax : (is_numeric($rawClampMax) ? (float) $rawClampMax : null));
+
+        /** @var array<string, mixed> $scopePatch */
+        $scopePatch = is_array($data['scope_patch'] ?? null) ? $data['scope_patch'] : [];
+
+        /** @var list<string> $ambiguities */
+        $ambiguities = is_array($data['ambiguities'] ?? null)
+            ? array_values(array_map('strval', $data['ambiguities']))
+            : [];
+
+        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+
+        return new AiWhatIfSimulationDriverResponse(
+            targetColumn: is_string($data['target_column'] ?? null) ? $data['target_column'] : '',
+            operation: is_string($data['operation'] ?? null) ? $data['operation'] : 'discount_percent',
+            value: $value,
+            clampMin: $clampMin,
+            clampMax: $clampMax,
+            scopeApplication: is_string($data['scope_application'] ?? null) ? $data['scope_application'] : 'active_view',
+            scopePatch: $scopePatch,
+            groupBy: is_string($data['group_by'] ?? null) ? $data['group_by'] : null,
+            scenarioLabel: is_string($data['scenario_label'] ?? null) ? $data['scenario_label'] : '',
+            explanation: is_string($data['explanation'] ?? null) ? $data['explanation'] : 'Simulated scenario.',
+            confidence: is_numeric($data['confidence'] ?? null) ? (float) $data['confidence'] : 1.0,
+            ambiguities: $ambiguities,
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
         );

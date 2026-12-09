@@ -210,6 +210,7 @@ export interface TableEndpoints {
     ai_summarize?: string | null | undefined
     ai_import_assist?: string | null | undefined
     ai_investigate?: string | null | undefined
+    ai_what_if?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -888,6 +889,127 @@ export interface AiOutlierInvestigationResponse {
     dropped_cards: string[]
     cached: boolean
     generated_at: string
+}
+
+export type AiWhatIfOperation =
+    | 'discount_percent'
+    | 'markup_percent'
+    | 'multiply_percent'
+    | 'add_constant'
+    | 'set_constant'
+    | 'cap_max'
+    | 'floor_min'
+
+export type AiWhatIfScopeApplication = 'active_view' | 'full_table'
+
+export interface AiWhatIfSpecOverride {
+    target_column: string
+    operation: AiWhatIfOperation
+    value: number
+    clamp_min?: number | null | undefined
+    clamp_max?: number | null | undefined
+    scope_application?: AiWhatIfScopeApplication | undefined
+    scope_patch?: AiQueryPatch | undefined
+    group_by?: string | null | undefined
+    scenario_label?: string | undefined
+}
+
+export interface AiWhatIfRequestPayload {
+    prompt?: string | undefined
+    state?: Partial<TableQueryState> | undefined
+    spec_override?: AiWhatIfSpecOverride | undefined
+}
+
+export interface AiWhatIfMetricPair {
+    before: string
+    after: string
+    delta: string
+    delta_percent: number | null
+    before_raw: number
+    after_raw: number
+    delta_raw: number
+}
+
+export interface AiWhatIfGroupBreakdown {
+    key: string
+    label: string
+    is_other: boolean
+    total_rows: number
+    affected_rows: number
+    unaffected_rows: number
+    overall: AiWhatIfMetricPair
+    affected_subset: AiWhatIfMetricPair
+}
+
+export interface AiWhatIfCurrencyResult {
+    currency: string | null
+    exponent: number
+    in_cents: boolean
+    total_rows: number
+    affected_rows: number
+    unaffected_rows: number
+    null_target_rows: number
+    overall: AiWhatIfMetricPair
+    affected_subset: AiWhatIfMetricPair
+    groups: AiWhatIfGroupBreakdown[]
+}
+
+export interface AiWhatIfHandoffs {
+    filter_view: { available: boolean }
+    batch_edit: {
+        available: boolean
+        prompt: string | null
+        reason_unavailable?: string | null | undefined
+    }
+    bulk_action: {
+        available: boolean
+        prompt: string | null
+        reason_unavailable?: string | null | undefined
+    }
+}
+
+export interface AiWhatIfTargetFormat {
+    in_cents: boolean
+    decimals: number
+    prefix: string | null
+    suffix: string | null
+    unit: string | null
+    locale: string | null
+}
+
+export interface AiWhatIfSpecPayload extends AiWhatIfSpecOverride {
+    scope_application: AiWhatIfScopeApplication
+    scope_patch: AiQueryPatch
+    scope_chips: AiProposedChip[]
+    group_by: string | null
+    available_dimensions: Array<{ key: string; label: string }>
+}
+
+export interface AiWhatIfSimulationResponse {
+    simulation_id: string
+    read_only: true
+    target_column: string
+    target_column_label: string
+    target_kind: 'money' | 'number'
+    target_format: AiWhatIfTargetFormat
+    spec: AiWhatIfSpecPayload
+    multi_currency: boolean
+    combined_total_omitted_reason: 'heterogeneous_currencies' | null
+    summary: AiWhatIfCurrencyResult | null
+    currencies: AiWhatIfCurrencyResult[]
+    group_by: { key: string; label: string } | null
+    truncated: boolean
+    evaluated_rows: number
+    truncation_cap: number | null
+    execution_mode: 'sql' | 'chunked_php'
+    scenario_label: string
+    explanation: string
+    confidence: number
+    ambiguities: string[]
+    dropped_fields: string[]
+    handoffs: AiWhatIfHandoffs
+    cached: boolean
+    computed_at: string
 }
 
 export interface TabulaErrorPayload {

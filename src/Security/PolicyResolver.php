@@ -448,6 +448,7 @@ final class PolicyResolver
                 'summarize' => 'aiSummarize',
                 'import_assist' => 'aiImportAssist',
                 'outlier_investigation' => 'aiOutlierInvestigation',
+                'what_if_simulation' => 'aiWhatIfSimulation',
                 default => null,
             };
 
@@ -742,7 +743,7 @@ final class PolicyResolver
         }
 
         if (! self::resolvePolicyMethodMeta($policy::class, $ability)['exists']) {
-            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist', 'aiOutlierInvestigation'], true)) {
+            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist', 'aiOutlierInvestigation', 'aiWhatIfSimulation'], true)) {
                 return Gate::has($ability)
                     ? Gate::forUser($user)->allows($ability, $target)
                     : true;

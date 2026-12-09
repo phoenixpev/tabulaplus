@@ -72,6 +72,7 @@ export interface TableCapabilities {
     ai_summarize?: boolean | undefined
     ai_import_assist?: boolean | undefined
     ai_outlier_investigation?: boolean | undefined
+    ai_what_if_simulation?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -467,9 +468,11 @@ export interface TableAiSchema {
     summarize: boolean
     import_assist: boolean
     outlier_investigation?: boolean | undefined
+    what_if_simulation?: boolean | undefined
     max_prompt_length: number
     merge_mode: 'merge' | 'replace'
     example_prompts: string[]
+    what_if_example_prompts?: readonly string[] | undefined
     allow_row_sample: boolean
 }
 

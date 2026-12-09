@@ -28,6 +28,7 @@ const emit = defineEmits<{
     'open-ai-query': [prompt?: string]
     'open-ai-summary': []
     'open-ai-investigate': []
+    'open-ai-what-if': []
 }>()
 
 const plugin = useTabulaContext()
@@ -257,6 +258,16 @@ const allCommands = computed<CommandItem[]>(() => {
             label: translate(schema, plugin.t, 'ai.investigate_outliers_label'),
             keywords: 'ai investigate outliers anomalies data quality diagnostics',
             execute: () => emit('open-ai-investigate'),
+        })
+    }
+
+    if (props.table.ai?.canWhatIfSimulation.value) {
+        list.push({
+            id: 'ai:what-if',
+            category: 'AI',
+            label: 'Run AI What-If simulation',
+            keywords: 'ai what if simulate impact forecast discount markup scenario',
+            execute: () => emit('open-ai-what-if'),
         })
     }
 

@@ -260,6 +260,8 @@ return [
         'summary_cache_ttl_seconds' => 120,
         'outlier_cache_ttl_seconds' => 120,
         'outlier_max_execution_ms' => 3000,
+        'what_if_cache_ttl_seconds' => 120,
+        'what_if_max_rows' => 25000,
         'daily_limit' => null,
         'drivers' => [
             'null' => [],

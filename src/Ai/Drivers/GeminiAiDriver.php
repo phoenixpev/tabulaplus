@@ -19,7 +19,10 @@ use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiSummaryDriverResponse;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTokenUsage;
+use Tabula\Ai\DTO\AiWhatIfSimulationDriverResponse;
+use Tabula\Ai\DTO\AiWhatIfSimulationRequest;
 use Tabula\Contracts\OutlierInvestigationAiDriver;
+use Tabula\Contracts\TableAiSimulationDriver;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
 use Tabula\Exceptions\AiRateLimitException;
@@ -29,7 +32,7 @@ use Throwable;
 /**
  * Opt-in Google Gemini REST driver using x-goog-api-key authentication and structured Draft 2020-12 JSON schemas.
  */
-final readonly class GeminiAiDriver implements OutlierInvestigationAiDriver
+final readonly class GeminiAiDriver implements OutlierInvestigationAiDriver, TableAiSimulationDriver
 {
     /** @var list<string> */
     private const array BLOCKED_FINISH_REASONS = [
@@ -365,6 +368,99 @@ final readonly class GeminiAiDriver implements OutlierInvestigationAiDriver
             status: $data['status'],
             summary: $data['summary'],
             cards: $cards,
+            usage: $result['usage'],
+            model: $result['model'],
+        );
+    }
+
+    public function proposeWhatIfSimulation(AiWhatIfSimulationRequest $request): AiWhatIfSimulationDriverResponse
+    {
+        $systemText = implode("\n\n", [
+            'You are a schema-constrained What-If financial & numeric simulation translator for a Tabula data table.',
+            'Translate the untrusted user prompt into a closed-world JSON simulation specification using ONLY the allowed target columns, operations, filters, tabs, filter_presets, date fields, and dimensions in the schema and catalog.',
+            'Rules:',
+            implode("\n", [
+                '1. NEVER output SQL, formulas, or code expressions. Choose ONE target_column from catalog.columns and ONE closed-world operation.',
+                '2. Unit interpretation: discount_percent (10 = 10% off), markup_percent (8 = +8%), multiply_percent (90 = 90% of current), add_constant / set_constant / cap_max / floor_min MUST use display units (e.g. dollars like 5 or -2 for money columns, even when in_cents is true).',
+                '3. Use scope_application = "active_view" by default; use "full_table" ONLY when the user explicitly asks to ignore currently active filters.',
+                '4. Populate scope_patch only with subset filters/search/tab/filter_presets/date_window selecting WHICH rows receive the transformation; leave {} to apply to all rows in scope.',
+                '5. Set group_by to an allowed dimension key from catalog.dimensions when the user requests a breakdown, or null otherwise.',
+            ]),
+            'Trusted simulation context: '.$this->encodeJson([
+                'table_name' => $request->tableName,
+                'schema' => $request->schema->toArray(),
+                'catalog' => $request->catalog->toArray(),
+            ]),
+        ]);
+
+        $userText = $this->encodeJson([
+            'prompt' => $request->prompt,
+            'current_state' => $this->normalizeCurrentStateForJson($request->currentState),
+        ]);
+
+        $result = $this->requestStructuredOutput(
+            systemText: $systemText,
+            userText: $userText,
+            responseJsonSchema: $request->catalog->toOutputJsonSchema($request->schema),
+            requestMaxOutputTokens: $request->maxOutputTokens,
+        );
+
+        $data = $result['data'];
+
+        if (! is_string($data['target_column'] ?? null)
+            || ! is_string($data['operation'] ?? null)
+            || ! (is_int($data['value'] ?? null) || is_float($data['value'] ?? null))
+            || ! is_string($data['scope_application'] ?? null)
+            || ! array_key_exists('scope_patch', $data)
+            || ! is_array($data['scope_patch'])
+            || ($data['scope_patch'] !== [] && array_is_list($data['scope_patch']))
+            || ! is_string($data['scenario_label'] ?? null)
+            || ! is_string($data['explanation'] ?? null)
+            || ! is_numeric($data['confidence'] ?? null)
+            || ! is_array($data['ambiguities'] ?? null)
+        ) {
+            throw $this->invalidStructuredResponse($result['model'], 'Gemini what-if simulation response is missing required fields.');
+        }
+
+        $clampMin = null;
+        if (array_key_exists('clamp_min', $data) && $data['clamp_min'] !== null) {
+            if (! (is_int($data['clamp_min']) || is_float($data['clamp_min']))) {
+                throw $this->invalidStructuredResponse($result['model'], 'Gemini what-if simulation response returned non-numeric clamp_min.');
+            }
+            $clampMin = $data['clamp_min'];
+        }
+
+        $clampMax = null;
+        if (array_key_exists('clamp_max', $data) && $data['clamp_max'] !== null) {
+            if (! (is_int($data['clamp_max']) || is_float($data['clamp_max']))) {
+                throw $this->invalidStructuredResponse($result['model'], 'Gemini what-if simulation response returned non-numeric clamp_max.');
+            }
+            $clampMax = $data['clamp_max'];
+        }
+
+        $ambiguities = [];
+        foreach ($data['ambiguities'] as $item) {
+            if (is_scalar($item)) {
+                $ambiguities[] = (string) $item;
+            }
+        }
+
+        /** @var array<string, mixed> $scopePatch */
+        $scopePatch = $data['scope_patch'];
+
+        return new AiWhatIfSimulationDriverResponse(
+            targetColumn: $data['target_column'],
+            operation: $data['operation'],
+            value: $data['value'],
+            clampMin: $clampMin,
+            clampMax: $clampMax,
+            scopeApplication: $data['scope_application'],
+            scopePatch: $scopePatch,
+            groupBy: is_string($data['group_by'] ?? null) ? $data['group_by'] : null,
+            scenarioLabel: $data['scenario_label'],
+            explanation: $data['explanation'],
+            confidence: max(0.0, min(1.0, (float) $data['confidence'])),
+            ambiguities: $ambiguities,
             usage: $result['usage'],
             model: $result['model'],
         );

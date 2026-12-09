@@ -338,6 +338,23 @@ const DEFAULT_I18N: Record<string, string> = {
     'ai.investigate_outliers_truncated_notice': 'Based on bounded statistical profile',
     'ai.investigate_outliers_approx_rows': '~:count rows',
     'ai.investigate_outliers_exact_rows': ':count rows',
+    'ai.what_if_label': 'What-If',
+    'ai.what_if_title': 'AI What-If Simulation',
+    'ai.what_if_placeholder': 'Ask a what-if scenario (e.g., 10% discount on Enterprise)...',
+    'ai.what_if_readonly_badge': 'Read-only preview — 0 rows modified, 0 raw rows sent',
+    'ai.what_if_recalculate': 'Recalculate',
+    'ai.what_if_loading': 'Running read-only simulation...',
+    'ai.what_if_before': 'Before',
+    'ai.what_if_after': 'After',
+    'ai.what_if_delta': 'Impact',
+    'ai.what_if_overall': 'Overall view',
+    'ai.what_if_affected_subset': 'Affected rows',
+    'ai.what_if_multi_currency_notice': 'Grouped by currency — totals are never summed across different currencies.',
+    'ai.what_if_truncated_warning': 'Preview capped at :cap rows for safety; totals reflect the evaluated subset only.',
+    'ai.what_if_other_group': 'Other',
+    'ai.what_if_filter_affected': 'Filter to affected rows',
+    'ai.what_if_handoff_batch_edit': 'Turn into Staged Edit',
+    'ai.what_if_handoff_bulk_action': 'Turn into Bulk Action',
 }
 
 export function getCachedNumberFormatter(
