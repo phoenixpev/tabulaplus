@@ -258,6 +258,8 @@ return [
         'cache_store' => null,
         'cache_ttl_seconds' => 300,
         'summary_cache_ttl_seconds' => 120,
+        'diagnostics_cache_ttl_seconds' => 60,
+        'diagnostics_max_execution_ms' => 3000,
         'daily_limit' => null,
         'drivers' => [
             'null' => [],

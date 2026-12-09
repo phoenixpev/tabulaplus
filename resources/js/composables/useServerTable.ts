@@ -1592,6 +1592,7 @@ export function useServerTable<
         queryState: readonlyQueryState,
         httpClient,
         applyQueryState: applyAiStatePatch,
+        applySelectionPatch: tableActions.applySelectionPatch,
         getImportMapping: () => tableImport.importState.value.mapping,
         setImportMapping: tableImport.setImportMapping,
         pluginTranslator: pluginContext.t,

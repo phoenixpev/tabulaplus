@@ -533,6 +533,7 @@ final class TablePayloadSerializer
                     'ai_query' => false,
                     'ai_summarize' => false,
                     'ai_import_assist' => false,
+                    'ai_diagnostics' => false,
                 ]);
             }
 
@@ -700,6 +701,7 @@ final class TablePayloadSerializer
             'ai_query' => null,
             'ai_summarize' => null,
             'ai_import_assist' => null,
+            'ai_diagnose' => null,
         ];
 
         return $payload;
@@ -930,18 +932,21 @@ final class TablePayloadSerializer
         $aiQueryEnabled = false;
         $aiSummarizeEnabled = false;
         $aiImportAssistEnabled = false;
+        $aiDiagnosticsEnabled = false;
         $aiSchema = null;
 
         if ($aiConfig instanceof AiConfig) {
             $aiQueryEnabled = $aiConfig->allowsQuery() && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
             $aiSummarizeEnabled = $aiConfig->allowsSummarize() && PolicyResolver::authorizeAi($aiConfig, 'summarize', $table, $config, $request);
             $aiImportAssistEnabled = $importsEnabled && $aiConfig->allowsImportAssist() && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
+            $aiDiagnosticsEnabled = $aiConfig->allowsDiagnostics() && PolicyResolver::authorizeAi($aiConfig, 'diagnostics', $table, $config, $request);
 
-            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled) {
+            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled || $aiDiagnosticsEnabled) {
                 $aiSchema = [
                     'query' => $aiQueryEnabled,
                     'summarize' => $aiSummarizeEnabled,
                     'import_assist' => $aiImportAssistEnabled,
+                    'diagnostics' => $aiDiagnosticsEnabled,
                     'max_prompt_length' => $aiConfig->getMaxPromptLength(),
                     'merge_mode' => $aiConfig->getMergeMode(),
                     'example_prompts' => $aiConfig->getExamplePrompts(),
@@ -1068,6 +1073,7 @@ final class TablePayloadSerializer
                 'ai_query' => $aiQueryEnabled,
                 'ai_summarize' => $aiSummarizeEnabled,
                 'ai_import_assist' => $aiImportAssistEnabled,
+                'ai_diagnostics' => $aiDiagnosticsEnabled,
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',

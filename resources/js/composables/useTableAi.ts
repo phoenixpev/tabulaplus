@@ -15,6 +15,11 @@ import type {
 } from '../types/components'
 import type { FilterValue, TableQueryState } from '../types/state'
 import type {
+    AiDiagnosticActionScope,
+    AiDiagnosticLookupClause,
+    AiDiagnosticRemediation,
+    AiDiagnosticRequestPayload,
+    AiDiagnosticResponse,
     AiImportAssistRequestPayload,
     AiImportAssistResponse,
     AiProposedChip,
@@ -90,6 +95,80 @@ function buildProposalChipKey(chip: Pick<AiProposedChip, 'type' | 'key'>): strin
     return `${chip.type}:${chip.key}`
 }
 
+function mergeFiltersPatch(
+    patchFilters: Record<string, FilterValue>,
+    baseFilters: Record<string, FilterValue>,
+    excluded?: ReadonlySet<string>,
+    fallbackFilters?: Record<string, FilterValue>,
+): Record<string, FilterValue> {
+    const nextFilters: Record<string, FilterValue> = { ...baseFilters }
+
+    for (const [key, value] of Object.entries(patchFilters)) {
+        if (excluded?.has(`filter:${key}`)) {
+            if (fallbackFilters && key in fallbackFilters) {
+                const prior = fallbackFilters[key]
+                if (prior !== undefined) {
+                    nextFilters[key] = prior
+                }
+            }
+            continue
+        }
+        if (value === null || isEmptyFilterValue(value)) {
+            delete nextFilters[key]
+        } else {
+            nextFilters[key] = value
+        }
+    }
+
+    return cleanFilterMap(nextFilters)
+}
+
+function buildDiagnosticQueryPatch(
+    patch: AiQueryPatch,
+    snapshot: TableQueryState,
+): Partial<TableQueryState> {
+    const nextPatch: Partial<TableQueryState> = {
+        page: 1,
+        cursor: null,
+    }
+
+    if (patch.search !== undefined) {
+        nextPatch.search = patch.search ?? ''
+    }
+    if (patch.filters !== undefined) {
+        nextPatch.filters = mergeFiltersPatch(patch.filters, snapshot.filters)
+    }
+    if (patch.sort !== undefined) {
+        nextPatch.sort = patch.sort.map((clause) => ({ ...clause }))
+    }
+    if (patch.tab !== undefined) {
+        nextPatch.tab = patch.tab
+    }
+    if (patch.filter_presets !== undefined) {
+        nextPatch.filter_presets = [...patch.filter_presets]
+    }
+    if (patch.group_by !== undefined) {
+        nextPatch.group_by = patch.group_by
+    }
+    if (patch.mode !== undefined) {
+        nextPatch.mode = patch.mode
+    }
+    if (patch.per_page !== undefined) {
+        nextPatch.per_page = patch.per_page
+    }
+    if (patch.date_start !== undefined) {
+        nextPatch.date_start = patch.date_start
+    }
+    if (patch.date_end !== undefined) {
+        nextPatch.date_end = patch.date_end
+    }
+    if (patch.date_period !== undefined) {
+        nextPatch.date_period = patch.date_period
+    }
+
+    return nextPatch
+}
+
 function buildAppliedPatch(
     patch: AiQueryPatch,
     snapshot: TableQueryState,
@@ -125,26 +204,12 @@ function buildAppliedPatch(
     }
 
     if (patch.filters !== undefined) {
-        const nextFilters: Record<string, FilterValue> =
-            mergeMode === 'replace' ? {} : { ...snapshot.filters }
-
-        for (const [key, value] of Object.entries(patch.filters)) {
-            if (excluded.has(`filter:${key}`)) {
-                if (mergeMode === 'replace' && key in snapshot.filters) {
-                    const prior = snapshot.filters[key]
-                    if (prior !== undefined) {
-                        nextFilters[key] = prior
-                    }
-                }
-                continue
-            }
-            if (value === null || isEmptyFilterValue(value)) {
-                delete nextFilters[key]
-            } else {
-                nextFilters[key] = value
-            }
-        }
-        nextPatch.filters = cleanFilterMap(nextFilters)
+        nextPatch.filters = mergeFiltersPatch(
+            patch.filters,
+            mergeMode === 'replace' ? {} : snapshot.filters,
+            excluded,
+            mergeMode === 'replace' ? snapshot.filters : undefined,
+        )
     }
 
     if (patch.sort !== undefined) {
@@ -245,13 +310,20 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     const importAssistError = shallowRef<string | null>(null)
     const importAssistErrorDetail = shallowRef<string | null>(null)
 
+    const diagnosticStatus = shallowRef<AiAsyncStatus>('idle')
+    const diagnosticResult = shallowRef<AiDiagnosticResponse | null>(null)
+    const diagnosticError = shallowRef<string | null>(null)
+    const diagnosticErrorDetail = shallowRef<string | null>(null)
+
     let lastProposalMergeMode: 'merge' | 'replace' | null = null
     let queryController: AbortController | null = null
     let summaryController: AbortController | null = null
     let importController: AbortController | null = null
+    let diagnosticController: AbortController | null = null
     let querySeq = 0
     let summarySeq = 0
     let importSeq = 0
+    let diagnosticSeq = 0
 
     const canQuery = computed<boolean>(() => {
         const s = options.schema.value
@@ -286,6 +358,17 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         )
     })
 
+    const canDiagnose = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            s.ai !== null &&
+                s.ai !== undefined &&
+                s.ai.diagnostics &&
+                s.capabilities.ai_diagnostics &&
+                options.endpoints.value.ai_diagnose,
+        )
+    })
+
     function formatAiError(err: unknown): string {
         const s = options.schema.value
         const t = options.pluginTranslator
@@ -314,6 +397,9 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             }
             if (err.status === 503 || err.code === 'ai_driver_unavailable') {
                 return translate(s, t, 'ai.unavailable')
+            }
+            if (err.status === 504 || err.code === 'query_timeout') {
+                return translate(s, t, 'ai.diagnostics_timeout')
             }
             return translate(s, t, 'errors.generic')
         }
@@ -350,6 +436,14 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         if (importController !== null) {
             importController.abort()
             importController = null
+        }
+    }
+
+    function abortDiagnosticRequest(): void {
+        diagnosticSeq++
+        if (diagnosticController !== null) {
+            diagnosticController.abort()
+            diagnosticController = null
         }
     }
 
@@ -644,10 +738,173 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         return mergedMapping
     }
 
+    async function executeDiagnosticRequest(
+        body: AiDiagnosticRequestPayload,
+    ): Promise<AiDiagnosticResponse | null> {
+        const endpoint = options.endpoints.value.ai_diagnose
+        if (!canDiagnose.value || !endpoint) {
+            return null
+        }
+
+        abortDiagnosticRequest()
+        const seq = diagnosticSeq
+        const controller = new AbortController()
+        diagnosticController = controller
+
+        diagnosticStatus.value = 'loading'
+        diagnosticError.value = null
+        diagnosticErrorDetail.value = null
+
+        try {
+            const response = await options.httpClient.request<AiDiagnosticResponse>({
+                url: endpoint,
+                method: 'POST',
+                body,
+                signal: controller.signal,
+            })
+
+            if (seq !== diagnosticSeq || controller.signal.aborted) {
+                return null
+            }
+
+            diagnosticController = null
+            diagnosticResult.value = response.data
+            diagnosticError.value = null
+            diagnosticErrorDetail.value = null
+            diagnosticStatus.value = 'ready'
+            return response.data
+        } catch (err) {
+            if (isAbortError(err) || seq !== diagnosticSeq || controller.signal.aborted) {
+                return null
+            }
+
+            diagnosticController = null
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const primaryMessage = formatAiError(err)
+            diagnosticResult.value = null
+            diagnosticError.value = primaryMessage
+            diagnosticErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            diagnosticStatus.value = 'error'
+            options.onError?.(errObj)
+            return null
+        }
+    }
+
+    async function diagnoseMissingRecord(
+        promptOrLookup: string | AiDiagnosticLookupClause[],
+    ): Promise<AiDiagnosticResponse | null> {
+        if (typeof promptOrLookup === 'string') {
+            const trimmed = promptOrLookup.trim()
+            if (trimmed === '') {
+                return null
+            }
+            return executeDiagnosticRequest({
+                mode: 'missing_record',
+                prompt: trimmed,
+                state: toNonPaginatedQueryState(options.queryState.value),
+            })
+        }
+
+        if (promptOrLookup.length === 0) {
+            return null
+        }
+
+        return executeDiagnosticRequest({
+            mode: 'missing_record',
+            lookup: promptOrLookup,
+            state: toNonPaginatedQueryState(options.queryState.value),
+        })
+    }
+
+    async function diagnoseActionEligibility(params: {
+        rowKeys: string[]
+        actionKey?: string | null | undefined
+        actionScope?: AiDiagnosticActionScope | null | undefined
+        prompt?: string | null | undefined
+        selectAllMatching?: boolean | undefined
+    }): Promise<AiDiagnosticResponse | null> {
+        const trimmedPrompt = params.prompt?.trim() ?? ''
+        if (params.rowKeys.length === 0 && trimmedPrompt === '') {
+            return null
+        }
+
+        const body: AiDiagnosticRequestPayload = {
+            mode: 'action_eligibility',
+            row_keys: params.rowKeys,
+            state: toNonPaginatedQueryState(options.queryState.value),
+            ...(params.actionKey !== undefined && params.actionKey !== null
+                ? { action_key: params.actionKey }
+                : {}),
+            ...(params.actionScope !== undefined && params.actionScope !== null
+                ? { action_scope: params.actionScope }
+                : {}),
+            ...(trimmedPrompt !== '' ? { prompt: trimmedPrompt } : {}),
+            ...(params.selectAllMatching !== undefined
+                ? { select_all_matching: params.selectAllMatching }
+                : {}),
+        }
+
+        return executeDiagnosticRequest(body)
+    }
+
+    async function diagnosePrompt(
+        rawPrompt: string,
+        selectedRowKeys?: string[],
+    ): Promise<AiDiagnosticResponse | null> {
+        prompt.value = rawPrompt
+        const trimmed = rawPrompt.trim()
+        const hasRowKeys = Boolean(selectedRowKeys && selectedRowKeys.length > 0)
+        if (trimmed === '' && !hasRowKeys) {
+            return null
+        }
+
+        const body: AiDiagnosticRequestPayload = {
+            state: toNonPaginatedQueryState(options.queryState.value),
+            ...(trimmed !== '' ? { prompt: trimmed } : {}),
+            ...(hasRowKeys && selectedRowKeys ? { row_keys: selectedRowKeys } : {}),
+        }
+
+        return executeDiagnosticRequest(body)
+    }
+
+    function applyDiagnosticRemediation(remediation: AiDiagnosticRemediation): void {
+        diagnosticError.value = null
+        diagnosticErrorDetail.value = null
+
+        if (remediation.kind === 'query_patch' && remediation.query_patch !== null) {
+            const snapshot = cloneQueryState(options.queryState.value)
+            const nextPatch = buildDiagnosticQueryPatch(remediation.query_patch, snapshot)
+
+            previousStateSnapshot.value = snapshot
+            lastAppliedExplanation.value = remediation.label
+            proposal.value = null
+            excludedChipKeys.value = new Set()
+            queryError.value = null
+            queryErrorDetail.value = null
+            queryStatus.value = 'applied'
+
+            options.applyQueryState(nextPatch)
+            return
+        }
+
+        if (remediation.kind === 'selection_patch' && remediation.selection_patch !== null) {
+            options.applySelectionPatch?.(remediation.selection_patch)
+        }
+    }
+
+    function clearDiagnostics(): void {
+        abortDiagnosticRequest()
+        diagnosticResult.value = null
+        diagnosticError.value = null
+        diagnosticErrorDetail.value = null
+        diagnosticStatus.value = 'idle'
+    }
+
     function cancelAiRequests(): void {
         abortQueryRequest()
         abortSummaryRequest()
         abortImportRequest()
+        abortDiagnosticRequest()
 
         if (queryStatus.value === 'loading') {
             queryStatus.value =
@@ -663,6 +920,9 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         if (importAssistStatus.value === 'loading') {
             importAssistStatus.value = importAssist.value !== null ? 'ready' : 'idle'
         }
+        if (diagnosticStatus.value === 'loading') {
+            diagnosticStatus.value = diagnosticResult.value !== null ? 'ready' : 'idle'
+        }
     }
 
     onScopeDispose(() => {
@@ -673,6 +933,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         canQuery,
         canSummarize,
         canImportAssist,
+        canDiagnose,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,
         prompt: prompt as Readonly<Ref<string>>,
         proposal: proposal as Readonly<Ref<AiQueryProposalResponse | null>>,
@@ -689,6 +950,10 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         importAssist: importAssist as Readonly<Ref<AiImportAssistResponse | null>>,
         importAssistError: importAssistError as Readonly<Ref<string | null>>,
         importAssistErrorDetail: importAssistErrorDetail as Readonly<Ref<string | null>>,
+        diagnosticStatus: diagnosticStatus as Readonly<Ref<AiAsyncStatus>>,
+        diagnosticResult: diagnosticResult as Readonly<Ref<AiDiagnosticResponse | null>>,
+        diagnosticError: diagnosticError as Readonly<Ref<string | null>>,
+        diagnosticErrorDetail: diagnosticErrorDetail as Readonly<Ref<string | null>>,
         setPrompt,
         submitAiQuery,
         toggleProposalChip,
@@ -699,6 +964,11 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         clearAiSummary,
         requestAiImportAssist,
         applyAiImportSuggestions,
+        diagnoseMissingRecord,
+        diagnoseActionEligibility,
+        diagnosePrompt,
+        applyDiagnosticRemediation,
+        clearDiagnostics,
         cancelAiRequests,
     }
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
@@ -7,9 +7,15 @@ import { buildProposalChipKey } from '../composables/useTableAi'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 import type { AiProposedChip } from '../types/wire'
 
+const TableAiDiagnosticsPanel = defineAsyncComponent(
+    () => import('@tabula/components/TableAiDiagnosticsPanel.vue'),
+)
+
 const props = defineProps<{
     table: UseServerTableReturn<TCells>
     open: boolean
+    mode?: 'query' | 'diagnose' | undefined
+    hideDiagnosticsPanel?: boolean | undefined
     ui?: DataTableUiClasses | undefined
 }>()
 
@@ -38,8 +44,8 @@ watch(
 )
 
 watch(
-    () => props.open,
-    async (isOpen) => {
+    [() => props.open, () => props.mode],
+    async ([isOpen]) => {
         if (isOpen) {
             await nextTick()
             promptInputRef.value?.focus()
@@ -56,7 +62,35 @@ const examplePrompts = computed<readonly string[]>(
     () => props.table.schema.value.ai?.example_prompts ?? [],
 )
 
-const isLoading = computed<boolean>(() => props.table.ai.queryStatus.value === 'loading')
+const canQuery = computed<boolean>(() => props.table.ai.canQuery.value)
+const canDiagnose = computed<boolean>(() => props.table.ai.canDiagnose.value)
+const isDiagnoseMode = computed<boolean>(() => {
+    if (!canDiagnose.value) {
+        return false
+    }
+    if (!canQuery.value) {
+        return true
+    }
+    return props.mode === 'diagnose'
+})
+const isQueryLoading = computed<boolean>(() => props.table.ai.queryStatus.value === 'loading')
+const isDiagnosticLoading = computed<boolean>(
+    () => props.table.ai.diagnosticStatus.value === 'loading',
+)
+const isLoading = computed<boolean>(() => isQueryLoading.value || isDiagnosticLoading.value)
+
+const selectedKeysForDiagnostics = computed<string[]>(() =>
+    props.table.selectAllMatching.value
+        ? props.table.selectedRowsOnPage.value.map((row) => row._key)
+        : props.table.selectedKeys.value,
+)
+
+const canSubmitDiagnose = computed<boolean>(
+    () =>
+        canDiagnose.value &&
+        !isLoading.value &&
+        (localPrompt.value.trim() !== '' || selectedKeysForDiagnostics.value.length > 0),
+)
 
 const activeProposal = computed(() => props.table.ai.proposal.value)
 
@@ -111,11 +145,31 @@ function onPromptInput(event: Event): void {
     props.table.ai.setPrompt(value)
 }
 
-function onSubmit(): void {
-    if (localPrompt.value.trim() === '' || isLoading.value) {
+function onQuery(): void {
+    if (isLoading.value || !canQuery.value || localPrompt.value.trim() === '') {
         return
     }
     void props.table.ai.submitAiQuery(localPrompt.value)
+}
+
+function onSubmit(): void {
+    if (isLoading.value) {
+        return
+    }
+    if (isDiagnoseMode.value) {
+        if (canSubmitDiagnose.value) {
+            onDiagnose()
+        }
+        return
+    }
+    onQuery()
+}
+
+function onDiagnose(): void {
+    if (!canSubmitDiagnose.value) {
+        return
+    }
+    void props.table.ai.diagnosePrompt(localPrompt.value, selectedKeysForDiagnostics.value)
 }
 
 function onSelectExample(example: string): void {
@@ -135,8 +189,11 @@ function onDismissProposal(): void {
 }
 
 function onClose(): void {
-    if (isLoading.value || props.table.ai.queryStatus.value === 'proposal') {
+    if (isQueryLoading.value || props.table.ai.queryStatus.value === 'proposal') {
         props.table.ai.discardAiProposal()
+    }
+    if (isDiagnosticLoading.value) {
+        props.table.ai.cancelAiRequests()
     }
     emit('close')
 }
@@ -146,7 +203,13 @@ function onClose(): void {
     <div
         v-if="props.open"
         role="region"
-        :aria-label="translate(props.table.schema.value, plugin.t, 'ai.ask_label')"
+        :aria-label="
+            translate(
+                props.table.schema.value,
+                plugin.t,
+                isDiagnoseMode ? 'ai.diagnose_open' : 'ai.ask_label',
+            )
+        "
         data-tabula-ai-assistant-bar
         data-tabula-no-print
         class="border-b border-tabula-border bg-tabula-surface-subtle/60 px-4 py-3 text-start text-tabula-text sm:px-5"
@@ -170,8 +233,20 @@ function onClose(): void {
                     data-tabula-ai-prompt-input
                     :value="localPrompt"
                     :maxlength="maxPromptLength"
-                    :placeholder="translate(props.table.schema.value, plugin.t, 'ai.ask_placeholder')"
-                    :aria-label="translate(props.table.schema.value, plugin.t, 'ai.ask_label')"
+                    :placeholder="
+                        translate(
+                            props.table.schema.value,
+                            plugin.t,
+                            isDiagnoseMode ? 'ai.diagnose_placeholder' : 'ai.ask_placeholder',
+                        )
+                    "
+                    :aria-label="
+                        translate(
+                            props.table.schema.value,
+                            plugin.t,
+                            isDiagnoseMode ? 'ai.diagnose_open' : 'ai.ask_label',
+                        )
+                    "
                     class="min-h-9 w-full rounded-md border border-tabula-border bg-tabula-surface ps-9 pe-16 py-1.5 text-sm text-tabula-text placeholder:text-tabula-muted focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-0"
                     @input="onPromptInput"
                 />
@@ -192,16 +267,40 @@ function onClose(): void {
             >
                 {{ translate(props.table.schema.value, plugin.t, 'ai.cancel') }}
             </button>
-            <button
-                v-else
-                type="submit"
-                data-tabula-ai-submit
-                :disabled="localPrompt.trim() === ''"
-                class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
-            >
-                <component :is="sparklesIcon" class="h-3.5 w-3.5" />
-                <span>{{ translate(props.table.schema.value, plugin.t, 'ai.submit') }}</span>
-            </button>
+            <template v-else>
+                <button
+                    v-if="canQuery"
+                    :type="isDiagnoseMode ? 'button' : 'submit'"
+                    data-tabula-ai-submit
+                    :disabled="localPrompt.trim() === ''"
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md px-3.5 py-1.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-50"
+                    :class="
+                        isDiagnoseMode
+                            ? 'border border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle'
+                            : 'bg-tabula-accent text-white hover:opacity-90'
+                    "
+                    @click="isDiagnoseMode ? onQuery() : undefined"
+                >
+                    <component :is="sparklesIcon" v-if="!isDiagnoseMode" class="h-3.5 w-3.5" />
+                    <span>{{ translate(props.table.schema.value, plugin.t, 'ai.submit') }}</span>
+                </button>
+                <button
+                    v-if="canDiagnose"
+                    :type="isDiagnoseMode ? 'submit' : 'button'"
+                    data-tabula-ai-diagnose-trigger
+                    :disabled="!canSubmitDiagnose"
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-50"
+                    :class="
+                        isDiagnoseMode
+                            ? 'bg-tabula-accent text-white hover:opacity-90'
+                            : 'border border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle'
+                    "
+                    @click="!isDiagnoseMode ? onDiagnose() : undefined"
+                >
+                    <component :is="sparklesIcon" v-if="isDiagnoseMode" class="h-3.5 w-3.5" />
+                    <span>{{ translate(props.table.schema.value, plugin.t, 'ai.diagnose_trigger') }}</span>
+                </button>
+            </template>
 
             <button
                 type="button"
@@ -216,6 +315,8 @@ function onClose(): void {
 
         <div
             v-if="
+                canQuery &&
+                !isDiagnoseMode &&
                 localPrompt.trim() === '' &&
                 examplePrompts.length > 0 &&
                 props.table.ai.queryStatus.value !== 'proposal'
@@ -235,7 +336,7 @@ function onClose(): void {
         </div>
 
         <p
-            v-if="isLoading"
+            v-if="isQueryLoading"
             data-tabula-ai-loading
             class="mt-2 text-xs text-tabula-muted"
         >
@@ -383,5 +484,11 @@ function onClose(): void {
                 <span>{{ translate(props.table.schema.value, plugin.t, 'ai.undo') }}</span>
             </button>
         </div>
+
+        <TableAiDiagnosticsPanel
+            v-if="!props.hideDiagnosticsPanel && canDiagnose && props.table.ai.diagnosticStatus.value !== 'idle'"
+            :table="props.table"
+            :ui="props.ui"
+        />
     </div>
 </template>

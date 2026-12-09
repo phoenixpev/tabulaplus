@@ -156,6 +156,14 @@ final class TableSubTableController
         );
     }
 
+    public function aiDiagnose(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleDiagnoseForTable($table, $request),
+        );
+    }
+
     private function resolveAiController(): TableAiController
     {
         return $this->aiController ?? Container::getInstance()->make(TableAiController::class);

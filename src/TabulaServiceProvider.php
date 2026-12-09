@@ -10,9 +10,13 @@ use Illuminate\Routing\Router;
 use Illuminate\Support\ServiceProvider;
 use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\UndoTokenStore;
+use Tabula\Ai\ActionEligibilityDiagnosticEngine;
+use Tabula\Ai\AiDiagnosticValueRedactor;
 use Tabula\Ai\AiManager;
 use Tabula\Ai\AiQueryProposalValidator;
 use Tabula\Ai\AiSchemaSanitizer;
+use Tabula\Ai\ApprovalDiagnosticBridge;
+use Tabula\Ai\MissingRecordDiagnosticEngine;
 use Tabula\Ai\TableAiService;
 use Tabula\Console\DiffComponentsCommand;
 use Tabula\Console\DoctorCommand;
@@ -214,6 +218,29 @@ final class TabulaServiceProvider extends ServiceProvider
             ),
         );
 
+        $this->app->singleton(AiDiagnosticValueRedactor::class);
+        $this->app->singleton(ApprovalDiagnosticBridge::class);
+
+        $this->app->singleton(
+            MissingRecordDiagnosticEngine::class,
+            static fn (Container $app): MissingRecordDiagnosticEngine => new MissingRecordDiagnosticEngine(
+                $app->make(TableQueryEngine::class),
+                $app->make(TableRequestValidator::class),
+                $app->make(AiDiagnosticValueRedactor::class),
+            ),
+        );
+
+        $this->app->singleton(
+            ActionEligibilityDiagnosticEngine::class,
+            static fn (Container $app): ActionEligibilityDiagnosticEngine => new ActionEligibilityDiagnosticEngine(
+                $app->make(RowKeyEncoderManager::class),
+                $app->make(ActionExecutor::class),
+                $app->make(AiDiagnosticValueRedactor::class),
+                $app->make(ApprovalDiagnosticBridge::class),
+                $app->make(RowLockManager::class),
+            ),
+        );
+
         $this->app->singleton(
             TableAiService::class,
             static fn (Container $app): TableAiService => new TableAiService(
@@ -225,6 +252,8 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(ImportPreviewService::class),
                 $app->make(ActorResolver::class),
                 $app->make(PreferenceManager::class),
+                $app->make(MissingRecordDiagnosticEngine::class),
+                $app->make(ActionEligibilityDiagnosticEngine::class),
             ),
         );
     }

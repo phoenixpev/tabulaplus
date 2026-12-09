@@ -27,6 +27,7 @@ const emit = defineEmits<{
     'open-import': []
     'open-ai-query': [prompt?: string]
     'open-ai-summary': []
+    'open-ai-diagnose': []
 }>()
 
 const plugin = useTabulaContext()
@@ -246,6 +247,16 @@ const allCommands = computed<CommandItem[]>(() => {
             label: 'Summarize current view with AI',
             keywords: 'ai summarize summary aggregates insights anomalies',
             execute: () => emit('open-ai-summary'),
+        })
+    }
+
+    if (props.table.ai?.canDiagnose.value) {
+        list.push({
+            id: 'ai:diagnose',
+            category: 'AI',
+            label: translate(schema, plugin.t, 'ai.diagnose_command_label'),
+            keywords: 'ai diagnose missing disabled blocked why record action',
+            execute: () => emit('open-ai-diagnose'),
         })
     }
 
