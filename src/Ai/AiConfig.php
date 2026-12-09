@@ -40,6 +40,12 @@ class AiConfig
 
     protected ?int $dailyLimit = null;
 
+    /** @var AiTokenBudgetConfig|Closure(Request): (AiTokenBudgetConfig|bool|null)|bool|null */
+    protected AiTokenBudgetConfig|Closure|bool|null $tokenBudget = null;
+
+    /** @var Closure(Request): (string|int|null)|string|null */
+    protected Closure|string|null $tenantResolver = null;
+
     protected int $maxPromptLength = 500;
 
     protected int $maxOutputTokens = 1024;
@@ -222,6 +228,28 @@ class AiConfig
     public function dailyLimit(?int $maxPerActor): static
     {
         $this->dailyLimit = $maxPerActor !== null && $maxPerActor > 0 ? $maxPerActor : null;
+
+        return $this;
+    }
+
+    /**
+     * @param  AiTokenBudgetConfig|Closure(Request): (AiTokenBudgetConfig|bool|null)|bool|null  $budget
+     */
+    public function tokenBudget(AiTokenBudgetConfig|Closure|bool|null $budget = true): static
+    {
+        $this->tokenBudget = $budget;
+
+        return $this;
+    }
+
+    /**
+     * @param  Closure(Request): (string|int|null)|string|null  $resolver
+     */
+    public function tenantResolver(Closure|string|null $resolver): static
+    {
+        $this->tenantResolver = is_string($resolver)
+            ? (trim($resolver) !== '' ? trim($resolver) : null)
+            : $resolver;
 
         return $this;
     }
@@ -531,6 +559,22 @@ class AiConfig
     public function getDailyLimit(): ?int
     {
         return $this->dailyLimit;
+    }
+
+    /**
+     * @return AiTokenBudgetConfig|Closure(Request): (AiTokenBudgetConfig|bool|null)|bool|null
+     */
+    public function getTokenBudget(): AiTokenBudgetConfig|Closure|bool|null
+    {
+        return $this->tokenBudget;
+    }
+
+    /**
+     * @return Closure(Request): (string|int|null)|string|null
+     */
+    public function getTenantResolver(): Closure|string|null
+    {
+        return $this->tenantResolver;
     }
 
     public function getMaxPromptLength(): int

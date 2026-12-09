@@ -43,7 +43,7 @@ Shipping data tables to production requires airtight row-level tenancy isolation
 - **Sensitivity-Stripped Schema (`AiSchemaSanitizer`):** Strips `MaskedTextCell` columns, `AiConfig::excludeColumns()` / `excludeFilters()`, unauthorized columns/filters/tabs/groups/viewModes, and sensitive targets before calling any `TableAiDriver`. Summarization sends aggregate metrics only (`AiAggregateSnapshot`) unless `allowRowSample()` is enabled; import assist sends headers and column metadata unless `allowImportSampleValues()` is enabled.
 - **Strict Proposal Validation (`AiQueryProposalValidator`):** Rejects prototype-pollution keys (`__proto__`, `constructor`, `prototype`), restricts top-level keys to allowed `TableQueryState` patch fields (`search`, `filters`, `sort`, `tab`, `filter_presets`, `group_by`, `mode`, `date_start`, `date_end`, `date_period`, `per_page`), validates through `TableRequestValidator`, records hallucinated/dropped keys in `dropped_fields`, returns HTTP `422` (`ai_proposal_empty`) when no valid state survives, and scrubs bearer/API keys, stack traces, and filesystem paths in `AiProposalException::driverError()` (`502 ai_driver_error`).
 - **Prompt Library Interpolation & Filter Privacy (`AiPromptInterpolator` / `AiPromptLibraryService`):** Enforces strict 1:1 `{param_key}` parity, single-pass non-recursive substitution, control-byte stripping, prototype-pollution key rejection (`__proto__`, `constructor`, `prototype`), `maxPromptLength` caps, per-request `SelectFilter` option hydration (never leaking hidden, excluded, sensitive, or async filters), strict `(tenant_scope, table_name, owner_type, owner_id)` + role/team/user isolation, and `DatabaseAiPromptLibraryStore` `WeakMap<Request, ...>` memoization (`flushRequestCache()`).
-- **Signed Public Embeds:** `TablePayloadSerializer::stripPayloadForEmbed()` clears `schema.ai`, `capabilities.ai_*` (including `ai_prompt_library`), and `endpoints.ai_*` (including `ai_prompts` and `ai_prompt_item`) on read-only embeds.
+- **Signed Public Embeds & Tenant Budget Isolation:** `TablePayloadSerializer::stripPayloadForEmbed()` clears `schema.ai`, `capabilities.ai_*` (including `ai_prompt_library`), and `endpoints.ai_*` (including `ai_prompts` and `ai_prompt_item`) on read-only embeds, and `TableAiController` / `TableAiService` block embed AI calls (`404`). When AI token budgets are enabled with a tenant cap and tenant resolution returns `null`, `AiTokenBudgetEnforcer` defaults to `missing_tenant_behavior: 'reject'` (throwing `AuthorizationException`) and hashes storage subject keys (`user:` SHA-256 of `{tenant, actor}`, `tenant:` SHA-256 of `tenantId`).
 
 ---
 
@@ -65,7 +65,11 @@ $config->guardrails(function ($guardrails): void {
 
 ## Observability & Laravel Pulse
 
-When `config('tabula.observability.events')` is `true`, Tabula dispatches typed events across reads, mutations, reveals, exports, and AI executions (`TableQueryExecuted`, `TableComponentInteracted`, `TableSensitiveValueRevealed`, `TableActionExecuted`, `TableExportRequested`, `TableExportCompleted`, `TableExportFailed`, `TableExportDownloaded`, `TableAiQueryExecuted` — logging `promptHash`, optional `promptTemplateId`, and `AiTokenUsage` without storing raw prompt text — and `TableAiPromptLibraryChanged` for saved template CRUD).
+When `config('tabula.observability.events')` is `true`, Tabula dispatches typed events across reads, mutations, reveals, exports, and AI executions (`TableQueryExecuted`, `TableComponentInteracted`, `TableSensitiveValueRevealed`, `TableActionExecuted`, `TableExportRequested`, `TableExportCompleted`, `TableExportFailed`, `TableExportDownloaded`, `TableAiQueryExecuted` — logging `promptHash`, optional `promptTemplateId`, `AiTokenUsage` including `thoughtTokens`/`cachedTokens`, and `'ok' | 'empty' | 'error' | 'rate_limited' | 'budget_exceeded'` status without storing raw prompt text — and `TableAiPromptLibraryChanged` for saved template CRUD).
+- When AI token budgets are enabled, Tabula also dispatches:
+  - `TableAiTokenUsageRecorded` on every reconciled non-cached AI call (with raw/billable token counts, `estimated`, `estimatedCostUsd`, and `list<AiTokenBudgetSnapshot>`),
+  - `TableAiTokenBudgetThresholdReached` once per window when consumption crosses `warning_threshold_percent`, and
+  - `TableAiBudgetExceeded` whenever a pre-flight cap blocks a request.
 - `SlowTableLogger` writes structured warnings when queries exceed `slow_threshold_ms` (default `500`).
 - Enable `tabula.observability.pulse` (`true`) to record per-table latency histograms and slow-query samples into Laravel Pulse via `TablePerformanceRecorder`.
 
@@ -102,7 +106,7 @@ All 12 registered console commands:
 | `tabula:schema` | `{table?}`, `--format=json-schema\|openapi`, `--all`, `--output=`, `--path=*` — Exports JSON Schema Draft 2020-12 or OpenAPI 3.1 fragments |
 | `tabula:fixtures` | `{table}`, `--output=`, `--pretty` — Dumps a realistic `TableInitialPayload` JSON fixture for frontend/contract tests |
 | `tabula:diff-components` | `--stat`, `--component=` — Diffs ejected files in `resources/js/vendor/tabula/components/` against package originals |
-| `tabula:prune` | *(no flags)* — Prunes expired exports, import staging files, shareable snapshots, and bulk batch statuses |
+| `tabula:prune` | *(no flags)* — Prunes expired exports, import staging files, shareable snapshots, bulk batch statuses, and expired `tabula_ai_token_usage` rows (when `tabula.ai.token_budgets.store` is `'database'`) |
 | `tabula:run-scheduled-exports` | `--schedule=`, `--force`, `--sync`, `--now=` — Evaluates and dispatches due `ScheduledExport` jobs |
 
 ---
@@ -166,7 +170,7 @@ $fake->assertNoRowDataSent()
     ->assertColumnExcludedFromSchema('internal_cost_cents');
 ```
 
-Use `respondWithImportAssist(...)`, `failWith(...)`, `assertNoImportSampleValuesSent()`, and `assertFilterExcludedFromSchema()` to test error paths and sanitization rules. For prompt library tests without database migrations, call `Tabula::fakeAiPromptLibrary()` (or register custom stores via `Tabula::extendAiPromptLibraryStore()`).
+Use `respondWithImportAssist(...)`, `failWith(...)`, `assertNoImportSampleValuesSent()`, and `assertFilterExcludedFromSchema()` to test error paths and sanitization rules (`ArrayFakeAiDriver` also accepts `usage` arrays or `AiTokenUsage` instances with `input_tokens`, `output_tokens`, `thought_tokens`, `cached_tokens`, `total_tokens`, and `estimated_cost_usd`). For prompt library tests without database migrations, call `Tabula::fakeAiPromptLibrary()` (or register custom stores via `Tabula::extendAiPromptLibraryStore()`). To test token budgets in memory without cache/database setup, call `Tabula::fakeAiTokenBudgetStore()` (registers an `ArrayAiTokenBudgetStore` and sets `tabula.ai.token_budgets.store` to `'array'`) and `Tabula::resolveTenantUsing(...)` / `Tabula::clearTenantResolver()`.
 
 ### Frontend Unit & Component Tests (`@tabula/testing`)
 

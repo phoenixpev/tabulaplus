@@ -10,6 +10,7 @@ use Illuminate\Support\Collection;
 use Illuminate\Support\ServiceProvider;
 use Illuminate\Support\Traits\Macroable;
 use stdClass;
+use Tabula\Ai\TokenBudgets\ArrayAiTokenBudgetStore;
 use Tabula\Contracts\DataSourceCapabilities;
 use Tabula\Contracts\DataSourceResult;
 use Tabula\Enums\ActionType;
@@ -133,6 +134,48 @@ final class ServiceProviderTest extends TestCase
             $paths = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, $group);
             $this->assertNotEmpty($paths, "Publish group [{$group}] was not registered.");
         }
+
+        $coreMigrations = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, 'tabula-migrations');
+        foreach ($coreMigrations as $from => $to) {
+            $this->assertStringNotContainsString('create_tabula_ai_prompt_templates_table', $from);
+            $this->assertStringNotContainsString('create_tabula_ai_prompt_templates_table', $to);
+            $this->assertStringNotContainsString('create_tabula_ai_token_usage_table', $from);
+            $this->assertStringNotContainsString('create_tabula_ai_token_usage_table', $to);
+        }
+
+        $aiPromptMigrations = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, 'tabula-ai-prompt-library-migrations');
+        $this->assertCount(1, $aiPromptMigrations);
+        $promptDestination = array_values($aiPromptMigrations)[0];
+        $this->assertStringEndsWith('_create_tabula_ai_prompt_templates_table.php', $promptDestination);
+
+        $aiBudgetMigrations = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, 'tabula-ai-token-budgets-migration');
+        $this->assertCount(1, $aiBudgetMigrations);
+        $destination = array_values($aiBudgetMigrations)[0];
+        $this->assertStringEndsWith('_create_tabula_ai_token_usage_table.php', $destination);
+        $this->assertNotSame(basename($promptDestination), basename($destination));
+        $this->assertNotSame(
+            substr(basename($promptDestination), 0, 17),
+            substr(basename($destination), 0, 17),
+        );
+    }
+
+    public function test_registers_ai_token_budget_store_extensions_and_tenant_resolvers(): void
+    {
+        $storeCallback = static fn (): string => 'custom-store';
+        $tenantResolver = static fn (Request $request): string => 'tenant-42';
+
+        Tabula::extendAiTokenBudgetStore('redis_lua', $storeCallback);
+        $this->assertSame(['redis_lua' => $storeCallback], Tabula::aiTokenBudgetStoreExtensions());
+
+        Tabula::resolveTenantUsing($tenantResolver);
+        $this->assertSame($tenantResolver, Tabula::tenantResolver());
+
+        Tabula::clearTenantResolver();
+        $this->assertNull(Tabula::tenantResolver());
+
+        $fakeStore = Tabula::fakeAiTokenBudgetStore();
+        $this->assertSame('array', config('tabula.ai.token_budgets.store'));
+        $this->assertInstanceOf(ArrayAiTokenBudgetStore::class, $fakeStore);
     }
 
     public function test_table_context_is_immutable_and_extracts_route_parameters(): void

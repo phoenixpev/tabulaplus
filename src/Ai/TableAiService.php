@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tabula\Ai;
 
 use Carbon\CarbonImmutable;
+use Closure;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Cache\RateLimiter;
 use Illuminate\Container\Container;
@@ -19,12 +20,14 @@ use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTokenUsage;
+use Tabula\Ai\TokenBudgets\AiTokenBudgetEnforcer;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Events\TableAiQueryExecuted;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
 use Tabula\Exceptions\AiRateLimitException;
+use Tabula\Exceptions\AiTokenBudgetExceededException;
 use Tabula\Imports\ImportConfig;
 use Tabula\Imports\ImportPreviewService;
 use Tabula\Query\TableQueryEngine;
@@ -64,6 +67,7 @@ final class TableAiService
         private readonly ImportPreviewService $importPreviewService,
         private readonly ActorResolver $actorResolver,
         private readonly ?PreferenceManager $preferenceManager = null,
+        private readonly ?AiTokenBudgetEnforcer $budgetEnforcer = null,
     ) {}
 
     /**
@@ -80,6 +84,8 @@ final class TableAiService
         ?string $mergeMode = null,
         ?string $promptTemplateId = null,
     ): AiQueryProposal {
+        $this->guardNotEmbedRequest($request);
+
         $start = hrtime(true);
         $prompt = $this->sanitizePrompt($rawPrompt, $aiConfig, required: true);
         $promptHash = hash('sha256', $prompt);
@@ -146,28 +152,21 @@ final class TableAiService
             maxOutputTokens: $aiConfig->getMaxOutputTokens(),
         );
 
-        try {
-            $driverResponse = $driver->translateQuery($aiRequest);
-        } catch (AiDriverUnavailableException|AiRateLimitException $e) {
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request, $promptTemplateId);
-
-            throw $e->withContext(
-                provider: $e->provider ?? $driverName,
-                model: $e->model ?? $this->resolveDriverModel($driverName),
-            );
-        } catch (AiProposalException $e) {
-            $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, null, $status, $request, $promptTemplateId);
-
-            throw $e->withContext(
-                provider: $e->provider ?? $driverName,
-                model: $e->model ?? $this->resolveDriverModel($driverName),
-            );
-        } catch (Throwable $e) {
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request, $promptTemplateId);
-
-            throw $this->wrapDriverFailure($e, $driverName);
-        }
+        $metered = $this->executeMeteredDriverCall(
+            table: $table,
+            aiConfig: $aiConfig,
+            request: $request,
+            capability: 'query',
+            driverName: $driverName,
+            actorId: $actorId,
+            promptHash: $promptHash,
+            startHrTime: $start,
+            requestPayload: $aiRequest,
+            driverCall: static fn (): mixed => $driver->translateQuery($aiRequest),
+            promptTemplateId: $promptTemplateId,
+        );
+        $driverResponse = $metered['response'];
+        $effectiveUsage = $metered['usage'];
 
         try {
             $proposal = $this->proposalValidator->validate(
@@ -183,7 +182,7 @@ final class TableAiService
             );
         } catch (AiProposalException $e) {
             $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $driverResponse->usage, $status, $request, $promptTemplateId);
+            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $effectiveUsage, $status, $request, $promptTemplateId);
 
             throw $e->withContext(
                 provider: $e->provider ?? $driverName,
@@ -204,7 +203,7 @@ final class TableAiService
             cacheHit: false,
             startHrTime: $start,
             droppedFields: $proposal->droppedFields,
-            usage: $proposal->usage,
+            usage: $effectiveUsage ?? $proposal->usage,
             status: 'ok',
             request: $request,
             promptTemplateId: $promptTemplateId,
@@ -227,6 +226,8 @@ final class TableAiService
         ?string $rawPrompt = null,
         ?string $promptTemplateId = null,
     ): array {
+        $this->guardNotEmbedRequest($request);
+
         $start = hrtime(true);
         $prompt = ($rawPrompt !== null && trim($this->stripControlBytes($rawPrompt)) !== '')
             ? $this->sanitizePrompt($rawPrompt, $aiConfig, required: false)
@@ -237,6 +238,27 @@ final class TableAiService
 
         // Fail fast before running aggregate SQL queries when no AI driver is configured.
         $driver = $this->resolveNonNullDriver($driverName, $table, 'summarize', $actorId, $promptHash, $start, $request, $promptTemplateId);
+
+        $cacheTtl = $aiConfig->getSummaryCacheTtlSeconds();
+        $cacheRepo = $cacheTtl > 0 ? $this->resolveCacheRepository($aiConfig) : null;
+
+        if ($cacheRepo === null && $this->budgetEnforcer !== null) {
+            try {
+                $this->budgetEnforcer->ensureNotExhausted(
+                    table: $table,
+                    aiConfig: $aiConfig,
+                    request: $request,
+                    capability: 'summarize',
+                    driverName: $driverName,
+                    model: $this->resolveDriverModel($driverName),
+                    actorId: $actorId,
+                );
+            } catch (AiTokenBudgetExceededException $e) {
+                $this->dispatchEvent($table, 'summarize', $driverName, $actorId, $promptHash, false, $start, [], null, 'budget_exceeded', $request, $promptTemplateId);
+
+                throw $e;
+            }
+        }
 
         $state = $this->requestValidator->validateQueryStateArray($table, $config, $rawState, $request);
         $execution = $this->engine->execute($table, $config, $state, $request, [
@@ -252,8 +274,6 @@ final class TableAiService
         $sampleRows = $this->sanitizer->extractRedactedSampleRows($table, $config, $aiConfig, $execution, $request);
         $includedRowSample = $aiConfig->allowsRowSample() && $sampleRows !== [];
 
-        $cacheTtl = $aiConfig->getSummaryCacheTtlSeconds();
-        $cacheRepo = $cacheTtl > 0 ? $this->resolveCacheRepository($aiConfig) : null;
         $cacheKey = $cacheRepo !== null
             ? $this->buildSummaryCacheKey(
                 table: $table,
@@ -306,20 +326,21 @@ final class TableAiService
             maxOutputTokens: $aiConfig->getMaxOutputTokens(),
         );
 
-        try {
-            $driverResponse = $driver->summarizeAggregates($summaryRequest);
-        } catch (AiDriverUnavailableException|AiRateLimitException|AiProposalException $e) {
-            $this->dispatchEvent($table, 'summarize', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request, $promptTemplateId);
-
-            throw $e->withContext(
-                provider: $e->provider ?? $driverName,
-                model: $e->model ?? $this->resolveDriverModel($driverName),
-            );
-        } catch (Throwable $e) {
-            $this->dispatchEvent($table, 'summarize', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request, $promptTemplateId);
-
-            throw $this->wrapDriverFailure($e, $driverName);
-        }
+        $metered = $this->executeMeteredDriverCall(
+            table: $table,
+            aiConfig: $aiConfig,
+            request: $request,
+            capability: 'summarize',
+            driverName: $driverName,
+            actorId: $actorId,
+            promptHash: $promptHash,
+            startHrTime: $start,
+            requestPayload: $summaryRequest,
+            driverCall: static fn (): mixed => $driver->summarizeAggregates($summaryRequest),
+            promptTemplateId: $promptTemplateId,
+        );
+        $driverResponse = $metered['response'];
+        $effectiveUsage = $metered['usage'];
 
         $anomalies = [];
 
@@ -420,7 +441,7 @@ final class TableAiService
             cacheHit: false,
             startHrTime: $start,
             droppedFields: [],
-            usage: $driverResponse->usage,
+            usage: $effectiveUsage,
             status: 'ok',
             request: $request,
             promptTemplateId: $promptTemplateId,
@@ -440,6 +461,8 @@ final class TableAiService
         Request $request,
         string $importToken,
     ): array {
+        $this->guardNotEmbedRequest($request);
+
         $start = hrtime(true);
         $importConfig = $table->import();
 
@@ -473,20 +496,20 @@ final class TableAiService
         $driver = $this->resolveNonNullDriver($driverName, $table, 'import_assist', $actorId, $promptHash, $start, $request);
         $this->enforceDailyLimit($table, $aiConfig, 'import_assist', $driverName, $actorId, $promptHash, $start, $request);
 
-        try {
-            $driverResponse = $driver->suggestImportMapping($importRequest);
-        } catch (AiDriverUnavailableException|AiRateLimitException|AiProposalException $e) {
-            $this->dispatchEvent($table, 'import_assist', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
-
-            throw $e->withContext(
-                provider: $e->provider ?? $driverName,
-                model: $e->model ?? $this->resolveDriverModel($driverName),
-            );
-        } catch (Throwable $e) {
-            $this->dispatchEvent($table, 'import_assist', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
-
-            throw $this->wrapDriverFailure($e, $driverName);
-        }
+        $metered = $this->executeMeteredDriverCall(
+            table: $table,
+            aiConfig: $aiConfig,
+            request: $request,
+            capability: 'import_assist',
+            driverName: $driverName,
+            actorId: $actorId,
+            promptHash: $promptHash,
+            startHrTime: $start,
+            requestPayload: $importRequest,
+            driverCall: static fn (): mixed => $driver->suggestImportMapping($importRequest),
+        );
+        $driverResponse = $metered['response'];
+        $effectiveUsage = $metered['usage'];
 
         $allowedColumnKeys = [];
 
@@ -633,7 +656,7 @@ final class TableAiService
             cacheHit: false,
             startHrTime: $start,
             droppedFields: [],
-            usage: $driverResponse->usage,
+            usage: $effectiveUsage,
             status: 'ok',
             request: $request,
         );
@@ -646,6 +669,112 @@ final class TableAiService
             'warnings' => $warnings,
             'cached' => false,
         ];
+    }
+
+    /**
+     * Execute a metered AI driver call with atomic pre-flight token reservation and post-call reconciliation or release.
+     *
+     * @internal
+     *
+     * @template TResponse
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  Closure(): TResponse  $driverCall
+     * @param  (Closure(TResponse): ?AiTokenUsage)|null  $usageExtractor
+     * @param  (Closure(TResponse): ?string)|null  $modelExtractor
+     * @return array{response: TResponse, usage: ?AiTokenUsage}
+     */
+    public function executeMeteredDriverCall(
+        AbstractTable $table,
+        AiConfig $aiConfig,
+        Request $request,
+        string $capability,
+        string $driverName,
+        string $actorId,
+        string $promptHash,
+        int $startHrTime,
+        mixed $requestPayload,
+        Closure $driverCall,
+        ?Closure $usageExtractor = null,
+        ?Closure $modelExtractor = null,
+        ?string $promptTemplateId = null,
+    ): array {
+        $this->guardNotEmbedRequest($request);
+
+        $model = $this->resolveDriverModel($driverName);
+
+        try {
+            $reservation = $this->budgetEnforcer?->reserveOrFail(
+                table: $table,
+                aiConfig: $aiConfig,
+                request: $request,
+                capability: $capability,
+                driverName: $driverName,
+                model: $model,
+                actorId: $actorId,
+                requestPayload: $requestPayload,
+            );
+        } catch (AiTokenBudgetExceededException $e) {
+            $this->dispatchEvent($table, $capability, $driverName, $actorId, $promptHash, false, $startHrTime, [], null, 'budget_exceeded', $request, $promptTemplateId);
+
+            throw $e;
+        }
+
+        $reconciled = false;
+
+        try {
+            $driverResponse = $driverCall();
+            $driverUsage = $usageExtractor !== null
+                ? $usageExtractor($driverResponse)
+                : (is_object($driverResponse) && property_exists($driverResponse, 'usage') && $driverResponse->usage instanceof AiTokenUsage
+                    ? $driverResponse->usage
+                    : null);
+            $actualModel = $modelExtractor !== null
+                ? $modelExtractor($driverResponse)
+                : (is_object($driverResponse) && property_exists($driverResponse, 'model') && is_string($driverResponse->model)
+                    ? $driverResponse->model
+                    : null);
+
+            $effectiveUsage = $reservation !== null && $this->budgetEnforcer !== null
+                ? $this->budgetEnforcer->reconcile(
+                    active: $reservation,
+                    driverUsage: $driverUsage,
+                    inputPayload: $requestPayload,
+                    outputPayload: $driverResponse,
+                    actualModel: $actualModel,
+                )
+                : $driverUsage;
+
+            $reconciled = true;
+
+            return [
+                'response' => $driverResponse,
+                'usage' => $effectiveUsage,
+            ];
+        } catch (AiDriverUnavailableException|AiRateLimitException $e) {
+            $this->dispatchEvent($table, $capability, $driverName, $actorId, $promptHash, false, $startHrTime, [], null, 'error', $request, $promptTemplateId);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $model,
+            );
+        } catch (AiProposalException $e) {
+            $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
+            $this->dispatchEvent($table, $capability, $driverName, $actorId, $promptHash, false, $startHrTime, $e->droppedFields, null, $status, $request, $promptTemplateId);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $model,
+            );
+        } catch (Throwable $e) {
+            $this->dispatchEvent($table, $capability, $driverName, $actorId, $promptHash, false, $startHrTime, [], null, 'error', $request, $promptTemplateId);
+
+            throw $this->wrapDriverFailure($e, $driverName);
+        } finally {
+            if (! $reconciled && $reservation !== null && $this->budgetEnforcer !== null) {
+                $this->budgetEnforcer->release($reservation);
+            }
+        }
     }
 
     public function sanitizePrompt(string $rawPrompt, AiConfig $aiConfig, bool $required = true): string
@@ -966,9 +1095,9 @@ final class TableAiService
 
     /**
      * @param  AbstractTable<mixed>  $table
-     * @param  'query'|'summarize'|'import_assist'  $capability
+     * @param  'query'|'summarize'|'import_assist'|string  $capability
      * @param  list<string>  $droppedFields
-     * @param  'ok'|'empty'|'error'|'rate_limited'  $status
+     * @param  'ok'|'empty'|'error'|'rate_limited'|'budget_exceeded'  $status
      */
     private function dispatchEvent(
         AbstractTable $table,
@@ -1012,6 +1141,19 @@ final class TableAiService
             user: $request->user(),
             promptTemplateId: $promptTemplateId,
         ));
+    }
+
+    private function guardNotEmbedRequest(Request $request): void
+    {
+        if ($request->attributes->get('tabula.embed') === true) {
+            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+        }
+
+        $routeName = $request->route()?->getName();
+
+        if (is_string($routeName) && ($routeName === 'embed' || str_ends_with($routeName, '.embed'))) {
+            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+        }
     }
 
     private function sanitizeText(string $text, int $maxLength): string

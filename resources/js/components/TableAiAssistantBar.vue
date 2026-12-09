@@ -27,6 +27,8 @@ const closeIcon = computed(() => resolveIcon('x', plugin.icons))
 const undoIcon = computed(() => resolveIcon('arrowUturnLeft', plugin.icons))
 const checkIcon = computed(() => resolveIcon('check', plugin.icons))
 const alertIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
+const clockIcon = computed(() => resolveIcon('clock', plugin.icons))
+const queryBudgetExceeded = computed(() => props.table.ai.queryBudgetExceeded.value)
 
 const promptInputRef = useTemplateRef<HTMLInputElement>('promptInputEl')
 const promptsTriggerRef = useTemplateRef<HTMLButtonElement>('promptsTriggerEl')
@@ -447,18 +449,43 @@ async function onEscape(): Promise<void> {
             v-if="props.table.ai.queryError.value"
             role="alert"
             data-tabula-ai-error
-            class="mt-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-tabula-danger dark:border-rose-800/70 dark:bg-rose-950/40"
+            :data-tabula-ai-budget-exceeded="
+                queryBudgetExceeded ? (queryBudgetExceeded.scope ?? 'unknown') : undefined
+            "
+            class="mt-2 rounded-md border px-3 py-2 text-xs"
+            :class="
+                queryBudgetExceeded
+                    ? 'border-amber-300 bg-amber-50/90 text-amber-950 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-200'
+                    : 'border-rose-200 bg-rose-50 text-tabula-danger dark:border-rose-800/70 dark:bg-rose-950/40'
+            "
         >
-            <p class="font-medium">
-                {{ props.table.ai.queryError.value }}
-            </p>
-            <p
-                v-if="props.table.ai.queryErrorDetail.value"
-                data-tabula-ai-error-detail
-                class="mt-1 break-words font-mono text-[11px] opacity-90"
-            >
-                {{ props.table.ai.queryErrorDetail.value }}
-            </p>
+            <div v-if="queryBudgetExceeded" class="flex items-start gap-2">
+                <component :is="clockIcon" class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                <div class="min-w-0 flex-1">
+                    <p class="font-medium">
+                        {{ props.table.ai.queryError.value }}
+                    </p>
+                    <p
+                        v-if="props.table.ai.queryErrorDetail.value"
+                        data-tabula-ai-error-detail
+                        class="mt-1 break-words font-mono text-[11px] opacity-90"
+                    >
+                        {{ props.table.ai.queryErrorDetail.value }}
+                    </p>
+                </div>
+            </div>
+            <template v-else>
+                <p class="font-medium">
+                    {{ props.table.ai.queryError.value }}
+                </p>
+                <p
+                    v-if="props.table.ai.queryErrorDetail.value"
+                    data-tabula-ai-error-detail
+                    class="mt-1 break-words font-mono text-[11px] opacity-90"
+                >
+                    {{ props.table.ai.queryErrorDetail.value }}
+                </p>
+            </template>
         </div>
 
         <div

@@ -1,5 +1,5 @@
 import { computed, onScopeDispose, shallowRef, watch, type Ref } from 'vue'
-import { translate } from '../formatters'
+import { formatDate, translate } from '../formatters'
 import { TableHttpError } from '../transports/types'
 import {
     cleanFilterMap,
@@ -9,10 +9,12 @@ import {
 } from '../utils/queryState'
 import type {
     AiAsyncStatus,
+    AiBudgetExceededInfo,
     AiQueryStatus,
     UseTableAiOptions,
     UseTableAiReturn,
 } from '../types/components'
+import type { TableSchema } from '../types/schema'
 import type { FilterValue, TableQueryState } from '../types/state'
 import type {
     AiImportAssistRequestPayload,
@@ -82,6 +84,37 @@ function formatAiErrorDetail(err: unknown, primaryMessage: string): string | nul
         return null
     }
     return trimmed
+}
+
+function extractBudgetExceededInfo(
+    err: unknown,
+    schema: TableSchema,
+): AiBudgetExceededInfo | null {
+    if (!(err instanceof TableHttpError) || !err.isTokenBudgetExceeded) {
+        return null
+    }
+
+    let formattedResetAt: string | null = null
+    if (err.resetAt !== null) {
+        const parsed = new Date(err.resetAt)
+        if (!Number.isNaN(parsed.getTime())) {
+            const formatted = formatDate(parsed, {
+                locale: schema.locale,
+                timezone: schema.timezone,
+                format: 'datetime',
+            })
+            if (formatted.trim() !== '') {
+                formattedResetAt = formatted
+            }
+        }
+    }
+
+    return {
+        scope: err.budgetScope,
+        resetAt: err.resetAt,
+        retryAfter: err.retryAfter,
+        formattedResetAt,
+    }
 }
 
 function isAbortError(err: unknown): boolean {
@@ -301,16 +334,19 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     const lastAppliedExplanation = shallowRef<string | null>(null)
     const queryError = shallowRef<string | null>(null)
     const queryErrorDetail = shallowRef<string | null>(null)
+    const queryBudgetExceeded = shallowRef<AiBudgetExceededInfo | null>(null)
 
     const summaryStatus = shallowRef<AiAsyncStatus>('idle')
     const summary = shallowRef<AiSummaryResponse | null>(null)
     const summaryError = shallowRef<string | null>(null)
     const summaryErrorDetail = shallowRef<string | null>(null)
+    const summaryBudgetExceeded = shallowRef<AiBudgetExceededInfo | null>(null)
 
     const importAssistStatus = shallowRef<AiAsyncStatus>('idle')
     const importAssist = shallowRef<AiImportAssistResponse | null>(null)
     const importAssistError = shallowRef<string | null>(null)
     const importAssistErrorDetail = shallowRef<string | null>(null)
+    const importAssistBudgetExceeded = shallowRef<AiBudgetExceededInfo | null>(null)
 
     const promptLibraryStatus = shallowRef<AiAsyncStatus>('idle')
     const promptTemplates = shallowRef<readonly AiPromptTemplateSchema[]>([])
@@ -403,7 +439,10 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         })
     })
 
-    function formatAiError(err: unknown): string {
+    function formatAiError(
+        err: unknown,
+        budgetInfo?: AiBudgetExceededInfo | null,
+    ): string {
         const s = options.schema.value
         const t = options.pluginTranslator
 
@@ -413,6 +452,20 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
                 if (typeof firstErrors?.[0] === 'string' && firstErrors[0].trim() !== '') {
                     return firstErrors[0]
                 }
+            }
+
+            if (err.isTokenBudgetExceeded) {
+                const info =
+                    budgetInfo !== undefined
+                        ? budgetInfo
+                        : extractBudgetExceededInfo(err, s)
+                const key = info?.scope
+                    ? `ai.token_budget_exceeded_${info.scope}`
+                    : 'ai.token_budget_exceeded'
+                if (info?.formattedResetAt) {
+                    return translate(s, t, key, { reset_at: info.formattedResetAt })
+                }
+                return translate(s, t, `${key}_no_reset`)
             }
 
             const serverMessage = extractServerErrorMessage(err)
@@ -440,6 +493,20 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         }
 
         return translate(s, t, 'errors.generic')
+    }
+
+    function resolveAiFailure(err: unknown): {
+        budgetInfo: AiBudgetExceededInfo | null
+        primaryMessage: string
+        detail: string | null
+    } {
+        const budgetInfo = extractBudgetExceededInfo(err, options.schema.value)
+        const primaryMessage = formatAiError(err, budgetInfo)
+        return {
+            budgetInfo,
+            primaryMessage,
+            detail: formatAiErrorDetail(err, primaryMessage),
+        }
     }
 
     function setPrompt(value: string): void {
@@ -536,6 +603,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             excludedChipKeys.value = new Set()
             queryError.value = null
             queryErrorDetail.value = null
+            queryBudgetExceeded.value = null
             queryStatus.value = 'proposal'
             return response.data
         } catch (err) {
@@ -545,10 +613,11 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
 
             queryController = null
             const errObj = err instanceof Error ? err : new Error(String(err))
-            const primaryMessage = formatAiError(err)
+            const failure = resolveAiFailure(err)
             proposal.value = null
-            queryError.value = primaryMessage
-            queryErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            queryBudgetExceeded.value = failure.budgetInfo
+            queryError.value = failure.primaryMessage
+            queryErrorDetail.value = failure.detail
             queryStatus.value = 'error'
             options.onError?.(errObj)
             return null
@@ -577,6 +646,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         queryStatus.value = 'loading'
         queryError.value = null
         queryErrorDetail.value = null
+        queryBudgetExceeded.value = null
         excludedChipKeys.value = new Set()
 
         const body: AiQueryRequestPayload = {
@@ -625,6 +695,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         excludedChipKeys.value = new Set()
         queryError.value = null
         queryErrorDetail.value = null
+        queryBudgetExceeded.value = null
         queryStatus.value = 'applied'
 
         options.applyQueryState(appliedPatch)
@@ -636,6 +707,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         excludedChipKeys.value = new Set()
         queryError.value = null
         queryErrorDetail.value = null
+        queryBudgetExceeded.value = null
         queryStatus.value = previousStateSnapshot.value !== null ? 'applied' : 'idle'
     }
 
@@ -663,6 +735,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         excludedChipKeys.value = new Set()
         queryError.value = null
         queryErrorDetail.value = null
+        queryBudgetExceeded.value = null
         queryStatus.value = 'idle'
 
         options.applyQueryState(restored)
@@ -690,6 +763,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             summary.value = response.data
             summaryError.value = null
             summaryErrorDetail.value = null
+            summaryBudgetExceeded.value = null
             summaryStatus.value = 'ready'
             return response.data
         } catch (err) {
@@ -699,9 +773,10 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
 
             summaryController = null
             const errObj = err instanceof Error ? err : new Error(String(err))
-            const primaryMessage = formatAiError(err)
-            summaryError.value = primaryMessage
-            summaryErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            const failure = resolveAiFailure(err)
+            summaryBudgetExceeded.value = failure.budgetInfo
+            summaryError.value = failure.primaryMessage
+            summaryErrorDetail.value = failure.detail
             summaryStatus.value = 'error'
             options.onError?.(errObj)
             return null
@@ -724,6 +799,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         summaryStatus.value = 'loading'
         summaryError.value = null
         summaryErrorDetail.value = null
+        summaryBudgetExceeded.value = null
 
         const trimmedFocus = focusPrompt?.trim()
         const body: AiSummaryRequestPayload = {
@@ -739,6 +815,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         summary.value = null
         summaryError.value = null
         summaryErrorDetail.value = null
+        summaryBudgetExceeded.value = null
         summaryStatus.value = 'idle'
     }
 
@@ -759,6 +836,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         importAssistStatus.value = 'loading'
         importAssistError.value = null
         importAssistErrorDetail.value = null
+        importAssistBudgetExceeded.value = null
 
         const body: AiImportAssistRequestPayload = {
             import_token: trimmedToken,
@@ -780,6 +858,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             importAssist.value = response.data
             importAssistError.value = null
             importAssistErrorDetail.value = null
+            importAssistBudgetExceeded.value = null
             importAssistStatus.value = 'ready'
             return response.data
         } catch (err) {
@@ -789,9 +868,10 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
 
             importController = null
             const errObj = err instanceof Error ? err : new Error(String(err))
-            const primaryMessage = formatAiError(err)
-            importAssistError.value = primaryMessage
-            importAssistErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            const failure = resolveAiFailure(err)
+            importAssistBudgetExceeded.value = failure.budgetInfo
+            importAssistError.value = failure.primaryMessage
+            importAssistErrorDetail.value = failure.detail
             importAssistStatus.value = 'error'
             options.onError?.(errObj)
             return null
@@ -932,6 +1012,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             summaryStatus.value = 'loading'
             summaryError.value = null
             summaryErrorDetail.value = null
+            summaryBudgetExceeded.value = null
 
             const { validatePromptParams } = await import('../utils/aiPromptTemplates')
             if (seq !== summarySeq || controller.signal.aborted) {
@@ -978,6 +1059,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         queryStatus.value = 'loading'
         queryError.value = null
         queryErrorDetail.value = null
+        queryBudgetExceeded.value = null
         excludedChipKeys.value = new Set()
 
         const { validatePromptParams } = await import('../utils/aiPromptTemplates')
@@ -1210,14 +1292,18 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         lastAppliedExplanation: lastAppliedExplanation as Readonly<Ref<string | null>>,
         queryError: queryError as Readonly<Ref<string | null>>,
         queryErrorDetail: queryErrorDetail as Readonly<Ref<string | null>>,
+        queryBudgetExceeded: queryBudgetExceeded as Readonly<Ref<AiBudgetExceededInfo | null>>,
         summaryStatus: summaryStatus as Readonly<Ref<AiAsyncStatus>>,
         summary: summary as Readonly<Ref<AiSummaryResponse | null>>,
         summaryError: summaryError as Readonly<Ref<string | null>>,
         summaryErrorDetail: summaryErrorDetail as Readonly<Ref<string | null>>,
+        summaryBudgetExceeded: summaryBudgetExceeded as Readonly<Ref<AiBudgetExceededInfo | null>>,
         importAssistStatus: importAssistStatus as Readonly<Ref<AiAsyncStatus>>,
         importAssist: importAssist as Readonly<Ref<AiImportAssistResponse | null>>,
         importAssistError: importAssistError as Readonly<Ref<string | null>>,
         importAssistErrorDetail: importAssistErrorDetail as Readonly<Ref<string | null>>,
+        importAssistBudgetExceeded:
+            importAssistBudgetExceeded as Readonly<Ref<AiBudgetExceededInfo | null>>,
         promptLibraryStatus: promptLibraryStatus as Readonly<Ref<AiAsyncStatus>>,
         promptTemplates: promptTemplates as Readonly<Ref<readonly AiPromptTemplateSchema[]>>,
         promptLibraryError: promptLibraryError as Readonly<Ref<string | null>>,

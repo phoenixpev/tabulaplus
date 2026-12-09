@@ -11,7 +11,9 @@ use Illuminate\Http\Request;
 use Tabula\Ai\Drivers\ArrayFakeAiDriver;
 use Tabula\Ai\Prompts\AiPromptLibraryManager;
 use Tabula\Ai\Prompts\Stores\ArrayAiPromptLibraryStore;
+use Tabula\Ai\TokenBudgets\ArrayAiTokenBudgetStore;
 use Tabula\Contracts\AiPromptLibraryStore;
+use Tabula\Contracts\AiTokenBudgetStore;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Exports\ScheduledExport;
 
@@ -39,6 +41,11 @@ class TabulaManager
 
     /** @var array<string, Closure> */
     private array $aiPromptLibraryStoreExtensions = [];
+
+    /** @var array<string, Closure> */
+    private array $aiTokenBudgetStoreExtensions = [];
+
+    private Closure|string|null $tenantResolver = null;
 
     /** @var array<string, ScheduledExport> */
     private array $scheduledExports = [];
@@ -168,6 +175,56 @@ class TabulaManager
             /** @var ConfigRepository $repository */
             $repository = $this->app->make('config');
             $repository->set('tabula.ai.prompt_library.driver', 'fake');
+        }
+
+        return $instance;
+    }
+
+    public function extendAiTokenBudgetStore(string $driver, Closure $callback): static
+    {
+        $this->aiTokenBudgetStoreExtensions[strtolower(trim($driver))] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function aiTokenBudgetStoreExtensions(): array
+    {
+        return $this->aiTokenBudgetStoreExtensions;
+    }
+
+    public function resolveTenantUsing(Closure|string|null $resolver): static
+    {
+        $this->tenantResolver = is_string($resolver)
+            ? (trim($resolver) !== '' ? trim($resolver) : null)
+            : $resolver;
+
+        return $this;
+    }
+
+    public function tenantResolver(): Closure|string|null
+    {
+        return $this->tenantResolver;
+    }
+
+    public function clearTenantResolver(): static
+    {
+        $this->tenantResolver = null;
+
+        return $this;
+    }
+
+    public function fakeAiTokenBudgetStore(?ArrayAiTokenBudgetStore $store = null): ArrayAiTokenBudgetStore
+    {
+        $instance = $store ?? new ArrayAiTokenBudgetStore;
+        $this->extendAiTokenBudgetStore('array', static fn (): AiTokenBudgetStore => $instance);
+
+        if ($this->app->bound('config')) {
+            /** @var ConfigRepository $repository */
+            $repository = $this->app->make('config');
+            $repository->set('tabula.ai.token_budgets.store', 'array');
         }
 
         return $instance;
