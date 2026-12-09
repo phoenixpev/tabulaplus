@@ -15,11 +15,13 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpFoundation\StreamedResponse;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
 use Tabula\Enums\ExecutionMode;
 use Tabula\Enums\PaginationMode;
+use Tabula\Enums\XlsxMultiSelectMode;
 use Tabula\Events\TableExportDownloaded;
 use Tabula\Events\TableExportRequested;
 use Tabula\Exceptions\InvalidRowKeyException;
@@ -97,11 +99,15 @@ final class TableExportController
                 'excluded_keys' => ['nullable', 'array'],
                 'excluded_keys.*' => ['string'],
                 'expected_count' => ['nullable', 'integer', 'min:0'],
+                'xlsx_layout' => ['nullable', 'string', Rule::in($exportConfig->getAllowedMultiSelectModeValues())],
                 'query' => ['nullable', 'array'],
             ]);
 
             $format = strtolower((string) $validatedMeta['format']);
             $scope = (string) ($validatedMeta['scope'] ?? 'filtered');
+            $requestedLayout = isset($validatedMeta['xlsx_layout']) && is_string($validatedMeta['xlsx_layout']) && $validatedMeta['xlsx_layout'] !== ''
+                ? XlsxMultiSelectMode::from($validatedMeta['xlsx_layout'])
+                : null;
 
             if (! $exportConfig->allowsScopeSelection() && $scope !== 'filtered') {
                 throw ValidationException::withMessages([
@@ -120,6 +126,10 @@ final class TableExportController
                 $exportConfig,
                 strict: true,
             );
+
+            $csvFallbackHeader = $format === 'csv'
+                ? ExportRunner::resolveCsvFallbackHeader($exportConfig, $exportColumns, $request, $requestedLayout)
+                : null;
 
             $rawIds = [];
 
@@ -186,6 +196,10 @@ final class TableExportController
                     $excludedIds,
                 );
             } else {
+                $activeChildSheets = $format === 'xlsx'
+                    ? ExportRunner::collectActiveChildSheets($exportConfig, $exportColumns, $request, $requestedLayout)
+                    : [];
+
                 $query = ExportRunner::buildEloquentExportQuery(
                     $table,
                     $config,
@@ -195,6 +209,8 @@ final class TableExportController
                     $scope,
                     $rawIds,
                     $excludedIds,
+                    $activeChildSheets,
+                    $request,
                 );
                 $actualCount = ExportRunner::countRows(
                     $query,
@@ -240,20 +256,6 @@ final class TableExportController
             $sanitizeFormulas = $exportConfig->shouldSanitizeFormulas();
             $columnKeys = array_map(static fn (Column $c): string => $c->getKey(), $exportColumns);
 
-            $driverOptions = ExportRunner::buildXlsxDriverOptions(
-                table: $table,
-                exportConfig: $exportConfig,
-                exportColumns: $exportColumns,
-                request: $request,
-                metadataHeader: $metadataHeader,
-                watermark: $watermark,
-                password: $password,
-                sanitizeFormulas: $sanitizeFormulas,
-                includeXlsxLookups: ! $isQueued && $format === 'xlsx',
-            );
-
-            $driver = $this->exportManager->driver($format, $driverOptions);
-
             $this->dispatchEvent(new TableExportRequested(
                 tableClass: $table::class,
                 tableName: $table->name(),
@@ -266,36 +268,54 @@ final class TableExportController
             ));
 
             if (! $isQueued) {
-                $headers = array_map(static fn (Column $col): string => $col->getLabel(), $exportColumns);
-                $rowsGenerator = $customDataSource !== null
-                    ? ExportRunner::streamDataSourceRows(
-                        dataSource: $customDataSource,
-                        table: $table,
-                        config: $config,
-                        queryContext: $queryContext,
-                        scope: $scope,
-                        rawIds: $rawIds,
-                        excludedIds: $excludedIds,
-                        exportColumns: $exportColumns,
-                        request: $request,
-                        chunkSize: $exportConfig->getChunkSize(),
-                    )
-                    : ExportRunner::streamEloquentRows(
-                        query: $query,
-                        columns: $exportColumns,
-                        scope: $scope,
-                        page: $state->page,
-                        perPage: $state->perPage,
-                        chunkSize: $exportConfig->getChunkSize(),
-                        preloadedPageModels: $cachedPageModels,
-                        table: $table,
-                        config: $config,
-                        queryContext: $queryContext,
-                        request: $request,
-                        paginationMode: $paginationMode,
-                    );
+                $prepared = ExportRunner::prepareWorkbookExport(
+                    table: $table,
+                    config: $config,
+                    exportConfig: $exportConfig,
+                    queryContext: $queryContext,
+                    exportColumns: $exportColumns,
+                    request: $request,
+                    format: $format,
+                    scope: $scope,
+                    rawIds: $rawIds,
+                    excludedIds: $excludedIds,
+                    query: $query,
+                    preloadedPageModels: $cachedPageModels,
+                    chunkSize: $exportConfig->getChunkSize(),
+                    requestedLayout: $requestedLayout,
+                    metadataHeader: $metadataHeader,
+                    watermark: $watermark,
+                    password: $password,
+                    sanitizeFormulas: $sanitizeFormulas,
+                );
 
-                return $driver->stream($filename, $headers, $rowsGenerator);
+                $driver = $this->exportManager->driver($format, $prepared['driver_options']);
+                $spools = $prepared['spools'];
+                $innerResponse = $driver->stream($filename, $prepared['headers'], $prepared['rows']);
+
+                if ($spools === []) {
+                    if ($prepared['csv_fallback'] !== null) {
+                        $innerResponse->headers->set('X-Tabula-Export-Fallback', $prepared['csv_fallback']);
+                    }
+
+                    return $innerResponse;
+                }
+
+                $wrappedHeaders = $innerResponse->headers->all();
+
+                if ($prepared['csv_fallback'] !== null) {
+                    $wrappedHeaders['X-Tabula-Export-Fallback'] = $prepared['csv_fallback'];
+                }
+
+                return new StreamedResponse(static function () use ($innerResponse, $spools): void {
+                    try {
+                        $innerResponse->sendContent();
+                    } finally {
+                        foreach ($spools as $spool) {
+                            $spool->cleanup();
+                        }
+                    }
+                }, $innerResponse->getStatusCode(), $wrappedHeaders);
             }
 
             $ttlMinutes = $this->statusManager->ttlMinutes();
@@ -335,6 +355,7 @@ final class TableExportController
                 password: $password,
                 sanitizeFormulas: $sanitizeFormulas,
                 chunkSize: $exportConfig->getChunkSize(),
+                xlsxLayout: $requestedLayout?->value,
             );
 
             if ($exportConfig->getQueueConnection() !== null) {
@@ -347,13 +368,19 @@ final class TableExportController
 
             dispatch($job);
 
-            return response()->json([
+            $queuedResponse = response()->json([
                 'mode' => 'queued',
                 'export_id' => $exportId,
                 'status' => 'pending',
                 'status_url' => $this->registry->exportStatusUrl($table, $config, $exportId),
                 'poll_interval_ms' => 2000,
             ], 202);
+
+            if ($csvFallbackHeader !== null) {
+                $queuedResponse->header('X-Tabula-Export-Fallback', $csvFallbackHeader);
+            }
+
+            return $queuedResponse;
         });
     }
 

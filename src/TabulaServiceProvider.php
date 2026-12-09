@@ -14,6 +14,7 @@ use Tabula\Console\DiffComponentsCommand;
 use Tabula\Console\DoctorCommand;
 use Tabula\Console\ExportSchemaCommand;
 use Tabula\Console\GenerateFixturesCommand;
+use Tabula\Console\GenerateTableCommand;
 use Tabula\Console\GenerateTypesCommand;
 use Tabula\Console\InspectTableCommand;
 use Tabula\Console\InstallCommand;
@@ -237,6 +238,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 DiffComponentsCommand::class,
                 ExportSchemaCommand::class,
                 GenerateFixturesCommand::class,
+                GenerateTableCommand::class,
                 PruneCommand::class,
                 RunScheduledExportsCommand::class,
             ]);

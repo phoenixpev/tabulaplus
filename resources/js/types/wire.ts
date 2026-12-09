@@ -6,6 +6,7 @@ import type {
     TableDensity,
     TableSchema,
     WrapMode,
+    XlsxMultiSelectMode,
 } from './schema'
 import type {
     FilterValue,
@@ -628,6 +629,7 @@ export interface ExportRequestPayload {
     keys: string[]
     excluded_keys: string[]
     expected_count?: number | undefined
+    xlsx_layout?: XlsxMultiSelectMode | undefined
     query: NonPaginatedTableQueryState & {
         sort?: SortClause[] | undefined
         page?: number | undefined
@@ -689,27 +691,43 @@ export interface RowDetailPayload {
     sub_tables?: Record<string, TableInitialPayload> | undefined
 }
 
+export interface ImportDetectedSheet {
+    name: string
+    role: 'primary' | 'child' | 'matrix' | 'lookup' | 'ignored'
+    target_key?: string | null | undefined
+    total_rows: number
+    valid_rows: number
+    invalid_rows: number
+}
+
+export interface ImportPreviewError {
+    sheet?: string | null | undefined
+    row: number
+    field: string
+    message: string
+}
+
 export interface ImportPreviewResponse {
     import_token: string
     headers: string[]
     detected_mapping: Record<string, string>
+    detected_slot_mappings?: Record<string, string[]> | undefined
+    detected_sheets?: ImportDetectedSheet[] | undefined
+    detected_layout?: XlsxMultiSelectMode | 'mixed' | undefined
     detected_encoding: string
     detected_delimiter: string
     total_rows: number
     valid_rows: number
     invalid_rows: number
     sample_rows: Array<Record<string, unknown>>
-    errors: Array<{
-        row: number
-        field: string
-        message: string
-    }>
+    errors: ImportPreviewError[]
     error_report_url?: string | null | undefined
 }
 
 export interface ImportCommitPayload {
     import_token: string
     mapping: Record<string, string>
+    slot_mappings?: Record<string, string[]> | undefined
     skip_invalid_rows: boolean
 }
 

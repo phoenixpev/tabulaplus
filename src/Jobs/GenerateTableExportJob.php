@@ -16,7 +16,7 @@ use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 use Tabula\AbstractTable;
-use Tabula\Columns\Column;
+use Tabula\Enums\XlsxMultiSelectMode;
 use Tabula\Events\TableExportCompleted;
 use Tabula\Events\TableExportFailed;
 use Tabula\Exports\ExportConfig;
@@ -73,6 +73,7 @@ final class GenerateTableExportJob implements ShouldQueue
         public readonly ?string $mailableClass = null,
         public readonly ?string $notificationClass = null,
         public readonly ?ExportConfig $fallbackExportConfig = null,
+        public readonly ?string $xlsxLayout = null,
     ) {}
 
     public function handle(
@@ -117,22 +118,10 @@ final class GenerateTableExportJob implements ShouldQueue
                 strict: false,
             );
             $queryContext = ExportRunner::buildQueryContext($table, $config, $state, $request, $builder);
+            $requestedLayout = $this->xlsxLayout !== null && $this->xlsxLayout !== ''
+                ? XlsxMultiSelectMode::tryFrom($this->xlsxLayout)
+                : null;
 
-            $driverOptions = ExportRunner::buildXlsxDriverOptions(
-                table: $table,
-                exportConfig: $exportConfig,
-                exportColumns: $exportColumns,
-                request: $request,
-                metadataHeader: $this->metadataHeader,
-                watermark: $this->watermark,
-                password: $this->password,
-                sanitizeFormulas: $this->sanitizeFormulas,
-                includeXlsxLookups: strtolower($this->format) === 'xlsx',
-            );
-
-            $driver = $exportManager->driver($this->format, $driverOptions);
-
-            $headers = array_map(static fn (Column $col): string => $col->getLabel(), $exportColumns);
             $processed = 0;
             $onChunkProcessed = function (int $chunkCount) use ($statusManager, &$processed): void {
                 $processed += $chunkCount;
@@ -143,23 +132,12 @@ final class GenerateTableExportJob implements ShouldQueue
             };
 
             $customDataSource = $table->dataSource();
+            $activeChildSheets = strtolower($this->format) === 'xlsx'
+                ? ExportRunner::collectActiveChildSheets($exportConfig, $exportColumns, $request, $requestedLayout)
+                : [];
 
-            if ($customDataSource !== null) {
-                $rowsGenerator = ExportRunner::streamDataSourceRows(
-                    dataSource: $customDataSource,
-                    table: $table,
-                    config: $config,
-                    queryContext: $queryContext,
-                    scope: $this->scope,
-                    rawIds: $this->rawIds,
-                    excludedIds: $this->excludedIds,
-                    exportColumns: $exportColumns,
-                    request: $request,
-                    chunkSize: $this->chunkSize,
-                    onChunkProcessed: $onChunkProcessed,
-                );
-            } else {
-                $query = ExportRunner::buildEloquentExportQuery(
+            $query = $customDataSource === null
+                ? ExportRunner::buildEloquentExportQuery(
                     $table,
                     $config,
                     $queryContext,
@@ -168,23 +146,37 @@ final class GenerateTableExportJob implements ShouldQueue
                     $this->scope,
                     $this->rawIds,
                     $this->excludedIds,
-                );
+                    $activeChildSheets,
+                    $request,
+                )
+                : null;
 
-                $rowsGenerator = ExportRunner::streamEloquentRows(
-                    query: $query,
-                    columns: $exportColumns,
-                    scope: $this->scope,
-                    page: $state->page,
-                    perPage: $state->perPage,
-                    chunkSize: $this->chunkSize,
-                    onChunk: $onChunkProcessed,
-                    table: $table,
-                    config: $config,
-                    queryContext: $queryContext,
-                    request: $request,
-                    paginationMode: $config->getPaginationMode(),
-                );
-            }
+            $prepared = ExportRunner::prepareWorkbookExport(
+                table: $table,
+                config: $config,
+                exportConfig: $exportConfig,
+                queryContext: $queryContext,
+                exportColumns: $exportColumns,
+                request: $request,
+                format: $this->format,
+                scope: $this->scope,
+                rawIds: $this->rawIds,
+                excludedIds: $this->excludedIds,
+                query: $query,
+                preloadedPageModels: null,
+                chunkSize: $this->chunkSize,
+                requestedLayout: $requestedLayout,
+                metadataHeader: $this->metadataHeader,
+                watermark: $this->watermark,
+                password: $this->password,
+                sanitizeFormulas: $this->sanitizeFormulas,
+                onChunkProcessed: $onChunkProcessed,
+            );
+
+            $driver = $exportManager->driver($this->format, $prepared['driver_options']);
+            $headers = $prepared['headers'];
+            $rowsGenerator = $prepared['rows'];
+            $spools = $prepared['spools'];
 
             $tempBase = tempnam(sys_get_temp_dir(), 'tabula_exp_');
 
@@ -215,6 +207,10 @@ final class GenerateTableExportJob implements ShouldQueue
                     fclose($stream);
                 }
             } finally {
+                foreach ($spools as $spool) {
+                    $spool->cleanup();
+                }
+
                 @unlink($localTemp);
             }
 

@@ -11,10 +11,8 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
-use OpenSpout\Reader\XLSX\Reader;
 use RuntimeException;
 use Tabula\AbstractTable;
-use Tabula\Exceptions\MissingExportDependencyException;
 use Tabula\Exports\Drivers\CsvExportDriver;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
@@ -47,24 +45,16 @@ final class ImportPreviewService
         private readonly ActorResolver $actorResolver = new ActorResolver,
         private readonly ?TableRouteRegistry $routeRegistry = null,
         private readonly ImportRelationResolver $relationResolver = new ImportRelationResolver,
+        private readonly XlsxWorkbookReader $workbookReader = new XlsxWorkbookReader,
+        private readonly ImportSlotCoalescer $slotCoalescer = new ImportSlotCoalescer,
+        private readonly ImportChildSheetResolver $childSheetResolver = new ImportChildSheetResolver,
     ) {}
 
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, string>|null  $requestedMapping
-     * @return array{
-     *     import_token: string,
-     *     headers: list<string>,
-     *     detected_mapping: array<string, string>,
-     *     detected_encoding: string,
-     *     detected_delimiter: string,
-     *     total_rows: int,
-     *     valid_rows: int,
-     *     invalid_rows: int,
-     *     sample_rows: list<array<string, mixed>>,
-     *     errors: list<array{row: int, field: string, message: string}>,
-     *     error_report_url: string|null,
-     * }
+     * @param  array<string, list<string>>|null  $requestedSlotMappings
+     * @return array<string, mixed>
      */
     public function preview(
         AbstractTable $table,
@@ -74,11 +64,22 @@ final class ImportPreviewService
         Request $request,
         ?array $requestedMapping = null,
         bool $precognitionOnly = false,
+        ?array $requestedSlotMappings = null,
     ): array {
         $extension = $this->validateUploadedFile($file, $importConfig);
+        $companionSheets = [];
+        $detectedSheets = [];
+        $primarySheetName = null;
 
         if ($extension === 'xlsx') {
-            [$headers, $rawRows, $detectedEncoding, $detectedDelimiter] = $this->parseXlsx($file);
+            $parsed = $this->workbookReader->read($file, $importConfig, $request);
+            $headers = $parsed['headers'];
+            $rawRows = $parsed['rows'];
+            $detectedEncoding = $parsed['detected_encoding'];
+            $detectedDelimiter = $parsed['detected_delimiter'];
+            $companionSheets = $parsed['companion_sheets'];
+            $detectedSheets = $parsed['detected_sheets'];
+            $primarySheetName = $parsed['primary_sheet_name'];
         } else {
             [$headers, $rawRows, $detectedEncoding, $detectedDelimiter] = $this->parseCsv($file, $importConfig->shouldDetectEncodingAndDelimiter());
         }
@@ -97,10 +98,12 @@ final class ImportPreviewService
             ]);
         }
 
-        $detectedMapping = $this->resolveMapping($importConfig, $headers, $requestedMapping);
+        $detectedSlotMappings = $this->slotCoalescer->detectSlotMappings($importConfig, $headers, $requestedSlotMappings);
+        $detectedMapping = $this->resolveMapping($importConfig, $headers, $requestedMapping, $detectedSlotMappings);
+        $detectedLayout = XlsxWorkbookReader::resolveDetectedLayout($detectedSlotMappings, $companionSheets);
 
         if ($precognitionOnly) {
-            return [
+            $precogResponse = [
                 'import_token' => '',
                 'headers' => $headers,
                 'detected_mapping' => $detectedMapping,
@@ -113,9 +116,32 @@ final class ImportPreviewService
                 'errors' => [],
                 'error_report_url' => null,
             ];
+
+            if ($detectedSlotMappings !== []) {
+                $precogResponse['detected_slot_mappings'] = $detectedSlotMappings;
+            }
+
+            if (count($detectedSheets) > 1) {
+                $precogResponse['detected_sheets'] = $detectedSheets;
+            }
+
+            if ($detectedLayout !== null) {
+                $precogResponse['detected_layout'] = $detectedLayout;
+            }
+
+            return $precogResponse;
         }
 
-        $evaluation = $this->evaluateRows($importConfig, $headers, $rawRows, $detectedMapping, $request);
+        $evaluation = $this->evaluateRows(
+            importConfig: $importConfig,
+            headers: $headers,
+            rawRows: $rawRows,
+            mapping: $detectedMapping,
+            request: $request,
+            slotMappings: $detectedSlotMappings,
+            companionSheets: $companionSheets,
+            table: $table,
+        );
 
         $importToken = (string) Str::ulid();
         $ttlMinutes = $this->ttlMinutes();
@@ -125,11 +151,24 @@ final class ImportPreviewService
         $errorReportUrl = null;
 
         if ($evaluation['rejected_rows'] !== []) {
-            $errorReportPath = $this->writeErrorReport($disk, $importToken, $headers, $evaluation['rejected_rows']);
+            $errorReportPath = $this->writeErrorReport(
+                $disk,
+                $importToken,
+                $headers,
+                $evaluation['rejected_rows'],
+                $primarySheetName,
+            );
             $errorReportUrl = $this->routeRegistry?->importErrorsSignedUrl($table, $config, $importToken, $ttlMinutes);
         }
 
-        $this->writeMetadata($disk, $importToken, [
+        $hasSheetsPayload = false;
+
+        if ($companionSheets !== []) {
+            $this->writeSheetsPayload($disk, $importToken, $companionSheets);
+            $hasSheetsPayload = true;
+        }
+
+        $metadataPayload = [
             'import_id' => $importToken,
             'table_name' => $table->name(),
             'owner_id' => $this->actorResolver->resolve($request),
@@ -151,9 +190,23 @@ final class ImportPreviewService
             'error_report_url' => $errorReportUrl,
             'error' => null,
             'expires_at' => $expiresAt->toIso8601String(),
-        ]);
+        ];
 
-        return [
+        if ($hasSheetsPayload) {
+            $metadataPayload['sheets_payload_file'] = true;
+        }
+
+        if ($detectedSlotMappings !== []) {
+            $metadataPayload['detected_slot_mappings'] = $detectedSlotMappings;
+        }
+
+        if ($primarySheetName !== null) {
+            $metadataPayload['primary_sheet_name'] = $primarySheetName;
+        }
+
+        $this->writeMetadata($disk, $importToken, $metadataPayload);
+
+        $response = [
             'import_token' => $importToken,
             'headers' => $headers,
             'detected_mapping' => $detectedMapping,
@@ -166,22 +219,34 @@ final class ImportPreviewService
             'errors' => $evaluation['errors'],
             'error_report_url' => $errorReportUrl,
         ];
+
+        if ($detectedSlotMappings !== []) {
+            $response['detected_slot_mappings'] = $detectedSlotMappings;
+        }
+
+        $finalDetectedSheets = $evaluation['detected_sheets'] ?? $detectedSheets;
+
+        if (count($finalDetectedSheets) > 1) {
+            $response['detected_sheets'] = $finalDetectedSheets;
+        }
+
+        if ($detectedLayout !== null) {
+            $response['detected_layout'] = $detectedLayout;
+        }
+
+        return $response;
     }
 
     /**
-     * Evaluate all raw rows against a column mapping, producing validated payloads, error list, and rejected rows.
+     * Evaluate all raw rows against a column mapping, optional slot groupings, and companion sheets.
      *
      * @param  list<string>  $headers
      * @param  list<array<string, mixed>>  $rawRows
      * @param  array<string, string>  $mapping
-     * @return array{
-     *     valid_count: int,
-     *     invalid_count: int,
-     *     valid_rows: list<array<string, mixed>>,
-     *     sample_rows: list<array<string, mixed>>,
-     *     errors: list<array{row: int, field: string, message: string}>,
-     *     rejected_rows: list<array{raw: array<string, mixed>, errors: string}>,
-     * }
+     * @param  array<string, list<string>>|null  $slotMappings
+     * @param  array<string, mixed>|null  $companionSheets
+     * @param  AbstractTable<mixed>|null  $table
+     * @return array<string, mixed>
      */
     public function evaluateRows(
         ImportConfig $importConfig,
@@ -189,8 +254,25 @@ final class ImportPreviewService
         array $rawRows,
         array $mapping,
         Request $request,
+        ?array $slotMappings = null,
+        ?array $companionSheets = null,
+        ?AbstractTable $table = null,
     ): array {
         $columns = $importConfig->getColumns();
+        $columnsByKey = [];
+
+        foreach ($columns as $column) {
+            $columnsByKey[$column->getKey()] = $column;
+        }
+
+        $effectiveSlotMappings = $slotMappings ?? $this->slotCoalescer->detectSlotMappings($importConfig, $headers);
+        $companion = $companionSheets ?? [];
+        $hasCompanionChildOrMatrix = (isset($companion['child']) && is_array($companion['child']) && $companion['child'] !== [])
+            || (isset($companion['matrix']) && is_array($companion['matrix']) && $companion['matrix'] !== []);
+        $primarySheetName = isset($companion['primary_sheet_name']) && is_string($companion['primary_sheet_name'])
+            ? $companion['primary_sheet_name']
+            : 'Sheet1';
+
         $upsertBy = $importConfig->getUpsertBy();
         $upsertSet = array_flip($upsertBy);
         $validRows = [];
@@ -243,21 +325,40 @@ final class ImportPreviewService
 
             foreach ($columns as $column) {
                 $colKey = $column->getKey();
-                $headerName = $mapping[$colKey] ?? null;
-                $rawValue = ($headerName !== null && $headerName !== '' && array_key_exists($headerName, $rawRow))
-                    ? $rawRow[$headerName]
-                    : null;
+                $slotHeaders = $effectiveSlotMappings[$colKey] ?? [];
+                $hadTransformError = false;
 
-                if ($rawValue === '') {
-                    $rawValue = null;
-                }
+                if ($slotHeaders !== []) {
+                    $coalesced = $this->slotCoalescer->coalesceRow($column, $rawRow, $slotHeaders);
 
-                if ($rawValue === null && $column->hasDefault()) {
-                    $rawValue = $column->getDefault();
+                    if ($coalesced !== []) {
+                        $rawValue = $coalesced;
+                    } elseif ($column->hasDefault()) {
+                        $rawValue = $column->getDefault();
+                    } elseif ($column->shouldClearOnEmpty(true)) {
+                        $rawValue = [];
+                    } else {
+                        $rawValue = null;
+                    }
+                } else {
+                    $headerName = $mapping[$colKey] ?? null;
+                    $isMappedInFile = $headerName !== null && $headerName !== '' && array_key_exists($headerName, $rawRow);
+                    $rawValue = $isMappedInFile ? $rawRow[$headerName] : null;
+
+                    if ($rawValue === '') {
+                        $rawValue = null;
+                    }
+
+                    if ($rawValue === null) {
+                        if ($column->hasDefault()) {
+                            $rawValue = $column->getDefault();
+                        } elseif ($isMappedInFile && $column->hasRelationSpec() && $column->shouldClearOnEmpty(false)) {
+                            $rawValue = [];
+                        }
+                    }
                 }
 
                 $transformer = $column->getTransformer();
-                $hadTransformError = false;
 
                 if ($transformer !== null && ($rawValue !== null || $column->isRequired())) {
                     try {
@@ -277,7 +378,43 @@ final class ImportPreviewService
             $transformerErrors[$idx] = $rowTransformerErrors;
         }
 
+        // Apply authoritative Matrix_* selections prior to relation prefetching and validation.
+        $matrixOutcome = $this->childSheetResolver->resolveMatrixCompanions(
+            importConfig: $importConfig,
+            rawRows: $rawRows,
+            mappedRows: $mappedRows,
+            mapping: $mapping,
+            companionSheets: $companion,
+            request: $request,
+            table: $table,
+        );
+
+        foreach ($matrixOutcome['matrix_overrides'] as $pIdx => $overrides) {
+            foreach ($overrides as $colKey => $selectedList) {
+                $col = $columnsByKey[$colKey] ?? null;
+                $overrideVal = ($selectedList === [] && $col !== null && ! $col->shouldClearOnEmpty(true))
+                    ? null
+                    : $selectedList;
+                $mappedRows[$pIdx][$colKey] = $overrideVal;
+                $prefetchRows[$pIdx][$colKey] = $overrideVal;
+                unset($transformerErrors[$pIdx][$colKey]);
+            }
+        }
+
         $prefetched = $this->relationResolver->prefetchLookups($importConfig, $prefetchRows, $request);
+
+        $childOutcome = $this->childSheetResolver->resolveChildCompanions(
+            importConfig: $importConfig,
+            rawRows: $rawRows,
+            mappedRows: $mappedRows,
+            mapping: $mapping,
+            companionSheets: $companion,
+            request: $request,
+            table: $table,
+        );
+
+        $primaryRejectedCount = 0;
+        $primaryCompanionRolledBackCount = 0;
 
         foreach ($rawRows as $idx => $rawRow) {
             $rowNumber = $idx + 1;
@@ -320,58 +457,162 @@ final class ImportPreviewService
                 }
             }
 
+            $failedByCompanion = isset($matrixOutcome['failed_primary_indices'][$idx])
+                || isset($childOutcome['failed_primary_indices'][$idx]);
+
             if ($rowErrors !== []) {
                 $flatMessages = [];
 
                 foreach ($rowErrors as $field => $messages) {
                     foreach ($messages as $message) {
-                        $errors[] = [
+                        $errEntry = [
                             'row' => $rowNumber,
                             'field' => (string) $field,
                             'message' => (string) $message,
                         ];
+
+                        if ($hasCompanionChildOrMatrix) {
+                            $errEntry = ['sheet' => $primarySheetName] + $errEntry;
+                        }
+
+                        $errors[] = $errEntry;
                         $flatMessages[] = "{$field}: {$message}";
                     }
                 }
 
-                $rejectedRows[] = [
+                $rejectedEntry = [
                     'raw' => $rawRow,
                     'errors' => implode(' | ', $flatMessages),
                 ];
+
+                if ($hasCompanionChildOrMatrix) {
+                    $rejectedEntry['sheet'] = $primarySheetName;
+                    $rejectedEntry['row_number'] = $rowNumber;
+                }
+
+                $rejectedRows[] = $rejectedEntry;
+                $primaryRejectedCount++;
+
+                continue;
+            }
+
+            if ($failedByCompanion) {
+                $primaryCompanionRolledBackCount++;
 
                 continue;
             }
 
             /** @var array<string, mixed> $validated */
             $validated = $validator !== null ? $validator->validated() : $mappedInput;
+
+            if (isset($matrixOutcome['matrix_overrides'][$idx])) {
+                foreach ($matrixOutcome['matrix_overrides'][$idx] as $mKey => $mVal) {
+                    if (! array_key_exists($mKey, $validated)) {
+                        $col = $columnsByKey[$mKey] ?? null;
+                        $validated[$mKey] = ($mVal === [] && $col !== null && ! $col->shouldClearOnEmpty(true))
+                            ? null
+                            : $mVal;
+                    }
+                }
+            }
+
+            $sampleEntry = $validated;
+
+            if (isset($childOutcome['child_payloads'][$idx])) {
+                $validated['_child_sheets'] = $childOutcome['child_payloads'][$idx];
+            }
+
             $validRows[] = $validated;
 
             if (count($sampleRows) < 10) {
-                $sampleRows[] = $validated;
+                $sampleRows[] = $sampleEntry;
             }
         }
 
+        foreach ($matrixOutcome['errors'] as $mErr) {
+            $errors[] = $mErr;
+        }
+
+        foreach ($childOutcome['errors'] as $cErr) {
+            $errors[] = $cErr;
+        }
+
+        foreach ($matrixOutcome['rejected_rows'] as $mRej) {
+            $rejectedRows[] = $mRej;
+        }
+
+        foreach ($childOutcome['rejected_rows'] as $cRej) {
+            $rejectedRows[] = $cRej;
+        }
+
+        $detectedSheets = is_array($companion['detected_sheets'] ?? null) ? $companion['detected_sheets'] : [];
+
+        if ($detectedSheets !== []) {
+            $sheetStats = array_merge($matrixOutcome['sheet_stats'], $childOutcome['sheet_stats']);
+            $primaryValid = count($validRows);
+            $primaryInvalid = max(0, count($rawRows) - $primaryValid);
+
+            foreach ($detectedSheets as $sIdx => $sheetMeta) {
+                if (! is_array($sheetMeta)) {
+                    continue;
+                }
+
+                $role = (string) ($sheetMeta['role'] ?? '');
+                $name = (string) ($sheetMeta['name'] ?? '');
+
+                if ($role === 'primary') {
+                    $detectedSheets[$sIdx]['valid_rows'] = $primaryValid;
+                    $detectedSheets[$sIdx]['invalid_rows'] = $primaryInvalid;
+                } elseif (isset($sheetStats[$name])) {
+                    $detectedSheets[$sIdx]['valid_rows'] = $sheetStats[$name]['valid_rows'];
+                    $detectedSheets[$sIdx]['invalid_rows'] = $sheetStats[$name]['invalid_rows'];
+                }
+            }
+        }
+
+        $invalidCount = $primaryRejectedCount
+            + $primaryCompanionRolledBackCount
+            + $matrixOutcome['unlinked_invalid_count']
+            + $childOutcome['unlinked_invalid_count'];
+
         return [
             'valid_count' => count($validRows),
-            'invalid_count' => count($rejectedRows),
+            'invalid_count' => $invalidCount,
             'valid_rows' => $validRows,
             'sample_rows' => $sampleRows,
             'errors' => $errors,
             'rejected_rows' => $rejectedRows,
+            'detected_sheets' => $detectedSheets,
+            'external_parents' => $childOutcome['external_parents'],
         ];
     }
 
     /**
      * @param  list<string>  $headers
-     * @param  list<array{raw: array<string, mixed>, errors: string}>  $rejectedRows
+     * @param  list<array<string, mixed>>  $rejectedRows
      */
-    public function writeErrorReport(string $disk, string $importId, array $headers, array $rejectedRows): string
-    {
+    public function writeErrorReport(
+        string $disk,
+        string $importId,
+        array $headers,
+        array $rejectedRows,
+        ?string $primarySheetName = null,
+    ): string {
         $path = $this->errorReportPath($importId);
         $temp = tempnam(sys_get_temp_dir(), 'tabula_imp_err_');
 
         if ($temp === false) {
             throw new RuntimeException('Unable to allocate temp file for import error report.');
+        }
+
+        $hasSheetErrors = false;
+
+        foreach ($rejectedRows as $entry) {
+            if (isset($entry['sheet']) && is_string($entry['sheet']) && $entry['sheet'] !== '') {
+                $hasSheetErrors = true;
+
+                break;
+            }
         }
 
         try {
@@ -383,23 +624,66 @@ final class ImportPreviewService
 
             try {
                 fwrite($stream, "\xEF\xBB\xBF");
-                $sanitizedHeaders = array_map(
-                    static fn (string $header): string => CsvExportDriver::sanitizeFormula($header),
-                    [...$headers, '_import_errors'],
-                );
-                fputcsv($stream, $sanitizedHeaders, ',', '"', '');
 
-                foreach ($rejectedRows as $entry) {
-                    $rowValues = [];
+                if (! $hasSheetErrors) {
+                    $sanitizedHeaders = array_map(
+                        static fn (string $header): string => CsvExportDriver::sanitizeFormula($header),
+                        [...$headers, '_import_errors'],
+                    );
+                    fputcsv($stream, $sanitizedHeaders, ',', '"', '');
 
-                    foreach ($headers as $header) {
-                        $val = $entry['raw'][$header] ?? '';
-                        $strVal = is_scalar($val) ? (string) $val : '';
-                        $rowValues[] = CsvExportDriver::sanitizeFormula($strVal);
+                    foreach ($rejectedRows as $entry) {
+                        $rowValues = [];
+
+                        foreach ($headers as $header) {
+                            $val = $entry['raw'][$header] ?? '';
+                            $strVal = is_scalar($val) ? (string) $val : '';
+                            $rowValues[] = CsvExportDriver::sanitizeFormula($strVal);
+                        }
+
+                        $rowValues[] = CsvExportDriver::sanitizeFormula($entry['errors']);
+                        fputcsv($stream, $rowValues, ',', '"', '');
+                    }
+                } else {
+                    $allHeaders = $headers;
+                    $seenHeaders = array_flip($allHeaders);
+
+                    foreach ($rejectedRows as $entry) {
+                        foreach (array_keys((array) ($entry['raw'] ?? [])) as $rawHeader) {
+                            $rawHeaderStr = (string) $rawHeader;
+
+                            if ($rawHeaderStr !== '' && ! isset($seenHeaders[$rawHeaderStr])) {
+                                $seenHeaders[$rawHeaderStr] = true;
+                                $allHeaders[] = $rawHeaderStr;
+                            }
+                        }
                     }
 
-                    $rowValues[] = CsvExportDriver::sanitizeFormula($entry['errors']);
-                    fputcsv($stream, $rowValues, ',', '"', '');
+                    $sanitizedHeaders = array_map(
+                        static fn (string $header): string => CsvExportDriver::sanitizeFormula($header),
+                        ['_sheet', '_row_number', ...$allHeaders, '_import_errors'],
+                    );
+                    fputcsv($stream, $sanitizedHeaders, ',', '"', '');
+
+                    $defaultSheet = $primarySheetName !== null && $primarySheetName !== '' ? $primarySheetName : 'Sheet1';
+
+                    foreach ($rejectedRows as $entry) {
+                        $sheetLabel = (string) ($entry['sheet'] ?? $defaultSheet);
+                        $rowNumLabel = isset($entry['row_number']) ? (string) $entry['row_number'] : '';
+                        $rowValues = [
+                            CsvExportDriver::sanitizeFormula($sheetLabel),
+                            CsvExportDriver::sanitizeFormula($rowNumLabel),
+                        ];
+
+                        foreach ($allHeaders as $header) {
+                            $val = $entry['raw'][$header] ?? '';
+                            $strVal = is_scalar($val) ? (string) $val : '';
+                            $rowValues[] = CsvExportDriver::sanitizeFormula($strVal);
+                        }
+
+                        $rowValues[] = CsvExportDriver::sanitizeFormula($entry['errors']);
+                        fputcsv($stream, $rowValues, ',', '"', '');
+                    }
                 }
             } finally {
                 fclose($stream);
@@ -527,6 +811,64 @@ final class ImportPreviewService
         }
     }
 
+    /**
+     * @param  array<string, mixed>  $sheetsPayload
+     */
+    public function writeSheetsPayload(string $disk, string $importId, array $sheetsPayload): string
+    {
+        if (preg_match('/^[A-Za-z0-9_-]{1,64}$/', $importId) !== 1) {
+            throw new RuntimeException("Invalid import session id [{$importId}].");
+        }
+
+        $path = $this->sheetsPayloadPath($importId);
+        Storage::disk($disk)->put(
+            $path,
+            json_encode($sheetsPayload, JSON_THROW_ON_ERROR),
+        );
+
+        return $path;
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public function readSheetsPayload(string $importId): ?array
+    {
+        if (preg_match('/^[A-Za-z0-9_-]{1,64}$/', $importId) !== 1) {
+            return null;
+        }
+
+        $disk = $this->disk();
+        $path = $this->sheetsPayloadPath($importId);
+
+        if (! Storage::disk($disk)->exists($path)) {
+            return null;
+        }
+
+        $raw = Storage::disk($disk)->get($path);
+
+        if (! is_string($raw) || $raw === '') {
+            return null;
+        }
+
+        $decoded = json_decode($raw, true);
+
+        return is_array($decoded) ? $decoded : null;
+    }
+
+    public function deleteSheetsPayload(string $disk, string $importId): void
+    {
+        if (preg_match('/^[A-Za-z0-9_-]{1,64}$/', $importId) !== 1) {
+            return;
+        }
+
+        $path = $this->sheetsPayloadPath($importId);
+
+        if (Storage::disk($disk)->exists($path)) {
+            Storage::disk($disk)->delete($path);
+        }
+    }
+
     public function disk(): string
     {
         return ContainerConfig::string('tabula.imports.disk', 'local');
@@ -564,11 +906,16 @@ final class ImportPreviewService
         $pruned = 0;
         $activeErrorPaths = [];
         $activeRowsPaths = [];
+        $activeSheetsPaths = [];
         $deletedPaths = [];
         $fileSet = array_flip($files);
 
         foreach ($files as $file) {
-            if (! str_ends_with($file, '.json') || str_ends_with($file, '-rows.json')) {
+            if (
+                ! str_ends_with($file, '.json')
+                || str_ends_with($file, '-rows.json')
+                || str_ends_with($file, '-sheets.json')
+            ) {
                 continue;
             }
 
@@ -578,6 +925,7 @@ final class ImportPreviewService
                 ? CarbonImmutable::parse($decoded['expires_at'])
                 : null;
             $companionRowsPath = substr($file, 0, -5).'-rows.json';
+            $companionSheetsPath = substr($file, 0, -5).'-sheets.json';
 
             if ($expiresAt === null || $expiresAt->lte($now)) {
                 Storage::disk($disk)->delete($file);
@@ -596,6 +944,12 @@ final class ImportPreviewService
                     $pruned++;
                 }
 
+                if (isset($fileSet[$companionSheetsPath])) {
+                    Storage::disk($disk)->delete($companionSheetsPath);
+                    $deletedPaths[$companionSheetsPath] = true;
+                    $pruned++;
+                }
+
                 continue;
             }
 
@@ -604,6 +958,7 @@ final class ImportPreviewService
             }
 
             $activeRowsPaths[$companionRowsPath] = true;
+            $activeSheetsPaths[$companionSheetsPath] = true;
         }
 
         foreach ($files as $file) {
@@ -611,9 +966,14 @@ final class ImportPreviewService
                 continue;
             }
 
-            $isRowsPayload = str_ends_with($file, '-rows.json');
+            $isCompanionPayload = str_ends_with($file, '-rows.json') || str_ends_with($file, '-sheets.json');
 
-            if ((str_ends_with($file, '.json') && ! $isRowsPayload) || isset($activeErrorPaths[$file]) || isset($activeRowsPaths[$file])) {
+            if (
+                (str_ends_with($file, '.json') && ! $isCompanionPayload)
+                || isset($activeErrorPaths[$file])
+                || isset($activeRowsPaths[$file])
+                || isset($activeSheetsPaths[$file])
+            ) {
                 continue;
             }
 
@@ -642,6 +1002,13 @@ final class ImportPreviewService
         $prefix = $this->basePath();
 
         return ($prefix !== '' ? $prefix.'/' : '')."{$importId}-rows.json";
+    }
+
+    public function sheetsPayloadPath(string $importId): string
+    {
+        $prefix = $this->basePath();
+
+        return ($prefix !== '' ? $prefix.'/' : '')."{$importId}-sheets.json";
     }
 
     private function errorReportPath(string $importId): string
@@ -776,65 +1143,6 @@ final class ImportPreviewService
         }
     }
 
-    /**
-     * @return array{0: list<string>, 1: list<array<string, mixed>>, 2: string, 3: string}
-     */
-    private function parseXlsx(UploadedFile $file): array
-    {
-        if (! class_exists(Reader::class)) {
-            throw MissingExportDependencyException::forXlsx();
-        }
-
-        $readerClass = Reader::class;
-        $reader = new $readerClass;
-        $reader->open($file->getRealPath());
-
-        $headers = [];
-        $rows = [];
-
-        try {
-            foreach ($reader->getSheetIterator() as $sheet) {
-                foreach ($sheet->getRowIterator() as $rowIndex => $row) {
-                    $cells = $row->toArray();
-
-                    if ($rowIndex === 1) {
-                        $headers = array_values(array_map(static fn (mixed $h): string => trim((string) $h), $cells));
-
-                        continue;
-                    }
-
-                    $assoc = [];
-                    $hasValue = false;
-
-                    foreach ($headers as $index => $header) {
-                        if ($header === '') {
-                            continue;
-                        }
-
-                        $val = $cells[$index] ?? '';
-                        $strVal = is_scalar($val) ? trim((string) $val) : '';
-
-                        if ($strVal !== '') {
-                            $hasValue = true;
-                        }
-
-                        $assoc[$header] = $strVal;
-                    }
-
-                    if ($hasValue) {
-                        $rows[] = $assoc;
-                    }
-                }
-
-                break;
-            }
-        } finally {
-            $reader->close();
-        }
-
-        return [$headers, $rows, 'UTF-8', 'xlsx'];
-    }
-
     private function detectDelimiter(string $content): string
     {
         $lines = array_values(array_filter(
@@ -879,10 +1187,15 @@ final class ImportPreviewService
     /**
      * @param  list<string>  $headers
      * @param  array<string, string>|null  $requestedMapping
+     * @param  array<string, list<string>>  $slotMappings
      * @return array<string, string>
      */
-    private function resolveMapping(ImportConfig $importConfig, array $headers, ?array $requestedMapping): array
-    {
+    private function resolveMapping(
+        ImportConfig $importConfig,
+        array $headers,
+        ?array $requestedMapping,
+        array $slotMappings = [],
+    ): array {
         $normalizedHeaders = [];
 
         foreach ($headers as $header) {
@@ -902,6 +1215,10 @@ final class ImportPreviewService
 
                     continue;
                 }
+            }
+
+            if (isset($slotMappings[$colKey]) && $slotMappings[$colKey] !== []) {
+                continue;
             }
 
             $candidates = array_merge(

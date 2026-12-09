@@ -30,6 +30,7 @@ final class ImportTableRowsJob implements ShouldQueue
 
     /**
      * @param  array<string, string>  $mapping
+     * @param  array<string, list<string>>  $slotMappings
      */
     public function __construct(
         public readonly string $importId,
@@ -37,6 +38,7 @@ final class ImportTableRowsJob implements ShouldQueue
         public readonly array $mapping,
         public readonly bool $skipInvalidRows = false,
         public readonly int $chunkSize = 200,
+        public readonly array $slotMappings = [],
     ) {}
 
     public function handle(
@@ -112,6 +114,17 @@ final class ImportTableRowsJob implements ShouldQueue
                 $previewService->writeMetadata($disk, $this->importId, $metadata);
             }
 
+            if (($metadata['sheets_payload_file'] ?? false) === true) {
+                $sheetsPayload = $previewService->readSheetsPayload($this->importId);
+                $externalParents = is_array($sheetsPayload['external_parents'] ?? null)
+                    ? $sheetsPayload['external_parents']
+                    : [];
+
+                if ($externalParents !== []) {
+                    $executor->persistExternalParents($table, $importConfig, $externalParents, $request);
+                }
+            }
+
             if ($config->usesResponseCache()) {
                 TableResponseCache::flushIfConfigured($table, $config);
             }
@@ -121,10 +134,12 @@ final class ImportTableRowsJob implements ShouldQueue
             $metadata['processed_rows'] = $processed;
             $metadata['imported'] = $imported;
             $metadata['updated'] = $updated;
+            $metadata['sheets_payload_file'] = false;
             unset($metadata['valid_rows_payload']);
             $metadata['error'] = null;
             $previewService->writeMetadata($disk, $this->importId, $metadata);
             $previewService->deleteRowsPayload($disk, $this->importId);
+            $previewService->deleteSheetsPayload($disk, $this->importId);
         } catch (Throwable $e) {
             $metadata['status'] = 'failed';
             $metadata['error'] = $e->getMessage();
@@ -133,6 +148,7 @@ final class ImportTableRowsJob implements ShouldQueue
             // Only delete companion rows on direct manual runs; queued/sync jobs clean up on terminal failure in failed().
             if ($this->job === null) {
                 $previewService->deleteRowsPayload($disk, $this->importId);
+                $previewService->deleteSheetsPayload($disk, $this->importId);
             }
 
             throw $e;
@@ -160,6 +176,7 @@ final class ImportTableRowsJob implements ShouldQueue
             }
 
             $previewService->deleteRowsPayload($disk, $this->importId);
+            $previewService->deleteSheetsPayload($disk, $this->importId);
         } catch (Throwable) {
             // Avoid masking the original failure during queue cleanup.
         }
