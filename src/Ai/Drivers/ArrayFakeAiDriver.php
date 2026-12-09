@@ -250,6 +250,26 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this;
     }
 
+    public function assertNoRowDataOrKeysSent(): self
+    {
+        Assert::assertNotEmpty($this->recordedQueries, 'Expected at least one AI query request to be recorded.');
+
+        foreach ($this->recordedQueries as $queryRequest) {
+            $schemaArray = $queryRequest->schema->toArray();
+            $jsonSchema = $queryRequest->schema->toOutputJsonSchema();
+
+            $this->assertArrayHasNoRowPayloadsOrTokens($schemaArray, 'schema');
+            $this->assertArrayHasNoRowPayloadsOrTokens($jsonSchema, 'output_json_schema');
+            $this->assertArrayHasNoRowPayloadsOrTokens($queryRequest->currentState, 'current_state');
+
+            if ($queryRequest->currentUiState !== []) {
+                $this->assertArrayHasNoRowPayloadsOrTokens($queryRequest->currentUiState, 'current_ui_state');
+            }
+        }
+
+        return $this;
+    }
+
     public function assertNoImportSampleValuesSent(): self
     {
         Assert::assertNotEmpty($this->recordedImportAssists, 'Expected at least one AI import assist request to be recorded.');
@@ -306,6 +326,28 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this;
     }
 
+    public function assertNoRowKeysOrPiiSent(): self
+    {
+        Assert::assertNotEmpty($this->recordedQueries, 'Expected at least one AI query request to be recorded.');
+
+        foreach ($this->recordedQueries as $queryRequest) {
+            $payload = $queryRequest->toArray();
+            Assert::assertArrayNotHasKey('pinned_rows', $payload, 'Client pinned_rows tokens must never be sent to AI driver.');
+            Assert::assertArrayNotHasKey('rows', $payload, 'Row records must never be sent to AI driver.');
+            Assert::assertArrayNotHasKey('pinned_rows', $queryRequest->currentState, 'Client pinned_rows must never leak into currentState.');
+            Assert::assertArrayNotHasKey('rows', $queryRequest->currentState, 'Raw rows must never leak into currentState.');
+
+            $encoded = json_encode($payload, JSON_THROW_ON_ERROR);
+            Assert::assertStringNotContainsString('tb1_', $encoded, 'HMAC-SIV row key token leaked into AI query request.');
+
+            foreach ($queryRequest->schema->columns as $column) {
+                Assert::assertNotSame('masked', $column['type'] ?? null, 'Masked column must not appear in AI schema.');
+            }
+        }
+
+        return $this;
+    }
+
     private function throwIfFailing(string $capability): void
     {
         if (isset($this->capabilityFailures[$capability])) {
@@ -336,6 +378,37 @@ final class ArrayFakeAiDriver implements TableAiDriver
     }
 
     /**
+     * @param  array<mixed>  $data
+     */
+    private function assertArrayHasNoRowPayloadsOrTokens(array $data, string $context): void
+    {
+        $forbiddenKeys = ['rows', 'sample_rows', 'row_keys', 'selected_keys', 'primary_keys', 'cells'];
+
+        foreach ($data as $key => $value) {
+            $strKey = (string) $key;
+
+            Assert::assertNotContains(
+                $strKey,
+                $forbiddenKeys,
+                "Expected {$context} to never contain raw row payload key [{$strKey}].",
+            );
+            Assert::assertFalse(
+                str_contains($strKey, 'tb1_'),
+                "Expected {$context} key [{$strKey}] to never contain encrypted row keys.",
+            );
+
+            if (is_string($value)) {
+                Assert::assertFalse(
+                    str_contains($value, 'tb1_'),
+                    "Expected {$context}.{$strKey} to never contain encrypted tb1_ row keys.",
+                );
+            } elseif (is_array($value)) {
+                $this->assertArrayHasNoRowPayloadsOrTokens($value, "{$context}.{$strKey}");
+            }
+        }
+    }
+
+    /**
      * @param  array<string, mixed>  $data
      */
     private function normalizeQueryResponse(array $data): AiQueryDriverResponse
@@ -351,6 +424,9 @@ final class ArrayFakeAiDriver implements TableAiDriver
                 'proposed_state',
                 'ui_patch',
                 'uiPatch',
+                'row_pinning',
+                'proposed_row_pinning',
+                'compare_rows',
                 'explanation',
                 'confidence',
                 'ambiguities',
@@ -358,6 +434,20 @@ final class ArrayFakeAiDriver implements TableAiDriver
                 'model',
             ]));
         }
+
+        $proposedRowPinning = null;
+
+        if (array_key_exists('row_pinning', $data) && is_array($data['row_pinning'])) {
+            $proposedRowPinning = $data['row_pinning'];
+        } elseif (array_key_exists('proposed_row_pinning', $data) && is_array($data['proposed_row_pinning'])) {
+            $proposedRowPinning = $data['proposed_row_pinning'];
+        }
+
+        /** @var array<string, mixed>|null $proposedCompareRows */
+        $proposedCompareRows = is_array($data['compare_rows'] ?? null)
+            && ($data['compare_rows'] === [] || ! array_is_list($data['compare_rows']))
+                ? $data['compare_rows']
+                : null;
 
         $explanation = is_string($data['explanation'] ?? null)
             ? $data['explanation']
@@ -380,6 +470,8 @@ final class ArrayFakeAiDriver implements TableAiDriver
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
             uiPatch: $uiPatch,
+            proposedRowPinning: $proposedRowPinning,
+            proposedCompareRows: $proposedCompareRows,
         );
     }
 

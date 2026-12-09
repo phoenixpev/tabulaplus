@@ -27,6 +27,8 @@ class CompareRowsAction extends BulkAction
 
     protected bool $differencesOnlyDefault = false;
 
+    protected bool $explicitMaxRows = false;
+
     public static function make(string $key = 'compare', ?string $label = 'Compare'): static
     {
         return new static($key, $label);
@@ -58,6 +60,7 @@ class CompareRowsAction extends BulkAction
 
     public function maxRows(int $max = 4): static
     {
+        $this->explicitMaxRows = true;
         $this->maxRowsCount = max($this->minRowsCount, $max);
         $this->maxRecords($this->maxRowsCount);
 
@@ -97,6 +100,16 @@ class CompareRowsAction extends BulkAction
     public function getCompareColumns(): ?array
     {
         return $this->compareColumns;
+    }
+
+    public function highlightsDifferencesOnly(): bool
+    {
+        return $this->differencesOnlyDefault;
+    }
+
+    public function hasExplicitMaxRows(): bool
+    {
+        return $this->explicitMaxRows;
     }
 
     public function execute(mixed $target, array $input, Request $request, ActionContext $context): mixed

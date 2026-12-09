@@ -143,6 +143,7 @@ export type TableIconName =
     | 'sparkles'
     | 'barChart'
     | 'command'
+    | 'scale'
     | (string & {})
 
 export type TabulaIconEntry = Component
@@ -210,6 +211,8 @@ export interface DataTableUiClasses {
     compareModal?: string | undefined
     aiBar?: string | undefined
     aiProposal?: string | undefined
+    aiPinPreview?: string | undefined
+    aiComparePreview?: string | undefined
     aiSummaryDrawer?: string | undefined
 }
 
@@ -516,7 +519,42 @@ export interface AiUiSnapshot {
     columnWrapModes?: Record<string, WrapMode> | undefined
 }
 
-export interface UseTableAiOptions {
+export interface RowPinningUndoSnapshot<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    rowPinning: RowPinningState
+    pinnedRowCache: Record<string, TableRow<TCells>>
+    manuallyUnpinnedKeys: readonly string[]
+}
+
+export interface RowPinningBatchOperation<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    action: 'pin' | 'unpin'
+    position?: 'top' | 'bottom' | undefined
+    rows: readonly {
+        key: string
+        row?: TableRow<TCells> | null | undefined
+    }[]
+}
+
+export interface CompareModalOpenOptions {
+    highlightDifferencesOnly?: boolean | undefined
+    focusColumns?: readonly string[] | null | undefined
+    compareColumns?: readonly string[] | null | undefined
+    maxRows?: number | undefined
+}
+
+export interface LastAppliedAiCompare<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    rows: readonly TableRow<TCells>[]
+    options: CompareModalOpenOptions
+}
+
+export interface UseTableAiOptions<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
     schema: ComputedRef<TableSchema> | Readonly<Ref<TableSchema>>
     endpoints: ComputedRef<TableEndpoints> | Readonly<Ref<TableEndpoints>>
     queryState: Readonly<Ref<TableQueryState>>
@@ -524,25 +562,48 @@ export interface UseTableAiOptions {
     applyQueryState: (patch: Partial<TableQueryState>) => void
     getUiSnapshot?: (() => AiUiSnapshot) | undefined
     applyUiSnapshot?: ((snapshot: AiUiSnapshot) => void) | undefined
+    getRowPinning?: (() => RowPinningState) | undefined
+    captureRowPinningSnapshot?: (() => RowPinningUndoSnapshot<TCells>) | undefined
+    applyRowPinningBatch?: ((operation: RowPinningBatchOperation<TCells>) => void) | undefined
+    restoreRowPinningSnapshot?: ((snapshot: RowPinningUndoSnapshot<TCells>) => void) | undefined
+    openCompareModal?:
+        | ((
+              rows?: readonly TableRow<TCells>[],
+              options?: CompareModalOpenOptions,
+          ) => void)
+        | undefined
     getImportMapping?: (() => Record<string, string>) | undefined
     setImportMapping?: ((mapping: Record<string, string>) => void) | undefined
     pluginTranslator?: TabulaTranslator | undefined
     onError?: ((error: Error) => void) | undefined
 }
 
-export interface UseTableAiReturn {
+export interface UseTableAiReturn<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
     canQuery: ComputedRef<boolean>
     canColumnVisibility: ComputedRef<boolean>
     canColumnLayout: ComputedRef<boolean>
+    canPinRows: ComputedRef<boolean>
+    canCompareRows: ComputedRef<boolean>
+    canOpenAssistant: ComputedRef<boolean>
     canSummarize: ComputedRef<boolean>
     canImportAssist: ComputedRef<boolean>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
-    proposal: Readonly<Ref<AiQueryProposalResponse | null>>
+    proposal: Readonly<Ref<AiQueryProposalResponse<TCells> | null>>
     excludedChipKeys: Readonly<Ref<ReadonlySet<string>>>
+    excludedPinRowKeys: Readonly<Ref<ReadonlySet<string>>>
+    excludedCompareRowKeys: Readonly<Ref<ReadonlySet<string>>>
+    compareDifferencesOnly: Readonly<Ref<boolean>>
+    lastAppliedCompare: Readonly<Ref<LastAppliedAiCompare<TCells> | null>>
     previousStateSnapshot: Readonly<Ref<TableQueryState | null>>
     previousUiSnapshot: Readonly<Ref<AiUiSnapshot | null>>
+    previousRowPinningSnapshot: Readonly<Ref<RowPinningUndoSnapshot<TCells> | null>>
     lastAppliedExplanation: Readonly<Ref<string | null>>
+    lastAppliedPinSummary: Readonly<
+        Ref<{ action: 'pin' | 'unpin'; position: 'top' | 'bottom' | null; count: number } | null>
+    >
     queryError: Readonly<Ref<string | null>>
     queryErrorDetail: Readonly<Ref<string | null>>
     summaryStatus: Readonly<Ref<AiAsyncStatus>>
@@ -557,8 +618,13 @@ export interface UseTableAiReturn {
     submitAiQuery: (
         prompt: string,
         options?: { mergeMode?: 'merge' | 'replace' | undefined },
-    ) => Promise<AiQueryProposalResponse | null>
+    ) => Promise<AiQueryProposalResponse<TCells> | null>
     toggleProposalChip: (chipKey: string) => void
+    toggleProposalPinRow: (rowKey: string) => void
+    setAllProposalPinRows: (included: boolean) => void
+    toggleProposalCompareRow: (rowKey: string) => void
+    setCompareDifferencesOnly: (value: boolean) => void
+    reopenLastAiComparison: () => void
     applyAiProposal: () => void
     discardAiProposal: () => void
     undoLastAiQuery: () => void
@@ -826,7 +892,11 @@ export interface UseServerTableReturn<
     triggerRowAction: (action: ActionSchema, row: TableRow<TCells>) => Promise<void>
     copyRowsToClipboard: (format: ClipboardFormat, scope?: ClipboardScope) => Promise<string>
     compareModalRows: Readonly<Ref<readonly TableRow<TCells>[] | null>>
-    openCompareModal: (rows?: readonly TableRow<TCells>[]) => void
+    compareModalOptions: Readonly<Ref<CompareModalOpenOptions | null>>
+    openCompareModal: (
+        rows?: readonly TableRow<TCells>[],
+        options?: CompareModalOpenOptions,
+    ) => void
     closeCompareModal: () => void
     virtualWindow: ComputedRef<VirtualWindowState>
     scrollToRow: (index: number) => void
@@ -837,7 +907,7 @@ export interface UseServerTableReturn<
      */
     remeasure: () => void
     virtualChunkStats: ComputedRef<VirtualChunkStats>
-    ai: UseTableAiReturn
+    ai: UseTableAiReturn<TCells>
 }
 
 export interface ViewModeComponentProps<
@@ -1006,13 +1076,13 @@ export type DataTableNamedSlots<
     'ai-bar'?:
         | ((props: {
               table: UseServerTableReturn<TCells>
-              ai: UseTableAiReturn
+              ai: UseTableAiReturn<TCells>
           }) => unknown)
         | undefined
     'ai-summary'?:
         | ((props: {
               table: UseServerTableReturn<TCells>
-              ai: UseTableAiReturn
+              ai: UseTableAiReturn<TCells>
           }) => unknown)
         | undefined
 }

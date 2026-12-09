@@ -138,7 +138,7 @@ Users stage multiple inline cell edits offline or across cells without immediate
 
 ### Row Pinning
 
-Allow users to pin key rows to top/bottom (`$config->allowRowPinning(true)`) or auto-pin via predicate (`$config->pinRowWhen(fn (Order $o) => $o->is_urgent, 'top')`). Pinned rows are cached client-side across pagination.
+Allow users to pin key rows to top/bottom (`$config->allowRowPinning(true)`) or auto-pin via predicate (`$config->pinRowWhen(fn (Order $o) => $o->is_urgent, 'top')`). Pinned rows are cached client-side across pagination. To let users pin or unpin rows from natural-language prompts too, opt in to AI row pinning via `$config->ai(fn (AiConfig $ai) => $ai->pinRows(true, maxRows: 10))`.
 
 ### Collaborative Presence Locks (`lockOnEdit`)
 
@@ -155,7 +155,7 @@ Requires an authenticated user. Acquires short-lived leases via `POST {uri}/set`
 - **Polling:** `$config->poll(seconds: 30, pauseWhenHidden: true)` pauses automatically when the tab is hidden, offline, or an overlay modal/drawer is open (`registerActiveOverlay`).
 - **Laravel Echo / Reverb Live Updates:** Add the `BroadcastsTableUpdates` trait to an Eloquent model and configure `$config->listen("orders.team.{$teamId}", ['updated', 'created', 'deleted'], BroadcastMode::Banner | AutoRefresh | PatchRow)` (wire your Echo instance into `TabulaPlugin` or `options.echo`).
 - **Drag-and-Drop Reordering:** `$config->reorderable(column: 'sort_order', saveUsing: ..., allowWhileFiltered: false)` enables accessible pointer drag handles plus Alt+ArrowUp/Down keyboard moves (`moveRow()`), persisting sequentially via `POST {uri}/set` (`operation: 'reorder'`).
-- **Power Productivity:** Enable `$config->commandPalette(true)` (`Ctrl/Cmd+K`), `$config->contextMenu(true)` (right-click row actions), `$config->allowClipboardCopy(true)` (TSV / Markdown / JSON copy), `$config->keyboardNavigation(true)`, and `CompareRowsAction` (`<TableCompareRowsModal>` diffing 2–4 rows).
+- **Power Productivity:** Enable `$config->commandPalette(true)` (`Ctrl/Cmd+K`), `$config->contextMenu(true)` (right-click row actions), `$config->allowClipboardCopy(true)` (TSV / Markdown / JSON copy), `$config->keyboardNavigation(true)`, and `CompareRowsAction` or `$config->allowRowComparison(...)` (`<TableCompareRowsModal>` diffing 2–4 rows by default via `tabula.ai.max_compare_rows`, hard-capped at `6`).
 
 ---
 
@@ -231,37 +231,47 @@ Tabula::extendAiDriver('openai', fn ($app, array $cfg) => $app->make(OpenAiTable
 
 ```php
 // Inside AbstractTable::configure(TableConfig $config):
-$config->ai(static function (AiConfig $ai): void {
-    $ai->driver('openai') // optional override; falls back to config('tabula.ai.driver')
-        ->query(true)
-        ->columnVisibility(true) // opt-in AI column hide/show & ColumnSet switching (default: false)
-        ->columnLayout(false) // opt-in AI column ordering, pinning, density & wrap ui_patch presets (default: false)
-        ->summarize(true)
-        ->importAssist(true)
-        ->mergeMode('merge') // 'merge' (default) or 'replace'
-        ->examplePrompts([
-            'High-value pending orders from last 30 days',
-            'Top 50 overdue shipments sorted by amount',
-            'Hide Notes and switch to Finance columns',
-        ])
-        ->systemContext('Amounts are stored in minor units (cents).')
-        ->maxPromptLength(500)
-        ->maxOutputTokens(1024)
-        ->cacheTtlSeconds(300)
-        ->summaryCacheTtlSeconds(120)
-        ->throttle('20,1')
-        ->dailyLimit(100)
-        ->excludeColumns(['internal_cost_cents'])
-        ->excludeFilters(['internal_audit_flag'])
-        ->authorize(fn (Request $req): bool => $req->user() !== null);
-});
+$config
+    ->allowRowPinning(true) // required for AI row pinning
+    ->ai(static function (AiConfig $ai): void {
+        $ai->driver('openai') // optional override; falls back to config('tabula.ai.driver')
+            ->query(true)
+            ->columnVisibility(true) // opt-in AI column hide/show & ColumnSet switching (default: false)
+            ->columnLayout(false) // opt-in AI column ordering, pinning, density & wrap ui_patch presets (default: false)
+            ->summarize(true)
+            ->importAssist(true)
+            ->pinRows(true, maxRows: 10) // capped at AiConfig::HARD_MAX_PIN_ROWS (25)
+            ->pinRowSummaryColumns(['order_number', 'status', 'amount_cents'])
+            ->authorizePinRows(fn (Request $req): bool => $req->user() !== null)
+            ->compareRows(true) // auto-gates on authorized CompareRowsAction or $config->allowRowComparison(true)
+            ->compareRowSummaryColumns(['order_number', 'status', 'amount_cents']) // optional max 3 preview summary keys
+            ->authorizeCompareRows(fn (Request $req): bool => $req->user() !== null)
+            ->mergeMode('merge') // 'merge' (default) or 'replace'
+            ->examplePrompts([
+                'High-value pending orders from last 30 days',
+                'Top 50 overdue shipments sorted by amount',
+                'Hide Notes and switch to Finance columns',
+            ])
+            ->systemContext('Amounts are stored in minor units (cents).')
+            ->maxPromptLength(500)
+            ->maxOutputTokens(1024)
+            ->cacheTtlSeconds(300)
+            ->summaryCacheTtlSeconds(120)
+            ->throttle('20,1')
+            ->dailyLimit(100)
+            ->excludeColumns(['internal_cost_cents'])
+            ->excludeFilters(['internal_audit_flag'])
+            ->authorize(fn (Request $req): bool => $req->user() !== null);
+    });
 ```
 
-- **Natural-language query translation (`POST {uri}/ai/query`):** `AiSchemaSanitizer` builds `AiTableSchema` (with `toOutputJsonSchema()` generating a Draft 2020-12 JSON Schema constrained to authorized columns, filters, sorts, tabs, presets, groups, view modes, and date windows, placing `explanation` before `proposed_state` with schema field descriptions to improve structured-output adherence). `AiQueryProposalValidator` validates the driver's `AiQueryDriverResponse` through `TableRequestValidator` and returns an `AiQueryProposal` (`applied_chips`, `patch`, `validated_state`, `dropped_fields`, `ambiguities`, `confidence`, and optional `ui_patch`). On the frontend, `<TableToolbar>` and `<TableCommandPalette>` (`Ask AI: "..."` fallback) open the lazy `<TableAiAssistantBar>` where users can toggle individual chips, click **Apply**, refine, dismiss, or **Undo** (`undoLastAiQuery()`).
+- **Natural-language query translation (`POST {uri}/ai/query`):** `AiSchemaSanitizer` builds `AiTableSchema` (with `toOutputJsonSchema()` generating a Draft 2020-12 JSON Schema constrained to authorized columns, filters, sorts, tabs, presets, groups, view modes, date windows, and optional `ui_patch` / `row_pinning` / `compare_rows` rules, placing `explanation` before `proposed_state` with schema field descriptions to improve structured-output adherence). `AiQueryProposalValidator` validates the driver's `AiQueryDriverResponse` through `TableRequestValidator` and returns an `AiQueryProposal` (`applied_chips`, `patch`, `validated_state`, `ui_patch`, `row_pinning`, `compare_rows`, `dropped_fields`, `ambiguities`, `confidence`). On the frontend, `<TableToolbar>` and `<TableCommandPalette>` (`Ask AI: "..."` fallback) open the lazy `<TableAiAssistantBar>` where users can toggle individual chips, click **Apply**, refine, dismiss, or **Undo** (`undoLastAiQuery()`).
 - **Opt-in AI column visibility & `ColumnSet` switching (`AiConfig::columnVisibility()`):** Disabled by default (`false`) and gated on both `AiConfig::allowsQuery()` and `TableConfig::allowsColumnVisibility()`. When enabled, `AiSchemaSanitizer` exposes authorized `toggleableColumns` and `columnSets` in `AiTableSchema` (and `ui_patch` in `toOutputJsonSchema()`), `useTableAi` forwards `ui_state.column_visibility`, and validated `ui_patch` directives (`show_columns`, `hide_columns`, `visible_columns`, `column_set`) render preview chips (`hide_column`, `show_column`, `visible_columns`, `column_set`).
 - **Opt-in AI column layout presets (`AiConfig::columnLayout()`):** Disabled by default (`false`) and automatically gated per capability on `allowsColumnOrdering()`, `allowsColumnPinning()`, `allowsDensityToggle()`, and `allowsWrapToggle()`. When enabled, `AiSchemaSanitizer` exposes `orderableColumns`, `pinnableColumns`, `defaultDensity`, and `defaultWrapMode`, `useTableAi` forwards layout fields in `ui_state`, and `AiQueryProposalValidator` validates `ui_patch` directives (`column_order`, `move_columns_first`, `move_columns_last`, `pin_left`, `pin_right`, `unpin_columns`, `density`, `wrap`, `column_wrap`, `reset_layout`). Both column visibility and layout directives compose on the shared `ui_state` / `ui_patch` channel: pure UI-only proposals (`patch: {}`) apply instantaneously with zero server data refetch, persist server-backed preferences through `PreferenceStore` (while keeping wrap-only overrides local), and roll back cleanly via `undoLastAiQuery()` (`previousUiSnapshot`).
+- **Rule-based AI row pinning & unpinning (inside `POST {uri}/ai/query`):** Strictly opt-in via BOTH `TableConfig::allowRowPinning()` AND `AiConfig::pinRows(true, maxRows: 10)` *(default `config('tabula.ai.max_pin_rows') = 10`, hard-capped at `AiConfig::HARD_MAX_PIN_ROWS = 25`; optionally pair with `->query(false)` for pin-only tables)*. External `TableAiDriver`s receive only the sanitized schema and non-PII `pinnedTopCount` / `pinnedBottomCount` integers, returning a structured `row_pinning` rule (`position`, `limit`, `unpin`, `unpin_all`, `filter_state`, `search`, `sort`, `tab`, `filter_presets`, `date_*`). `TableAiService` caches only the validated `AiRowPinRule` while `AiRowPinResolver` always resolves live rows against `$table->query()` (`PaginationMode::Simple`, bounded `limit + 1`, zero `COUNT(*)`) and verifies any client `pinned_rows` tokens for unpinning and `current_pin` badges, stripping `MaskedTextCell`, hidden columns, and `excludeColumns()` from preview labels.
 - **Aggregate executive summary (`POST {uri}/ai/summarize`):** Runs `TableQueryEngine` for counts, summaries, grouped subtotals, charts, and tab counts into `AiAggregateSnapshot` (sending zero raw rows unless `allowRowSample(true, maxRows: 5)` and optional `redactSampleRow()` are opted in). `<TableAiSummaryDrawer>` renders the headline, bullets, privacy badge, severity-tagged anomalies (`info` | `warning` | `critical`), and clickable `suggested_follow_ups` that pre-fill `<TableAiAssistantBar>`.
 - **Smart import mapping (`POST {uri}/ai/import-assist`):** Analyzes uploaded CSV/XLSX headers against `ImportColumn` definitions (without sending cell values unless `allowImportSampleValues(true)` is opted in). Inside `<TableImportModal>`, `<TableAiImportSuggestions>` displays confidence-scored header mappings, normalization hints (`trim`, `lowercase`, `uppercase`, `date_format`, `currency_strip`, `boolean_map`, `enum_map`, `custom`), and one-click application to the column mapping state.
+- **AI Compare Rows (`$ai->compareRows(true)`):** Auto-gates on either an authorized `CompareRowsAction` in `bulkActions()` (including inside an `ActionGroup`) or `$config->allowRowComparison(true, minRows: 2, maxRows: 4, columns: [...], highlightDifferencesOnly: false)` (ceiling defaults to `tabula.ai.max_compare_rows = 4`, hard cap `6`). Works alongside `query(true)` or standalone (`query(false)->compareRows(true)`). The LLM returns only validated comparison rules (`AiCompareRowsRule`: filters, sort, tab, presets, date window, `limit`, `search_terms`, `highlight_differences_only`, `focus_columns`), while PHP resolves live rows strictly through `$table->query()` (`PaginationMode::Simple`, zero `COUNT(*)`), masks `MaskedTextCell` fields, mints actor/table/route-bound `tb1_` keys, caches rules without caching live rows, throws `422` (`ai_compare_insufficient_rows`) when compare-only matches fall below `min_rows`, and previews matches in lazy `<TableAiComparePreview>` before opening `<TableCompareRowsModal>`.
 
 > **Security, Events & Testing:** See [AI Assistant Privacy & Proposal Validation](09-security-datasources-cli-and-testing.md#ai-assistant-privacy--proposal-validation) and [Testing AI Tables (`Tabula::fakeAi()`)](09-security-datasources-cli-and-testing.md#testing-ai-tables-tabulafakeai).
 

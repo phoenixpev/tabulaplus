@@ -1,11 +1,30 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, nextTick, shallowRef, useTemplateRef, watch, type Component } from 'vue'
+import {
+    computed,
+    defineAsyncComponent,
+    nextTick,
+    shallowRef,
+    useTemplateRef,
+    watch,
+    type Component,
+} from 'vue'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
-import { buildProposalChipKey } from '../composables/useTableAi'
+import {
+    buildProposalChipKey,
+    getIncludedCompareRows,
+    hasActiveProposalQueryChanges,
+} from '../composables/useTableAi'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 import type { AiProposedChip } from '../types/wire'
+
+const TableAiRowPinPreview = defineAsyncComponent(
+    () => import('@tabula/components/TableAiRowPinPreview.vue'),
+)
+const TableAiComparePreview = defineAsyncComponent(
+    () => import('@tabula/components/TableAiComparePreview.vue'),
+)
 
 const props = defineProps<{
     table: UseServerTableReturn<TCells>
@@ -23,6 +42,7 @@ const closeIcon = computed(() => resolveIcon('x', plugin.icons))
 const undoIcon = computed(() => resolveIcon('arrowUturnLeft', plugin.icons))
 const checkIcon = computed(() => resolveIcon('check', plugin.icons))
 const alertIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
+const scaleIcon = computed(() => resolveIcon('scale', plugin.icons))
 const eyeIcon = computed(() => resolveIcon('eye', plugin.icons))
 const eyeOffIcon = computed(() => resolveIcon('eyeOff', plugin.icons))
 const columnsIcon = computed(() => resolveIcon('columns', plugin.icons))
@@ -49,10 +69,9 @@ const UI_CHIP_TYPES = new Set<AiProposedChip['type']>([
     'column_wrap',
 ])
 
-const didUndo = shallowRef(false)
-
 const promptInputRef = useTemplateRef<HTMLInputElement>('promptInputEl')
 const localPrompt = shallowRef(props.table.ai.prompt.value)
+const undoAnnouncement = shallowRef('')
 
 watch(
     () => props.table.ai.prompt.value,
@@ -75,9 +94,39 @@ watch(
     { immediate: true },
 )
 
+watch(
+    () => props.table.ai.queryStatus.value,
+    (status) => {
+        if (status !== 'idle') {
+            undoAnnouncement.value = ''
+        }
+    },
+    { flush: 'sync' },
+)
+
 const maxPromptLength = computed<number>(
     () => props.table.schema.value.ai?.max_prompt_length ?? 500,
 )
+
+const promptPlaceholder = computed<string>(() => {
+    const s = props.table.schema.value
+    if (props.table.ai.canQuery.value) {
+        if (props.table.ai.canColumnLayout.value) {
+            return translate(s, plugin.t, 'ai.ask_placeholder_layout')
+        }
+        if (props.table.ai.canColumnVisibility.value) {
+            return translate(s, plugin.t, 'ai.ask_placeholder_columns')
+        }
+        return translate(s, plugin.t, 'ai.ask_placeholder')
+    }
+    if (props.table.ai.canPinRows.value && !props.table.ai.canCompareRows.value) {
+        return translate(s, plugin.t, 'ai.pin_rows_command_label')
+    }
+    if (props.table.ai.canCompareRows.value && !props.table.ai.canPinRows.value) {
+        return translate(s, plugin.t, 'ai.compare_rows_command_label')
+    }
+    return translate(s, plugin.t, 'ai.ask_placeholder')
+})
 
 const examplePrompts = computed<readonly string[]>(
     () => props.table.schema.value.ai?.example_prompts ?? [],
@@ -86,20 +135,6 @@ const examplePrompts = computed<readonly string[]>(
 const isLoading = computed<boolean>(() => props.table.ai.queryStatus.value === 'loading')
 
 const activeProposal = computed(() => props.table.ai.proposal.value)
-
-const placeholderKey = computed<string>(() => {
-    if (props.table.ai.canColumnLayout.value) {
-        return 'ai.ask_placeholder_layout'
-    }
-    if (props.table.ai.canColumnVisibility.value) {
-        return 'ai.ask_placeholder_columns'
-    }
-    return 'ai.ask_placeholder'
-})
-
-const promptPlaceholder = computed<string>(() =>
-    translate(props.table.schema.value, plugin.t, placeholderKey.value),
-)
 
 function isUiChip(chip: AiProposedChip): boolean {
     return UI_CHIP_TYPES.has(chip.type)
@@ -154,11 +189,118 @@ const chipRenderEntries = computed(() => {
     })
 })
 
-const allChipsExcluded = computed<boolean>(
+const hasActiveQueryChanges = computed<boolean>(() => {
+    if (!props.table.ai.canQuery.value) {
+        return false
+    }
+    const current = activeProposal.value
+    if (!current) {
+        return false
+    }
+    if (hasActiveProposalQueryChanges(current, props.table.ai.excludedChipKeys.value)) {
+        return true
+    }
+    const hasRawPatch = Object.values(current.patch).some((v) => v !== undefined)
+    const hasRawUiPatch = Boolean(
+        current.ui_patch && Object.keys(current.ui_patch).length > 0,
+    )
+    return (
+        props.table.schema.value.ai?.merge_mode === 'replace' &&
+        current.applied_chips.length === 0 &&
+        !hasRawPatch &&
+        !hasRawUiPatch &&
+        current.row_pinning == null &&
+        current.compare_rows == null
+    )
+})
+
+const hasActiveUiChanges = computed<boolean>(() => {
+    const current = activeProposal.value
+    if (!current) {
+        return false
+    }
+    if (chipRenderEntries.value.some((entry) => entry.isUi && !entry.isExcluded)) {
+        return true
+    }
+    return (
+        (props.table.ai.canColumnVisibility.value || props.table.ai.canColumnLayout.value) &&
+        current.ui_patch != null &&
+        Object.keys(current.ui_patch).length > 0 &&
+        chipRenderEntries.value.every((entry) => !entry.isUi)
+    )
+})
+
+const hasApplicablePinRows = computed<boolean>(() => {
+    const pinProposal = activeProposal.value?.row_pinning
+    if (!pinProposal || pinProposal.rows.length === 0) {
+        return false
+    }
+    const excluded = props.table.ai.excludedPinRowKeys.value
+    return pinProposal.rows.some((row) => !excluded.has(row.key))
+})
+
+const compareProposal = computed(() => activeProposal.value?.compare_rows ?? null)
+
+const selectedCompareCount = computed<number>(
     () =>
-        chipRenderEntries.value.length > 0 &&
-        chipRenderEntries.value.every((entry) => entry.isExcluded),
+        getIncludedCompareRows(
+            activeProposal.value,
+            props.table.ai.excludedCompareRowKeys.value,
+        ).length,
 )
+
+const hasReadyCompare = computed<boolean>(() => {
+    const cmp = compareProposal.value
+    return cmp !== null && cmp.status === 'ready' && selectedCompareCount.value >= cmp.rule.min_rows
+})
+
+const isApplyDisabled = computed<boolean>(
+    () =>
+        !hasActiveQueryChanges.value &&
+        !hasActiveUiChanges.value &&
+        !hasApplicablePinRows.value &&
+        !hasReadyCompare.value,
+)
+
+const applyButtonLabel = computed<string>(() => {
+    const s = props.table.schema.value
+    const cmp = compareProposal.value
+    if (
+        hasReadyCompare.value &&
+        (hasActiveQueryChanges.value || hasActiveUiChanges.value || hasApplicablePinRows.value)
+    ) {
+        return translate(s, plugin.t, 'ai.compare_rows_apply_combined', {
+            count: selectedCompareCount.value,
+        })
+    }
+    if (cmp !== null && cmp.status === 'ready') {
+        return translate(s, plugin.t, 'ai.compare_rows_apply', {
+            count: selectedCompareCount.value,
+        })
+    }
+    return translate(s, plugin.t, 'ai.apply')
+})
+
+const appliedNoticeText = computed<string>(() => {
+    const s = props.table.schema.value
+    const pinSummary = props.table.ai.lastAppliedPinSummary.value
+    if (pinSummary !== null) {
+        if (pinSummary.action === 'unpin') {
+            return translate(s, plugin.t, 'ai.pin_rows_unpinned', {
+                count: pinSummary.count,
+            })
+        }
+        if (pinSummary.position === 'bottom') {
+            return translate(s, plugin.t, 'ai.pin_rows_applied_bottom', {
+                count: pinSummary.count,
+            })
+        }
+        return translate(s, plugin.t, 'ai.pin_rows_applied_top', {
+            count: pinSummary.count,
+        })
+    }
+    return translate(s, plugin.t, 'ai.applied_notice')
+})
 
 const liveAnnouncement = computed<string>(() => {
     const status = props.table.ai.queryStatus.value
@@ -167,33 +309,22 @@ const liveAnnouncement = computed<string>(() => {
         return translate(s, plugin.t, 'ai.loading_query')
     }
     if (status === 'proposal' && activeProposal.value !== null) {
+        if (compareProposal.value?.status === 'ready') {
+            return `${activeProposal.value.explanation} Found ${selectedCompareCount.value} rows to compare. Review and open comparison.`
+        }
         return activeProposal.value.explanation
     }
     if (status === 'applied') {
-        return translate(s, plugin.t, 'ai.applied_notice')
+        return appliedNoticeText.value
     }
     if (status === 'error' && props.table.ai.queryError.value) {
         return props.table.ai.queryError.value
     }
-    if (status === 'idle' && didUndo.value) {
-        return translate(s, plugin.t, 'ai.undo')
+    if (status === 'idle' && undoAnnouncement.value !== '') {
+        return undoAnnouncement.value
     }
     return ''
 })
-
-watch(
-    () => props.table.ai.queryStatus.value,
-    (status) => {
-        if (status !== 'idle') {
-            didUndo.value = false
-        }
-    },
-)
-
-function onUndo(): void {
-    didUndo.value = true
-    props.table.ai.undoLastAiQuery()
-}
 
 function onToggleChip(chipKey: string): void {
     props.table.ai.toggleProposalChip(chipKey)
@@ -236,6 +367,16 @@ function onRefine(): void {
 
 function onDismissProposal(): void {
     props.table.ai.discardAiProposal()
+}
+
+function onUndo(): void {
+    const hadPinUndo = props.table.ai.lastAppliedPinSummary.value !== null
+    props.table.ai.undoLastAiQuery()
+    undoAnnouncement.value = translate(
+        props.table.schema.value,
+        plugin.t,
+        hadPinUndo ? 'ai.pin_rows_undone' : 'ai.undo',
+    )
 }
 
 function onClose(): void {
@@ -412,6 +553,23 @@ function onClose(): void {
                 </button>
             </div>
 
+            <TableAiRowPinPreview
+                v-if="activeProposal.row_pinning != null"
+                :proposal="activeProposal.row_pinning"
+                :excluded-row-keys="props.table.ai.excludedPinRowKeys.value"
+                :schema="props.table.schema.value"
+                :ui="props.ui"
+                @toggle-row="props.table.ai.toggleProposalPinRow($event)"
+                @toggle-all="props.table.ai.setAllProposalPinRows($event)"
+            />
+
+            <TableAiComparePreview
+                v-if="activeProposal.compare_rows"
+                :table="props.table"
+                :compare="activeProposal.compare_rows"
+                :ui="props.ui"
+            />
+
             <div
                 v-if="activeProposal.dropped_fields.length > 0 || activeProposal.ambiguities.length > 0"
                 data-tabula-ai-dropped-warning
@@ -438,12 +596,22 @@ function onClose(): void {
                 <button
                     type="button"
                     data-tabula-ai-apply
-                    :disabled="allChipsExcluded"
+                    :disabled="isApplyDisabled"
                     class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
                     @click="props.table.ai.applyAiProposal()"
                 >
-                    <component :is="checkIcon" class="h-3.5 w-3.5" />
-                    <span>{{ translate(props.table.schema.value, plugin.t, 'ai.apply') }}</span>
+                    <component
+                        :is="
+                            hasReadyCompare &&
+                            !hasActiveQueryChanges &&
+                            !hasActiveUiChanges &&
+                            !hasApplicablePinRows
+                                ? scaleIcon
+                                : checkIcon
+                        "
+                        class="h-3.5 w-3.5"
+                    />
+                    <span>{{ applyButtonLabel }}</span>
                 </button>
                 <button
                     type="button"
@@ -471,7 +639,7 @@ function onClose(): void {
         >
             <div class="min-w-0 flex-1">
                 <span class="font-medium text-tabula-text">
-                    {{ translate(props.table.schema.value, plugin.t, 'ai.applied_notice') }}
+                    {{ appliedNoticeText }}
                 </span>
                 <span
                     v-if="props.table.ai.lastAppliedExplanation.value"
@@ -480,15 +648,32 @@ function onClose(): void {
                     {{ props.table.ai.lastAppliedExplanation.value }}
                 </span>
             </div>
-            <button
-                type="button"
-                data-tabula-ai-undo
-                class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                @click="onUndo"
-            >
-                <component :is="undoIcon" class="h-3.5 w-3.5 text-tabula-muted" />
-                <span>{{ translate(props.table.schema.value, plugin.t, 'ai.undo') }}</span>
-            </button>
+            <div class="flex shrink-0 flex-wrap items-center gap-2">
+                <button
+                    v-if="props.table.ai.lastAppliedCompare.value !== null"
+                    type="button"
+                    data-tabula-ai-reopen-compare
+                    class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="props.table.ai.reopenLastAiComparison()"
+                >
+                    <component :is="scaleIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>{{ translate(props.table.schema.value, plugin.t, 'ai.compare_rows_reopen') }}</span>
+                </button>
+                <button
+                    v-if="
+                        props.table.ai.previousStateSnapshot.value !== null ||
+                        props.table.ai.previousUiSnapshot.value !== null ||
+                        props.table.ai.previousRowPinningSnapshot.value !== null
+                    "
+                    type="button"
+                    data-tabula-ai-undo
+                    class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="onUndo"
+                >
+                    <component :is="undoIcon" class="h-3.5 w-3.5 text-tabula-muted" />
+                    <span>{{ translate(props.table.schema.value, plugin.t, 'ai.undo') }}</span>
+                </button>
+            </div>
         </div>
     </div>
 </template>

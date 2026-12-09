@@ -74,14 +74,25 @@ final readonly class GeminiAiDriver implements TableAiDriver
             '4. Resolve relative dates using schema.current_date and schema.timezone. Never invent unknown keys or values; if the prompt is ambiguous, explain what was unclear in ambiguities.',
         ];
 
-        if ($request->schema->columnVisibilityEnabled) {
+        if ($request->schema->queryEnabled && $request->schema->columnVisibilityEnabled) {
             $ruleNumber = count($rules) + 1;
             $rules[] = "{$ruleNumber}. Column visibility and ColumnSet changes belong exclusively in ui_patch (ui_patch.show_columns, ui_patch.hide_columns, ui_patch.visible_columns, ui_patch.column_set) using ONLY allowed keys from schema.toggleable_columns, schema.columns, and schema.column_sets. Never try to hide non-toggleable columns (toggleable: false). For column-only requests, leave proposed_state empty ({}) and populate ui_patch.";
         }
 
-        if ($request->schema->columnLayoutEnabled) {
+        if ($request->schema->queryEnabled && $request->schema->columnLayoutEnabled) {
             $ruleNumber = count($rules) + 1;
             $rules[] = "{$ruleNumber}. Column layout changes belong exclusively inside ui_patch using ONLY keys in schema.orderable_columns, schema.pinnable_columns, and schema.columns: prefer move_columns_first or move_columns_last over rewriting column_order when moving specific columns, use pin_left/pin_right/unpin_columns for pinning, density for row density, wrap for table-wide wrapping, column_wrap for column-specific wrapping (e.g. {\"notes\": \"wrap\"}), and reset_layout: true only when resetting defaults. Leave proposed_state empty ({}) for layout-only prompts.";
+        }
+
+        if ($request->schema->pinRowsEnabled) {
+            $maxPin = max(1, $request->schema->maxPinRows);
+            $ruleNum = count($rules) + 1;
+            $rules[] = "{$ruleNum}. Row pinning (row_pinning): When the user asks to pin or unpin rows, populate row_pinning using ONLY schema-allowed filter_state, search, sort, tab, filter_presets, date_start/date_end/date_period, position ('top' or 'bottom'), limit (1..{$maxPin}), and unpin/unpin_all booleans. NEVER invent row IDs. Set row_pinning to null when the user is only querying without pinning/unpinning. If schema.query_enabled is false, keep proposed_state empty ({}).";
+        }
+
+        if ($request->schema->compareRowsEnabled) {
+            $ruleNum = count($rules) + 1;
+            $rules[] = "{$ruleNum}. Row comparison (`compare_rows`): Populate `compare_rows` ONLY when the user asks to compare specific rows or top/bottom N rows side by side. Set `compare_rows` to `null` for standard filtering/sorting prompts. For ranked comparisons (e.g., 'compare the 3 largest pending orders'), populate `filter_state`, `sort`, and `limit` (between `compare_rows_min` and `compare_rows_max`). For named records (e.g., 'compare ORD-2026-0042 and ORD-2026-0081'), populate `search_terms` with each distinct record identifier and set `limit` to the number of terms. Set `highlight_differences_only: true` when the user asks to focus on differences. Leave `proposed_state` empty `{}` unless the user also asked to filter/change the main table view (and always `{}` if `schema.query_enabled` is false).";
         }
 
         $systemText = implode("\n\n", [
@@ -101,8 +112,15 @@ final readonly class GeminiAiDriver implements TableAiDriver
             'current_state' => $this->normalizeCurrentStateForJson($request->currentState),
         ];
 
-        if (($request->schema->columnVisibilityEnabled || $request->schema->columnLayoutEnabled) && $request->currentUiState !== []) {
+        if ($request->schema->queryEnabled && ($request->schema->columnVisibilityEnabled || $request->schema->columnLayoutEnabled) && $request->currentUiState !== []) {
             $userPayload['current_ui_state'] = $request->currentUiState;
+        }
+
+        if ($request->schema->pinRowsEnabled && ($request->pinnedTopCount > 0 || $request->pinnedBottomCount > 0)) {
+            $userPayload['pinned_counts'] = [
+                'top' => $request->pinnedTopCount,
+                'bottom' => $request->pinnedBottomCount,
+            ];
         }
 
         $userText = $this->encodeJson($userPayload);
@@ -137,6 +155,18 @@ final readonly class GeminiAiDriver implements TableAiDriver
             ? $data['ui_patch']
             : [];
 
+        /** @var array<string, mixed>|null $proposedRowPinning */
+        $proposedRowPinning = is_array($data['row_pinning'] ?? null)
+            && ! array_is_list($data['row_pinning'])
+                ? $data['row_pinning']
+                : null;
+
+        /** @var array<string, mixed>|null $proposedCompareRows */
+        $proposedCompareRows = is_array($data['compare_rows'] ?? null)
+            && ($data['compare_rows'] === [] || ! array_is_list($data['compare_rows']))
+                ? $data['compare_rows']
+                : null;
+
         $ambiguities = [];
         foreach ($data['ambiguities'] as $item) {
             if (is_scalar($item)) {
@@ -152,6 +182,8 @@ final readonly class GeminiAiDriver implements TableAiDriver
             usage: $result['usage'],
             model: $result['model'],
             uiPatch: $uiPatch,
+            proposedRowPinning: $proposedRowPinning,
+            proposedCompareRows: $proposedCompareRows,
         );
     }
 

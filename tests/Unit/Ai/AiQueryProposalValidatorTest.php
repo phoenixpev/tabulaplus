@@ -315,4 +315,72 @@ final class AiQueryProposalValidatorTest extends TestCase
         );
         $this->assertSame(['date_window:date_window'], $dateChipIds);
     }
+
+    public function test_compound_query_and_row_pinning_survive_when_query_patch_collapses_or_combines(): void
+    {
+        $table = new class extends AbstractTable
+        {
+            public function query(): Builder
+            {
+                return Order::query();
+            }
+
+            public function configure(TableConfig $config): void
+            {
+                $config
+                    ->allowRowPinning()
+                    ->perPageOptions([10, 25, 50])
+                    ->ai(AiConfig::make()->query(true)->pinRows(true, maxRows: 5));
+            }
+
+            public function columns(): array
+            {
+                return [
+                    TextColumn::make('order_number', 'Order #')->sortable(),
+                    MoneyColumn::make('amount_cents', 'Amount')->sortable(),
+                ];
+            }
+
+            public function filters(): array
+            {
+                return [
+                    SelectFilter::make('status')->options(['pending' => 'Pending', 'paid' => 'Paid']),
+                ];
+            }
+        };
+
+        $config = $table->resolveConfig();
+        $aiConfig = $config->getAiConfig();
+        $this->assertNotNull($aiConfig);
+        $request = Request::create('/orders/ai/query', 'POST');
+        $schema = (new AiSchemaSanitizer)->buildSchema($table, $config, $aiConfig, $request);
+
+        /** @var AiQueryProposalValidator $validator */
+        $validator = $this->app->make(AiQueryProposalValidator::class);
+
+        // If proposed_state has only a failing date_start while row_pinning is valid, row_pinning survives!
+        $proposal = $validator->validate(
+            table: $table,
+            config: $config,
+            aiConfig: $aiConfig,
+            schema: $schema,
+            response: new AiQueryDriverResponse(
+                proposedState: ['date_start' => 'not-a-valid-date'],
+                explanation: 'Pin pending orders.',
+                proposedRowPinning: [
+                    'position' => 'top',
+                    'limit' => 3,
+                    'filter_state' => ['status' => 'pending'],
+                ],
+            ),
+            currentState: ['filters' => ['status' => 'paid']],
+            mergeMode: 'merge',
+            request: $request,
+        );
+
+        $this->assertSame([], $proposal->patch);
+        $this->assertContains('date_start', $proposal->droppedFields);
+        $this->assertNotNull($proposal->rowPinRule);
+        $this->assertSame(3, $proposal->rowPinRule->limit);
+    }
 }

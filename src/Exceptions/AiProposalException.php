@@ -32,6 +32,8 @@ final class AiProposalException extends RuntimeException
         public readonly ?string $model = null,
         public readonly ?string $reason = null,
         ?string $detail = null,
+        public readonly ?int $matchedCount = null,
+        public readonly ?int $minRows = null,
     ) {
         $this->detail = AiErrorSanitizer::sanitizeDetail($detail);
 
@@ -85,6 +87,32 @@ final class AiProposalException extends RuntimeException
         );
     }
 
+    /**
+     * @param  list<string>  $ambiguities
+     */
+    public static function insufficientComparisonRows(
+        int $matchedCount,
+        int $minRows,
+        string $message,
+        array $ambiguities = [],
+        ?string $provider = null,
+        ?string $model = null,
+    ): self {
+        return new self(
+            message: $message,
+            httpStatus: 422,
+            errorCode: 'ai_compare_insufficient_rows',
+            ambiguities: array_values(array_map('strval', $ambiguities)),
+            droppedFields: [],
+            provider: $provider,
+            model: $model,
+            reason: 'insufficient_rows',
+            detail: null,
+            matchedCount: $matchedCount,
+            minRows: $minRows,
+        );
+    }
+
     public function withContext(
         ?string $provider = null,
         ?string $model = null,
@@ -102,6 +130,8 @@ final class AiProposalException extends RuntimeException
             model: $model ?? $this->model,
             reason: $reason ?? $this->reason,
             detail: $detail ?? $this->detail,
+            matchedCount: $this->matchedCount,
+            minRows: $this->minRows,
         );
     }
 
@@ -112,6 +142,10 @@ final class AiProposalException extends RuntimeException
         if ($this->errorCode === 'ai_proposal_empty') {
             $extra['ambiguities'] = $this->ambiguities;
             $extra['dropped_fields'] = $this->droppedFields;
+        } elseif ($this->errorCode === 'ai_compare_insufficient_rows') {
+            $extra['matched_count'] = $this->matchedCount ?? 0;
+            $extra['min_rows'] = $this->minRows ?? 2;
+            $extra['ambiguities'] = $this->ambiguities;
         }
 
         return response()->json(
