@@ -63,6 +63,21 @@ class TagListCell extends BadgeCell
         return $this;
     }
 
+    public function getValueAttribute(): ?string
+    {
+        return $this->valueAttribute;
+    }
+
+    public function getLabelAttribute(): ?string
+    {
+        return $this->labelAttribute;
+    }
+
+    public function getSeparator(): ?string
+    {
+        return $this->separator;
+    }
+
     /**
      * @param  array<int|string, string>|Closure  $colors
      */

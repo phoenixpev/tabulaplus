@@ -4241,6 +4241,7 @@ export function useServerTable<
         downloadImportTemplate: tableImport.downloadImportTemplate,
         uploadImportPreview: tableImport.uploadImportPreview,
         setImportMapping: tableImport.setImportMapping,
+        setImportSlotMappings: tableImport.setImportSlotMappings,
         downloadImportErrorReport: tableImport.downloadImportErrorReport,
         commitImport: tableImport.commitImport,
         cancelImportPolling: tableImport.cancelImportPolling,

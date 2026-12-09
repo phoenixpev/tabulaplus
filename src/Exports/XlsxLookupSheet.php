@@ -16,10 +16,17 @@ use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use ReflectionFunction;
+use ReflectionNamedType;
+use ReflectionParameter;
 use Tabula\Columns\Column;
 use Tabula\Components\Cells\EnumCell;
 use Tabula\Components\Cells\SelectCell;
+use Tabula\Components\Cells\TagListCell;
 use Tabula\Exports\Drivers\CsvExportDriver;
+use Tabula\Imports\ImportColumn;
+use Tabula\Imports\ImportRelationSpec;
+use Tabula\Support\ContainerConfig;
 use Tabula\Support\ScalarNormalizer;
 use Throwable;
 use Traversable;
@@ -387,6 +394,150 @@ final readonly class XlsxLookupSheet
         );
     }
 
+    public function withAllowMultiple(bool $allowMultiple): self
+    {
+        if ($this->allowMultiple === $allowMultiple) {
+            return $this;
+        }
+
+        return new self(
+            columnKey: $this->columnKey,
+            sheetName: $this->sheetName,
+            headers: $this->headers,
+            rows: $this->rows,
+            allowMultiple: $allowMultiple,
+            maxValidationRows: $this->maxValidationRows,
+        );
+    }
+
+    public static function makeToggleSheet(string $checkedValue = 'Yes', string $uncheckedValue = 'No'): self
+    {
+        $checked = trim($checkedValue) !== '' ? $checkedValue : 'Yes';
+        $unchecked = trim($uncheckedValue) !== '' ? $uncheckedValue : 'No';
+
+        return new self(
+            columnKey: '__toggle',
+            sheetName: 'Ref_Toggle',
+            headers: ['Value'],
+            rows: [
+                [self::sanitizeCell($checked)],
+                [self::sanitizeCell($unchecked)],
+            ],
+            allowMultiple: false,
+        );
+    }
+
+    /**
+     * Resolve lookup sheets from ImportColumn relation/lookup specs merged with display-column auto-lookups and explicit sheets.
+     *
+     * @param  list<ImportColumn>  $importColumns
+     * @param  list<Column<mixed>>  $displayColumns
+     * @param  list<self>  $explicitSheets
+     * @return list<self>
+     */
+    public static function resolveForImportColumns(
+        array $importColumns,
+        array $displayColumns,
+        array $explicitSheets,
+        Request $request,
+        bool $includeAutoLookups = true,
+        bool $requireScopedAutoLookups = false,
+    ): array {
+        $allowedKeys = array_map(static fn (ImportColumn $col): string => $col->getKey(), $importColumns);
+        $allowedMap = array_flip($allowedKeys);
+        $byColumnKey = [];
+
+        foreach ($explicitSheets as $sheet) {
+            if (! $sheet instanceof self) {
+                continue;
+            }
+
+            if (! isset($allowedMap[$sheet->columnKey])) {
+                continue;
+            }
+
+            $byColumnKey[$sheet->columnKey] = $sheet;
+        }
+
+        /** @var array<string, Column<mixed>> $displayByKey */
+        $displayByKey = [];
+
+        foreach ($displayColumns as $displayCol) {
+            if ($displayCol instanceof Column) {
+                $displayByKey[$displayCol->getKey()] = $displayCol;
+            }
+        }
+
+        $defaultLimit = min(5000, ContainerConfig::int('tabula.exports.xlsx.default_lookup_limit', 500, 1));
+
+        foreach ($importColumns as $importCol) {
+            $colKey = $importCol->getKey();
+
+            if (isset($byColumnKey[$colKey])) {
+                continue;
+            }
+
+            if ($importCol->hasLookupOptions()) {
+                $options = $importCol->resolveLookupOptions($request);
+
+                if (is_array($options)) {
+                    $sheetName = $importCol->getLookupSheetName() ?? ('Ref_'.Str::studly($colKey));
+                    $allowMultiple = self::isImportColumnMulti($importCol, $displayByKey[$colKey] ?? null);
+                    $byColumnKey[$colKey] = self::make(
+                        columnKey: $colKey,
+                        sheetName: $sheetName,
+                        options: $options,
+                        allowMultiple: $allowMultiple,
+                    );
+
+                    continue;
+                }
+            }
+
+            if (! $includeAutoLookups || ! $importCol->hasRelationSpec()) {
+                continue;
+            }
+
+            $spec = $importCol->getRelationSpec();
+
+            if ($spec === null) {
+                continue;
+            }
+
+            if ($requireScopedAutoLookups && $spec->scope === null) {
+                continue;
+            }
+
+            $autoSheet = self::buildAutoLookupForImportColumn($importCol, $spec, $request, $defaultLimit);
+
+            if ($autoSheet !== null) {
+                $byColumnKey[$colKey] = $autoSheet;
+            }
+        }
+
+        if ($includeAutoLookups) {
+            foreach ($displayColumns as $column) {
+                if (! $column instanceof Column) {
+                    continue;
+                }
+
+                $colKey = $column->getKey();
+
+                if (! isset($allowedMap[$colKey]) || isset($byColumnKey[$colKey])) {
+                    continue;
+                }
+
+                $autoSheet = self::buildAutoLookupForColumn($column, $request);
+
+                if ($autoSheet !== null) {
+                    $byColumnKey[$colKey] = $autoSheet;
+                }
+            }
+        }
+
+        return self::deduplicateSheetNames(array_values($byColumnKey));
+    }
+
     /**
      * Merge explicit lookup sheets with optional auto-generated SelectCell/EnumCell lookups, filtered and deduplicated.
      *
@@ -441,10 +592,19 @@ final readonly class XlsxLookupSheet
             }
         }
 
+        return self::deduplicateSheetNames(array_values($byColumnKey));
+    }
+
+    /**
+     * @param  list<self>  $sheets
+     * @return list<self>
+     */
+    private static function deduplicateSheetNames(array $sheets): array
+    {
         $usedNames = [];
         $deduplicated = [];
 
-        foreach ($byColumnKey as $sheet) {
+        foreach ($sheets as $sheet) {
             $candidate = $sheet->sheetName;
 
             if (isset($usedNames[mb_strtolower($candidate, 'UTF-8')])) {
@@ -467,6 +627,163 @@ final readonly class XlsxLookupSheet
         return $deduplicated;
     }
 
+    private static function isImportColumnMulti(ImportColumn $importColumn, ?Column $displayColumn): bool
+    {
+        $spec = $importColumn->getRelationSpec();
+
+        if ($spec !== null && in_array($spec->kind, [
+            ImportRelationSpec::KIND_BELONGS_TO_MANY,
+            ImportRelationSpec::KIND_HAS_MANY,
+            ImportRelationSpec::KIND_MORPH_MANY,
+            ImportRelationSpec::KIND_NESTED_RELATION,
+        ], true)) {
+            return true;
+        }
+
+        if ($displayColumn !== null) {
+            $component = $displayColumn->getComponent();
+
+            if ($component instanceof TagListCell) {
+                return true;
+            }
+
+            if ($component instanceof SelectCell && $component->isMultiple()) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static function buildAutoLookupForImportColumn(
+        ImportColumn $column,
+        ImportRelationSpec $spec,
+        Request $request,
+        int $limit,
+    ): ?self {
+        $colKey = $column->getKey();
+        $sheetName = 'Ref_'.Str::studly($colKey);
+
+        if ($spec->kind === ImportRelationSpec::KIND_BELONGS_TO || $spec->kind === ImportRelationSpec::KIND_BELONGS_TO_MANY) {
+            /** @var class-string<Model> $modelClass */
+            $modelClass = $spec->modelClass;
+            $query = $modelClass::query();
+            self::applyScopeClosure($query, $spec->scope, $request);
+
+            return self::fromQuery(
+                columnKey: $colKey,
+                sheetName: $sheetName,
+                query: $query,
+                valueColumn: $spec->lookupColumn,
+                labelColumn: $column->getLookupLabelColumn(),
+                allowMultiple: $spec->kind === ImportRelationSpec::KIND_BELONGS_TO_MANY,
+                limit: $limit,
+            );
+        }
+
+        if ($spec->kind === ImportRelationSpec::KIND_NESTED_RELATION) {
+            /** @var class-string<Model> $parentClass */
+            $parentClass = $spec->parentModelClass;
+            $parentQuery = $parentClass::query();
+            self::applyScopeClosure($parentQuery, $spec->scope, $request);
+            [, $childRel] = explode('.', (string) $spec->relation, 2);
+
+            return self::fromNestedQuery(
+                columnKey: $colKey,
+                sheetName: $sheetName,
+                parentQuery: $parentQuery,
+                childRelation: $childRel,
+                parentColumn: $spec->parentLookup,
+                childColumn: $spec->childLookup,
+                pathDelimiter: $spec->pathDelimiter,
+                allowMultiple: true,
+                limit: $limit,
+            );
+        }
+
+        if ($spec->kind === ImportRelationSpec::KIND_MORPH_TO) {
+            $values = [];
+            $remaining = $limit;
+
+            foreach ($spec->morphMap as $alias => $targetClass) {
+                if ($remaining <= 0) {
+                    break;
+                }
+
+                $query = $targetClass::query();
+                self::applyScopeClosure($query, $spec->scope, $request, (string) $alias);
+                $records = $query->select([$spec->lookupColumn])->limit($remaining)->get();
+
+                foreach ($records as $record) {
+                    $rawVal = self::extractDisplayString(data_get($record, $spec->lookupColumn));
+
+                    if ($rawVal !== null) {
+                        $values[] = $alias.$spec->delimiter.$rawVal;
+                        $remaining--;
+                    }
+                }
+            }
+
+            return self::make(
+                columnKey: $colKey,
+                sheetName: $sheetName,
+                options: $values,
+                allowMultiple: false,
+            );
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  EloquentBuilder<Model>  $query
+     */
+    private static function applyScopeClosure(EloquentBuilder $query, ?Closure $scope, Request $request, ?string $morphAlias = null): void
+    {
+        if ($scope === null) {
+            return;
+        }
+
+        $params = (new ReflectionFunction($scope))->getParameters();
+
+        if ($morphAlias === null) {
+            if (count($params) <= 1) {
+                $scope($query);
+            } else {
+                $scope($query, $request);
+            }
+
+            return;
+        }
+
+        if (count($params) <= 1) {
+            $scope($query);
+        } elseif (count($params) === 2) {
+            if (self::isRequestParam($params[1])) {
+                $scope($query, $request);
+            } else {
+                $scope($query, $morphAlias);
+            }
+        } else {
+            if (self::isRequestParam($params[1])) {
+                $scope($query, $request, $morphAlias);
+            } else {
+                $scope($query, $morphAlias, $request);
+            }
+        }
+    }
+
+    private static function isRequestParam(ReflectionParameter $parameter): bool
+    {
+        $type = $parameter->getType();
+
+        if ($type instanceof ReflectionNamedType && is_a($type->getName(), Request::class, true)) {
+            return true;
+        }
+
+        return $type === null && in_array($parameter->getName(), ['request', 'req'], true);
+    }
+
     /**
      * @param  Column<mixed>  $column
      */
@@ -483,7 +800,36 @@ final readonly class XlsxLookupSheet
                 return null;
             }
 
-            return self::makeFromValueLabelPairs($column->getKey(), $sheetName, $options);
+            return self::makeFromValueLabelPairs(
+                $column->getKey(),
+                $sheetName,
+                $options,
+                allowMultiple: $component->isMultiple(),
+            );
+        }
+
+        if ($component instanceof TagListCell) {
+            $labels = $component->getLabels();
+
+            if ($labels === []) {
+                return null;
+            }
+
+            $options = [];
+
+            foreach ($labels as $value => $label) {
+                $options[] = [
+                    'value' => (string) $value,
+                    'label' => (string) $label,
+                ];
+            }
+
+            return self::makeFromValueLabelPairs(
+                $column->getKey(),
+                $sheetName,
+                $options,
+                allowMultiple: true,
+            );
         }
 
         if ($component instanceof EnumCell) {
@@ -513,7 +859,7 @@ final readonly class XlsxLookupSheet
                 return null;
             }
 
-            return self::makeFromValueLabelPairs($column->getKey(), $sheetName, $options);
+            return self::makeFromValueLabelPairs($column->getKey(), $sheetName, $options, allowMultiple: false);
         }
 
         return null;
@@ -522,8 +868,12 @@ final readonly class XlsxLookupSheet
     /**
      * @param  list<array{value: string, label: string, tone?: string}>  $options
      */
-    private static function makeFromValueLabelPairs(string $columnKey, string $sheetName, array $options): self
-    {
+    private static function makeFromValueLabelPairs(
+        string $columnKey,
+        string $sheetName,
+        array $options,
+        bool $allowMultiple = false,
+    ): self {
         $hasDistinctLabels = false;
 
         foreach ($options as $option) {
@@ -539,6 +889,7 @@ final readonly class XlsxLookupSheet
                 columnKey: $columnKey,
                 sheetName: $sheetName,
                 options: array_values(array_map(static fn (array $opt): string => (string) $opt['value'], $options)),
+                allowMultiple: $allowMultiple,
             );
         }
 
@@ -546,6 +897,7 @@ final readonly class XlsxLookupSheet
             columnKey: $columnKey,
             sheetName: $sheetName,
             options: $options,
+            allowMultiple: $allowMultiple,
         );
     }
 

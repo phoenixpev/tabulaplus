@@ -1490,11 +1490,13 @@ final class ImportRelationResolver
     }
 
     /**
+     * Resolve static or dynamic createDefaults attributes, supporting Request/value/row closure signatures.
+     *
      * @param  array<string, mixed>|Closure  $createDefaults
      * @param  array<string, mixed>  $rowAttributes
      * @return array<string, mixed>
      */
-    private function resolveCreateDefaults(
+    public function resolveCreateDefaults(
         array|Closure $createDefaults,
         mixed $value,
         array $rowAttributes,

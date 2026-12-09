@@ -12,6 +12,7 @@ import type { TableSchema } from '../types/schema'
 import type { TableHttpClient, TableTransport } from '../types/transport'
 import type {
     ActionDownloadResponse,
+    ImportCommitPayload,
     ImportPreviewResponse,
     TableEndpoints,
 } from '../types/wire'
@@ -27,16 +28,26 @@ export interface UseTableImportOptions {
 
 export interface UseTableImportReturn {
     importState: Readonly<Ref<TableImportState>>
-    downloadImportTemplate: () => Promise<void>
+    downloadImportTemplate: (format?: 'csv' | 'xlsx') => Promise<void>
     uploadImportPreview: (
         file: File,
         mapping?: Record<string, string>,
+        slotMappings?: Record<string, string[]>,
     ) => Promise<ImportPreviewResponse | null>
     setImportMapping: (mapping: Record<string, string>) => void
+    setImportSlotMappings: (slotMappings: Record<string, string[]>) => void
     downloadImportErrorReport: () => void
     commitImport: (skipInvalidRows?: boolean) => Promise<void>
     cancelImportPolling: () => void
     resetImport: () => void
+}
+
+function cloneSlotMappings(source: Record<string, string[]>): Record<string, string[]> {
+    const cloned: Record<string, string[]> = {}
+    for (const [colKey, headers] of Object.entries(source)) {
+        cloned[colKey] = [...headers]
+    }
+    return cloned
 }
 
 function createInitialImportState(): TableImportState {
@@ -46,6 +57,7 @@ function createInitialImportState(): TableImportState {
         file: null,
         preview: null,
         mapping: {},
+        slotMappings: {},
         skipInvalidRows: false,
         importId: null,
         processedRows: 0,
@@ -130,7 +142,7 @@ export function useTableImport(options: UseTableImportOptions): UseTableImportRe
         importState.value = createInitialImportState()
     }
 
-    async function downloadImportTemplate(): Promise<void> {
+    async function downloadImportTemplate(format?: 'csv' | 'xlsx'): Promise<void> {
         const endpoint = options.endpoints.value.import_template
         if (!endpoint) {
             return
@@ -141,16 +153,24 @@ export function useTableImport(options: UseTableImportOptions): UseTableImportRe
             return
         }
 
+        const requestUrl =
+            format === 'xlsx'
+                ? `${safeUrl}${safeUrl.includes('?') ? '&' : '?'}format=xlsx`
+                : format === 'csv'
+                  ? `${safeUrl}${safeUrl.includes('?') ? '&' : '?'}format=csv`
+                  : safeUrl
+        const fallbackFilename = `${options.schema.value.name}-import-template.${format === 'xlsx' ? 'xlsx' : 'csv'}`
+
         try {
             const response = await options.httpClient.request<ActionDownloadResponse | Blob>({
-                url: safeUrl,
+                url: requestUrl,
                 method: 'GET',
                 responseType: 'auto',
             })
 
             const data = response.data
             if (data instanceof Blob) {
-                triggerBlobDownload(data, `${options.schema.value.name}-import-template.csv`)
+                triggerBlobDownload(data, fallbackFilename)
                 return
             }
             if (
@@ -159,10 +179,7 @@ export function useTableImport(options: UseTableImportOptions): UseTableImportRe
                 'mode' in data &&
                 data.mode === 'download'
             ) {
-                triggerBlobDownload(
-                    data.blob,
-                    data.filename ?? `${options.schema.value.name}-import-template.csv`,
-                )
+                triggerBlobDownload(data.blob, data.filename ?? fallbackFilename)
             }
         } catch (err) {
             const errObj = err instanceof Error ? err : new Error(String(err))
@@ -177,6 +194,7 @@ export function useTableImport(options: UseTableImportOptions): UseTableImportRe
     async function uploadImportPreview(
         file: File,
         mapping?: Record<string, string>,
+        slotMappings?: Record<string, string[]>,
     ): Promise<ImportPreviewResponse | null> {
         const endpoint = options.endpoints.value.import_preview
         if (!endpoint) {
@@ -188,6 +206,13 @@ export function useTableImport(options: UseTableImportOptions): UseTableImportRe
         if (mapping) {
             for (const [colKey, headerName] of Object.entries(mapping)) {
                 formData.append(`mapping[${colKey}]`, headerName)
+            }
+        }
+        if (slotMappings) {
+            for (const [colKey, headers] of Object.entries(slotMappings)) {
+                headers.forEach((headerName, idx) => {
+                    formData.append(`slot_mappings[${colKey}][${idx}]`, headerName)
+                })
             }
         }
 
@@ -209,6 +234,9 @@ export function useTableImport(options: UseTableImportOptions): UseTableImportRe
                 file,
                 preview,
                 mapping: { ...preview.detected_mapping },
+                slotMappings: preview.detected_slot_mappings
+                    ? cloneSlotMappings(preview.detected_slot_mappings)
+                    : {},
                 totalRows: preview.total_rows,
                 errorReportUrl: safeErrorReport || null,
                 error: null,
@@ -234,6 +262,13 @@ export function useTableImport(options: UseTableImportOptions): UseTableImportRe
         importState.value = {
             ...importState.value,
             mapping: { ...mapping },
+        }
+    }
+
+    function setImportSlotMappings(slotMappings: Record<string, string[]>): void {
+        importState.value = {
+            ...importState.value,
+            slotMappings: cloneSlotMappings(slotMappings),
         }
     }
 
@@ -264,13 +299,22 @@ export function useTableImport(options: UseTableImportOptions): UseTableImportRe
         }
 
         try {
+            const includeSlotMappings =
+                preview.detected_slot_mappings !== undefined ||
+                Object.keys(importState.value.slotMappings).length > 0
+
+            const commitPayload: ImportCommitPayload = {
+                import_token: preview.import_token,
+                mapping: { ...importState.value.mapping },
+                ...(includeSlotMappings
+                    ? { slot_mappings: cloneSlotMappings(importState.value.slotMappings) }
+                    : {}),
+                skip_invalid_rows: skipInvalid,
+            }
+
             const response = await options.transport.importCommit(
                 endpoint,
-                {
-                    import_token: preview.import_token,
-                    mapping: { ...importState.value.mapping },
-                    skip_invalid_rows: skipInvalid,
-                },
+                commitPayload,
                 { idempotencyKey: generateIdempotencyKey() },
             )
 
@@ -323,6 +367,7 @@ export function useTableImport(options: UseTableImportOptions): UseTableImportRe
         downloadImportTemplate,
         uploadImportPreview,
         setImportMapping,
+        setImportSlotMappings,
         downloadImportErrorReport,
         commitImport,
         cancelImportPolling,

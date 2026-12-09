@@ -5,6 +5,7 @@ import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
+import type { ImportDetectedSheet, ImportPreviewError } from '../types/wire'
 import { computeProgressPercent } from '../utils/progress'
 
 const props = defineProps<{
@@ -54,10 +55,87 @@ const acceptAttr = computed(() => {
 
 const importColumns = computed(() => props.table.schema.value.imports?.columns ?? [])
 
+const supportsXlsxImport = computed(
+    () => props.table.schema.value.imports?.formats.includes('xlsx') ?? false,
+)
+
+const detectedSheets = computed<readonly ImportDetectedSheet[]>(
+    () => props.table.importState.value.preview?.detected_sheets ?? [],
+)
+
+const showDetectedSheets = computed(() => detectedSheets.value.length > 1)
+
+const showCsvCompanionNotice = computed(() => {
+    const preview = props.table.importState.value.preview
+    const companionCount = props.table.schema.value.imports?.companion_sheets?.length ?? 0
+    return preview !== null && companionCount > 0 && preview.detected_delimiter !== 'xlsx'
+})
+
+const visiblePreviewErrors = computed<readonly ImportPreviewError[]>(() =>
+    (props.table.importState.value.preview?.errors ?? []).slice(0, 25),
+)
+
 const progressPercent = computed(() => {
     const state = props.table.importState.value
     return computeProgressPercent(state.processedRows, state.totalRows)
 })
+
+function getActiveSlotHeaders(colKey: string): readonly string[] | null {
+    const headers = props.table.importState.value.slotMappings[colKey]
+    return headers && headers.length >= 1 ? headers : null
+}
+
+function getDetectedSlotHeaders(colKey: string): readonly string[] | null {
+    const headers = props.table.importState.value.preview?.detected_slot_mappings?.[colKey]
+    return headers && headers.length >= 1 ? headers : null
+}
+
+function formatSlotSummary(colKey: string): string {
+    const headers = getActiveSlotHeaders(colKey)
+    if (!headers) {
+        return ''
+    }
+    const first = headers[0] ?? ''
+    const last = headers[headers.length - 1] ?? ''
+    const range = headers.length === 1 ? first : `${first} – ${last}`
+    return translate(props.table.schema.value, plugin.t, 'imports.slot_columns_merged', {
+        count: headers.length,
+        range,
+        first,
+        last,
+    })
+}
+
+function switchToSingleColumnMapping(colKey: string): void {
+    const next = { ...props.table.importState.value.slotMappings }
+    delete next[colKey]
+    props.table.setImportSlotMappings(next)
+}
+
+function restoreSlotMapping(colKey: string): void {
+    const detected = getDetectedSlotHeaders(colKey)
+    if (!detected) {
+        return
+    }
+    props.table.setImportSlotMappings({
+        ...props.table.importState.value.slotMappings,
+        [colKey]: [...detected],
+    })
+}
+
+function formatErrorLocation(err: ImportPreviewError): string {
+    return err.sheet ? `${err.sheet}!Row ${err.row}` : `Row ${err.row}`
+}
+
+function sheetBadgeClass(role: ImportDetectedSheet['role']): string {
+    if (role === 'primary') {
+        return 'border-tabula-accent/40 bg-tabula-accent/10 text-tabula-text'
+    }
+    if (role === 'lookup' || role === 'ignored') {
+        return 'border-tabula-border bg-tabula-surface text-tabula-muted'
+    }
+    return 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-200'
+}
 
 function onFileChange(event: Event): void {
     const target = event.target
@@ -160,15 +238,27 @@ function onClose(): void {
                             Max {{ props.table.schema.value.imports.max_rows }} rows ({{ props.table.schema.value.imports.max_file_size_kb }} KB)
                         </p>
                     </div>
-                    <button
-                        type="button"
-                        data-tabula-import-template
-                        class="inline-flex min-h-8 items-center gap-1.5 rounded border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                        @click="props.table.downloadImportTemplate()"
-                    >
-                        <component :is="downloadIcon" class="h-3.5 w-3.5 text-tabula-muted" />
-                        <span>{{ translate(props.table.schema.value, plugin.t, 'imports.download_template') }}</span>
-                    </button>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <button
+                            type="button"
+                            data-tabula-import-template
+                            class="inline-flex min-h-8 items-center gap-1.5 rounded border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                            @click="props.table.downloadImportTemplate()"
+                        >
+                            <component :is="downloadIcon" class="h-3.5 w-3.5 text-tabula-muted" />
+                            <span>{{ translate(props.table.schema.value, plugin.t, 'imports.download_template') }}</span>
+                        </button>
+                        <button
+                            v-if="supportsXlsxImport"
+                            type="button"
+                            data-tabula-import-template-xlsx
+                            class="inline-flex min-h-8 items-center gap-1.5 rounded border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                            @click="props.table.downloadImportTemplate('xlsx')"
+                        >
+                            <component :is="downloadIcon" class="h-3.5 w-3.5 text-tabula-muted" />
+                            <span>{{ translate(props.table.schema.value, plugin.t, 'imports.download_template_xlsx') }}</span>
+                        </button>
+                    </div>
                 </div>
 
                 <div class="flex flex-col gap-1.5">
@@ -257,6 +347,47 @@ function onClose(): void {
                     </button>
                 </div>
 
+                <div
+                    v-if="showDetectedSheets"
+                    data-tabula-import-sheets
+                    class="space-y-1.5 rounded-md border border-tabula-border bg-tabula-surface-subtle p-3"
+                >
+                    <p class="text-xs font-semibold text-tabula-text">
+                        {{ translate(props.table.schema.value, plugin.t, 'imports.workbook_sheets') }}
+                    </p>
+                    <div class="flex flex-wrap gap-1.5">
+                        <span
+                            v-for="sheet in detectedSheets"
+                            :key="sheet.name"
+                            :data-tabula-import-sheet="sheet.name"
+                            class="inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-xs"
+                            :class="sheetBadgeClass(sheet.role)"
+                        >
+                            <span class="font-medium">{{ sheet.name }}</span>
+                            <span class="text-tabula-muted">
+                                · {{ translate(props.table.schema.value, plugin.t, `imports.sheet_roles.${sheet.role}`) }}
+                            </span>
+                            <template v-if="sheet.role !== 'lookup' && sheet.role !== 'ignored'">
+                                <span class="text-emerald-700 dark:text-emerald-300">
+                                    · {{ translate(props.table.schema.value, plugin.t, 'imports.valid_rows', { count: String(sheet.valid_rows) }) }}
+                                </span>
+                                <span v-if="sheet.invalid_rows > 0" class="font-medium text-tabula-danger">
+                                    · {{ translate(props.table.schema.value, plugin.t, 'imports.invalid_rows', { count: String(sheet.invalid_rows) }) }}
+                                </span>
+                            </template>
+                        </span>
+                    </div>
+                </div>
+
+                <p
+                    v-if="showCsvCompanionNotice"
+                    data-tabula-import-csv-notice
+                    role="status"
+                    class="rounded-md border border-amber-300/70 bg-amber-50/70 px-3 py-2 text-xs text-amber-900 dark:border-amber-700/60 dark:bg-amber-950/30 dark:text-amber-200"
+                >
+                    {{ translate(props.table.schema.value, plugin.t, 'imports.csv_child_sheet_notice') }}
+                </p>
+
                 <div v-if="importColumns.length > 0" class="space-y-2">
                     <p class="text-xs font-semibold text-tabula-text">Column mapping</p>
                     <div class="space-y-2 rounded-md border border-tabula-border p-3">
@@ -265,28 +396,97 @@ function onClose(): void {
                             :key="col.key"
                             class="grid grid-cols-1 items-center gap-2 sm:grid-cols-2"
                         >
-                            <label :for="`tabula-import-map-${col.key}`" class="text-xs font-medium text-tabula-text">
+                            <label
+                                :for="getActiveSlotHeaders(col.key) === null ? `tabula-import-map-${col.key}` : undefined"
+                                class="text-xs font-medium text-tabula-text"
+                            >
                                 {{ col.label }}
                                 <span v-if="col.required" class="text-tabula-danger">*</span>
                             </label>
-                            <select
-                                :id="`tabula-import-map-${col.key}`"
-                                :data-tabula-import-map="col.key"
-                                :value="props.table.importState.value.mapping[col.key] ?? ''"
-                                class="min-h-8 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs text-tabula-text"
-                                @change="onMappingChange(col.key, $event)"
+                            <div
+                                v-if="getActiveSlotHeaders(col.key) !== null"
+                                :data-tabula-import-slot-group="col.key"
+                                class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-tabula-accent/40 bg-tabula-accent/10 px-2.5 py-1 text-xs"
                             >
-                                <option value="">— Unmapped —</option>
-                                <option
-                                    v-for="header in props.table.importState.value.preview.headers"
-                                    :key="header"
-                                    :value="header"
+                                <span class="font-medium text-tabula-text">
+                                    {{ formatSlotSummary(col.key) }}
+                                </span>
+                                <button
+                                    type="button"
+                                    :data-tabula-import-slot-toggle="col.key"
+                                    class="shrink-0 font-medium text-tabula-accent underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                    @click="switchToSingleColumnMapping(col.key)"
                                 >
-                                    {{ header }}
-                                </option>
-                            </select>
+                                    {{ translate(props.table.schema.value, plugin.t, 'imports.use_single_column_mapping') }}
+                                </button>
+                            </div>
+                            <div v-else class="flex items-center gap-2">
+                                <select
+                                    :id="`tabula-import-map-${col.key}`"
+                                    :data-tabula-import-map="col.key"
+                                    :value="props.table.importState.value.mapping[col.key] ?? ''"
+                                    class="min-h-8 w-full rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs text-tabula-text"
+                                    @change="onMappingChange(col.key, $event)"
+                                >
+                                    <option value="">— Unmapped —</option>
+                                    <option
+                                        v-for="header in props.table.importState.value.preview.headers"
+                                        :key="header"
+                                        :value="header"
+                                    >
+                                        {{ header }}
+                                    </option>
+                                </select>
+                                <button
+                                    v-if="getDetectedSlotHeaders(col.key) !== null"
+                                    type="button"
+                                    :data-tabula-import-slot-restore="col.key"
+                                    class="shrink-0 text-xs font-medium text-tabula-accent underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                    @click="restoreSlotMapping(col.key)"
+                                >
+                                    {{ translate(props.table.schema.value, plugin.t, 'imports.use_slot_mapping') }}
+                                </button>
+                            </div>
                         </div>
                     </div>
+                </div>
+
+                <div
+                    v-if="visiblePreviewErrors.length > 0"
+                    data-tabula-import-errors
+                    class="max-h-48 overflow-y-auto rounded-md border border-rose-200 dark:border-rose-900/60"
+                >
+                    <table class="w-full border-collapse text-start text-xs">
+                        <thead class="sticky top-0 bg-rose-50 text-tabula-danger dark:bg-rose-950/60">
+                            <tr>
+                                <th scope="col" class="px-2.5 py-1.5 text-start font-semibold">
+                                    {{ translate(props.table.schema.value, plugin.t, 'imports.error_location') }}
+                                </th>
+                                <th scope="col" class="px-2.5 py-1.5 text-start font-semibold">
+                                    {{ translate(props.table.schema.value, plugin.t, 'imports.error_field') }}
+                                </th>
+                                <th scope="col" class="px-2.5 py-1.5 text-start font-semibold">
+                                    {{ translate(props.table.schema.value, plugin.t, 'imports.error_message') }}
+                                </th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-rose-100 bg-tabula-surface dark:divide-rose-950/60">
+                            <tr
+                                v-for="(err, idx) in visiblePreviewErrors"
+                                :key="`${idx}-${err.sheet ?? ''}-${err.row}-${err.field}`"
+                            >
+                                <td class="whitespace-nowrap px-2.5 py-1.5 font-mono text-[11px] text-tabula-text">
+                                    {{ formatErrorLocation(err) }}
+                                </td>
+                                <td class="whitespace-nowrap px-2.5 py-1.5 font-medium text-tabula-text">
+                                    {{ err.field }}
+                                </td>
+                                <td class="px-2.5 py-1.5 text-tabula-muted">
+                                    {{ err.message }}
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
                 </div>
 
                 <label class="flex items-center gap-2 text-xs font-medium text-tabula-text">

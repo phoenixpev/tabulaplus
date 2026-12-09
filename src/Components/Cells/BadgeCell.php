@@ -49,6 +49,14 @@ class BadgeCell extends CellComponent
         return $this;
     }
 
+    /**
+     * @return array<int|string, string>
+     */
+    public function getLabels(): array
+    {
+        return $this->labels;
+    }
+
     public function defaultTone(string $tone): static
     {
         $this->defaultTone = $tone;
