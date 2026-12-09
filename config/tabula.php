@@ -259,6 +259,7 @@ return [
         'cache_ttl_seconds' => 300,
         'summary_cache_ttl_seconds' => 120,
         'daily_limit' => null,
+        'row_drill_down_candidate_limit' => 10, // bounded candidate scan window for policy-filtered top-row resolution (hard ceiling 20)
         'drivers' => [
             'null' => [],
             'array' => [],

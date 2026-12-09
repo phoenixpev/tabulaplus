@@ -7,6 +7,7 @@ namespace Tabula\Ai;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
+use Illuminate\Support\Str;
 use Tabula\AbstractTable;
 use Tabula\Ai\DTO\AiAggregateSnapshot;
 use Tabula\Ai\DTO\AiImportAssistRequest;
@@ -28,6 +29,7 @@ use Tabula\Components\Cells\MoneyCell;
 use Tabula\Components\Cells\ProgressCell;
 use Tabula\Components\Cells\TagListCell;
 use Tabula\Components\Cells\ToggleCell;
+use Tabula\Components\ExpandableRow;
 use Tabula\Filters\CallbackFilter;
 use Tabula\Filters\DateRangeFilter;
 use Tabula\Filters\Filter;
@@ -41,6 +43,7 @@ use Tabula\Imports\ImportColumn;
 use Tabula\Imports\ImportConfig;
 use Tabula\Query\TableExecutionResult;
 use Tabula\Query\TableQueryEngine;
+use Tabula\Security\PolicyResolver;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
@@ -73,14 +76,46 @@ final class AiSchemaSanitizer
 
     /**
      * @param  AbstractTable<mixed>  $table
+     * @param  list<string>  $clientLinkedTables
      */
     public function buildSchema(
         AbstractTable $table,
         TableConfig $config,
         AiConfig $aiConfig,
         Request $request,
+        array $clientLinkedTables = [],
     ): AiTableSchema {
         self::$requestSchemaCache ??= new WeakMap;
+
+        $sanitizedClientLinkedTables = $this->sanitizeClientLinkedTables($clientLinkedTables);
+        $rowComponent = $table->rowComponent();
+        $hasExpandableRow = $rowComponent instanceof ExpandableRow;
+        $linkBusMode = $aiConfig->getRowDrillDownLinkBusMode();
+        $mergedLinkedTables = $this->mergeLinkedTables(
+            $aiConfig->getRowDrillDownLinkedTables(),
+            $sanitizedClientLinkedTables,
+            $linkBusMode,
+        );
+        $hasLinkBus = match ($linkBusMode) {
+            'disabled' => false,
+            'enabled' => true,
+            default => $mergedLinkedTables !== [],
+        };
+
+        $effectiveQuery = $aiConfig->allowsQuery()
+            && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
+        $drillDownAuthorized = $aiConfig->allowsRowDrillDown()
+            && ($hasExpandableRow || $hasLinkBus)
+            && PolicyResolver::authorizeAi($aiConfig, 'row_drill_down', $table, $config, $request);
+
+        $effectiveCanOpenDetail = $drillDownAuthorized && $hasExpandableRow;
+        $effectiveCanFocusLinkBus = $drillDownAuthorized && $hasLinkBus;
+        $effectiveRowDrillDown = $effectiveCanOpenDetail || $effectiveCanFocusLinkBus;
+
+        $detailPresentation = $effectiveCanOpenDetail ? $rowComponent->getPresentation()->value : null;
+        $detailTabs = $effectiveCanOpenDetail ? $this->toOptionList($aiConfig->getRowDrillDownDetailTabs()) : [];
+        $subTables = $effectiveCanOpenDetail ? $this->toOptionList($aiConfig->getRowDrillDownSubTables()) : [];
+        $linkedTables = $effectiveCanFocusLinkBus ? $mergedLinkedTables : [];
 
         $locale = app()->getLocale();
         $timezone = $config->resolveTimezone($request);
@@ -96,6 +131,14 @@ final class AiSchemaSanitizer
             $locale,
             $timezone,
             $userKey,
+            $effectiveQuery ? '1' : '0',
+            $effectiveCanOpenDetail ? '1' : '0',
+            $effectiveCanFocusLinkBus ? '1' : '0',
+            (string) ($detailPresentation ?? ''),
+            json_encode($detailTabs, JSON_THROW_ON_ERROR),
+            json_encode($subTables, JSON_THROW_ON_ERROR),
+            json_encode($linkedTables, JSON_THROW_ON_ERROR),
+            implode(',', $sanitizedClientLinkedTables),
         ]);
 
         $bucket = self::$requestSchemaCache[$request] ?? [];
@@ -266,6 +309,17 @@ final class AiSchemaSanitizer
             'view_modes' => $viewModes,
             'per_page_options' => $perPageOptions,
             'system_context' => $systemContext,
+            'query_enabled' => $effectiveQuery,
+            'row_drill_down' => $effectiveRowDrillDown
+                ? [
+                    'can_open_detail' => $effectiveCanOpenDetail,
+                    'can_focus_link_bus' => $effectiveCanFocusLinkBus,
+                    'presentation' => $detailPresentation,
+                    'detail_tabs' => $detailTabs,
+                    'sub_tables' => $subTables,
+                    'linked_tables' => $linkedTables,
+                ]
+                : null,
         ], JSON_THROW_ON_ERROR));
 
         $schema = new AiTableSchema(
@@ -287,6 +341,14 @@ final class AiSchemaSanitizer
             viewModes: $viewModes,
             perPageOptions: $perPageOptions,
             systemContext: $systemContext,
+            queryEnabled: $effectiveQuery,
+            rowDrillDownEnabled: $effectiveRowDrillDown,
+            canOpenDetail: $effectiveCanOpenDetail,
+            canFocusLinkBus: $effectiveCanFocusLinkBus,
+            detailPresentation: $detailPresentation,
+            detailTabs: $detailTabs,
+            subTables: $subTables,
+            linkedTables: $linkedTables,
         );
 
         $bucket = self::$requestSchemaCache[$request] ?? [];
@@ -877,5 +939,90 @@ final class AiSchemaSanitizer
         $value = (string) preg_replace('/(?<!\d)(?:\d[ \-]*?){13,19}(?!\d)/', '[REDACTED_CARD]', $value);
 
         return $value;
+    }
+
+    /**
+     * @param  list<string>  $clientLinkedTables
+     * @return list<string>
+     */
+    private function sanitizeClientLinkedTables(array $clientLinkedTables): array
+    {
+        $sanitized = [];
+
+        foreach ($clientLinkedTables as $slug) {
+            if (! is_string($slug)) {
+                continue;
+            }
+
+            $clean = trim($slug);
+
+            if ($clean === '' || preg_match('/^[a-zA-Z0-9_-]{1,64}$/', $clean) !== 1) {
+                continue;
+            }
+
+            if (! in_array($clean, $sanitized, true)) {
+                $sanitized[] = $clean;
+            }
+
+            if (count($sanitized) >= 10) {
+                break;
+            }
+        }
+
+        return $sanitized;
+    }
+
+    /**
+     * @param  array<string, string>  $serverLinkedTables
+     * @param  list<string>  $clientLinkedTables
+     * @return list<array{key: string, label: string}>
+     */
+    private function mergeLinkedTables(array $serverLinkedTables, array $clientLinkedTables, string $linkBusMode): array
+    {
+        if ($linkBusMode === 'disabled') {
+            return [];
+        }
+
+        $merged = [];
+        $seen = [];
+
+        foreach ($serverLinkedTables as $key => $label) {
+            $merged[] = ['key' => $key, 'label' => $label];
+            $seen[$key] = true;
+
+            if (count($merged) >= 12) {
+                return $merged;
+            }
+        }
+
+        foreach ($clientLinkedTables as $slug) {
+            if (isset($seen[$slug])) {
+                continue;
+            }
+
+            $seen[$slug] = true;
+            $merged[] = ['key' => $slug, 'label' => Str::headline($slug)];
+
+            if (count($merged) >= 12) {
+                break;
+            }
+        }
+
+        return $merged;
+    }
+
+    /**
+     * @param  array<string, string>  $map
+     * @return list<array{key: string, label: string}>
+     */
+    private function toOptionList(array $map): array
+    {
+        $options = [];
+
+        foreach ($map as $key => $label) {
+            $options[] = ['key' => $key, 'label' => $label];
+        }
+
+        return $options;
     }
 }

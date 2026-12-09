@@ -1,11 +1,15 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import { buildProposalChipKey } from '../composables/useTableAi'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 import type { AiProposedChip } from '../types/wire'
+
+const TableAiRowDrillDownPreview = defineAsyncComponent(
+    () => import('@tabula/components/TableAiRowDrillDownPreview.vue'),
+)
 
 const props = defineProps<{
     table: UseServerTableReturn<TCells>
@@ -60,14 +64,108 @@ const isLoading = computed<boolean>(() => props.table.ai.queryStatus.value === '
 
 const activeProposal = computed(() => props.table.ai.proposal.value)
 
-const allChipsExcluded = computed<boolean>(() => {
+const hasActiveQueryChips = computed<boolean>(() => {
     const current = activeProposal.value
-    if (!current || current.applied_chips.length === 0) {
+    if (!current) {
         return false
     }
+    if (current.applied_chips.length === 0) {
+        return Object.values(current.patch).some((val) => val !== undefined)
+    }
     const excluded = props.table.ai.excludedChipKeys.value
-    return current.applied_chips.every((chip) => excluded.has(buildProposalChipKey(chip)))
+    return current.applied_chips.some((chip) => !excluded.has(buildProposalChipKey(chip)))
 })
+
+const hasMatchedDrillDown = computed<boolean>(() =>
+    Boolean(
+        activeProposal.value?.row_drill_down?.matched &&
+            activeProposal.value.row_drill_down.target !== null,
+    ),
+)
+
+const hasApplicableChanges = computed<boolean>(
+    () => hasActiveQueryChips.value || hasMatchedDrillDown.value,
+)
+
+const applyButtonLabel = computed<string>(() => {
+    const s = props.table.schema.value
+    const current = activeProposal.value
+    if (!hasMatchedDrillDown.value || !current?.row_drill_down) {
+        return translate(s, plugin.t, 'ai.apply')
+    }
+    const action = current.row_drill_down.rule.action
+    const withQuery = hasActiveQueryChips.value
+    if (action === 'open_detail') {
+        return translate(
+            s,
+            plugin.t,
+            withQuery ? 'ai.drill_down_cta_apply_and_open' : 'ai.drill_down_cta_open',
+        )
+    }
+    if (action === 'focus_link_bus') {
+        return translate(
+            s,
+            plugin.t,
+            withQuery ? 'ai.drill_down_cta_apply_and_focus' : 'ai.drill_down_cta_focus',
+        )
+    }
+    return translate(
+        s,
+        plugin.t,
+        withQuery ? 'ai.drill_down_cta_apply_and_both' : 'ai.drill_down_cta_both',
+    )
+})
+
+const appliedDrillDownNotice = computed<string | null>(() => {
+    const summary = props.table.ai.lastAppliedDrillDownSummary.value
+    if (!summary) {
+        return null
+    }
+    const s = props.table.schema.value
+    let base: string
+    if (summary.action === 'open_detail') {
+        base = translate(s, plugin.t, 'ai.drill_down_applied_opened', {
+            label: summary.primaryLabel,
+        })
+    } else if (summary.action === 'focus_link_bus') {
+        base = translate(s, plugin.t, 'ai.drill_down_applied_focused', {
+            label: summary.primaryLabel,
+        })
+    } else {
+        base = translate(s, plugin.t, 'ai.drill_down_applied_both', {
+            label: summary.primaryLabel,
+        })
+    }
+
+    const detailSuffix = summary.subTableLabel ?? summary.detailTabLabel
+    const withDetail = detailSuffix ? `${base} — ${detailSuffix}` : base
+    if (
+        (summary.action === 'focus_link_bus' || summary.action === 'both') &&
+        summary.linkedTargets.length > 0
+    ) {
+        return `${withDetail} (${summary.linkedTargets.join(', ')})`
+    }
+    return withDetail
+})
+
+const undoButtonLabel = computed<string>(() => {
+    const s = props.table.schema.value
+    return props.table.ai.lastAppliedDrillDownSummary.value !== null
+        ? translate(s, plugin.t, 'ai.drill_down_undo_close')
+        : translate(s, plugin.t, 'ai.undo')
+})
+
+const justUndidDrillDown = shallowRef(false)
+watch(
+    () => [props.table.ai.queryStatus.value, props.table.ai.lastAppliedDrillDownSummary.value] as const,
+    ([status], [prevStatus, prevSummary]) => {
+        if (status === 'idle' && prevStatus === 'applied' && prevSummary !== null) {
+            justUndidDrillDown.value = true
+        } else if (status !== 'idle') {
+            justUndidDrillDown.value = false
+        }
+    },
+)
 
 const liveAnnouncement = computed<string>(() => {
     const status = props.table.ai.queryStatus.value
@@ -76,10 +174,25 @@ const liveAnnouncement = computed<string>(() => {
         return translate(s, plugin.t, 'ai.loading_query')
     }
     if (status === 'proposal' && activeProposal.value !== null) {
+        const matchedTarget =
+            activeProposal.value.row_drill_down?.matched
+                ? activeProposal.value.row_drill_down.target
+                : null
+        if (matchedTarget !== null) {
+            return `Matched ${matchedTarget.primary_label}. ${activeProposal.value.explanation}`
+        }
         return activeProposal.value.explanation
     }
     if (status === 'applied') {
+        if (appliedDrillDownNotice.value !== null) {
+            return props.table.ai.lastAppliedDrillDownSummary.value?.openedViaFallbackDrawer
+                ? `${appliedDrillDownNotice.value}. ${translate(s, plugin.t, 'ai.drill_down_off_page_drawer_note')}`
+                : appliedDrillDownNotice.value
+        }
         return translate(s, plugin.t, 'ai.applied_notice')
+    }
+    if (status === 'idle' && justUndidDrillDown.value) {
+        return translate(s, plugin.t, 'ai.drill_down_undone')
     }
     if (status === 'error' && props.table.ai.queryError.value) {
         return props.table.ai.queryError.value
@@ -135,6 +248,7 @@ function onDismissProposal(): void {
 }
 
 function onClose(): void {
+    justUndidDrillDown.value = false
     if (isLoading.value || props.table.ai.queryStatus.value === 'proposal') {
         props.table.ai.discardAiProposal()
     }
@@ -305,6 +419,15 @@ function onClose(): void {
                 </button>
             </div>
 
+            <TableAiRowDrillDownPreview
+                v-if="activeProposal.row_drill_down != null"
+                :schema="props.table.schema.value"
+                :proposal="activeProposal.row_drill_down"
+                :linked-target-tables="props.table.ai.linkedTargetTables.value"
+                :ui="props.ui"
+                class="mt-2.5"
+            />
+
             <div
                 v-if="activeProposal.dropped_fields.length > 0 || activeProposal.ambiguities.length > 0"
                 data-tabula-ai-dropped-warning
@@ -331,12 +454,12 @@ function onClose(): void {
                 <button
                     type="button"
                     data-tabula-ai-apply
-                    :disabled="allChipsExcluded"
+                    :disabled="!hasApplicableChanges"
                     class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                    @click="props.table.ai.applyAiProposal()"
+                    @click="void props.table.ai.applyAiProposal()"
                 >
                     <component :is="checkIcon" class="h-3.5 w-3.5" />
-                    <span>{{ translate(props.table.schema.value, plugin.t, 'ai.apply') }}</span>
+                    <span>{{ applyButtonLabel }}</span>
                 </button>
                 <button
                     type="button"
@@ -363,15 +486,29 @@ function onClose(): void {
             class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-tabula-border bg-tabula-surface px-3 py-2 text-xs"
         >
             <div class="min-w-0 flex-1">
-                <span class="font-medium text-tabula-text">
-                    {{ translate(props.table.schema.value, plugin.t, 'ai.applied_notice') }}
-                </span>
-                <span
-                    v-if="props.table.ai.lastAppliedExplanation.value"
-                    class="ms-2 text-tabula-muted"
-                >
-                    {{ props.table.ai.lastAppliedExplanation.value }}
-                </span>
+                <template v-if="appliedDrillDownNotice !== null">
+                    <span class="font-medium text-tabula-text">
+                        {{ appliedDrillDownNotice }}
+                    </span>
+                    <span
+                        v-if="props.table.ai.lastAppliedDrillDownSummary.value?.openedViaFallbackDrawer"
+                        data-tabula-ai-off-page-note
+                        class="ms-2 inline-flex items-center rounded-full bg-tabula-surface-subtle px-2 py-0.5 text-[11px] text-tabula-muted"
+                    >
+                        {{ translate(props.table.schema.value, plugin.t, 'ai.drill_down_off_page_drawer_note') }}
+                    </span>
+                </template>
+                <template v-else>
+                    <span class="font-medium text-tabula-text">
+                        {{ translate(props.table.schema.value, plugin.t, 'ai.applied_notice') }}
+                    </span>
+                    <span
+                        v-if="props.table.ai.lastAppliedExplanation.value"
+                        class="ms-2 text-tabula-muted"
+                    >
+                        {{ props.table.ai.lastAppliedExplanation.value }}
+                    </span>
+                </template>
             </div>
             <button
                 type="button"
@@ -380,7 +517,7 @@ function onClose(): void {
                 @click="props.table.ai.undoLastAiQuery()"
             >
                 <component :is="undoIcon" class="h-3.5 w-3.5 text-tabula-muted" />
-                <span>{{ translate(props.table.schema.value, plugin.t, 'ai.undo') }}</span>
+                <span>{{ undoButtonLabel }}</span>
             </button>
         </div>
     </div>

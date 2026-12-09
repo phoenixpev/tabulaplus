@@ -29,6 +29,8 @@ final readonly class AiQueryProposal
         public bool $cached,
         public string $schemaHash,
         public ?AiTokenUsage $usage = null,
+        public ?AiRowDrillDownRule $rowDrillDownRule = null,
+        public ?AiRowDrillDownProposal $rowDrillDown = null,
     ) {}
 
     public function withCached(bool $cached): self
@@ -45,6 +47,31 @@ final readonly class AiQueryProposal
             cached: $cached,
             schemaHash: $this->schemaHash,
             usage: $this->usage,
+            rowDrillDownRule: $this->rowDrillDownRule,
+            rowDrillDown: $this->rowDrillDown,
+        );
+    }
+
+    public function withRowDrillDown(?AiRowDrillDownProposal $proposal): self
+    {
+        $mergedDropped = $proposal !== null && $proposal->droppedFields !== []
+            ? array_values(array_unique([...$this->droppedFields, ...$proposal->droppedFields]))
+            : $this->droppedFields;
+
+        return new self(
+            proposalId: $this->proposalId,
+            validatedState: $this->validatedState,
+            patch: $this->patch,
+            appliedChips: $this->appliedChips,
+            explanation: $this->explanation,
+            confidence: $this->confidence,
+            ambiguities: $this->ambiguities,
+            droppedFields: $mergedDropped,
+            cached: $this->cached,
+            schemaHash: $this->schemaHash,
+            usage: $this->usage,
+            rowDrillDownRule: $this->rowDrillDownRule,
+            rowDrillDown: $proposal,
         );
     }
 
@@ -53,7 +80,7 @@ final readonly class AiQueryProposal
      */
     public function toArray(): array
     {
-        return [
+        $payload = [
             'proposal_id' => $this->proposalId,
             'schema_hash' => $this->schemaHash,
             'patch' => $this->patch,
@@ -65,5 +92,38 @@ final readonly class AiQueryProposal
             'dropped_fields' => $this->droppedFields,
             'cached' => $this->cached,
         ];
+
+        if ($this->rowDrillDown !== null) {
+            $payload['row_drill_down'] = $this->rowDrillDown->toArray();
+        }
+
+        return $payload;
+    }
+
+    /**
+     * Cache-safe representation storing rule translation only (never resolved row data or tb1_ keys).
+     *
+     * @return array<string, mixed>
+     */
+    public function toCacheArray(): array
+    {
+        $payload = [
+            'proposal_id' => $this->proposalId,
+            'schema_hash' => $this->schemaHash,
+            'patch' => $this->patch,
+            'validated_state' => $this->validatedState->toArray(),
+            'applied_chips' => $this->appliedChips,
+            'explanation' => $this->explanation,
+            'confidence' => $this->confidence,
+            'ambiguities' => $this->ambiguities,
+            'dropped_fields' => $this->droppedFields,
+            'cached' => $this->cached,
+        ];
+
+        if ($this->rowDrillDownRule !== null) {
+            $payload['row_drill_down_rule'] = $this->rowDrillDownRule->toCacheArray();
+        }
+
+        return $payload;
     }
 }

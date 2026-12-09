@@ -533,6 +533,7 @@ final class TablePayloadSerializer
                     'ai_query' => false,
                     'ai_summarize' => false,
                     'ai_import_assist' => false,
+                    'ai_row_drill_down' => false,
                 ]);
             }
 
@@ -776,6 +777,7 @@ final class TablePayloadSerializer
         Request $request,
         ?TableBuilder $builder = null,
         ?array $rowLockMap = null,
+        bool $includeEagerDetails = true,
     ): array {
         $pageModels = $models instanceof Collection ? $models : Collection::make($models);
 
@@ -799,7 +801,16 @@ final class TablePayloadSerializer
             endpoint: 'set',
         );
 
-        return $this->serializeBatchRows($table, $config, $builder, $context, $pageModels, $request, rowLockMap: $rowLockMap);
+        return $this->serializeBatchRows(
+            $table,
+            $config,
+            $builder,
+            $context,
+            $pageModels,
+            $request,
+            rowLockMap: $rowLockMap,
+            includeEagerDetails: $includeEagerDetails,
+        );
     }
 
     public function resolveRowVersion(TableConfig $config, mixed $row): ?string
@@ -930,6 +941,7 @@ final class TablePayloadSerializer
         $aiQueryEnabled = false;
         $aiSummarizeEnabled = false;
         $aiImportAssistEnabled = false;
+        $aiRowDrillDownCapability = false;
         $aiSchema = null;
 
         if ($aiConfig instanceof AiConfig) {
@@ -937,7 +949,34 @@ final class TablePayloadSerializer
             $aiSummarizeEnabled = $aiConfig->allowsSummarize() && PolicyResolver::authorizeAi($aiConfig, 'summarize', $table, $config, $request);
             $aiImportAssistEnabled = $importsEnabled && $aiConfig->allowsImportAssist() && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
 
-            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled) {
+            $hasExpandableRow = $rowComponent instanceof ExpandableRow;
+            $linkBusMode = $aiConfig->getRowDrillDownLinkBusMode();
+            $serverLinkedTables = $aiConfig->getRowDrillDownLinkedTables();
+            $hasServerLinkBus = match ($linkBusMode) {
+                'disabled' => false,
+                'enabled' => true,
+                default => $serverLinkedTables !== [],
+            };
+            $drillDownAuthorized = $aiConfig->allowsRowDrillDown()
+                && PolicyResolver::authorizeAi($aiConfig, 'row_drill_down', $table, $config, $request);
+            $aiRowDrillDownCapability = $drillDownAuthorized && ($hasExpandableRow || $hasServerLinkBus);
+            $rowDrillDownSchemaActive = $drillDownAuthorized && ($hasExpandableRow || $linkBusMode !== 'disabled');
+
+            $rowDrillDownSchema = null;
+
+            if ($rowDrillDownSchemaActive) {
+                $rowDrillDownSchema = [
+                    'enabled' => true,
+                    'can_open_detail' => $hasExpandableRow,
+                    'link_bus_mode' => $linkBusMode,
+                    'presentation' => $hasExpandableRow ? $rowComponent->getPresentation()->value : null,
+                    'detail_tabs' => $hasExpandableRow ? $this->formatAiOptionList($aiConfig->getRowDrillDownDetailTabs()) : [],
+                    'sub_tables' => $hasExpandableRow ? $this->formatAiOptionList($aiConfig->getRowDrillDownSubTables()) : [],
+                    'linked_tables' => $linkBusMode !== 'disabled' ? $this->formatAiOptionList($serverLinkedTables) : [],
+                ];
+            }
+
+            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled || $rowDrillDownSchemaActive) {
                 $aiSchema = [
                     'query' => $aiQueryEnabled,
                     'summarize' => $aiSummarizeEnabled,
@@ -946,6 +985,7 @@ final class TablePayloadSerializer
                     'merge_mode' => $aiConfig->getMergeMode(),
                     'example_prompts' => $aiConfig->getExamplePrompts(),
                     'allow_row_sample' => $aiConfig->allowsRowSample(),
+                    'row_drill_down' => $rowDrillDownSchema,
                 ];
             }
         }
@@ -1068,6 +1108,7 @@ final class TablePayloadSerializer
                 'ai_query' => $aiQueryEnabled,
                 'ai_summarize' => $aiSummarizeEnabled,
                 'ai_import_assist' => $aiImportAssistEnabled,
+                'ai_row_drill_down' => $aiRowDrillDownCapability,
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',
@@ -1684,6 +1725,7 @@ final class TablePayloadSerializer
         Request $request,
         ?bool $broadcastEnabled = null,
         ?array $rowLockMap = null,
+        bool $includeEagerDetails = true,
     ): array {
         if ($pageModels->isEmpty()) {
             return [];
@@ -1750,6 +1792,7 @@ final class TablePayloadSerializer
             rowComponent: $rowComponent,
             rowLockMap: $rowLockMap,
             broadcastEnabled: $broadcastEnabled,
+            includeEagerDetails: $includeEagerDetails,
         );
 
         $rows = [];
@@ -1820,6 +1863,7 @@ final class TablePayloadSerializer
         ?RowComponent $rowComponent = null,
         ?array $rowLockMap = null,
         ?bool $broadcastEnabled = null,
+        bool $includeEagerDetails = true,
     ): array {
         $columns = [];
 
@@ -1899,7 +1943,7 @@ final class TablePayloadSerializer
             'versionColumn' => $config->getVersionColumn(),
             'rowComponent' => $rowComponent,
             'isExpandableRow' => $rowComponent instanceof ExpandableRow,
-            'isEagerExpandable' => $rowComponent instanceof ExpandableRow && $rowComponent->getMode() === ExpandMode::Eager,
+            'isEagerExpandable' => $includeEagerDetails && $rowComponent instanceof ExpandableRow && $rowComponent->getMode() === ExpandMode::Eager,
             'rowInteractions' => $rowInteractions,
             'columns' => $columns,
             'selectionConfig' => $selectionConfig,
@@ -2671,5 +2715,20 @@ final class TablePayloadSerializer
         $table->beforeQuery($query, $context);
 
         return $query->where($query->getModel()->qualifyColumn($config->getRowKey()), $decodedId)->first();
+    }
+
+    /**
+     * @param  array<string, string>  $map
+     * @return list<array{key: string, label: string}>
+     */
+    private function formatAiOptionList(array $map): array
+    {
+        $options = [];
+
+        foreach ($map as $key => $label) {
+            $options[] = ['key' => $key, 'label' => $label];
+        }
+
+        return $options;
     }
 }

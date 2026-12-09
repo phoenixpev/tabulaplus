@@ -19,6 +19,7 @@ use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Ai\AiConfig;
+use Tabula\Components\ExpandableRow;
 use Tabula\Exceptions\AmbiguousTableRouteException;
 use Tabula\Query\TablePrefill;
 use Tabula\Security\PolicyResolver;
@@ -305,6 +306,11 @@ final class TableRouteRegistry
             && $aiConfig->allowsQuery()
             && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
 
+        $canRowDrillDown = isset($urls['ai_query'])
+            && $aiConfig->allowsRowDrillDown()
+            && PolicyResolver::authorizeAi($aiConfig, 'row_drill_down', $table, $config, $request)
+            && ($table->rowComponent() instanceof ExpandableRow || $aiConfig->getRowDrillDownLinkBusMode() !== 'disabled');
+
         $canSummarize = isset($urls['ai_summarize'])
             && $aiConfig->allowsSummarize()
             && PolicyResolver::authorizeAi($aiConfig, 'summarize', $table, $config, $request);
@@ -314,7 +320,7 @@ final class TableRouteRegistry
             && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
 
         return [
-            'ai_query' => $canQuery ? $urls['ai_query'] : null,
+            'ai_query' => ($canQuery || $canRowDrillDown) ? $urls['ai_query'] : null,
             'ai_summarize' => $canSummarize ? $urls['ai_summarize'] : null,
             'ai_import_assist' => $canImportAssist ? $urls['ai_import_assist'] : null,
         ];

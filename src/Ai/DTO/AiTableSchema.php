@@ -21,6 +21,9 @@ final readonly class AiTableSchema
      * @param  list<array{key: string, label: string}>  $groupByOptions
      * @param  list<array{key: string, label: string}>  $viewModes
      * @param  list<int>  $perPageOptions
+     * @param  list<array{key: string, label: string}>  $detailTabs
+     * @param  list<array{key: string, label: string}>  $subTables
+     * @param  list<array{key: string, label: string}>  $linkedTables
      */
     public function __construct(
         public string $tableName,
@@ -41,6 +44,14 @@ final readonly class AiTableSchema
         public array $viewModes,
         public array $perPageOptions,
         public ?string $systemContext = null,
+        public bool $queryEnabled = true,
+        public bool $rowDrillDownEnabled = false,
+        public bool $canOpenDetail = false,
+        public bool $canFocusLinkBus = false,
+        public ?string $detailPresentation = null,
+        public array $detailTabs = [],
+        public array $subTables = [],
+        public array $linkedTables = [],
     ) {}
 
     /**
@@ -48,7 +59,7 @@ final readonly class AiTableSchema
      */
     public function toArray(): array
     {
-        return [
+        $data = [
             'table_name' => $this->tableName,
             'schema_hash' => $this->schemaHash,
             'locale' => $this->locale,
@@ -68,6 +79,19 @@ final readonly class AiTableSchema
             'per_page_options' => $this->perPageOptions,
             'system_context' => $this->systemContext,
         ];
+
+        if ($this->rowDrillDownEnabled) {
+            $data['row_drill_down'] = [
+                'can_open_detail' => $this->canOpenDetail,
+                'can_focus_link_bus' => $this->canFocusLinkBus,
+                'presentation' => $this->detailPresentation,
+                'detail_tabs' => $this->detailTabs,
+                'sub_tables' => $this->subTables,
+                'linked_tables' => $this->linkedTables,
+            ];
+        }
+
+        return $data;
     }
 
     /**
@@ -199,35 +223,152 @@ final readonly class AiTableSchema
             'enum' => [...DateWindowResolver::PERIODS, null],
         ];
 
-        return [
-            '$schema' => 'https://json-schema.org/draft/2020-12/schema',
-            'type' => 'object',
-            'additionalProperties' => false,
-            'required' => ['explanation', 'proposed_state', 'confidence', 'ambiguities'],
-            'properties' => [
-                'explanation' => [
-                    'type' => 'string',
-                    'maxLength' => 500,
-                ],
-                'proposed_state' => [
+        $rootProperties = [
+            'explanation' => [
+                'type' => 'string',
+                'maxLength' => 500,
+            ],
+            'proposed_state' => $this->queryEnabled
+                ? [
                     'type' => 'object',
                     'description' => 'Target table state patch implementing every filter, sort, search, tab, group_by, mode, or per_page mentioned in explanation; in merge mode, include only fields requested by the user.',
                     'additionalProperties' => false,
                     'properties' => $proposedStateProps === [] ? new stdClass : $proposedStateProps,
+                ]
+                : [
+                    'type' => 'object',
+                    'additionalProperties' => false,
+                    'properties' => new stdClass,
                 ],
-                'confidence' => [
-                    'type' => 'number',
-                    'minimum' => 0,
-                    'maximum' => 1,
-                ],
-                'ambiguities' => [
-                    'type' => 'array',
-                    'items' => [
-                        'type' => 'string',
-                        'maxLength' => 240,
-                    ],
+            'confidence' => [
+                'type' => 'number',
+                'minimum' => 0,
+                'maximum' => 1,
+            ],
+            'ambiguities' => [
+                'type' => 'array',
+                'items' => [
+                    'type' => 'string',
+                    'maxLength' => 240,
                 ],
             ],
+        ];
+
+        $required = ['explanation', 'proposed_state', 'confidence', 'ambiguities'];
+
+        if ($this->rowDrillDownEnabled) {
+            $rootProperties = [
+                'explanation' => $rootProperties['explanation'],
+                'proposed_state' => $rootProperties['proposed_state'],
+                'row_drill_down' => $this->buildRowDrillDownOutputSchema($proposedStateProps),
+                'confidence' => $rootProperties['confidence'],
+                'ambiguities' => $rootProperties['ambiguities'],
+            ];
+
+            if (! $this->queryEnabled) {
+                $required = ['explanation', 'proposed_state', 'row_drill_down', 'confidence', 'ambiguities'];
+            }
+        }
+
+        return [
+            '$schema' => 'https://json-schema.org/draft/2020-12/schema',
+            'type' => 'object',
+            'additionalProperties' => false,
+            'required' => $required,
+            'properties' => $rootProperties,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $proposedStateProps
+     * @return array<string, mixed>
+     */
+    private function buildRowDrillDownOutputSchema(array $proposedStateProps): array
+    {
+        $allowedActions = [];
+
+        if ($this->canOpenDetail) {
+            $allowedActions[] = 'open_detail';
+        }
+
+        if ($this->canFocusLinkBus) {
+            $allowedActions[] = 'focus_link_bus';
+        }
+
+        if ($this->canOpenDetail && $this->canFocusLinkBus) {
+            $allowedActions[] = 'both';
+        }
+
+        if ($allowedActions === []) {
+            $allowedActions = ['open_detail'];
+        }
+
+        $drillDownProps = [
+            'action' => [
+                'type' => 'string',
+                'enum' => $allowedActions,
+                'description' => 'Drill-down intent: "open_detail" opens the matched row detail panel/drawer, "focus_link_bus" focuses the row to filter linked sibling tables, "both" performs both.',
+            ],
+            'filter_state' => $proposedStateProps['filters'],
+        ];
+
+        foreach (['search', 'sort', 'tab', 'filter_presets', 'date_start', 'date_end', 'date_period'] as $sharedKey) {
+            if (array_key_exists($sharedKey, $proposedStateProps)) {
+                $drillDownProps[$sharedKey] = $proposedStateProps[$sharedKey];
+            }
+        }
+
+        if ($this->canOpenDetail) {
+            if ($this->detailTabs !== []) {
+                $tabKeys = array_values(array_map(static fn (array $t): string => $t['key'], $this->detailTabs));
+                $drillDownProps['detail_tab'] = [
+                    'type' => ['string', 'null'],
+                    'enum' => [...$tabKeys, null],
+                    'description' => 'Optional detail tab key to activate when opening the row detail.',
+                ];
+            } else {
+                $drillDownProps['detail_tab'] = [
+                    'type' => ['string', 'null'],
+                    'maxLength' => 64,
+                    'description' => 'Optional detail tab key if explicitly requested by the user; otherwise null.',
+                ];
+            }
+
+            if ($this->subTables !== []) {
+                $subKeys = array_values(array_map(static fn (array $s): string => $s['key'], $this->subTables));
+                $drillDownProps['sub_table_key'] = [
+                    'type' => ['string', 'null'],
+                    'enum' => [...$subKeys, null],
+                    'description' => 'Optional nested sub-table key to focus when opening the row detail.',
+                ];
+            } else {
+                $drillDownProps['sub_table_key'] = [
+                    'type' => ['string', 'null'],
+                    'maxLength' => 64,
+                    'description' => 'Optional nested sub-table key if explicitly requested by the user; otherwise null.',
+                ];
+            }
+        }
+
+        if ($this->canFocusLinkBus && $this->linkedTables !== []) {
+            $linkedKeys = array_values(array_map(static fn (array $t): string => $t['key'], $this->linkedTables));
+            $drillDownProps['target_linked_tables'] = [
+                'type' => 'array',
+                'maxItems' => count($linkedKeys),
+                'items' => [
+                    'type' => 'string',
+                    'enum' => $linkedKeys,
+                ],
+                'description' => 'Optional subset of linked sibling table keys mentioned by the user for preview attribution.',
+            ];
+        }
+
+        return [
+            'type' => $this->queryEnabled ? ['object', 'null'] : 'object',
+            'description' => 'Optional target-row rule to open a single matching row detail panel/sub-table and/or focus it on the cross-table link bus. Emit null when the user is only filtering/sorting the grid. NEVER invent row IDs or keys; identify the target row strictly via filter_state, search, sort, tab, filter_presets, and date fields.',
+            'additionalProperties' => false,
+            'required' => ['action'],
+            'properties' => $drillDownProps,
         ];
     }
 

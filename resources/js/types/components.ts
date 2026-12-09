@@ -49,6 +49,7 @@ import type {
     ActionResult,
     AiImportAssistResponse,
     AiQueryProposalResponse,
+    AiRowDrillDownAction,
     AiSummaryResponse,
     BatchComponentInteractionItem,
     BatchComponentInteractionResponse,
@@ -210,6 +211,7 @@ export interface DataTableUiClasses {
     compareModal?: string | undefined
     aiBar?: string | undefined
     aiProposal?: string | undefined
+    aiDrillDownPreview?: string | undefined
     aiSummaryDrawer?: string | undefined
 }
 
@@ -507,7 +509,56 @@ export type AiQueryStatus = 'idle' | 'loading' | 'proposal' | 'applied' | 'error
 
 export type AiAsyncStatus = 'idle' | 'loading' | 'ready' | 'error'
 
-export interface UseTableAiOptions {
+export interface RowDrillDownFocusTarget {
+    rowKey: string
+    detailTab: string | null
+    subTableKey: string | null
+}
+
+export interface RowDrillDownUndoSnapshot<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    expanded: ExpandedState
+    activeDrawerRowKey: string | null
+    focusedRowKey: string | null
+    detailFocusTarget: RowDrillDownFocusTarget | null
+    linkBusSelection: TableLinkSelection | null
+    explicitLinkBusRow: TableRow<TCells> | null
+    openedViaFallbackDrawer: boolean
+}
+
+export interface RowDrillDownExecution<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    action: AiRowDrillDownAction
+    rowKey: string
+    row: TableRow<TCells>
+    presentation?: 'inline' | 'slide_over' | null | undefined
+    detailTab?: string | null | undefined
+    subTableKey?: string | null | undefined
+}
+
+export interface RowDrillDownExecutionResult {
+    openedDetail: boolean
+    openedMode: 'inline' | 'slide_over' | null
+    openedViaFallbackDrawer: boolean
+    publishedLinkBus: boolean
+    linkedTargets: readonly string[]
+}
+
+export interface RowDrillDownAppliedSummary {
+    action: AiRowDrillDownAction
+    primaryLabel: string
+    openedMode: 'inline' | 'slide_over' | null
+    openedViaFallbackDrawer: boolean
+    detailTabLabel: string | null
+    subTableLabel: string | null
+    linkedTargets: readonly string[]
+}
+
+export interface UseTableAiOptions<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
     schema: ComputedRef<TableSchema> | Readonly<Ref<TableSchema>>
     endpoints: ComputedRef<TableEndpoints> | Readonly<Ref<TableEndpoints>>
     queryState: Readonly<Ref<TableQueryState>>
@@ -515,20 +566,33 @@ export interface UseTableAiOptions {
     applyQueryState: (patch: Partial<TableQueryState>) => void
     getImportMapping?: (() => Record<string, string>) | undefined
     setImportMapping?: ((mapping: Record<string, string>) => void) | undefined
+    getLinkedTargetTables?: (() => readonly string[]) | undefined
+    captureRowDrillDownSnapshot?: (() => RowDrillDownUndoSnapshot<TCells>) | undefined
+    executeRowDrillDown?:
+        | ((input: RowDrillDownExecution<TCells>) => Promise<RowDrillDownExecutionResult>)
+        | undefined
+    restoreRowDrillDownSnapshot?: ((snapshot: RowDrillDownUndoSnapshot<TCells>) => void) | undefined
     pluginTranslator?: TabulaTranslator | undefined
     onError?: ((error: Error) => void) | undefined
 }
 
-export interface UseTableAiReturn {
+export interface UseTableAiReturn<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
     canQuery: ComputedRef<boolean>
+    canRowDrillDown: ComputedRef<boolean>
+    canOpenAssistant: ComputedRef<boolean>
     canSummarize: ComputedRef<boolean>
     canImportAssist: ComputedRef<boolean>
+    linkedTargetTables: ComputedRef<readonly string[]>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
-    proposal: Readonly<Ref<AiQueryProposalResponse | null>>
+    proposal: Readonly<Ref<AiQueryProposalResponse<TCells> | null>>
     excludedChipKeys: Readonly<Ref<ReadonlySet<string>>>
     previousStateSnapshot: Readonly<Ref<TableQueryState | null>>
+    previousRowDrillDownSnapshot: Readonly<Ref<RowDrillDownUndoSnapshot<TCells> | null>>
     lastAppliedExplanation: Readonly<Ref<string | null>>
+    lastAppliedDrillDownSummary: Readonly<Ref<RowDrillDownAppliedSummary | null>>
     queryError: Readonly<Ref<string | null>>
     queryErrorDetail: Readonly<Ref<string | null>>
     summaryStatus: Readonly<Ref<AiAsyncStatus>>
@@ -543,9 +607,9 @@ export interface UseTableAiReturn {
     submitAiQuery: (
         prompt: string,
         options?: { mergeMode?: 'merge' | 'replace' | undefined },
-    ) => Promise<AiQueryProposalResponse | null>
+    ) => Promise<AiQueryProposalResponse<TCells> | null>
     toggleProposalChip: (chipKey: string) => void
-    applyAiProposal: () => void
+    applyAiProposal: () => Promise<void>
     discardAiProposal: () => void
     undoLastAiQuery: () => void
     requestAiSummary: (focusPrompt?: string) => Promise<AiSummaryResponse | null>
@@ -812,6 +876,8 @@ export interface UseServerTableReturn<
     compareModalRows: Readonly<Ref<readonly TableRow<TCells>[] | null>>
     openCompareModal: (rows?: readonly TableRow<TCells>[]) => void
     closeCompareModal: () => void
+    detailFocusTarget: Readonly<Ref<RowDrillDownFocusTarget | null>>
+    drillDownRowCache: Readonly<Ref<Record<string, TableRow<TCells>>>>
     virtualWindow: ComputedRef<VirtualWindowState>
     scrollToRow: (index: number) => void
     /**
@@ -821,7 +887,7 @@ export interface UseServerTableReturn<
      */
     remeasure: () => void
     virtualChunkStats: ComputedRef<VirtualChunkStats>
-    ai: UseTableAiReturn
+    ai: UseTableAiReturn<TCells>
 }
 
 export interface ViewModeComponentProps<
@@ -990,13 +1056,13 @@ export type DataTableNamedSlots<
     'ai-bar'?:
         | ((props: {
               table: UseServerTableReturn<TCells>
-              ai: UseTableAiReturn
+              ai: UseTableAiReturn<TCells>
           }) => unknown)
         | undefined
     'ai-summary'?:
         | ((props: {
               table: UseServerTableReturn<TCells>
-              ai: UseTableAiReturn
+              ai: UseTableAiReturn<TCells>
           }) => unknown)
         | undefined
 }
