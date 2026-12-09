@@ -29,6 +29,8 @@ final readonly class AiQueryProposal
         public bool $cached,
         public string $schemaHash,
         public ?AiTokenUsage $usage = null,
+        public ?string $responseLocale = null,
+        public ?string $responseDir = null,
     ) {}
 
     public function withCached(bool $cached): self
@@ -45,6 +47,8 @@ final readonly class AiQueryProposal
             cached: $cached,
             schemaHash: $this->schemaHash,
             usage: $this->usage,
+            responseLocale: $this->responseLocale,
+            responseDir: $this->responseDir,
         );
     }
 
@@ -53,7 +57,7 @@ final readonly class AiQueryProposal
      */
     public function toArray(): array
     {
-        return [
+        $data = [
             'proposal_id' => $this->proposalId,
             'schema_hash' => $this->schemaHash,
             'patch' => $this->patch,
@@ -65,5 +69,12 @@ final readonly class AiQueryProposal
             'dropped_fields' => $this->droppedFields,
             'cached' => $this->cached,
         ];
+
+        if ($this->responseLocale !== null) {
+            $data['response_locale'] = $this->responseLocale;
+            $data['response_dir'] = $this->responseDir;
+        }
+
+        return $data;
     }
 }

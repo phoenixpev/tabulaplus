@@ -528,6 +528,8 @@ export interface AiConversationTurnEntry {
     applied_patch: AiQueryPatch
     previous_state: TableQueryState
     applied_at: number
+    response_locale?: string | null | undefined
+    response_dir?: 'ltr' | 'rtl' | null | undefined
 }
 
 export interface UseTableAiReturn {
@@ -536,6 +538,7 @@ export interface UseTableAiReturn {
     canImportAssist: ComputedRef<boolean>
     canMultiTurn: ComputedRef<boolean>
     maxTurns: ComputedRef<number>
+    canMultiLanguage: ComputedRef<boolean>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
     proposal: Readonly<Ref<AiQueryProposalResponse | null>>
@@ -544,6 +547,8 @@ export interface UseTableAiReturn {
     lastAppliedExplanation: Readonly<Ref<string | null>>
     conversationHistory: Readonly<Ref<readonly AiConversationTurnEntry[]>>
     turnCount: ComputedRef<number>
+    lastAppliedLocale: Readonly<Ref<string | null>>
+    lastAppliedDir: Readonly<Ref<'ltr' | 'rtl' | null>>
     queryError: Readonly<Ref<string | null>>
     queryErrorDetail: Readonly<Ref<string | null>>
     summaryStatus: Readonly<Ref<AiAsyncStatus>>
@@ -557,7 +562,10 @@ export interface UseTableAiReturn {
     setPrompt: (value: string) => void
     submitAiQuery: (
         prompt: string,
-        options?: { mergeMode?: 'merge' | 'replace' | undefined },
+        options?: {
+            mergeMode?: 'merge' | 'replace' | undefined
+            responseLocale?: string | null | undefined
+        },
     ) => Promise<AiQueryProposalResponse | null>
     toggleProposalChip: (chipKey: string) => void
     applyAiProposal: () => void
@@ -565,7 +573,10 @@ export interface UseTableAiReturn {
     undoLastAiQuery: () => void
     stepBackToTurn: (turnIndex: number) => void
     resetConversation: (options?: { restoreInitialState?: boolean | undefined }) => void
-    requestAiSummary: (focusPrompt?: string) => Promise<AiSummaryResponse | null>
+    requestAiSummary: (
+        focusPrompt?: string,
+        options?: { responseLocale?: string | null | undefined },
+    ) => Promise<AiSummaryResponse | null>
     clearAiSummary: () => void
     requestAiImportAssist: (importToken: string) => Promise<AiImportAssistResponse | null>
     applyAiImportSuggestions: (minConfidence?: number) => Record<string, string>

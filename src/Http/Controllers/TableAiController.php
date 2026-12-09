@@ -26,6 +26,7 @@ use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Imports\ImportConfig;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\PolicyResolver;
+use Tabula\Support\Bcp47Locale;
 
 /**
  * Handles opt-in schema-constrained AI assistant requests: query translation, aggregate summarization, and import mapping assist.
@@ -33,6 +34,14 @@ use Tabula\Security\PolicyResolver;
 final class TableAiController
 {
     use InteractsWithTableRequests;
+
+    /** @var list<string> */
+    private const array RESPONSE_LOCALE_RULES = [
+        'nullable',
+        'string',
+        'max:35',
+        'regex:'.Bcp47Locale::BCP47_PATTERN,
+    ];
 
     public function __construct(
         private readonly TableRouteRegistry $registry,
@@ -70,6 +79,7 @@ final class TableAiController
                 'prompt' => ['required', 'string'],
                 'state' => ['sometimes', 'array'],
                 'merge_mode' => ['nullable', 'string', 'in:merge,replace'],
+                'response_locale' => self::RESPONSE_LOCALE_RULES,
             ]);
 
             if ($validator->fails()) {
@@ -81,6 +91,7 @@ final class TableAiController
             /** @var array<string, mixed> $state */
             $state = is_array($validated['state'] ?? null) ? $validated['state'] : [];
             $mergeMode = is_string($validated['merge_mode'] ?? null) ? $validated['merge_mode'] : null;
+            $rawResponseLocale = is_string($validated['response_locale'] ?? null) ? $validated['response_locale'] : null;
 
             $rawHistory = [];
 
@@ -99,6 +110,7 @@ final class TableAiController
                 rawPrompt: (string) $validated['prompt'],
                 rawCurrentState: $state,
                 mergeMode: $mergeMode,
+                rawResponseLocale: $rawResponseLocale,
                 rawHistory: $rawHistory,
             );
 
@@ -135,6 +147,7 @@ final class TableAiController
             $validator = Validator::make($request->all(), [
                 'state' => ['sometimes', 'array'],
                 'prompt' => ['nullable', 'string'],
+                'response_locale' => self::RESPONSE_LOCALE_RULES,
             ]);
 
             if ($validator->fails()) {
@@ -146,6 +159,7 @@ final class TableAiController
             /** @var array<string, mixed> $state */
             $state = is_array($validated['state'] ?? null) ? $validated['state'] : [];
             $prompt = is_string($validated['prompt'] ?? null) ? $validated['prompt'] : null;
+            $rawResponseLocale = is_string($validated['response_locale'] ?? null) ? $validated['response_locale'] : null;
 
             $summary = $this->aiService->summarize(
                 table: $table,
@@ -154,6 +168,7 @@ final class TableAiController
                 request: $request,
                 rawState: $state,
                 rawPrompt: $prompt,
+                rawResponseLocale: $rawResponseLocale,
             );
 
             return response()->json($summary);

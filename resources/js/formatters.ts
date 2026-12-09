@@ -334,6 +334,9 @@ const DEFAULT_I18N: Record<string, string> = {
     'ai.thread_limit_notice': 'Keeping the last :max turns in context.',
     'ai.conversation_reset_notice': 'Started a new AI conversation.',
     'ai.turn_undone_notice': 'Reverted AI refinement turn.',
+    'ai.response_locale_badge': 'Response language: :locale',
+    'ai.summary_based_on_rows': 'Based on :count matching rows',
+    'ai.import_rationale': 'Rationale',
 }
 
 export function getCachedNumberFormatter(

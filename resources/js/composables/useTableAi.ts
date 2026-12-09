@@ -313,6 +313,8 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     const previousStateSnapshot = shallowRef<TableQueryState | null>(null)
     const lastAppliedExplanation = shallowRef<string | null>(null)
     const conversationHistory = shallowRef<readonly AiConversationTurnEntry[]>([])
+    const lastAppliedLocale = shallowRef<string | null>(null)
+    const lastAppliedDir = shallowRef<'ltr' | 'rtl' | null>(null)
     const queryError = shallowRef<string | null>(null)
     const queryErrorDetail = shallowRef<string | null>(null)
 
@@ -408,6 +410,10 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         options.applyQueryState(restored)
     }
 
+    const canMultiLanguage = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(s.ai?.multi_language && s.capabilities.ai_multi_language)
+    })
     function formatAiError(err: unknown): string {
         const s = options.schema.value
         const t = options.pluginTranslator
@@ -477,7 +483,10 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
 
     async function submitAiQuery(
         rawPrompt: string,
-        requestOptions?: { mergeMode?: 'merge' | 'replace' | undefined },
+        requestOptions?: {
+            mergeMode?: 'merge' | 'replace' | undefined
+            responseLocale?: string | null | undefined
+        },
     ): Promise<AiQueryProposalResponse | null> {
         prompt.value = rawPrompt
         const trimmed = rawPrompt.trim()
@@ -510,11 +519,16 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
                   }))
                 : undefined
 
+        const trimmedLocale =
+            canMultiLanguage.value && typeof requestOptions?.responseLocale === 'string'
+                ? requestOptions.responseLocale.trim()
+                : ''
         const body: AiQueryRequestPayload = {
             prompt: trimmed,
             state: toNonPaginatedQueryState(options.queryState.value),
             merge_mode: mergeMode,
             ...(wireHistory ? { history: wireHistory } : {}),
+            ...(trimmedLocale !== '' ? { response_locale: trimmedLocale } : {}),
         }
 
         try {
@@ -596,6 +610,12 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
                 applied_patch: effectivePatch,
                 previous_state: snapshot,
                 applied_at: Date.now(),
+                ...(currentProposal.response_locale !== undefined
+                    ? { response_locale: currentProposal.response_locale }
+                    : {}),
+                ...(currentProposal.response_dir !== undefined
+                    ? { response_dir: currentProposal.response_dir }
+                    : {}),
             }
             conversationHistory.value = [...conversationHistory.value, entry].slice(
                 -maxTurns.value,
@@ -606,6 +626,8 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
 
         previousStateSnapshot.value = snapshot
         lastAppliedExplanation.value = currentProposal.explanation
+        lastAppliedLocale.value = currentProposal.response_locale ?? null
+        lastAppliedDir.value = currentProposal.response_dir ?? null
         proposal.value = null
         excludedChipKeys.value = new Set()
         queryError.value = null
@@ -644,6 +666,8 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         conversationHistory.value = nextHistory
         previousStateSnapshot.value = newTail ? newTail.previous_state : null
         lastAppliedExplanation.value = newTail ? newTail.applied_explanation : null
+        lastAppliedLocale.value = newTail ? (newTail.response_locale ?? null) : null
+        lastAppliedDir.value = newTail ? (newTail.response_dir ?? null) : null
         proposal.value = null
         excludedChipKeys.value = new Set()
         queryError.value = null
@@ -667,6 +691,8 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
 
         previousStateSnapshot.value = null
         lastAppliedExplanation.value = null
+        lastAppliedLocale.value = null
+        lastAppliedDir.value = null
         proposal.value = null
         excludedChipKeys.value = new Set()
         queryError.value = null
@@ -688,6 +714,8 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         conversationHistory.value = []
         previousStateSnapshot.value = null
         lastAppliedExplanation.value = null
+        lastAppliedLocale.value = null
+        lastAppliedDir.value = null
         proposal.value = null
         excludedChipKeys.value = new Set()
         queryError.value = null
@@ -704,6 +732,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
 
     async function requestAiSummary(
         focusPrompt?: string,
+        requestOptions?: { responseLocale?: string | null | undefined },
     ): Promise<AiSummaryResponse | null> {
         const endpoint = options.endpoints.value.ai_summarize
         if (!canSummarize.value || !endpoint) {
@@ -720,9 +749,14 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         summaryErrorDetail.value = null
 
         const trimmedFocus = focusPrompt?.trim()
+        const trimmedLocale =
+            canMultiLanguage.value && typeof requestOptions?.responseLocale === 'string'
+                ? requestOptions.responseLocale.trim()
+                : ''
         const body: AiSummaryRequestPayload = {
             state: toNonPaginatedQueryState(options.queryState.value),
             ...(trimmedFocus ? { prompt: trimmedFocus } : {}),
+            ...(trimmedLocale !== '' ? { response_locale: trimmedLocale } : {}),
         }
 
         try {
@@ -877,6 +911,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         canImportAssist,
         canMultiTurn,
         maxTurns,
+        canMultiLanguage,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,
         prompt: prompt as Readonly<Ref<string>>,
         proposal: proposal as Readonly<Ref<AiQueryProposalResponse | null>>,
@@ -886,6 +921,8 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         conversationHistory:
             conversationHistory as Readonly<Ref<readonly AiConversationTurnEntry[]>>,
         turnCount,
+        lastAppliedLocale: lastAppliedLocale as Readonly<Ref<string | null>>,
+        lastAppliedDir: lastAppliedDir as Readonly<Ref<'ltr' | 'rtl' | null>>,
         queryError: queryError as Readonly<Ref<string | null>>,
         queryErrorDetail: queryErrorDetail as Readonly<Ref<string | null>>,
         summaryStatus: summaryStatus as Readonly<Ref<AiAsyncStatus>>,

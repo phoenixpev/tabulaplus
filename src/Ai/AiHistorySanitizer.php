@@ -9,6 +9,7 @@ use Illuminate\Validation\ValidationException;
 use Tabula\AbstractTable;
 use Tabula\Ai\DTO\AiConversationTurn;
 use Tabula\Ai\DTO\AiTableSchema;
+use Tabula\Support\Bcp47Locale;
 use Tabula\TableConfig;
 
 /**
@@ -205,11 +206,7 @@ final readonly class AiHistorySanitizer
 
     private function normalizeText(string $value): string
     {
-        $withoutControl = preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/u', '', $value);
-
-        if ($withoutControl === null) {
-            $withoutControl = (string) preg_replace('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', '', $value);
-        }
+        $withoutControl = Bcp47Locale::stripUnsafeBidiAndControl($value);
 
         $collapsedNewlines = preg_replace('/\R+/u', ' ', $withoutControl);
 

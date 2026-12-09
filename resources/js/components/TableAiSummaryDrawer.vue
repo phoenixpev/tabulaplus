@@ -4,6 +4,7 @@ import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
+import { resolveAiTextDirection, type ResolvedAiTextDirection } from '../utils/locale'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 import type { AiSummaryAnomaly } from '../types/wire'
 
@@ -62,6 +63,15 @@ onScopeDispose(() => {
 
 const summary = computed(() => props.table.ai.summary.value)
 const isLoading = computed(() => props.table.ai.summaryStatus.value === 'loading')
+
+const summaryTextMeta = computed<ResolvedAiTextDirection>(() =>
+    resolveAiTextDirection(
+        summary.value?.response_dir,
+        summary.value?.response_locale,
+        props.table.schema.value.dir,
+        props.table.schema.value.locale,
+    ),
+)
 
 const includesRowSample = computed<boolean>(
     () => summary.value?.included_row_sample ?? props.table.schema.value.ai?.allow_row_sample ?? false,
@@ -134,6 +144,7 @@ function onRegenerate(): void {
                 <form class="flex items-center gap-2" @submit.prevent="onRegenerate">
                     <input
                         type="text"
+                        dir="auto"
                         data-tabula-ai-summary-focus-input
                         :value="focusPrompt"
                         :placeholder="
@@ -186,22 +197,42 @@ function onRegenerate(): void {
                     </p>
                 </div>
 
-                <div v-if="summary !== null" class="space-y-4">
+                <div
+                    v-if="summary !== null"
+                    data-tabula-ai-summary-content
+                    :lang="summaryTextMeta.lang"
+                    :dir="summaryTextMeta.dir"
+                    class="space-y-4 text-start"
+                >
                     <div class="rounded-tabula border border-tabula-border bg-tabula-surface-subtle/60 p-3.5">
-                        <h4 class="text-sm font-semibold text-tabula-text">
+                        <h4
+                            data-tabula-ai-summary-headline
+                            :lang="summaryTextMeta.lang"
+                            :dir="summaryTextMeta.dir"
+                            class="text-start text-sm font-semibold text-tabula-text"
+                        >
                             {{ summary.headline }}
                         </h4>
                         <p
                             v-if="summary.based_on_row_count !== null"
-                            class="mt-1 text-[11px] text-tabula-muted"
+                            :lang="props.table.schema.value.locale"
+                            :dir="props.table.schema.value.dir"
+                            class="mt-1 text-start text-[11px] text-tabula-muted"
                         >
-                            Based on {{ summary.based_on_row_count }} matching rows
+                            {{
+                                translate(props.table.schema.value, plugin.t, 'ai.summary_based_on_rows', {
+                                    count: summary.based_on_row_count,
+                                })
+                            }}
                         </p>
                     </div>
 
                     <ul
                         v-if="summary.bullets.length > 0"
-                        class="list-disc space-y-1.5 ps-5 text-xs leading-relaxed text-tabula-text"
+                        data-tabula-ai-summary-bullets
+                        :lang="summaryTextMeta.lang"
+                        :dir="summaryTextMeta.dir"
+                        class="list-disc space-y-1.5 ps-5 text-start text-xs leading-relaxed text-tabula-text"
                     >
                         <li v-for="(bullet, idx) in summary.bullets" :key="idx">
                             {{ bullet }}
@@ -209,24 +240,31 @@ function onRegenerate(): void {
                     </ul>
 
                     <div v-if="summary.anomalies.length > 0" class="space-y-2">
-                        <h5 class="text-xs font-semibold uppercase tracking-wide text-tabula-muted">
+                        <h5
+                            :lang="props.table.schema.value.locale"
+                            :dir="props.table.schema.value.dir"
+                            class="text-start text-xs font-semibold uppercase tracking-wide text-tabula-muted"
+                        >
                             {{ translate(props.table.schema.value, plugin.t, 'ai.summary_anomalies') }}
                         </h5>
                         <div
                             v-for="(anomaly, idx) in summary.anomalies"
                             :key="idx"
                             :data-tabula-ai-anomaly="anomaly.severity"
-                            class="rounded-md border p-3 text-xs"
+                            :lang="summaryTextMeta.lang"
+                            :dir="summaryTextMeta.dir"
+                            class="rounded-md border p-3 text-start text-xs"
                             :class="ANOMALY_SEVERITY_CLASSES[anomaly.severity]"
                         >
                             <div class="flex items-center justify-between gap-2">
                                 <span class="font-semibold">{{ anomaly.title }}</span>
-                                <span
+                                <bdi
                                     v-if="anomaly.metric"
+                                    dir="auto"
                                     class="rounded bg-tabula-surface/70 px-1.5 py-0.5 text-[11px] font-medium"
                                 >
                                     {{ anomaly.metric }}
-                                </span>
+                                </bdi>
                             </div>
                             <p class="mt-1 opacity-90">
                                 {{ anomaly.detail }}
@@ -235,7 +273,11 @@ function onRegenerate(): void {
                     </div>
 
                     <div v-if="summary.suggested_follow_ups.length > 0" class="space-y-2">
-                        <h5 class="text-xs font-semibold uppercase tracking-wide text-tabula-muted">
+                        <h5
+                            :lang="props.table.schema.value.locale"
+                            :dir="props.table.schema.value.dir"
+                            class="text-start text-xs font-semibold uppercase tracking-wide text-tabula-muted"
+                        >
                             {{ translate(props.table.schema.value, plugin.t, 'ai.summary_follow_ups') }}
                         </h5>
                         <div class="flex flex-wrap gap-1.5">
@@ -244,6 +286,8 @@ function onRegenerate(): void {
                                 :key="idx"
                                 type="button"
                                 data-tabula-ai-follow-up
+                                :lang="summaryTextMeta.lang"
+                                :dir="summaryTextMeta.dir"
                                 class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-start text-xs font-medium text-tabula-text hover:border-tabula-accent hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
                                 @click="emit('run-follow-up', followUp)"
                             >
