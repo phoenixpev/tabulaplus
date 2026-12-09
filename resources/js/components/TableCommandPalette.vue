@@ -27,6 +27,7 @@ const emit = defineEmits<{
     'open-import': []
     'open-ai-query': [prompt?: string]
     'open-ai-summary': []
+    'open-ai-investigate': []
 }>()
 
 const plugin = useTabulaContext()
@@ -246,6 +247,16 @@ const allCommands = computed<CommandItem[]>(() => {
             label: 'Summarize current view with AI',
             keywords: 'ai summarize summary aggregates insights anomalies',
             execute: () => emit('open-ai-summary'),
+        })
+    }
+
+    if (props.table.ai?.canInvestigateOutliers.value) {
+        list.push({
+            id: 'ai:investigate',
+            category: 'AI',
+            label: translate(schema, plugin.t, 'ai.investigate_outliers_label'),
+            keywords: 'ai investigate outliers anomalies data quality diagnostics',
+            execute: () => emit('open-ai-investigate'),
         })
     }
 

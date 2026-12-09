@@ -138,8 +138,10 @@ describe('AI Assistant Vue Components & Lazy Chunking', () => {
 
         expect(wrapper.find('[data-tabula-ai-query-trigger]').exists()).toBe(false)
         expect(wrapper.find('[data-tabula-ai-summarize-trigger]').exists()).toBe(false)
+        expect(wrapper.find('[data-tabula-ai-investigate-trigger]').exists()).toBe(false)
         expect(wrapper.find('[data-tabula-ai-assistant-bar]').exists()).toBe(false)
         expect(wrapper.find('[data-tabula-ai-summary-drawer]').exists()).toBe(false)
+        expect(wrapper.find('[data-tabula-ai-outlier-cards]').exists()).toBe(false)
 
         // Command palette hides AI entries when disabled
         await wrapper.find('[data-tabula-command-palette-trigger]').trigger('click')
@@ -147,6 +149,7 @@ describe('AI Assistant Vue Components & Lazy Chunking', () => {
         await flushPromises()
         expect(wrapper.find('[data-tabula-command-item="ai:query"]').exists()).toBe(false)
         expect(wrapper.find('[data-tabula-command-item="ai:summarize"]').exists()).toBe(false)
+        expect(wrapper.find('[data-tabula-command-item="ai:investigate"]').exists()).toBe(false)
         wrapper.unmount()
     })
 
@@ -198,6 +201,7 @@ describe('AI Assistant Vue Components & Lazy Chunking', () => {
             'TableAiAssistantBar.vue',
             'TableAiSummaryDrawer.vue',
             'TableAiImportSuggestions.vue',
+            'TableAiOutlierCards.vue',
         ]) {
             expect(entryModules.some((id) => id.endsWith(`/${aiFile}`))).toBe(false)
             expect(asyncModules.some((id) => id.endsWith(`/${aiFile}`))).toBe(true)

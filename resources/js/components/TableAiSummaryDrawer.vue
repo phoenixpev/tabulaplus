@@ -1,11 +1,15 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, defineAsyncComponent, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
-import type { AiSummaryAnomaly } from '../types/wire'
+import type { AiOutlierInvestigationCard, AiSummaryAnomaly } from '../types/wire'
+
+const TableAiOutlierCards = defineAsyncComponent(
+    () => import('@tabula/components/TableAiOutlierCards.vue'),
+)
 
 const ANOMALY_SEVERITY_CLASSES: Record<AiSummaryAnomaly['severity'], string> = {
     info: 'border-sky-200 bg-sky-50/70 text-sky-900 dark:border-sky-800/70 dark:bg-sky-950/30 dark:text-sky-200',
@@ -24,6 +28,7 @@ const props = defineProps<{
 const emit = defineEmits<{
     close: []
     'run-follow-up': [prompt: string]
+    'inspect-outlier': [card: AiOutlierInvestigationCard]
 }>()
 
 const plugin = useTabulaContext()
@@ -62,6 +67,10 @@ onScopeDispose(() => {
 
 const summary = computed(() => props.table.ai.summary.value)
 const isLoading = computed(() => props.table.ai.summaryStatus.value === 'loading')
+const canInvestigateOutliers = computed(
+    () => props.table.ai.canInvestigateOutliers.value,
+)
+const isOutlierLoading = computed(() => props.table.ai.outlierStatus.value === 'loading')
 
 const includesRowSample = computed<boolean>(
     () => summary.value?.included_row_sample ?? props.table.schema.value.ai?.allow_row_sample ?? false,
@@ -82,6 +91,20 @@ function onFocusPromptInput(event: Event): void {
 
 function onRegenerate(): void {
     void props.table.ai.requestAiSummary(focusPrompt.value)
+}
+
+function onInvestigateOutliers(): void {
+    if (!canInvestigateOutliers.value || isOutlierLoading.value) {
+        return
+    }
+    const trimmed = focusPrompt.value.trim()
+    void props.table.ai.requestOutlierInvestigation(trimmed === '' ? null : trimmed)
+}
+
+function onInspectOutlier(card: AiOutlierInvestigationCard): void {
+    props.table.ai.applyOutlierCard(card)
+    emit('inspect-outlier', card)
+    emit('close')
 }
 </script>
 
@@ -131,7 +154,7 @@ function onRegenerate(): void {
             </div>
 
             <div class="flex-1 space-y-4 overflow-y-auto p-5">
-                <form class="flex items-center gap-2" @submit.prevent="onRegenerate">
+                <form class="flex flex-wrap items-center gap-2" @submit.prevent="onRegenerate">
                     <input
                         type="text"
                         data-tabula-ai-summary-focus-input
@@ -142,7 +165,7 @@ function onRegenerate(): void {
                         :aria-label="
                             translate(props.table.schema.value, plugin.t, 'ai.summary_focus_placeholder')
                         "
-                        class="min-h-9 flex-1 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs text-tabula-text placeholder:text-tabula-muted focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        class="min-h-9 min-w-48 flex-1 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs text-tabula-text placeholder:text-tabula-muted focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
                         @input="onFocusPromptInput"
                     />
                     <button
@@ -156,7 +179,33 @@ function onRegenerate(): void {
                             {{ translate(props.table.schema.value, plugin.t, 'ai.summary_regenerate') }}
                         </span>
                     </button>
+                    <button
+                        v-if="canInvestigateOutliers"
+                        type="button"
+                        data-tabula-ai-summary-investigate
+                        :disabled="isOutlierLoading"
+                        class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        @click="onInvestigateOutliers"
+                    >
+                        <component :is="sparklesIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                        <span>
+                            {{
+                                translate(
+                                    props.table.schema.value,
+                                    plugin.t,
+                                    'ai.investigate_outliers_label',
+                                )
+                            }}
+                        </span>
+                    </button>
                 </form>
+
+                <TableAiOutlierCards
+                    v-if="canInvestigateOutliers && props.table.ai.outlierStatus.value !== 'idle'"
+                    :table="props.table"
+                    :ui="props.ui"
+                    @inspect="onInspectOutlier"
+                />
 
                 <p
                     v-if="isLoading"

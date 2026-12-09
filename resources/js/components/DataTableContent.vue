@@ -214,7 +214,7 @@ function openImportModal(): void {
 }
 
 function openAiAssistantBar(initialPrompt?: string): void {
-    if (!tableState.ai.canQuery.value) {
+    if (!tableState.ai.canQuery.value && !tableState.ai.canInvestigateOutliers.value) {
         return
     }
     hasOpenedAiBar.value = true
@@ -222,7 +222,9 @@ function openAiAssistantBar(initialPrompt?: string): void {
     if (typeof initialPrompt === 'string' && initialPrompt.trim() !== '') {
         const trimmed = initialPrompt.trim()
         tableState.ai.setPrompt(trimmed)
-        void tableState.ai.submitAiQuery(trimmed)
+        if (tableState.ai.canQuery.value) {
+            void tableState.ai.submitAiQuery(trimmed)
+        }
     }
 }
 
@@ -234,7 +236,7 @@ function closeAiAssistantBar(): void {
     if (wasFocusInside) {
         void nextTick(() => {
             const trigger = rootRef.value?.querySelector<HTMLElement>(
-                '[data-tabula-ai-query-trigger]',
+                '[data-tabula-ai-query-trigger], [data-tabula-ai-investigate-trigger]',
             )
             trigger?.focus()
         })
@@ -261,6 +263,12 @@ function onRunSummaryFollowUp(followUpPrompt: string): void {
     if (tableState.ai.canQuery.value) {
         openAiAssistantBar(followUpPrompt)
     }
+}
+
+function onInspectSummaryOutlier(): void {
+    isAiSummaryOpen.value = false
+    hasOpenedAiBar.value = true
+    isAiBarOpen.value = true
 }
 
 watch(
@@ -562,6 +570,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             @toggle-sidebar="isSidebarOpen = !isSidebarOpen"
             @open-ai-query="openAiAssistantBar()"
             @open-ai-summary="openAiSummaryDrawer()"
+            @open-ai-investigate="openAiAssistantBar()"
         >
             <template v-if="slots.filters" #filters="slotProps">
                 <slot name="filters" v-bind="slotProps" />
@@ -584,7 +593,8 @@ function onRootKeydown(event: KeyboardEvent): void {
             v-else-if="
                 hasOpenedAiBar &&
                 tableState.schema.value.ai !== null &&
-                tableState.schema.value.capabilities.ai_query
+                (tableState.schema.value.capabilities.ai_query ||
+                    tableState.schema.value.capabilities.ai_outlier_investigation)
             "
             :table="tableState"
             :open="isAiBarOpen"
@@ -899,6 +909,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-import="openImportModal()"
             @open-ai-query="(prompt) => openAiAssistantBar(prompt)"
             @open-ai-summary="openAiSummaryDrawer()"
+            @open-ai-investigate="openAiAssistantBar()"
         />
         <slot
             v-if="slots['ai-summary']"
@@ -917,6 +928,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             :ui="effectiveUi"
             @close="closeAiSummaryDrawer"
             @run-follow-up="onRunSummaryFollowUp"
+            @inspect-outlier="onInspectSummaryOutlier"
         />
         <TableRowContextMenu
             v-if="hasOpenedContextMenu"

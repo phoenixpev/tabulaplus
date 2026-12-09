@@ -44,6 +44,7 @@ const emit = defineEmits<{
     'toggle-sidebar': []
     'open-ai-query': []
     'open-ai-summary': []
+    'open-ai-investigate': []
 }>()
 
 const slots = defineSlots<{
@@ -482,6 +483,25 @@ defineExpose({
                 >
                     <component :is="sparklesIcon" class="h-3.5 w-3.5 text-tabula-accent" />
                     <span>{{ translate(tableState.schema.value, plugin.t, 'ai.ask_label') }}</span>
+                </button>
+
+                <button
+                    v-else-if="tableState.ai?.canInvestigateOutliers.value"
+                    type="button"
+                    data-tabula-ai-investigate-trigger
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-ai-investigate')"
+                >
+                    <component :is="sparklesIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>
+                        {{
+                            translate(
+                                tableState.schema.value,
+                                plugin.t,
+                                'ai.investigate_outliers_label',
+                            )
+                        }}
+                    </span>
                 </button>
 
                 <button

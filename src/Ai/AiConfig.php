@@ -24,6 +24,8 @@ class AiConfig
 
     protected bool $importAssist = false;
 
+    protected bool $outlierInvestigation = false;
+
     protected bool|Closure $authorize = true;
 
     protected bool $explicitAuthorize = false;
@@ -33,6 +35,8 @@ class AiConfig
     protected bool|Closure|null $authorizeSummarize = null;
 
     protected bool|Closure|null $authorizeImportAssist = null;
+
+    protected bool|Closure|null $authorizeOutlierInvestigation = null;
 
     protected ?string $throttle = null;
 
@@ -49,6 +53,20 @@ class AiConfig
     protected int $summaryCacheTtlSeconds = 120;
 
     protected bool $explicitSummaryCacheTtlSeconds = false;
+
+    protected int $outlierCacheTtlSeconds = 120;
+
+    protected bool $explicitOutlierCacheTtlSeconds = false;
+
+    protected int $outlierMaxProfiledColumns = 12;
+
+    protected int $outlierMaxCards = 3;
+
+    protected int $outlierRowScanCap = 10000;
+
+    protected float $outlierSigmaThreshold = 2.5;
+
+    protected ?int $outlierMaxExecutionMs = null;
 
     protected ?string $cacheStore = null;
 
@@ -102,6 +120,16 @@ class AiConfig
                 $this->summaryCacheTtlSeconds = max(0, (int) $summaryTtl);
             }
 
+            $outlierTtl = $repo->get('tabula.ai.outlier_cache_ttl_seconds', 120);
+            if (is_numeric($outlierTtl)) {
+                $this->outlierCacheTtlSeconds = max(0, (int) $outlierTtl);
+            }
+
+            $outlierMaxMs = $repo->get('tabula.ai.outlier_max_execution_ms', 3000);
+            if (is_numeric($outlierMaxMs) && (int) $outlierMaxMs > 0) {
+                $this->outlierMaxExecutionMs = max(250, min(15000, (int) $outlierMaxMs));
+            }
+
             $store = $repo->get('tabula.ai.cache_store');
             if (is_string($store) && $store !== '') {
                 $this->cacheStore = $store;
@@ -150,6 +178,13 @@ class AiConfig
         return $this;
     }
 
+    public function outlierInvestigation(bool $enabled = true): static
+    {
+        $this->outlierInvestigation = $enabled;
+
+        return $this;
+    }
+
     public function authorize(bool|Closure $callback): static
     {
         $this->authorize = $callback;
@@ -175,6 +210,13 @@ class AiConfig
     public function authorizeImportAssist(bool|Closure $callback): static
     {
         $this->authorizeImportAssist = $callback;
+
+        return $this;
+    }
+
+    public function authorizeOutlierInvestigation(bool|Closure $callback): static
+    {
+        $this->authorizeOutlierInvestigation = $callback;
 
         return $this;
     }
@@ -219,6 +261,49 @@ class AiConfig
     {
         $this->summaryCacheTtlSeconds = max(0, $seconds);
         $this->explicitSummaryCacheTtlSeconds = true;
+
+        return $this;
+    }
+
+    public function outlierCacheTtlSeconds(int $seconds): static
+    {
+        $this->outlierCacheTtlSeconds = max(0, $seconds);
+        $this->explicitOutlierCacheTtlSeconds = true;
+
+        return $this;
+    }
+
+    public function outlierMaxProfiledColumns(int $max): static
+    {
+        $this->outlierMaxProfiledColumns = max(1, min(20, $max));
+
+        return $this;
+    }
+
+    public function outlierMaxCards(int $max): static
+    {
+        $this->outlierMaxCards = max(1, min(5, $max));
+
+        return $this;
+    }
+
+    public function outlierRowScanCap(int $rows): static
+    {
+        $this->outlierRowScanCap = max(100, min(50000, $rows));
+
+        return $this;
+    }
+
+    public function outlierSigmaThreshold(float $sigma): static
+    {
+        $this->outlierSigmaThreshold = max(1.5, min(5.0, $sigma));
+
+        return $this;
+    }
+
+    public function outlierMaxExecutionMs(?int $ms): static
+    {
+        $this->outlierMaxExecutionMs = $ms !== null ? max(250, min(15000, $ms)) : null;
 
         return $this;
     }
@@ -366,12 +451,18 @@ class AiConfig
         return $this->importAssist;
     }
 
+    public function allowsOutlierInvestigation(): bool
+    {
+        return $this->outlierInvestigation;
+    }
+
     public function isCapabilityEnabled(string $capability): bool
     {
         return match ($capability) {
             'query' => $this->query,
             'summarize' => $this->summarize,
             'import_assist' => $this->importAssist,
+            'outlier_investigation' => $this->outlierInvestigation,
             default => false,
         };
     }
@@ -438,6 +529,44 @@ class AiConfig
         }
 
         return $this->summaryCacheTtlSeconds;
+    }
+
+    public function getOutlierCacheTtlSeconds(): int
+    {
+        if ($this->explicitOutlierCacheTtlSeconds) {
+            return $this->outlierCacheTtlSeconds;
+        }
+
+        if ($this->explicitCacheTtlSeconds) {
+            return $this->cacheTtlSeconds === 0 ? 0 : $this->cacheTtlSeconds;
+        }
+
+        return $this->outlierCacheTtlSeconds;
+    }
+
+    public function getOutlierMaxProfiledColumns(): int
+    {
+        return $this->outlierMaxProfiledColumns;
+    }
+
+    public function getOutlierMaxCards(): int
+    {
+        return $this->outlierMaxCards;
+    }
+
+    public function getOutlierRowScanCap(): int
+    {
+        return $this->outlierRowScanCap;
+    }
+
+    public function getOutlierSigmaThreshold(): float
+    {
+        return $this->outlierSigmaThreshold;
+    }
+
+    public function getOutlierMaxExecutionMs(): ?int
+    {
+        return $this->outlierMaxExecutionMs;
     }
 
     public function getCacheStore(): ?string
@@ -515,6 +644,7 @@ class AiConfig
             'query' => $this->authorizeQuery,
             'summarize' => $this->authorizeSummarize,
             'import_assist' => $this->authorizeImportAssist,
+            'outlier_investigation' => $this->authorizeOutlierInvestigation,
             default => null,
         };
     }

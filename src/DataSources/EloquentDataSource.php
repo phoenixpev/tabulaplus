@@ -9,16 +9,20 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\LazyCollection;
 use InvalidArgumentException;
 use Tabula\AbstractTable;
+use Tabula\Ai\DTO\AiColumnProfileSpec;
+use Tabula\Ai\DTO\AiDistributionProfile;
 use Tabula\Charts\ChartDataResolver;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
 use Tabula\Contracts\DataSource;
 use Tabula\Contracts\DataSourceCapabilities;
 use Tabula\Contracts\DataSourceResult;
+use Tabula\Contracts\SupportsOutlierProfiling;
 use Tabula\Grouping\GroupSummaryResolver;
 use Tabula\Grouping\RowGroup;
 use Tabula\Query\DebugTelemetryCollector;
 use Tabula\Query\QueryCacheBuffer;
+use Tabula\Query\SqlOutlierProfileCompiler;
 use Tabula\Query\SqlSummaryCompiler;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
@@ -33,7 +37,7 @@ use Tabula\Tabs\TableTab;
  *
  * @implements DataSource<TRow>
  */
-final class EloquentDataSource implements DataSource
+final class EloquentDataSource implements DataSource, SupportsOutlierProfiling
 {
     private readonly TableQueryEngine $engine;
 
@@ -246,5 +250,30 @@ final class EloquentDataSource implements DataSource
         }
 
         return $context;
+    }
+
+    /**
+     * @param  list<AiColumnProfileSpec>  $columnSpecs
+     * @param  list<array{enum_key: string, enum_attribute: string, enum_values: list<string>, target_key: string, target_attribute: string}>  $crossNullPairs
+     */
+    public function profileOutlierDistributions(
+        TableQueryContext $context,
+        array $columnSpecs,
+        array $crossNullPairs,
+        int $rowScanCap,
+        float $sigmaThreshold,
+        ?int $maxExecutionMs = null,
+    ): AiDistributionProfile {
+        $query = $this->engine->buildScopedQuery($context, forListing: false);
+
+        return SqlOutlierProfileCompiler::compileAndExecute(
+            query: $query,
+            context: $context,
+            columnSpecs: $columnSpecs,
+            crossNullPairs: $crossNullPairs,
+            rowScanCap: $rowScanCap,
+            sigmaThreshold: $sigmaThreshold,
+            maxExecutionMs: $maxExecutionMs,
+        );
     }
 }

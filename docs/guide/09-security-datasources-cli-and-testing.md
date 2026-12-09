@@ -18,12 +18,12 @@ Shipping data tables to production requires airtight row-level tenancy isolation
   - `update`: `EditAction`, `BulkEditAction`, attribute-bound cell interactions including `ToggleCell` (via `InteractsWithModelAttribute`, which sets `->policyAbility('update')`), `reorderable()`, `KanbanView` move, `CalendarView` reschedule, and presence lock acquire/heartbeat.
   - `delete`: `DeleteAction` (extends `BulkAction` and handles both single-row and bulk deletion), `restore` (`RestoreAction`), and `forceDelete` (`ForceDeleteAction`).
   - `export` (`ExportConfig`) and `import` (`ImportConfig`).
-  - `aiQuery`, `aiSummarize`, and `aiImportAssist` (`AiConfig`): `PolicyResolver::authorizeAi()` checks per-capability callbacks (`authorizeQuery()`, `authorizeSummarize()`, `authorizeImportAssist()`), then explicit `AiConfig::authorize()`, then `$config->usePolicy()` abilities (`aiImportAssist` also requires `authorizeImport()`).
+  - `aiQuery`, `aiSummarize`, `aiImportAssist`, and `aiOutlierInvestigation` (`AiConfig`): `PolicyResolver::authorizeAi()` checks per-capability callbacks (`authorizeQuery()`, `authorizeSummarize()`, `authorizeImportAssist()`, `authorizeOutlierInvestigation()`), then explicit `AiConfig::authorize()`, then `$config->usePolicy()` abilities (`aiImportAssist` also requires `authorizeImport()`).
 - **`ToggleAction` vs `ToggleCell`:** `Tabula\Actions\ToggleAction` has no default policy ability (`getPolicyAbility()` returns `null`), so `PolicyResolver` allows it by default unless you configure an explicit `->authorize(...)` callback or `->policyAbility('update')`. By contrast, `Tabula\Components\Cells\ToggleCell` (via `InteractsWithModelAttribute`) automatically checks `'update'`.
 - `PolicyResolver` caches policy checks inside a per-request `WeakMap<Request, array<string, bool>>` so Octane workers never leak decisions across requests. Use `AbstractTable::authorizeMany(Collection $pageModels, Request $request)` or action `->authorizeMany()` to warm N+1 policy checks per page.
 
 > [!WARNING]
-> **Fail-open fallback for `export`, `import`, and AI abilities:** In `PolicyResolver::evaluatePolicyObject()`, if a resolved Policy class omits an `export()`, `import()`, `aiQuery()`, `aiSummarize()`, or `aiImportAssist()` method (and `before()` returns non-boolean) and no matching Laravel `Gate` is defined, `PolicyResolver` defaults to `true` (**fail-open**). By contrast, omitted policy methods for `viewAny`, `view`, `create`, `update`, `delete`, `restore`, and `forceDelete` **fail closed (`false`)** when no matching `Gate` exists. Always define explicit methods on your Policy class (or matching `Gate` abilities, or explicit `->authorize(...)` callbacks on `ExportConfig`, `ImportConfig`, and `AiConfig`).
+> **Fail-open fallback for `export`, `import`, and AI abilities:** In `PolicyResolver::evaluatePolicyObject()`, if a resolved Policy class omits an `export()`, `import()`, `aiQuery()`, `aiSummarize()`, `aiImportAssist()`, or `aiOutlierInvestigation()` method (and `before()` returns non-boolean) and no matching Laravel `Gate` is defined, `PolicyResolver` defaults to `true` (**fail-open**). By contrast, omitted policy methods for `viewAny`, `view`, `create`, `update`, `delete`, `restore`, and `forceDelete` **fail closed (`false`)** when no matching `Gate` exists. Always define explicit methods on your Policy class (or matching `Gate` abilities, or explicit `->authorize(...)` callbacks on `ExportConfig`, `ImportConfig`, and `AiConfig`).
 
 ### `tb1_` HMAC-SIV Encrypted Row Keys & Idempotency
 
@@ -39,8 +39,8 @@ Shipping data tables to production requires airtight row-level tenancy isolation
 
 ### AI Assistant Privacy & Proposal Validation
 
-- **Sensitivity-Stripped Schema (`AiSchemaSanitizer`):** Strips `MaskedTextCell` columns, `AiConfig::excludeColumns()` / `excludeFilters()`, unauthorized columns/filters/tabs/groups/viewModes, and sensitive targets before calling any `TableAiDriver`. Summarization sends aggregate metrics only (`AiAggregateSnapshot`) unless `allowRowSample()` is enabled; import assist sends headers and column metadata unless `allowImportSampleValues()` is enabled.
-- **Strict Proposal Validation (`AiQueryProposalValidator`):** Rejects prototype-pollution keys (`__proto__`, `constructor`, `prototype`), restricts top-level keys to allowed `TableQueryState` patch fields (`search`, `filters`, `sort`, `tab`, `filter_presets`, `group_by`, `mode`, `date_start`, `date_end`, `date_period`, `per_page`), validates through `TableRequestValidator`, records hallucinated/dropped keys in `dropped_fields`, returns HTTP `422` (`ai_proposal_empty`) when no valid state survives, and scrubs bearer/API keys, stack traces, and filesystem paths in `AiProposalException::driverError()` (`502 ai_driver_error`).
+- **Sensitivity-Stripped Schema (`AiSchemaSanitizer` & `AiOutlierProfiler`):** Strips `MaskedTextCell` columns, `AiConfig::excludeColumns()` / `excludeFilters()`, unauthorized columns/filters/tabs/groups/viewModes, and sensitive targets before calling any `TableAiDriver`. Summarization sends aggregate metrics only (`AiAggregateSnapshot`) unless `allowRowSample()` is enabled; import assist sends headers and column metadata unless `allowImportSampleValues()` is enabled; outlier investigation (`AiDistributionProfile`) strictly sends bounded distribution aggregates only (zero raw rows and zero free-text cell values, with string `min`/`max` forced to `null` and non-allowlisted enum values bucketed under `__other__`), executing inside `TableGuardrails::runWithTimeout()` on the read connection.
+- **Strict Proposal & Outlier Validation (`AiQueryProposalValidator` & `AiOutlierInvestigationValidator`):** Rejects prototype-pollution keys (`__proto__`, `constructor`, `prototype`), restricts top-level keys to allowed `TableQueryState` patch fields (`search`, `filters`, `sort`, `tab`, `filter_presets`, `group_by`, `mode`, `date_start`, `date_end`, `date_period`, `per_page`), validates through `TableRequestValidator`, drops forbidden/unit-confused/zero-match outlier cards (returning `422 ai_proposal_empty` when all cards fail), records hallucinated/dropped keys in `dropped_fields`, and scrubs bearer/API keys, stack traces, and filesystem paths in `AiProposalException::driverError()` (`502 ai_driver_error`).
 - **Signed Public Embeds:** `TablePayloadSerializer::stripPayloadForEmbed()` clears `schema.ai`, `capabilities.ai_*`, and `endpoints.ai_*` on read-only embeds.
 
 ---
@@ -75,9 +75,9 @@ When rows come from aggregates, HTTP APIs, static collections, or Laravel Scout 
 
 | Adapter (`Tabula\DataSources\...`) | Constructor & Capabilities |
 | --- | --- |
-| `EloquentDataSource` | Default wrapper around `AbstractTable::query()` with full capabilities (`DataSourceCapabilities::all()`) |
-| `QueryBuilderDataSource` | Wraps `Illuminate\Database\Query\Builder\|Closure` (`QueryBuilderDataSource::make($builder, keyColumn: 'id')`); supports offset/simple/cursor/load_more/none pagination & chunked `virtualize()` ranges, grouping, summaries, tabs, charts, JSON paths, search (`mutations: false`, `relations: false`) |
-| `CollectionDataSource` | Wraps `iterable\|Closure` (`CollectionDataSource::make($items, keyColumn: 'id')`); supports offset/simple/none pagination & chunked `virtualize()` slices, in-memory filtering, sorting, grouping, summaries, tab counts, charts, and relations (`relations: true`; `cursorPagination: false`, `mutations: false`) |
+| `EloquentDataSource` | Default wrapper around `AbstractTable::query()` with full capabilities (`DataSourceCapabilities::all()`) and `SupportsOutlierProfiling` |
+| `QueryBuilderDataSource` | Wraps `Illuminate\Database\Query\Builder\|Closure` (`QueryBuilderDataSource::make($builder, keyColumn: 'id')`); supports offset/simple/cursor/load_more/none pagination & chunked `virtualize()` ranges, grouping, summaries, tabs, charts, JSON paths, search, and `SupportsOutlierProfiling` (`mutations: false`, `relations: false`) |
+| `CollectionDataSource` | Wraps `iterable\|Closure` (`CollectionDataSource::make($items, keyColumn: 'id')`); supports offset/simple/none pagination & chunked `virtualize()` slices, in-memory filtering, sorting, grouping, summaries, tab counts, charts, relations, and `SupportsOutlierProfiling` (`relations: true`; `cursorPagination: false`, `mutations: false`) |
 | `ScoutDataSource` | Wraps Scout `Model::class\|Closure` (`ScoutDataSource::make(Order::class)->engineFilterable([...])->engineSortable([...])->hydrateEloquentUpTo(1000)`) with strict allowlisting and bounded Eloquent rehydration |
 
 Implement `Tabula\Contracts\DataSource` (declaring accurate `DataSourceCapabilities`) to connect external gRPC/REST/ClickHouse backends directly into Tabula.
@@ -164,7 +164,7 @@ $fake->assertNoRowDataSent()
     ->assertColumnExcludedFromSchema('internal_cost_cents');
 ```
 
-Use `respondWithImportAssist(...)`, `failWith(...)`, `assertNoImportSampleValuesSent()`, and `assertFilterExcludedFromSchema()` to test error paths and sanitization rules.
+Use `respondWithImportAssist(...)`, `respondWithOutlierInvestigation(...)`, `failWith(...)`, `assertNoImportSampleValuesSent()`, `assertOutlierProfileHasNoRawText()`, and `assertFilterExcludedFromSchema()` to test error paths, zero-PII guarantees, and sanitization rules.
 
 ### Frontend Unit & Component Tests (`@tabula/testing`)
 
