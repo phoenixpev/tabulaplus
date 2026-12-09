@@ -8,6 +8,7 @@ use BackedEnum;
 use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
+use Illuminate\Validation\Rule;
 use ReflectionFunction;
 use ReflectionNamedType;
 use Tabula\AbstractTable;
@@ -15,6 +16,7 @@ use Tabula\Components\ComponentInteractionResult;
 use Tabula\Enums\Aggregate;
 use Tabula\Security\PolicyResolver;
 use Tabula\Support\ScalarNormalizer;
+use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use UnitEnum;
 
@@ -53,6 +55,12 @@ class KanbanView extends TableViewMode
 
     protected bool $transactionalMove = true;
 
+    /** @var list<string> */
+    protected array $dynamicGroupByColumns = [];
+
+    /** @var list<string> */
+    protected array $dynamicSwimlaneByColumns = [];
+
     public static function make(): static
     {
         return new static;
@@ -78,6 +86,11 @@ class KanbanView extends TableViewMode
         return $this->customIcon ?? 'columns-3';
     }
 
+    public function viewType(): string
+    {
+        return 'kanban';
+    }
+
     /**
      * @param  class-string<UnitEnum>|array<int|string, string|array{key?: string, label?: string, tone?: string|null}>|null  $enumClassOrColumns
      */
@@ -98,6 +111,45 @@ class KanbanView extends TableViewMode
     public function getGroupByColumn(): ?string
     {
         return $this->groupByColumn;
+    }
+
+    /**
+     * @return list<array{key: string, label: string, tone: string|null}>
+     */
+    public function getColumns(): array
+    {
+        return $this->columns;
+    }
+
+    public function getSwimlaneColumn(): ?string
+    {
+        return $this->swimlaneColumn;
+    }
+
+    /**
+     * @param  list<string>  $columns
+     */
+    public function allowDynamicGroupBy(array $columns): static
+    {
+        $this->dynamicGroupByColumns = array_values(array_unique(array_filter(
+            array_map('strval', $columns),
+            static fn (string $c): bool => $c !== '',
+        )));
+
+        return $this;
+    }
+
+    /**
+     * @param  list<string>  $columns
+     */
+    public function allowDynamicSwimlaneBy(array $columns): static
+    {
+        $this->dynamicSwimlaneByColumns = array_values(array_unique(array_filter(
+            array_map('strval', $columns),
+            static fn (string $c): bool => $c !== '',
+        )));
+
+        return $this;
     }
 
     /**
@@ -252,6 +304,141 @@ class KanbanView extends TableViewMode
         }
 
         return ComponentInteractionResult::updated($row);
+    }
+
+    public function aiViewMetadata(
+        Request $request,
+        array $sensitivityContext,
+        int $maxEnumOptions = 50,
+    ): array {
+        $metadata = [];
+        $groupBySensitive = $this->groupByColumn === null
+            || $this->groupByColumn === ''
+            || $this->isColumnSensitiveOrHidden($this->groupByColumn, $sensitivityContext);
+
+        if (! $groupBySensitive) {
+            $metadata['group_by_column'] = $this->groupByColumn;
+            $lanes = [];
+
+            foreach (array_slice($this->columns, 0, max(1, $maxEnumOptions)) as $col) {
+                $lanes[] = [
+                    'key' => (string) $col['key'],
+                    'label' => (string) $col['label'],
+                ];
+            }
+
+            $metadata['lanes'] = $lanes;
+        }
+
+        if ($this->swimlaneColumn !== null
+            && $this->swimlaneColumn !== ''
+            && ! $this->isColumnSensitiveOrHidden($this->swimlaneColumn, $sensitivityContext)) {
+            $metadata['swimlane_column'] = $this->swimlaneColumn;
+        }
+
+        $visibleColumns = $sensitivityContext['visible_columns'] ?? [];
+
+        if ($this->dynamicGroupByColumns !== []) {
+            $allowedGroupBy = array_values(array_filter(
+                $this->dynamicGroupByColumns,
+                static fn (string $col): bool => isset($visibleColumns[$col]),
+            ));
+
+            if ($allowedGroupBy !== []) {
+                $metadata['dynamic_group_by_columns'] = $allowedGroupBy;
+            }
+        }
+
+        if ($this->dynamicSwimlaneByColumns !== []) {
+            $allowedSwimlaneBy = array_values(array_filter(
+                $this->dynamicSwimlaneByColumns,
+                static fn (string $col): bool => isset($visibleColumns[$col]),
+            ));
+
+            if ($allowedSwimlaneBy !== []) {
+                $metadata['dynamic_swimlane_by_columns'] = $allowedSwimlaneBy;
+            }
+        }
+
+        return $metadata;
+    }
+
+    public function viewOptionValidationRules(TableBuilder $builder, Request $request): array
+    {
+        if ($this->dynamicGroupByColumns === [] && $this->dynamicSwimlaneByColumns === []) {
+            return [];
+        }
+
+        $safeVisible = $this->resolveSafeVisibleColumnKeys($builder, $request);
+        $rules = [];
+
+        if ($this->dynamicGroupByColumns !== []) {
+            $allowedGroupBy = array_values(array_intersect($this->dynamicGroupByColumns, $safeVisible));
+
+            if ($allowedGroupBy !== []) {
+                $rules['group_by'] = ['nullable', 'string', Rule::in($allowedGroupBy)];
+            }
+        }
+
+        if ($this->dynamicSwimlaneByColumns !== []) {
+            $allowedSwimlaneBy = array_values(array_intersect($this->dynamicSwimlaneByColumns, $safeVisible));
+
+            if ($allowedSwimlaneBy !== []) {
+                $rules['swimlane_by'] = ['nullable', 'string', Rule::in($allowedSwimlaneBy)];
+            }
+        }
+
+        return $rules;
+    }
+
+    public function aiViewOptionSchema(
+        TableBuilder $builder,
+        Request $request,
+        array $sensitivityContext,
+        int $maxEnumOptions = 50,
+    ): array {
+        $visibleColumns = $sensitivityContext['visible_columns'] ?? [];
+        $schemas = [];
+
+        if ($this->dynamicGroupByColumns !== []) {
+            $allowedGroupBy = array_slice(
+                array_values(array_filter(
+                    $this->dynamicGroupByColumns,
+                    static fn (string $col): bool => isset($visibleColumns[$col]),
+                )),
+                0,
+                max(1, $maxEnumOptions),
+            );
+
+            if ($allowedGroupBy !== []) {
+                $schemas['group_by'] = [
+                    'type' => ['string', 'null'],
+                    'enum' => [...$allowedGroupBy, null],
+                    'description' => 'Column key used to group Kanban board lanes.',
+                ];
+            }
+        }
+
+        if ($this->dynamicSwimlaneByColumns !== []) {
+            $allowedSwimlaneBy = array_slice(
+                array_values(array_filter(
+                    $this->dynamicSwimlaneByColumns,
+                    static fn (string $col): bool => isset($visibleColumns[$col]),
+                )),
+                0,
+                max(1, $maxEnumOptions),
+            );
+
+            if ($allowedSwimlaneBy !== []) {
+                $schemas['swimlane_by'] = [
+                    'type' => ['string', 'null'],
+                    'enum' => [...$allowedSwimlaneBy, null],
+                    'description' => 'Column key used to group Kanban board horizontal swimlanes, or null for none.',
+                ];
+            }
+        }
+
+        return $schemas;
     }
 
     /**
