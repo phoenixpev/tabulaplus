@@ -132,6 +132,16 @@ export interface ActionModalSchema {
     lazy?: boolean | undefined
 }
 
+export interface ActionDryRunSchema {
+    enabled: true
+    auto_preview: boolean
+    live_preview: boolean
+    live_preview_debounce_ms: number
+    require_preview: boolean
+    skip_ineligible: boolean
+    preview_label?: string | null | undefined
+}
+
 interface ActionSchemaBase {
     key: string
     label: string
@@ -144,6 +154,8 @@ interface ActionSchemaBase {
     max_records?: number | undefined
     bulk_edit?: boolean | undefined
     icon_only?: boolean | undefined
+    dry_run?: ActionDryRunSchema | null | undefined
+    allow_partial_failures?: boolean | undefined
 }
 
 export interface FunctionActionSchema extends ActionSchemaBase {
@@ -208,6 +220,13 @@ export interface ColumnComponentSchema {
     name: string
     props: Record<string, unknown>
     interactions: ColumnComponentInteractionSchema[]
+}
+
+export interface ApprovalStatusCellSchemaProps {
+    show_sla_badge: boolean
+    show_quorum_count: boolean
+    compact: boolean
+    stage_count: number
 }
 
 export type IncludeSection = 'schema' | 'counts' | 'summaries' | 'groups' | 'charts' | 'rows'

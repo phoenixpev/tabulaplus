@@ -9,7 +9,13 @@ use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Routing\Router;
 use Illuminate\Support\ServiceProvider;
 use Tabula\Actions\ActionExecutor;
+use Tabula\Actions\DryRun\ActionDryRunExecutor;
+use Tabula\Actions\DryRun\DryRunTokenCodec;
 use Tabula\Actions\UndoTokenStore;
+use Tabula\Approvals\ApprovalEngine;
+use Tabula\Approvals\ApprovalManager;
+use Tabula\Approvals\ApprovalSubmissionManager;
+use Tabula\Console\CheckApprovalSlaCommand;
 use Tabula\Console\DiffComponentsCommand;
 use Tabula\Console\DoctorCommand;
 use Tabula\Console\ExportSchemaCommand;
@@ -111,6 +117,30 @@ final class TabulaServiceProvider extends ServiceProvider
         $this->app->singleton(
             ExportManager::class,
             static fn (Container $app): ExportManager => new ExportManager($app->make(TabulaManager::class)),
+        );
+
+        $this->app->singleton(
+            ApprovalManager::class,
+            static fn (Container $app): ApprovalManager => new ApprovalManager(
+                $app->make(TabulaManager::class),
+                $app->make(PreferenceManager::class),
+            ),
+        );
+
+        $this->app->singleton(
+            ApprovalEngine::class,
+            static fn (Container $app): ApprovalEngine => new ApprovalEngine(
+                $app->make(ApprovalManager::class),
+                $app->make(ActorResolver::class),
+            ),
+        );
+
+        $this->app->singleton(
+            ApprovalSubmissionManager::class,
+            static fn (Container $app): ApprovalSubmissionManager => new ApprovalSubmissionManager(
+                $app->make(TabulaManager::class),
+                $app->make(ApprovalEngine::class),
+            ),
         );
 
         $this->app->singleton(ExportStatusManager::class);
@@ -226,6 +256,20 @@ final class TabulaServiceProvider extends ServiceProvider
             ),
         );
 
+        $this->app->singleton(DryRunTokenCodec::class);
+
+        $this->app->singleton(
+            ActionDryRunExecutor::class,
+            static fn (Container $app): ActionDryRunExecutor => new ActionDryRunExecutor(
+                $app->make(RowKeyEncoderManager::class),
+                $app->make(TableRequestValidator::class),
+                $app->make(TableQueryEngine::class),
+                $app->make(DryRunTokenCodec::class),
+                $app->make(ActorResolver::class),
+                $app->make(PreferenceManager::class),
+            ),
+        );
+
         $this->app->singleton(
             ActionExecutor::class,
             static fn (Container $app): ActionExecutor => new ActionExecutor(
@@ -236,6 +280,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(TableRouteRegistry::class),
                 $app->make(UndoTokenStore::class),
                 $app->make(ActorResolver::class),
+                $app->make(ActionDryRunExecutor::class),
             ),
         );
     }
@@ -282,6 +327,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 GenerateFixturesCommand::class,
                 PruneCommand::class,
                 RunScheduledExportsCommand::class,
+                CheckApprovalSlaCommand::class,
             ]);
             $this->registerPublishables();
         }
@@ -344,6 +390,24 @@ final class TabulaServiceProvider extends ServiceProvider
         self::$publishGroups['tabula-custom-fields-migrations'] = $customFieldPublishes;
 
         foreach ($customFieldPublishes as $from => $to) {
+            self::$publishes[self::class][$from] = $to;
+        }
+
+        $approvalMigrationStubs = [
+            'create_tabula_approval_requests_table.php.stub',
+            'create_tabula_approval_steps_table.php.stub',
+        ];
+        $approvalMigrationPublishes = [];
+
+        foreach ($approvalMigrationStubs as $offset => $stub) {
+            $timestamp = date('Y_m_d_His', $baseTimestamp + count($migrationStubs) + count($customFieldStubs) + $offset);
+            $targetFilename = str_replace('.php.stub', '.php', $stub);
+            $approvalMigrationPublishes[__DIR__."/../database/migrations/{$stub}"] = $this->app->databasePath("migrations/{$timestamp}_{$targetFilename}");
+        }
+
+        self::$publishGroups['tabula-approvals-migrations'] = $approvalMigrationPublishes;
+
+        foreach ($approvalMigrationPublishes as $from => $to) {
             self::$publishes[self::class][$from] = $to;
         }
 

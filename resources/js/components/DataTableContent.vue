@@ -62,6 +62,9 @@ const TableFormattingRulesModal = defineAsyncComponent(
 const TableFormulaBuilderModal = defineAsyncComponent(
     () => import('@tabula/components/TableFormulaBuilderModal.vue'),
 )
+const TableBulkPartialFailureNotice = defineAsyncComponent(
+    () => import('@tabula/components/TableBulkPartialFailureNotice.vue'),
+)
 
 const props = withDefaults(
     defineProps<{
@@ -614,6 +617,13 @@ function onRootKeydown(event: KeyboardEvent): void {
         />
         <TableBulkBar v-else :table="tableState" :ui="effectiveUi" />
 
+        <TableBulkPartialFailureNotice
+            v-if="tableState.lastBulkPartialFailures.value !== null"
+            :failures="tableState.lastBulkPartialFailures.value"
+            :ui="effectiveUi"
+            @dismiss="tableState.dismissBulkPartialFailures()"
+        />
+
         <template
             v-if="
                 tableState.schema.value.quick_create !== null &&
@@ -869,7 +879,11 @@ function onRootKeydown(event: KeyboardEvent): void {
             :ui="effectiveUi"
         />
 
-        <TableActionModal v-if="hasOpenedActionModal" :table="tableState" :ui="effectiveUi" />
+        <TableActionModal v-if="hasOpenedActionModal" :table="tableState" :ui="effectiveUi">
+            <template v-if="slots['action-dry-run-preview']" #action-dry-run-preview="slotProps">
+                <slot name="action-dry-run-preview" v-bind="slotProps" />
+            </template>
+        </TableActionModal>
         <TableManagedModal
             v-if="hasOpenedManagedModal"
             :table="tableState"

@@ -7,6 +7,8 @@ import type { TableQueryState } from '../types/state'
 import type {
     ActionExecutionPayload,
     ActionExecutionResponse,
+    BulkActionDryRunPayload,
+    BulkActionDryRunResponse,
     BulkActionStatusResponse,
     ExportInitResponse,
     ExportRequestPayload,
@@ -83,8 +85,25 @@ export class TableHttpError extends Error {
         return this.status === 409 && this.code === 'version_conflict'
     }
 
+    get isPreviewExpired(): boolean {
+        return this.status === 409 && this.code === 'preview_expired'
+    }
+
+    get isPreviewStale(): boolean {
+        return this.status === 409 && this.code === 'preview_stale'
+    }
+
     get isSelectionDrift(): boolean {
-        return this.status === 409 && this.code === 'selection_drift'
+        return (
+            this.status === 409 &&
+            (this.code === 'selection_drift' ||
+                this.code === 'preview_expired' ||
+                this.code === 'preview_stale')
+        )
+    }
+
+    get isApprovalStateConflict(): boolean {
+        return this.status === 409 && this.code === 'approval_state_conflict'
     }
 
     get payload(): TabulaErrorPayload | null {
@@ -575,7 +594,9 @@ export function createConnectionFetchRange<TBoundRow extends TableRow = TableRow
 
 export function createBaseTransportWriteMethods(
     httpClient: TableHttpClient,
-): Omit<TableTransport, 'mode' | 'connect' | 'refresh' | 'prefetchPage'> {
+): Omit<TableTransport, 'mode' | 'connect' | 'refresh' | 'prefetchPage'> & {
+    previewAction: NonNullable<TableTransport['previewAction']>
+} {
     return {
         async mutateSet<TResponse = unknown>(
             endpoint: string,
@@ -606,6 +627,23 @@ export function createBaseTransportWriteMethods(
                 body: payload,
                 responseType: 'auto',
                 idempotencyKey: options?.idempotencyKey ?? generateIdempotencyKey(),
+                ...(options?.precognition !== undefined
+                    ? { precognition: options.precognition }
+                    : {}),
+                ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+            })
+            return response.data
+        },
+
+        async previewAction(
+            endpoint: string,
+            payload: BulkActionDryRunPayload,
+            options?: Pick<WriteRequestOptions, 'precognition' | 'signal'>,
+        ): Promise<BulkActionDryRunResponse> {
+            const response = await httpClient.request<BulkActionDryRunResponse>({
+                url: endpoint,
+                method: 'POST',
+                body: payload,
                 ...(options?.precognition !== undefined
                     ? { precognition: options.precognition }
                     : {}),

@@ -141,6 +141,51 @@ final class PolicyResolver
         return self::allows($request, $config, $table, $ability, $row);
     }
 
+    public static function hasRowScopedActionPolicy(
+        Action $action,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if ($action->hasExplicitAuthorize() || ! $config->usesPolicy()) {
+            return false;
+        }
+
+        $ability = $action->getPolicyAbility();
+
+        if ($ability === null) {
+            return false;
+        }
+
+        [$modelClass, $failed] = self::resolveModelClass($table);
+
+        if ($failed) {
+            return false;
+        }
+
+        $policy = self::resolvePolicyInstance($request, $config, $modelClass);
+
+        if ($policy !== null) {
+            if (self::resolvePolicyBeforeMeta($policy::class)['exists']) {
+                $before = self::invokePolicyBefore($policy, $request->user(), $ability);
+
+                if (is_bool($before)) {
+                    return false;
+                }
+            }
+
+            $meta = self::resolvePolicyMethodMeta($policy::class, $ability);
+
+            if ($meta['exists']) {
+                return $meta['paramCount'] >= 2;
+            }
+
+            return Gate::has($ability);
+        }
+
+        return Gate::has($ability);
+    }
+
     /**
      * @param  Column<mixed>|null  $column
      */

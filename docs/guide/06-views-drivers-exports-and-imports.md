@@ -28,6 +28,7 @@ Publish the config file via `php artisan vendor:publish --tag=tabula-config`:
 | `tabula.charts.max_buckets` | `60` | Safety bucket limit per chart series |
 | `tabula.formatting.*` | `enabled: false`, `max_rules_per_view: 20`, `max_condition_depth: 2`, `max_predicates_per_rule: 10`, `max_in_values: 50` | Global defaults and complexity caps for user-configurable conditional formatting rules |
 | `tabula.actions.allowed_artisan_commands` | `null` | Global allowlist for `ArtisanAction` |
+| `tabula.actions.dry_run.*` | `token_ttl_seconds: 300`, `max_evaluated_rows: 2000`, `hard_max_evaluated_rows: 10000`, `default_sample_limit: 5`, `hard_max_sample_limit: 25`, `read_only_transaction: true` | Bulk-action dry-run token TTL, row/sample caps, and read-only DB transaction guard |
 | `tabula.cache.*` | `prefix: 'tabula:cache'`, `default_ttl_seconds: 60` | Default cache store & TTL for `TableConfig::cache()` |
 | `tabula.theme` | `'default'` | Default UI theme (`'default'`, `'minimal'`, or custom registered theme) |
 | `tabula.plugins` | `[]` | Global `TablePlugin` instances applied to every table |
@@ -40,7 +41,8 @@ Publish the config file via `php artisan vendor:publish --tag=tabula-config`:
 | `tabula.typegen.*` | `paths: [app_path('Tables')]`, `output: resource_path('js/types/tabula.d.ts')` | `php artisan tabula:types` defaults |
 | `tabula.debug` | `false` (`TABULA_DEBUG`) | Emits `TableDebugFooter` query/timing telemetry |
 | `tabula.security.*` | `row_key_encoder: 'encrypted'`, `bind_row_keys_to_table: true`, `bind_row_keys_to_route_scope: true`, `bind_row_keys_to_user: false`, `encrypt_inertia_history: 'auto'` | HMAC-SIV row key scoping and Inertia history encryption |
-| `tabula.routing.*` | `middleware: ['web']`, `export_throttle: '10,1'`, `filter_options_throttle: '60,1'` | Base route middleware and built-in rate limits |
+| `tabula.routing.*` | `middleware: ['web']`, `export_throttle: '10,1'`, `filter_options_throttle: '60,1'`, `action_preview_throttle: '30,1'` | Base route middleware and built-in rate limits |
+| `tabula.approvals.*` | `enabled: false`, `store: 'null'` (`TABULA_APPROVAL_STORE`), `submission_driver: 'chain'` (`TABULA_APPROVAL_SUBMISSION_DRIVER`), `retention_days: null`, `role_checker: null` | Multi-stage approval store (`null`, `database`, `json_column`), submission driver (`chain`, `status`, `callback`, `null`), retention, and custom role checker |
 
 </details>
 
@@ -52,6 +54,11 @@ Publish the config file via `php artisan vendor:publish --tag=tabula-config`:
 
 - **Preferences & Saved Views (`PreferenceStore`):** `'client'` *(localStorage)*, `'null'`, `'session'`, `'database'`. Register custom drivers with `Tabula::extendPreferenceDriver('redis', fn ($app, $cfg) => new RedisPreferenceStore(...))`.
 - **Query State Persistence (`StateStore`):** `'url'` *(default, bookmarkable query string)*, `'session'`, `'database'`. Register custom drivers with `Tabula::extendStateDriver('redis', fn ($app, $cfg) => ...)`.
+
+### `ApprovalStore` Drivers & Migrations
+
+- **Built-in `ApprovalStore` drivers:** `'null'` *(default opt-in)*, `'database'` (`DatabaseApprovalStore`, normalized request/step tables with `lockForUpdate()`, unique vote constraint, and `scope_resolver` tenant isolation), and `'json_column'` (`JsonColumnApprovalStore`, zero-migration JSON column `'approval_state'` on the subject model). Register custom stores via `Tabula::extendApprovalStore('redis', fn ($app, $cfg) => ...)` and select per chain with `$chain->store('database')`.
+- **Opt-in approval migrations:** Publish the two approval tables separately via `php artisan vendor:publish --tag=tabula-approvals-migrations` (`tabula_approval_requests` and `tabula_approval_steps`).
 
 Use `$config->preferenceDriver('database')` and `$config->stateDriver('session')` to override drivers per table. When `'database'` is enabled globally, supply `tabula.preferences.drivers.database.scope_resolver` (`fn (?Request $req): ?string => ...`) to isolate records by tenant/team ID.
 
@@ -230,7 +237,7 @@ public function import(): ?ImportConfig
 
 ## Pruning Temporary Artifacts (`tabula:prune`)
 
-Schedule daily cleanup of expired snapshots, temporary import previews/error CSVs, queued export files, and completed bulk batch status records:
+Schedule daily cleanup of expired snapshots, temporary import previews/error CSVs, queued export files, completed bulk batch status records, and aged terminal approval requests (when `tabula.approvals.retention_days` is set):
 
 ```bash
 php artisan tabula:prune

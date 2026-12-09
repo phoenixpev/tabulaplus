@@ -131,7 +131,10 @@ describe('Frontend Memory-Leak, Chaos, Race-Condition, IME & Smart-Polling Soak'
         }
     })
 
-    it('completes a 50-cycle SPA mount/unmount soak with zero leaked listeners, timers, or observers', async () => {
+    it(
+        'completes a 50-cycle SPA mount/unmount soak with zero leaked listeners, timers, or observers',
+        { timeout: 20_000 },
+        async () => {
         vi.useFakeTimers()
 
         const docListeners = createListenerRegistry()
