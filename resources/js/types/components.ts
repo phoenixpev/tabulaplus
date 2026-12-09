@@ -48,6 +48,8 @@ import type { TableHttpClient, TableTransport } from './transport'
 import type {
     ActionResult,
     AiImportAssistResponse,
+    AiOutlierInvestigationCard,
+    AiOutlierInvestigationResponse,
     AiQueryProposalResponse,
     AiSummaryResponse,
     BatchComponentInteractionItem,
@@ -211,6 +213,7 @@ export interface DataTableUiClasses {
     aiBar?: string | undefined
     aiProposal?: string | undefined
     aiSummaryDrawer?: string | undefined
+    aiOutlierCards?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -539,6 +542,12 @@ export interface UseTableAiReturn {
     importAssist: Readonly<Ref<AiImportAssistResponse | null>>
     importAssistError: Readonly<Ref<string | null>>
     importAssistErrorDetail: Readonly<Ref<string | null>>
+    canInvestigateOutliers: ComputedRef<boolean>
+    outlierStatus: Readonly<Ref<AiAsyncStatus>>
+    outlierInvestigation: Readonly<Ref<AiOutlierInvestigationResponse | null>>
+    outlierError: Readonly<Ref<string | null>>
+    outlierErrorDetail: Readonly<Ref<string | null>>
+    activeOutlierCardId: Readonly<Ref<string | null>>
     setPrompt: (value: string) => void
     submitAiQuery: (
         prompt: string,
@@ -552,6 +561,11 @@ export interface UseTableAiReturn {
     clearAiSummary: () => void
     requestAiImportAssist: (importToken: string) => Promise<AiImportAssistResponse | null>
     applyAiImportSuggestions: (minConfidence?: number) => Record<string, string>
+    requestOutlierInvestigation: (
+        prompt?: string | null,
+    ) => Promise<AiOutlierInvestigationResponse | null>
+    applyOutlierCard: (card: AiOutlierInvestigationCard) => void
+    clearOutlierInvestigation: () => void
     cancelAiRequests: () => void
 }
 

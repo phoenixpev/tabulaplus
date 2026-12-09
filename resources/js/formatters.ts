@@ -251,6 +251,7 @@ const DEFAULT_I18N: Record<string, string> = {
     'query_builder.operators.is_false': 'Is false',
     'errors.offline': 'Offline — your changes are preserved locally until reconnected',
     'errors.retry': 'Retry',
+    'errors.query_timeout': 'This query took too long. Try narrowing your filters.',
     'batch.toggle': 'Batch edit',
     'batch.edit_mode': 'Batch edit',
     'batch.unsaved_count': ':count unsaved changes',
@@ -325,6 +326,18 @@ const DEFAULT_I18N: Record<string, string> = {
     'ai.loading_query': 'Translating request...',
     'ai.loading_summary': 'Summarizing aggregates...',
     'ai.loading_import': 'Analyzing import headers...',
+    'ai.investigate_outliers_label': 'Investigate Outliers',
+    'ai.investigate_outliers_title': 'Outlier & Data-Quality Findings',
+    'ai.investigate_outliers_loading': 'Scanning column distributions for outliers...',
+    'ai.investigate_outliers_privacy_badge': 'Distribution stats only — 0 raw rows sent',
+    'ai.investigate_outliers_inspect': 'Inspect in Table',
+    'ai.investigate_outliers_active': 'Active',
+    'ai.investigate_outliers_inspecting_notice': 'Inspecting: :title',
+    'ai.investigate_outliers_clean': 'No significant outliers or data-quality issues detected in the current view.',
+    'ai.investigate_outliers_empty_dataset': 'No matching rows to investigate.',
+    'ai.investigate_outliers_truncated_notice': 'Based on bounded statistical profile',
+    'ai.investigate_outliers_approx_rows': '~:count rows',
+    'ai.investigate_outliers_exact_rows': ':count rows',
 }
 
 export function getCachedNumberFormatter(

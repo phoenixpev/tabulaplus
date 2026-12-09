@@ -15,16 +15,21 @@ use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Ai\Drivers\NullAiDriver;
+use Tabula\Ai\DTO\AiOutlierInvestigationCard;
+use Tabula\Ai\DTO\AiOutlierInvestigationRequest;
+use Tabula\Ai\DTO\AiOutlierInvestigationResult;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTokenUsage;
+use Tabula\Contracts\OutlierInvestigationAiDriver;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Events\TableAiQueryExecuted;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
 use Tabula\Exceptions\AiRateLimitException;
+use Tabula\Exceptions\TableQueryTimeoutException;
 use Tabula\Imports\ImportConfig;
 use Tabula\Imports\ImportPreviewService;
 use Tabula\Query\TableQueryEngine;
@@ -55,6 +60,10 @@ final class TableAiService
         'custom',
     ];
 
+    private readonly AiOutlierProfiler $outlierProfiler;
+
+    private readonly AiOutlierInvestigationValidator $outlierValidator;
+
     public function __construct(
         private readonly AiManager $aiManager,
         private readonly AiSchemaSanitizer $sanitizer,
@@ -64,7 +73,12 @@ final class TableAiService
         private readonly ImportPreviewService $importPreviewService,
         private readonly ActorResolver $actorResolver,
         private readonly ?PreferenceManager $preferenceManager = null,
-    ) {}
+        ?AiOutlierProfiler $outlierProfiler = null,
+        ?AiOutlierInvestigationValidator $outlierValidator = null,
+    ) {
+        $this->outlierProfiler = $outlierProfiler ?? new AiOutlierProfiler($this->engine, $this->sanitizer);
+        $this->outlierValidator = $outlierValidator ?? new AiOutlierInvestigationValidator($this->proposalValidator, $this->engine);
+    }
 
     /**
      * @param  AbstractTable<mixed>  $table
@@ -642,6 +656,215 @@ final class TableAiService
         ];
     }
 
+    /**
+     * Profile zero-PII column distributions and invoke OutlierInvestigationAiDriver to propose remediation filter cards.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $rawState
+     */
+    public function investigateOutliers(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+        array $rawState = [],
+        ?string $rawPrompt = null,
+    ): AiOutlierInvestigationResult {
+        $start = hrtime(true);
+        $prompt = ($rawPrompt !== null && trim($this->stripControlBytes($rawPrompt)) !== '')
+            ? $this->sanitizePrompt($rawPrompt, $aiConfig, required: false)
+            : null;
+        $promptHash = hash('sha256', $prompt ?? '');
+        $actorId = $this->actorResolver->resolve($request);
+        $driverName = $this->aiManager->resolveDriverName($config);
+
+        // Fail fast before executing distribution profiling SQL when driver is unconfigured or lacks capability.
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'outlier_investigation', $actorId, $promptHash, $start, $request);
+
+        if (! $driver instanceof OutlierInvestigationAiDriver) {
+            $this->dispatchEvent($table, 'outlier_investigation', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw AiDriverUnavailableException::unsupportedCapability(
+                driver: $driverName,
+                capability: 'outlier_investigation',
+                model: $this->resolveDriverModel($driverName),
+            );
+        }
+
+        $stateInput = $rawState;
+        unset($stateInput['page'], $stateInput['cursor'], $stateInput['per_page']);
+        $state = $this->requestValidator->validateQueryStateArray($table, $config, $stateInput, $request);
+        $activeState = $state->toArray();
+        unset($activeState['now'], $activeState['page'], $activeState['cursor'], $activeState['per_page']);
+
+        $schema = $this->sanitizer->buildSchema($table, $config, $aiConfig, $request);
+
+        try {
+            $profile = $this->outlierProfiler->profile($table, $config, $aiConfig, $state, $schema, $request);
+        } catch (TableQueryTimeoutException $e) {
+            $this->dispatchEvent($table, 'outlier_investigation', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $e;
+        }
+
+        if ($profile->totalRows === 0) {
+            $cleanResult = new AiOutlierInvestigationResult(
+                investigationId: (string) Str::ulid(),
+                schemaHash: $schema->schemaHash,
+                status: 'clean',
+                summary: trans('tabula::tabula.ai.investigate_outliers_empty_dataset'),
+                cards: [],
+                profiledRowCount: 0,
+                profiledColumnCount: count($profile->columns),
+                profileTruncated: false,
+                droppedCards: [],
+                cached: false,
+                generatedAt: CarbonImmutable::now('UTC')->toIso8601ZuluString(),
+                usage: null,
+            );
+
+            $this->dispatchEvent(
+                table: $table,
+                capability: 'outlier_investigation',
+                driver: $driverName,
+                actorId: $actorId,
+                promptHash: $promptHash,
+                cacheHit: false,
+                startHrTime: $start,
+                droppedFields: [],
+                usage: null,
+                status: 'ok',
+                request: $request,
+            );
+
+            return $cleanResult;
+        }
+
+        $cacheTtl = $aiConfig->getOutlierCacheTtlSeconds();
+        $cacheRepo = $cacheTtl > 0 ? $this->resolveCacheRepository($aiConfig) : null;
+        $cacheKey = $cacheRepo !== null
+            ? $this->buildOutlierCacheKey(
+                table: $table,
+                actorId: $actorId,
+                driverName: $driverName,
+                model: $this->resolveDriverModel($driverName),
+                schemaHash: $schema->schemaHash,
+                prompt: $prompt,
+                activeState: $activeState,
+                profileFingerprint: $profile->fingerprint(),
+                locale: $schema->locale,
+                timezone: $schema->timezone,
+                request: $request,
+            )
+            : null;
+
+        if ($cacheRepo !== null && $cacheKey !== null) {
+            $cachedPayload = $cacheRepo->get($cacheKey);
+
+            if (is_array($cachedPayload)) {
+                $cachedResult = $this->hydrateCachedOutlierResult($cachedPayload, $schema->schemaHash);
+
+                $this->dispatchEvent(
+                    table: $table,
+                    capability: 'outlier_investigation',
+                    driver: $driverName,
+                    actorId: $actorId,
+                    promptHash: $promptHash,
+                    cacheHit: true,
+                    startHrTime: $start,
+                    droppedFields: $cachedResult->droppedCards,
+                    usage: null,
+                    status: 'ok',
+                    request: $request,
+                );
+
+                return $cachedResult;
+            }
+        }
+
+        $this->enforceDailyLimit($table, $aiConfig, 'outlier_investigation', $driverName, $actorId, $promptHash, $start, $request);
+
+        $investigationRequest = new AiOutlierInvestigationRequest(
+            tableName: $table->name(),
+            prompt: $prompt,
+            schema: $schema,
+            activeState: $activeState,
+            profile: $profile,
+            maxCards: $aiConfig->getOutlierMaxCards(),
+            maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+        );
+
+        try {
+            $driverResponse = $driver->investigateOutliers($investigationRequest);
+        } catch (AiDriverUnavailableException|AiRateLimitException $e) {
+            $this->dispatchEvent($table, 'outlier_investigation', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $this->resolveDriverModel($driverName),
+            );
+        } catch (AiProposalException $e) {
+            $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
+            $this->dispatchEvent($table, 'outlier_investigation', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, null, $status, $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $this->resolveDriverModel($driverName),
+            );
+        } catch (Throwable $e) {
+            $this->dispatchEvent($table, 'outlier_investigation', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $this->wrapDriverFailure($e, $driverName);
+        }
+
+        try {
+            $result = $this->outlierValidator->validate(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                schema: $schema,
+                profile: $profile,
+                response: $driverResponse,
+                activeState: $activeState,
+                request: $request,
+                investigationId: (string) Str::ulid(),
+                cached: false,
+            );
+        } catch (AiProposalException $e) {
+            $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
+            $this->dispatchEvent($table, 'outlier_investigation', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $driverResponse->usage, $status, $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $driverResponse->model ?? $this->resolveDriverModel($driverName),
+            );
+        } catch (TableQueryTimeoutException $e) {
+            $this->dispatchEvent($table, 'outlier_investigation', $driverName, $actorId, $promptHash, false, $start, [], $driverResponse->usage, 'error', $request);
+
+            throw $e;
+        }
+
+        if ($cacheRepo !== null && $cacheKey !== null && $cacheTtl > 0) {
+            $cacheRepo->put($cacheKey, $result->toArray(), now()->addSeconds($cacheTtl));
+        }
+
+        $this->dispatchEvent(
+            table: $table,
+            capability: 'outlier_investigation',
+            driver: $driverName,
+            actorId: $actorId,
+            promptHash: $promptHash,
+            cacheHit: false,
+            startHrTime: $start,
+            droppedFields: $result->droppedCards,
+            usage: $result->usage,
+            status: 'ok',
+            request: $request,
+        );
+
+        return $result;
+    }
+
     public function sanitizePrompt(string $rawPrompt, AiConfig $aiConfig, bool $required = true): string
     {
         $clean = trim($this->stripControlBytes($rawPrompt));
@@ -881,6 +1104,69 @@ final class TableAiService
         return 'tabula:ai:v1:'.sha1(json_encode($components, JSON_THROW_ON_ERROR));
     }
 
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $activeState
+     */
+    private function buildOutlierCacheKey(
+        AbstractTable $table,
+        string $actorId,
+        string $driverName,
+        ?string $model,
+        string $schemaHash,
+        ?string $prompt,
+        array $activeState,
+        string $profileFingerprint,
+        string $locale,
+        string $timezone,
+        Request $request,
+    ): string {
+        $canonicalState = $this->canonicalizeForHash($activeState);
+
+        $components = [
+            'table_class' => $table::class,
+            'table_name' => $table->name(),
+            'capability' => 'outlier_investigation',
+            'actor_id' => $actorId,
+            'driver' => $driverName,
+            'model' => $model,
+            'actor_schema_hash' => $schemaHash,
+            'tenant' => $this->resolveTenantScope($request),
+            'scope' => $table->context()->scopeToken(),
+            'route_params' => $this->canonicalizeForHash($table->context()->routeParameters()),
+            'prompt' => $prompt,
+            'active_state_hash' => hash('sha256', json_encode($canonicalState, JSON_THROW_ON_ERROR)),
+            'profile_fingerprint' => $profileFingerprint,
+            'locale' => $locale,
+            'timezone' => $timezone,
+        ];
+
+        return 'tabula:ai:v1:'.sha1(json_encode($components, JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * @param  array<mixed>  $value
+     * @return array<mixed>
+     */
+    private function canonicalizeForHash(array $value): array
+    {
+        $normalized = [];
+
+        foreach ($value as $k => $v) {
+            if ($k === 'now') {
+                continue;
+            }
+
+            $normalized[$k] = is_array($v) ? $this->canonicalizeForHash($v) : $v;
+        }
+
+        if (! array_is_list($normalized)) {
+            ksort($normalized);
+        }
+
+        return $normalized;
+    }
+
     private function resolveTenantScope(Request $request): ?string
     {
         if ($this->preferenceManager !== null) {
@@ -897,11 +1183,10 @@ final class TableAiService
     }
 
     /**
-     * @param  array<string, mixed>  $cachedPayload
+     * @param  array<string, mixed>  $rawState
      */
-    private function hydrateCachedProposal(array $cachedPayload, string $schemaHash): AiQueryProposal
+    private function hydrateTableQueryState(array $rawState): TableQueryState
     {
-        $rawState = is_array($cachedPayload['validated_state'] ?? null) ? $cachedPayload['validated_state'] : [];
         $sorts = [];
 
         foreach (is_array($rawState['sort'] ?? null) ? $rawState['sort'] : [] as $clause) {
@@ -913,7 +1198,7 @@ final class TableAiService
             }
         }
 
-        $validatedState = new TableQueryState(
+        return new TableQueryState(
             page: is_int($rawState['page'] ?? null) ? $rawState['page'] : 1,
             cursor: is_string($rawState['cursor'] ?? null) ? $rawState['cursor'] : null,
             perPage: is_int($rawState['per_page'] ?? null) ? $rawState['per_page'] : 10,
@@ -931,6 +1216,16 @@ final class TableAiService
             dateEnd: is_string($rawState['date_end'] ?? null) ? $rawState['date_end'] : null,
             datePeriod: is_string($rawState['date_period'] ?? null) ? $rawState['date_period'] : null,
         );
+    }
+
+    /**
+     * @param  array<string, mixed>  $cachedPayload
+     */
+    private function hydrateCachedProposal(array $cachedPayload, string $schemaHash): AiQueryProposal
+    {
+        /** @var array<string, mixed> $rawState */
+        $rawState = is_array($cachedPayload['validated_state'] ?? null) ? $cachedPayload['validated_state'] : [];
+        $validatedState = $this->hydrateTableQueryState($rawState);
 
         /** @var array<string, mixed> $patch */
         $patch = is_array($cachedPayload['patch'] ?? null) ? $cachedPayload['patch'] : [];
@@ -957,8 +1252,69 @@ final class TableAiService
     }
 
     /**
+     * @param  array<string, mixed>  $cachedPayload
+     */
+    private function hydrateCachedOutlierResult(array $cachedPayload, string $schemaHash): AiOutlierInvestigationResult
+    {
+        $cards = [];
+
+        foreach (is_array($cachedPayload['cards'] ?? null) ? $cachedPayload['cards'] : [] as $rawCard) {
+            if (! is_array($rawCard)) {
+                continue;
+            }
+
+            /** @var array<string, mixed> $rawState */
+            $rawState = is_array($rawCard['validated_state'] ?? null) ? $rawCard['validated_state'] : [];
+            /** @var list<string> $colKeys */
+            $colKeys = is_array($rawCard['column_keys'] ?? null) ? array_values(array_map('strval', $rawCard['column_keys'])) : [];
+            /** @var array<string, mixed> $patch */
+            $patch = is_array($rawCard['patch'] ?? null) ? $rawCard['patch'] : [];
+            /** @var list<array{type: string, key: string, label: string, value_label: string}> $chips */
+            $chips = is_array($rawCard['applied_chips'] ?? null) ? array_values($rawCard['applied_chips']) : [];
+
+            $cards[] = new AiOutlierInvestigationCard(
+                id: is_string($rawCard['id'] ?? null) ? $rawCard['id'] : ('inv_'.(count($cards) + 1)),
+                category: is_string($rawCard['category'] ?? null) ? $rawCard['category'] : 'numeric_outlier',
+                severity: is_string($rawCard['severity'] ?? null) ? $rawCard['severity'] : 'warning',
+                title: is_string($rawCard['title'] ?? null) ? $rawCard['title'] : '',
+                explanation: is_string($rawCard['explanation'] ?? null) ? $rawCard['explanation'] : '',
+                columnKeys: $colKeys,
+                metricBadge: is_string($rawCard['metric_badge'] ?? null) ? $rawCard['metric_badge'] : null,
+                estimatedRowCount: is_int($rawCard['estimated_row_count'] ?? null) ? $rawCard['estimated_row_count'] : null,
+                estimatedRowCountIsExact: (bool) ($rawCard['estimated_row_count_is_exact'] ?? false),
+                confidence: is_numeric($rawCard['confidence'] ?? null) ? (float) $rawCard['confidence'] : 0.5,
+                patch: $patch,
+                validatedState: $this->hydrateTableQueryState($rawState),
+                appliedChips: $chips,
+            );
+        }
+
+        /** @var list<string> $droppedCards */
+        $droppedCards = is_array($cachedPayload['dropped_cards'] ?? null)
+            ? array_values(array_map('strval', $cachedPayload['dropped_cards']))
+            : [];
+
+        return new AiOutlierInvestigationResult(
+            investigationId: (string) Str::ulid(),
+            schemaHash: is_string($cachedPayload['schema_hash'] ?? null) ? $cachedPayload['schema_hash'] : $schemaHash,
+            status: ($cachedPayload['status'] ?? null) === 'clean' ? 'clean' : 'findings',
+            summary: is_string($cachedPayload['summary'] ?? null) ? $cachedPayload['summary'] : '',
+            cards: $cards,
+            profiledRowCount: is_int($cachedPayload['profiled_row_count'] ?? null) ? $cachedPayload['profiled_row_count'] : null,
+            profiledColumnCount: is_int($cachedPayload['profiled_column_count'] ?? null) ? $cachedPayload['profiled_column_count'] : 0,
+            profileTruncated: (bool) ($cachedPayload['profile_truncated'] ?? false),
+            droppedCards: $droppedCards,
+            cached: true,
+            generatedAt: is_string($cachedPayload['generated_at'] ?? null)
+                ? $cachedPayload['generated_at']
+                : CarbonImmutable::now('UTC')->toIso8601ZuluString(),
+            usage: null,
+        );
+    }
+
+    /**
      * @param  AbstractTable<mixed>  $table
-     * @param  'query'|'summarize'|'import_assist'  $capability
+     * @param  'query'|'summarize'|'import_assist'|'outlier_investigation'  $capability
      * @param  list<string>  $droppedFields
      * @param  'ok'|'empty'|'error'|'rate_limited'  $status
      */

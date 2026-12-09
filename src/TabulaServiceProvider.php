@@ -11,6 +11,8 @@ use Illuminate\Support\ServiceProvider;
 use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\UndoTokenStore;
 use Tabula\Ai\AiManager;
+use Tabula\Ai\AiOutlierInvestigationValidator;
+use Tabula\Ai\AiOutlierProfiler;
 use Tabula\Ai\AiQueryProposalValidator;
 use Tabula\Ai\AiSchemaSanitizer;
 use Tabula\Ai\TableAiService;
@@ -215,6 +217,22 @@ final class TabulaServiceProvider extends ServiceProvider
         );
 
         $this->app->singleton(
+            AiOutlierProfiler::class,
+            static fn (Container $app): AiOutlierProfiler => new AiOutlierProfiler(
+                $app->make(TableQueryEngine::class),
+                $app->make(AiSchemaSanitizer::class),
+            ),
+        );
+
+        $this->app->singleton(
+            AiOutlierInvestigationValidator::class,
+            static fn (Container $app): AiOutlierInvestigationValidator => new AiOutlierInvestigationValidator(
+                $app->make(AiQueryProposalValidator::class),
+                $app->make(TableQueryEngine::class),
+            ),
+        );
+
+        $this->app->singleton(
             TableAiService::class,
             static fn (Container $app): TableAiService => new TableAiService(
                 $app->make(AiManager::class),
@@ -225,6 +243,8 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(ImportPreviewService::class),
                 $app->make(ActorResolver::class),
                 $app->make(PreferenceManager::class),
+                $app->make(AiOutlierProfiler::class),
+                $app->make(AiOutlierInvestigationValidator::class),
             ),
         );
     }

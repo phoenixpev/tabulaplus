@@ -77,6 +77,40 @@ final readonly class AiTableSchema
      */
     public function toOutputJsonSchema(): array
     {
+        return [
+            '$schema' => 'https://json-schema.org/draft/2020-12/schema',
+            'type' => 'object',
+            'additionalProperties' => false,
+            'required' => ['explanation', 'proposed_state', 'confidence', 'ambiguities'],
+            'properties' => [
+                'explanation' => [
+                    'type' => 'string',
+                    'maxLength' => 500,
+                ],
+                'proposed_state' => $this->toProposedStateJsonSchema(),
+                'confidence' => [
+                    'type' => 'number',
+                    'minimum' => 0,
+                    'maximum' => 1,
+                ],
+                'ambiguities' => [
+                    'type' => 'array',
+                    'items' => [
+                        'type' => 'string',
+                        'maxLength' => 240,
+                    ],
+                ],
+            ],
+        ];
+    }
+
+    /**
+     * Generate a strict Draft 2020-12 JSON Schema for a TableQueryState patch object.
+     *
+     * @return array<string, mixed>
+     */
+    public function toProposedStateJsonSchema(): array
+    {
         $proposedStateProps = [];
 
         if ($this->searchEnabled) {
@@ -200,34 +234,10 @@ final readonly class AiTableSchema
         ];
 
         return [
-            '$schema' => 'https://json-schema.org/draft/2020-12/schema',
             'type' => 'object',
+            'description' => 'Target table state patch implementing every filter, sort, search, tab, group_by, mode, or per_page mentioned in explanation; in merge mode, include only fields requested by the user.',
             'additionalProperties' => false,
-            'required' => ['explanation', 'proposed_state', 'confidence', 'ambiguities'],
-            'properties' => [
-                'explanation' => [
-                    'type' => 'string',
-                    'maxLength' => 500,
-                ],
-                'proposed_state' => [
-                    'type' => 'object',
-                    'description' => 'Target table state patch implementing every filter, sort, search, tab, group_by, mode, or per_page mentioned in explanation; in merge mode, include only fields requested by the user.',
-                    'additionalProperties' => false,
-                    'properties' => $proposedStateProps === [] ? new stdClass : $proposedStateProps,
-                ],
-                'confidence' => [
-                    'type' => 'number',
-                    'minimum' => 0,
-                    'maximum' => 1,
-                ],
-                'ambiguities' => [
-                    'type' => 'array',
-                    'items' => [
-                        'type' => 'string',
-                        'maxLength' => 240,
-                    ],
-                ],
-            ],
+            'properties' => $proposedStateProps === [] ? new stdClass : $proposedStateProps,
         ];
     }
 

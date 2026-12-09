@@ -236,6 +236,13 @@ $config->ai(static function (AiConfig $ai): void {
         ->query(true)
         ->summarize(true)
         ->importAssist(true)
+        ->outlierInvestigation(true) // opt-in aggregate-only outlier & quality findings
+        ->outlierMaxProfiledColumns(12)
+        ->outlierMaxCards(3)
+        ->outlierRowScanCap(10000)
+        ->outlierSigmaThreshold(2.5)
+        ->outlierMaxExecutionMs(3000)
+        ->outlierCacheTtlSeconds(120)
         ->mergeMode('merge') // 'merge' (default) or 'replace'
         ->examplePrompts([
             'High-value pending orders from last 30 days',
@@ -257,6 +264,7 @@ $config->ai(static function (AiConfig $ai): void {
 - **Natural-language query translation (`POST {uri}/ai/query`):** `AiSchemaSanitizer` builds `AiTableSchema` (with `toOutputJsonSchema()` generating a Draft 2020-12 JSON Schema constrained to authorized columns, filters, sorts, tabs, presets, groups, view modes, and date windows, placing `explanation` before `proposed_state` with schema field descriptions to improve structured-output adherence). `AiQueryProposalValidator` validates the driver's `AiQueryDriverResponse` through `TableRequestValidator` and returns an `AiQueryProposal` (`applied_chips`, `patch`, `validated_state`, `dropped_fields`, `ambiguities`, `confidence`). On the frontend, `<TableToolbar>` and `<TableCommandPalette>` (`Ask AI: "..."` fallback) open the lazy `<TableAiAssistantBar>` where users can toggle individual chips, click **Apply**, refine, dismiss, or **Undo** (`undoLastAiQuery()`).
 - **Aggregate executive summary (`POST {uri}/ai/summarize`):** Runs `TableQueryEngine` for counts, summaries, grouped subtotals, charts, and tab counts into `AiAggregateSnapshot` (sending zero raw rows unless `allowRowSample(true, maxRows: 5)` and optional `redactSampleRow()` are opted in). `<TableAiSummaryDrawer>` renders the headline, bullets, privacy badge, severity-tagged anomalies (`info` | `warning` | `critical`), and clickable `suggested_follow_ups` that pre-fill `<TableAiAssistantBar>`.
 - **Smart import mapping (`POST {uri}/ai/import-assist`):** Analyzes uploaded CSV/XLSX headers against `ImportColumn` definitions (without sending cell values unless `allowImportSampleValues(true)` is opted in). Inside `<TableImportModal>`, `<TableAiImportSuggestions>` displays confidence-scored header mappings, normalization hints (`trim`, `lowercase`, `uppercase`, `date_format`, `currency_strip`, `boolean_map`, `enum_map`, `custom`), and one-click application to the column mapping state.
+- **Aggregate outlier & data-quality investigation (`POST {uri}/ai/investigate`):** Profiles bounded column statistics (`p05`/`p25`/`p50`/`p75`/`p95`, Tukey IQR fences, future dates, missing fields, allowlisted enum skew, and cross-column null anomalies) strictly in SQL/PHP inside `TableGuardrails::runWithTimeout()` without sending any raw rows or free-text cell contents—even when `allowRowSample(true)` is set. Drivers implementing `OutlierInvestigationAiDriver` return validated remediation cards (`<TableAiOutlierCards>`) with 1-click preview filters and `undoLastAiQuery()`.
 
 > **Security, Events & Testing:** See [AI Assistant Privacy & Proposal Validation](09-security-datasources-cli-and-testing.md#ai-assistant-privacy--proposal-validation) and [Testing AI Tables (`Tabula::fakeAi()`)](09-security-datasources-cli-and-testing.md#testing-ai-tables-tabulafakeai).
 

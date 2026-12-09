@@ -14,12 +14,16 @@ use Illuminate\Support\Collection;
 use InvalidArgumentException;
 use ReflectionFunction;
 use ReflectionNamedType;
+use Tabula\Ai\DTO\AiColumnDistribution;
+use Tabula\Ai\DTO\AiColumnProfileSpec;
+use Tabula\Ai\DTO\AiDistributionProfile;
 use Tabula\Charts\ChartDataResolver;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
 use Tabula\Contracts\DataSource;
 use Tabula\Contracts\DataSourceCapabilities;
 use Tabula\Contracts\DataSourceResult;
+use Tabula\Contracts\SupportsOutlierProfiling;
 use Tabula\Enums\Aggregate;
 use Tabula\Enums\DateBucket;
 use Tabula\Enums\DatePreset;
@@ -32,6 +36,7 @@ use Tabula\Filters\NumberRangeFilter;
 use Tabula\Filters\QueryBuilderFilter;
 use Tabula\Filters\SelectFilter;
 use Tabula\Grouping\RowGroup;
+use Tabula\Query\SqlOutlierProfileCompiler;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Search\SearchQueryApplier;
@@ -48,7 +53,7 @@ use WeakMap;
  *
  * @implements DataSource<TRow>
  */
-class CollectionDataSource implements DataSource
+class CollectionDataSource implements DataSource, SupportsOutlierProfiling
 {
     /** @var WeakMap<Request, array<string, Collection<int, mixed>>> */
     private WeakMap $requestMemo;
@@ -508,6 +513,445 @@ class CollectionDataSource implements DataSource
         ksort($seen, SORT_NATURAL | SORT_FLAG_CASE);
 
         return array_slice(array_values($seen), 0, max(1, $limit));
+    }
+
+    /**
+     * @param  list<AiColumnProfileSpec>  $columnSpecs
+     * @param  list<array{enum_key: string, enum_attribute: string, enum_values: list<string>, target_key: string, target_attribute: string}>  $crossNullPairs
+     */
+    public function profileOutlierDistributions(
+        TableQueryContext $context,
+        array $columnSpecs,
+        array $crossNullPairs,
+        int $rowScanCap,
+        float $sigmaThreshold,
+        ?int $maxExecutionMs = null,
+    ): AiDistributionProfile {
+        $scoped = $this->resolveScopedCollection($context, applyTab: true);
+        $totalRows = $scoped->count();
+
+        if ($totalRows === 0) {
+            return new AiDistributionProfile(
+                totalRows: 0,
+                profiledRows: 0,
+                truncated: false,
+                profileSource: 'collection',
+                columns: SqlOutlierProfileCompiler::buildEmptyDistributions($columnSpecs),
+                crossColumnNullAnomalies: [],
+            );
+        }
+
+        $effectiveCap = max(1, $rowScanCap);
+        $truncated = $totalRows > $effectiveCap;
+        $rows = $truncated ? $scoped->take($effectiveCap)->values() : $scoped;
+        $profiledRows = $rows->count();
+
+        $tz = $context->state->timezone !== '' ? $context->state->timezone : 'UTC';
+        $nowTs = ($context->state->now !== '' ? CarbonImmutable::parse($context->state->now, 'UTC') : CarbonImmutable::now('UTC'))
+            ->getTimestamp();
+
+        $specDotPaths = [];
+        $specSegments = [];
+        $specByKey = [];
+        $enumAllowlists = [];
+        $enumColCount = 0;
+
+        $colAcc = [];
+
+        foreach ($columnSpecs as $idx => $spec) {
+            $dotPath = $spec->jsonPath !== null
+                ? str_replace('->', '.', $spec->jsonPath)
+                : str_replace('->', '.', $spec->attribute);
+            $specDotPaths[$idx] = $dotPath;
+            $specSegments[$idx] = SearchQueryApplier::splitDotSegments($dotPath);
+            $specByKey[$spec->key] = $idx;
+
+            $allowedMap = [];
+
+            if ($spec->kind === 'enum' && $spec->allowedEnumValues !== [] && $enumColCount < SqlOutlierProfileCompiler::MAX_ENUM_COLUMNS) {
+                $options = array_slice($spec->allowedEnumValues, 0, SqlOutlierProfileCompiler::MAX_ENUM_OPTIONS);
+
+                foreach ($options as $opt) {
+                    $allowedMap[$opt] = 0;
+                }
+
+                $enumAllowlists[$idx] = $allowedMap;
+                $enumColCount++;
+            }
+
+            $colAcc[$idx] = [
+                'nn' => 0,
+                'null' => 0,
+                'empty' => $spec->kind === 'string' ? 0 : null,
+                'zero' => in_array($spec->kind, ['numeric', 'money'], true) ? 0 : null,
+                'neg' => in_array($spec->kind, ['numeric', 'money'], true) ? 0 : null,
+                'future' => $spec->kind === 'date' ? 0 : null,
+                'min' => null,
+                'max' => null,
+                'minTs' => null,
+                'maxTs' => null,
+                'sum' => 0.0,
+                'sumSq' => 0.0,
+                'nums' => [],
+                'trueCount' => 0,
+                'enumCounts' => $allowedMap,
+                'otherCount' => 0,
+            ];
+        }
+
+        $limitedPairs = array_slice($crossNullPairs, 0, SqlOutlierProfileCompiler::MAX_CROSS_NULL_PAIRS);
+        $pairMeta = [];
+        $pairStats = [];
+
+        foreach ($limitedPairs as $pIdx => $pair) {
+            $enumDot = str_replace('->', '.', $pair['enum_attribute']);
+            $targetDot = str_replace('->', '.', $pair['target_attribute']);
+            $enumVals = array_slice($pair['enum_values'], 0, SqlOutlierProfileCompiler::MAX_CROSS_NULL_VALUES);
+
+            if ($enumVals === []) {
+                continue;
+            }
+
+            $pairMeta[$pIdx] = [
+                'enum_key' => $pair['enum_key'],
+                'target_key' => $pair['target_key'],
+                'enum_idx' => $specByKey[$pair['enum_key']] ?? null,
+                'target_idx' => $specByKey[$pair['target_key']] ?? null,
+                'enum_dot' => $enumDot,
+                'enum_segs' => SearchQueryApplier::splitDotSegments($enumDot),
+                'target_dot' => $targetDot,
+                'target_segs' => SearchQueryApplier::splitDotSegments($targetDot),
+                'values' => $enumVals,
+            ];
+
+            foreach ($enumVals as $val) {
+                $pairStats[$pIdx][$val] = ['total' => 0, 'missing' => 0];
+            }
+        }
+
+        foreach ($rows as $row) {
+            $extracted = [];
+
+            foreach ($columnSpecs as $idx => $spec) {
+                $val = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $specDotPaths[$idx], $specSegments[$idx]));
+                $extracted[$idx] = $val;
+
+                if ($val === null) {
+                    $colAcc[$idx]['null']++;
+
+                    continue;
+                }
+
+                if ($spec->kind === 'numeric' || $spec->kind === 'money') {
+                    if (! is_numeric($val)) {
+                        $colAcc[$idx]['null']++;
+
+                        continue;
+                    }
+
+                    $num = (float) $val;
+                    $colAcc[$idx]['nn']++;
+                    $colAcc[$idx]['nums'][] = $num;
+                    $colAcc[$idx]['sum'] += $num;
+                    $colAcc[$idx]['sumSq'] += $num * $num;
+
+                    if ($num == 0.0) {
+                        $colAcc[$idx]['zero']++;
+                    }
+
+                    if ($num < 0.0) {
+                        $colAcc[$idx]['neg']++;
+                    }
+
+                    if ($colAcc[$idx]['min'] === null || $num < $colAcc[$idx]['min']) {
+                        $colAcc[$idx]['min'] = $num;
+                    }
+
+                    if ($colAcc[$idx]['max'] === null || $num > $colAcc[$idx]['max']) {
+                        $colAcc[$idx]['max'] = $num;
+                    }
+                } elseif ($spec->kind === 'date') {
+                    if ($val === '') {
+                        $colAcc[$idx]['null']++;
+
+                        continue;
+                    }
+
+                    $dt = $this->parseCollectionDate($val);
+
+                    if ($dt === null) {
+                        $colAcc[$idx]['null']++;
+
+                        continue;
+                    }
+
+                    $colAcc[$idx]['nn']++;
+                    $ts = $dt->getTimestamp();
+
+                    if ($ts > $nowTs) {
+                        $colAcc[$idx]['future']++;
+                    }
+
+                    if ($colAcc[$idx]['minTs'] === null || $ts < $colAcc[$idx]['minTs']) {
+                        $colAcc[$idx]['minTs'] = $ts;
+                        $colAcc[$idx]['min'] = $dt->setTimezone($tz)->toDateString();
+                    }
+
+                    if ($colAcc[$idx]['maxTs'] === null || $ts > $colAcc[$idx]['maxTs']) {
+                        $colAcc[$idx]['maxTs'] = $ts;
+                        $colAcc[$idx]['max'] = $dt->setTimezone($tz)->toDateString();
+                    }
+                } elseif ($spec->kind === 'string') {
+                    $colAcc[$idx]['nn']++;
+                    $str = ScalarNormalizer::toString($val);
+
+                    if (trim($str) === '') {
+                        $colAcc[$idx]['empty']++;
+                    }
+                } elseif ($spec->kind === 'boolean') {
+                    $colAcc[$idx]['nn']++;
+                    $boolVal = is_string($val)
+                        ? (filter_var($val, FILTER_VALIDATE_BOOL, FILTER_NULL_ON_FAILURE) ?? (bool) $val)
+                        : (bool) $val;
+
+                    if ($boolVal) {
+                        $colAcc[$idx]['trueCount']++;
+                    }
+                } elseif ($spec->kind === 'enum') {
+                    $colAcc[$idx]['nn']++;
+
+                    if (isset($enumAllowlists[$idx])) {
+                        $strVal = ScalarNormalizer::toString($val);
+
+                        if (array_key_exists($strVal, $colAcc[$idx]['enumCounts'])) {
+                            $colAcc[$idx]['enumCounts'][$strVal]++;
+                        } else {
+                            $colAcc[$idx]['otherCount']++;
+                        }
+                    }
+                }
+            }
+
+            foreach ($pairMeta as $pIdx => $pm) {
+                $eVal = $pm['enum_idx'] !== null
+                    ? $extracted[$pm['enum_idx']]
+                    : ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $pm['enum_dot'], $pm['enum_segs']));
+
+                if ($eVal === null) {
+                    continue;
+                }
+
+                $eStr = ScalarNormalizer::toString($eVal);
+
+                if (! isset($pairStats[$pIdx][$eStr])) {
+                    continue;
+                }
+
+                $pairStats[$pIdx][$eStr]['total']++;
+
+                $tVal = $pm['target_idx'] !== null
+                    ? $extracted[$pm['target_idx']]
+                    : ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $pm['target_dot'], $pm['target_segs']));
+
+                if ($tVal === null) {
+                    $pairStats[$pIdx][$eStr]['missing']++;
+                }
+            }
+        }
+
+        $quantileColsUsed = 0;
+        $distributions = [];
+
+        foreach ($columnSpecs as $idx => $spec) {
+            $acc = $colAcc[$idx];
+            $nn = $acc['nn'];
+            $nullCount = $acc['null'];
+            $nullRate = $profiledRows > 0 ? round($nullCount / $profiledRows, 6) : 0.0;
+
+            $min = $acc['min'];
+            $max = $acc['max'];
+            $avg = null;
+            $stddev = null;
+            $p05 = null;
+            $p25 = null;
+            $p50 = null;
+            $p75 = null;
+            $p95 = null;
+            $quantileMethod = null;
+            $upperFence = null;
+            $lowerFence = null;
+            $highOutliers = null;
+            $lowOutliers = null;
+            $enumCounts = [];
+
+            if (($spec->kind === 'numeric' || $spec->kind === 'money') && $nn > 0) {
+                $min = fmod((float) $min, 1.0) === 0.0 ? (int) $min : (float) $min;
+                $max = fmod((float) $max, 1.0) === 0.0 ? (int) $max : (float) $max;
+                $avgRaw = $acc['sum'] / $nn;
+                $stddevRaw = ((float) $min === (float) $max)
+                    ? 0.0
+                    : sqrt(max(0.0, ($acc['sumSq'] / $nn) - ($avgRaw * $avgRaw)));
+                $avg = round($avgRaw, 6);
+                $stddev = round($stddevRaw, 6);
+
+                if ($nn >= 10 && $quantileColsUsed < SqlOutlierProfileCompiler::MAX_QUANTILE_COLUMNS) {
+                    $quantileColsUsed++;
+                    $nums = $acc['nums'];
+                    sort($nums, SORT_NUMERIC);
+
+                    $p05Val = $this->linearQuantile($nums, 0.05);
+                    $p25Val = $this->linearQuantile($nums, 0.25);
+                    $p50Val = $this->linearQuantile($nums, 0.50);
+                    $p75Val = $this->linearQuantile($nums, 0.75);
+                    $p95Val = $this->linearQuantile($nums, 0.95);
+
+                    $p05 = round($p05Val, 6);
+                    $p25 = round($p25Val, 6);
+                    $p50 = round($p50Val, 6);
+                    $p75 = round($p75Val, 6);
+                    $p95 = round($p95Val, 6);
+                    $quantileMethod = 'in_memory';
+
+                    $iqr = $p75Val - $p25Val;
+
+                    if ($iqr > 0.0) {
+                        $upperFence = round($p75Val + (1.5 * $iqr), 6);
+                        $lowerFence = round($p25Val - (1.5 * $iqr), 6);
+                    } elseif ($stddev > 0.0) {
+                        $upperFence = round($avg + ($sigmaThreshold * $stddev), 6);
+                        $lowerFence = round($avg - ($sigmaThreshold * $stddev), 6);
+                    }
+
+                    if ($upperFence !== null && $lowerFence !== null) {
+                        $highOutliers = 0;
+                        $lowOutliers = 0;
+
+                        foreach ($nums as $v) {
+                            if ($v > $upperFence) {
+                                $highOutliers++;
+                            } elseif ($v < $lowerFence) {
+                                $lowOutliers++;
+                            }
+                        }
+                    } else {
+                        $highOutliers = 0;
+                        $lowOutliers = 0;
+                    }
+                }
+            } elseif ($spec->kind === 'boolean') {
+                $enumCounts = [
+                    'true' => $acc['trueCount'],
+                    'false' => max(0, $nn - $acc['trueCount']),
+                ];
+            } elseif ($spec->kind === 'enum' && isset($enumAllowlists[$idx])) {
+                $enumCounts = $acc['enumCounts'];
+
+                if ($acc['otherCount'] > 0) {
+                    $enumCounts['__other__'] = $acc['otherCount'];
+                }
+            }
+
+            $distributions[] = new AiColumnDistribution(
+                key: $spec->key,
+                label: $spec->label,
+                kind: $spec->kind,
+                nonNullCount: $nn,
+                nullCount: $nullCount,
+                nullRate: $nullRate,
+                emptyStringCount: $acc['empty'],
+                zeroCount: $acc['zero'],
+                negativeCount: $acc['neg'],
+                min: $min,
+                max: $max,
+                avg: $avg,
+                stddev: $stddev,
+                p05: $p05,
+                p25: $p25,
+                p50: $p50,
+                p75: $p75,
+                p95: $p95,
+                quantileMethod: $quantileMethod,
+                upperFence: $upperFence,
+                lowerFence: $lowerFence,
+                highOutlierCount: $highOutliers,
+                lowOutlierCount: $lowOutliers,
+                futureCount: $acc['future'],
+                enumCounts: $enumCounts,
+                filterMeta: $spec->toFilterMeta(),
+            );
+        }
+
+        $crossAnomalies = [];
+
+        foreach ($pairMeta as $pIdx => $pm) {
+            foreach ($pm['values'] as $val) {
+                $groupTotal = $pairStats[$pIdx][$val]['total'];
+                $missingCount = $pairStats[$pIdx][$val]['missing'];
+
+                if ($missingCount <= 0 || $groupTotal <= 0) {
+                    continue;
+                }
+
+                $missingRate = round($missingCount / $groupTotal, 6);
+
+                if ($groupTotal > 50 && $missingRate < 0.01) {
+                    continue;
+                }
+
+                $crossAnomalies[] = [
+                    'enum_column' => $pm['enum_key'],
+                    'enum_value' => $val,
+                    'target_column' => $pm['target_key'],
+                    'missing_count' => $missingCount,
+                    'group_total' => $groupTotal,
+                    'missing_rate' => $missingRate,
+                ];
+            }
+        }
+
+        return new AiDistributionProfile(
+            totalRows: $totalRows,
+            profiledRows: $profiledRows,
+            truncated: $truncated,
+            profileSource: 'collection',
+            columns: $distributions,
+            crossColumnNullAnomalies: $crossAnomalies,
+        );
+    }
+
+    /**
+     * Count matching rows in the scoped collection without pagination slicing.
+     */
+    public function countScoped(TableQueryContext $context): int
+    {
+        return $this->resolveScopedCollection($context, applyTab: true)->count();
+    }
+
+    /**
+     * @param  non-empty-list<float>  $sorted
+     */
+    private function linearQuantile(array $sorted, float $p): float
+    {
+        $n = count($sorted);
+        $pos = $p * ($n - 1);
+        $lo = (int) floor($pos);
+        $hi = (int) ceil($pos);
+        $frac = $pos - $lo;
+
+        return $sorted[$lo] + ($frac * ($sorted[$hi] - $sorted[$lo]));
+    }
+
+    private function parseCollectionDate(mixed $val): ?CarbonImmutable
+    {
+        if ($val instanceof DateTimeInterface) {
+            return CarbonImmutable::instance($val);
+        }
+
+        try {
+            return CarbonImmutable::parse((string) $val, 'UTC');
+        } catch (Throwable) {
+            return null;
+        }
     }
 
     /**

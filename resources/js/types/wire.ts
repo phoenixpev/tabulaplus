@@ -209,6 +209,7 @@ export interface TableEndpoints {
     ai_query?: string | null | undefined
     ai_summarize?: string | null | undefined
     ai_import_assist?: string | null | undefined
+    ai_investigate?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -845,6 +846,48 @@ export interface AiImportAssistResponse {
     unmapped_headers: string[]
     warnings: string[]
     cached: boolean
+}
+
+export interface AiOutlierInvestigationRequestPayload {
+    state: Partial<TableQueryState>
+    prompt?: string | null | undefined
+}
+
+export type AiOutlierCardCategory =
+    | 'numeric_outlier'
+    | 'missing_data'
+    | 'date_anomaly'
+    | 'category_skew'
+    | 'cross_column_inconsistency'
+
+export interface AiOutlierInvestigationCard {
+    id: string
+    category: AiOutlierCardCategory
+    severity: 'info' | 'warning' | 'critical'
+    title: string
+    explanation: string
+    column_keys: string[]
+    metric_badge: string | null
+    estimated_row_count: number | null
+    estimated_row_count_is_exact: boolean
+    confidence: number
+    patch: AiQueryPatch
+    validated_state: TableQueryState
+    applied_chips: AiProposedChip[]
+}
+
+export interface AiOutlierInvestigationResponse {
+    investigation_id: string
+    schema_hash: string
+    status: 'findings' | 'clean'
+    summary: string
+    cards: AiOutlierInvestigationCard[]
+    profiled_row_count: number | null
+    profiled_column_count: number
+    profile_truncated: boolean
+    dropped_cards: string[]
+    cached: boolean
+    generated_at: string
 }
 
 export interface TabulaErrorPayload {

@@ -17,6 +17,9 @@ import type { FilterValue, TableQueryState } from '../types/state'
 import type {
     AiImportAssistRequestPayload,
     AiImportAssistResponse,
+    AiOutlierInvestigationCard,
+    AiOutlierInvestigationRequestPayload,
+    AiOutlierInvestigationResponse,
     AiProposedChip,
     AiQueryPatch,
     AiQueryProposalResponse,
@@ -245,13 +248,21 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     const importAssistError = shallowRef<string | null>(null)
     const importAssistErrorDetail = shallowRef<string | null>(null)
 
+    const outlierStatus = shallowRef<AiAsyncStatus>('idle')
+    const outlierInvestigation = shallowRef<AiOutlierInvestigationResponse | null>(null)
+    const outlierError = shallowRef<string | null>(null)
+    const outlierErrorDetail = shallowRef<string | null>(null)
+    const activeOutlierCardId = shallowRef<string | null>(null)
+
     let lastProposalMergeMode: 'merge' | 'replace' | null = null
     let queryController: AbortController | null = null
     let summaryController: AbortController | null = null
     let importController: AbortController | null = null
+    let outlierController: AbortController | null = null
     let querySeq = 0
     let summarySeq = 0
     let importSeq = 0
+    let outlierSeq = 0
 
     const canQuery = computed<boolean>(() => {
         const s = options.schema.value
@@ -286,6 +297,17 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         )
     })
 
+    const canInvestigateOutliers = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            s.ai !== null &&
+                s.ai !== undefined &&
+                s.ai.outlier_investigation &&
+                s.capabilities.ai_outlier_investigation &&
+                options.endpoints.value.ai_investigate,
+        )
+    })
+
     function formatAiError(err: unknown): string {
         const s = options.schema.value
         const t = options.pluginTranslator
@@ -314,6 +336,9 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             }
             if (err.status === 503 || err.code === 'ai_driver_unavailable') {
                 return translate(s, t, 'ai.unavailable')
+            }
+            if (err.status === 504 || err.code === 'query_timeout') {
+                return translate(s, t, 'errors.query_timeout')
             }
             return translate(s, t, 'errors.generic')
         }
@@ -350,6 +375,14 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         if (importController !== null) {
             importController.abort()
             importController = null
+        }
+    }
+
+    function abortOutlierRequest(): void {
+        outlierSeq++
+        if (outlierController !== null) {
+            outlierController.abort()
+            outlierController = null
         }
     }
 
@@ -452,6 +485,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         )
 
         previousStateSnapshot.value = snapshot
+        activeOutlierCardId.value = null
         lastAppliedExplanation.value = currentProposal.explanation
         proposal.value = null
         excludedChipKeys.value = new Set()
@@ -490,6 +524,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         }
 
         previousStateSnapshot.value = null
+        activeOutlierCardId.value = null
         lastAppliedExplanation.value = null
         proposal.value = null
         excludedChipKeys.value = new Set()
@@ -644,10 +679,102 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         return mergedMapping
     }
 
+    async function requestOutlierInvestigation(
+        rawPrompt?: string | null,
+    ): Promise<AiOutlierInvestigationResponse | null> {
+        const endpoint = options.endpoints.value.ai_investigate
+        if (!canInvestigateOutliers.value || !endpoint) {
+            return null
+        }
+
+        abortOutlierRequest()
+        const seq = outlierSeq
+        const controller = new AbortController()
+        outlierController = controller
+
+        outlierStatus.value = 'loading'
+        outlierError.value = null
+        outlierErrorDetail.value = null
+
+        const trimmed = typeof rawPrompt === 'string' ? rawPrompt.trim() : ''
+        const body: AiOutlierInvestigationRequestPayload = {
+            state: toNonPaginatedQueryState(options.queryState.value),
+            prompt: trimmed === '' ? null : trimmed,
+        }
+
+        try {
+            const response = await options.httpClient.request<AiOutlierInvestigationResponse>({
+                url: endpoint,
+                method: 'POST',
+                body,
+                signal: controller.signal,
+            })
+
+            if (seq !== outlierSeq || controller.signal.aborted) {
+                return null
+            }
+
+            outlierController = null
+            outlierInvestigation.value = response.data
+            outlierError.value = null
+            outlierErrorDetail.value = null
+            activeOutlierCardId.value = null
+            outlierStatus.value = 'ready'
+            return response.data
+        } catch (err) {
+            if (isAbortError(err) || seq !== outlierSeq || controller.signal.aborted) {
+                return null
+            }
+
+            outlierController = null
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const primaryMessage = formatAiError(err)
+            outlierError.value = primaryMessage
+            outlierErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            outlierStatus.value = 'error'
+            options.onError?.(errObj)
+            return null
+        }
+    }
+
+    function applyOutlierCard(card: AiOutlierInvestigationCard): void {
+        const snapshot = cloneQueryState(options.queryState.value)
+        const defaultTab = options.schema.value.tabs[0]?.key ?? null
+        const nextPatch = buildAppliedPatch(
+            card.patch,
+            snapshot,
+            new Set(),
+            'merge',
+            options.schema.value.default_sort,
+            defaultTab,
+        )
+
+        previousStateSnapshot.value = snapshot
+        activeOutlierCardId.value = card.id
+        lastAppliedExplanation.value = card.title
+        proposal.value = null
+        excludedChipKeys.value = new Set()
+        queryError.value = null
+        queryErrorDetail.value = null
+        queryStatus.value = 'applied'
+
+        options.applyQueryState(nextPatch)
+    }
+
+    function clearOutlierInvestigation(): void {
+        abortOutlierRequest()
+        outlierInvestigation.value = null
+        outlierError.value = null
+        outlierErrorDetail.value = null
+        outlierStatus.value = 'idle'
+        activeOutlierCardId.value = null
+    }
+
     function cancelAiRequests(): void {
         abortQueryRequest()
         abortSummaryRequest()
         abortImportRequest()
+        abortOutlierRequest()
 
         if (queryStatus.value === 'loading') {
             queryStatus.value =
@@ -663,6 +790,9 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         if (importAssistStatus.value === 'loading') {
             importAssistStatus.value = importAssist.value !== null ? 'ready' : 'idle'
         }
+        if (outlierStatus.value === 'loading') {
+            outlierStatus.value = outlierInvestigation.value !== null ? 'ready' : 'idle'
+        }
     }
 
     onScopeDispose(() => {
@@ -673,6 +803,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         canQuery,
         canSummarize,
         canImportAssist,
+        canInvestigateOutliers,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,
         prompt: prompt as Readonly<Ref<string>>,
         proposal: proposal as Readonly<Ref<AiQueryProposalResponse | null>>,
@@ -689,6 +820,11 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         importAssist: importAssist as Readonly<Ref<AiImportAssistResponse | null>>,
         importAssistError: importAssistError as Readonly<Ref<string | null>>,
         importAssistErrorDetail: importAssistErrorDetail as Readonly<Ref<string | null>>,
+        outlierStatus: outlierStatus as Readonly<Ref<AiAsyncStatus>>,
+        outlierInvestigation: outlierInvestigation as Readonly<Ref<AiOutlierInvestigationResponse | null>>,
+        outlierError: outlierError as Readonly<Ref<string | null>>,
+        outlierErrorDetail: outlierErrorDetail as Readonly<Ref<string | null>>,
+        activeOutlierCardId: activeOutlierCardId as Readonly<Ref<string | null>>,
         setPrompt,
         submitAiQuery,
         toggleProposalChip,
@@ -699,6 +835,9 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         clearAiSummary,
         requestAiImportAssist,
         applyAiImportSuggestions,
+        requestOutlierInvestigation,
+        applyOutlierCard,
+        clearOutlierInvestigation,
         cancelAiRequests,
     }
 }

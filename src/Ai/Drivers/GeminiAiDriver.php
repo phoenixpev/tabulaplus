@@ -12,12 +12,14 @@ use SensitiveParameter;
 use stdClass;
 use Tabula\Ai\DTO\AiImportAssistDriverResponse;
 use Tabula\Ai\DTO\AiImportAssistRequest;
+use Tabula\Ai\DTO\AiOutlierInvestigationDriverResponse;
+use Tabula\Ai\DTO\AiOutlierInvestigationRequest;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
 use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiSummaryDriverResponse;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTokenUsage;
-use Tabula\Contracts\TableAiDriver;
+use Tabula\Contracts\OutlierInvestigationAiDriver;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
 use Tabula\Exceptions\AiRateLimitException;
@@ -27,7 +29,7 @@ use Throwable;
 /**
  * Opt-in Google Gemini REST driver using x-goog-api-key authentication and structured Draft 2020-12 JSON schemas.
  */
-final readonly class GeminiAiDriver implements TableAiDriver
+final readonly class GeminiAiDriver implements OutlierInvestigationAiDriver
 {
     /** @var list<string> */
     private const array BLOCKED_FINISH_REASONS = [
@@ -307,6 +309,62 @@ final readonly class GeminiAiDriver implements TableAiDriver
             suggestions: $suggestions,
             normalizations: $normalizations,
             warnings: $warnings,
+            usage: $result['usage'],
+            model: $result['model'],
+        );
+    }
+
+    public function investigateOutliers(AiOutlierInvestigationRequest $request): AiOutlierInvestigationDriverResponse
+    {
+        $systemText = implode("\n\n", [
+            'You are a data-quality and outlier analyst investigating server-computed distribution statistics for a Tabula data table.',
+            'Rules:',
+            implode("\n", [
+                '1. Ground every finding strictly in profile.columns (p05, p25, p50, p75, p95, upper_fence, lower_fence, high_outlier_count, low_outlier_count, null_count, null_rate, zero_count, negative_count, future_count, enum_counts) and profile.cross_column_null_anomalies.',
+                '2. Respect filter_meta.filter_multiplier and filter_meta.in_cents when emitting NumberRangeFilter bounds (for example, divide raw cents by 100 when in_cents is true and filter_multiplier is 100).',
+                '3. Only emit patch filter keys, options, sort columns, tabs, or QueryBuilderFilter fields present in schema. Prefer QueryBuilderFilter is_empty rules for missing-data or cross-column null anomalies when supports_null_filter is true.',
+                '4. Propose between 0 and max_cards non-overlapping actionable cards. If no statistically meaningful outliers or data-quality defects exist, return status "clean" and cards [].',
+            ]),
+            'Trusted investigation context: '.$this->encodeJson([
+                'table_name' => $request->tableName,
+                'max_cards' => $request->maxCards,
+                'schema' => $request->schema->toArray(),
+                'distribution_profile' => $request->profile->toArray(),
+            ]),
+        ]);
+
+        $userText = $this->encodeJson([
+            'prompt' => $request->prompt ?? 'Investigate numeric outliers, missing data, future dates, category skew, and cross-column inconsistencies.',
+            'active_state' => $this->normalizeCurrentStateForJson($request->activeState),
+        ]);
+
+        $result = $this->requestStructuredOutput(
+            systemText: $systemText,
+            userText: $userText,
+            responseJsonSchema: $this->outlierInvestigationOutputSchema($request),
+            requestMaxOutputTokens: $request->maxOutputTokens,
+        );
+
+        $data = $result['data'];
+
+        if (! array_key_exists('status', $data)
+            || ! is_string($data['status'])
+            || ! in_array($data['status'], ['findings', 'clean'], true)
+            || ! array_key_exists('summary', $data)
+            || ! is_string($data['summary'])
+            || ! array_key_exists('cards', $data)
+            || ! is_array($data['cards'])
+        ) {
+            throw $this->invalidStructuredResponse($result['model'], 'Gemini outlier investigation response is missing required fields.');
+        }
+
+        /** @var list<array<string, mixed>> $cards */
+        $cards = array_values(array_filter($data['cards'], 'is_array'));
+
+        return new AiOutlierInvestigationDriverResponse(
+            status: $data['status'],
+            summary: $data['summary'],
+            cards: $cards,
             usage: $result['usage'],
             model: $result['model'],
         );
@@ -864,6 +922,100 @@ final readonly class GeminiAiDriver implements TableAiDriver
                     'items' => [
                         'type' => 'string',
                         'maxLength' => 240,
+                    ],
+                ],
+            ],
+        ];
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private function outlierInvestigationOutputSchema(AiOutlierInvestigationRequest $request): array
+    {
+        $columnKeys = array_values(array_unique(array_filter(array_map(
+            static fn (array $col): string => is_string($col['key'] ?? null) ? $col['key'] : '',
+            $request->schema->columns,
+        ), static fn (string $key): bool => $key !== '')));
+
+        $columnKeySchema = ['type' => 'string'];
+        if ($columnKeys !== []) {
+            $columnKeySchema['enum'] = $columnKeys;
+        }
+
+        return [
+            '$schema' => 'https://json-schema.org/draft/2020-12/schema',
+            'type' => 'object',
+            'additionalProperties' => false,
+            'required' => ['status', 'summary', 'cards'],
+            'properties' => [
+                'status' => [
+                    'type' => 'string',
+                    'enum' => ['findings', 'clean'],
+                ],
+                'summary' => [
+                    'type' => 'string',
+                    'maxLength' => 240,
+                ],
+                'cards' => [
+                    'type' => 'array',
+                    'maxItems' => max(1, min(5, $request->maxCards)),
+                    'items' => [
+                        'type' => 'object',
+                        'additionalProperties' => false,
+                        'required' => [
+                            'category',
+                            'severity',
+                            'title',
+                            'explanation',
+                            'column_keys',
+                            'metric_badge',
+                            'estimated_row_count',
+                            'confidence',
+                            'patch',
+                        ],
+                        'properties' => [
+                            'category' => [
+                                'type' => 'string',
+                                'enum' => [
+                                    'numeric_outlier',
+                                    'missing_data',
+                                    'date_anomaly',
+                                    'category_skew',
+                                    'cross_column_inconsistency',
+                                ],
+                            ],
+                            'severity' => [
+                                'type' => 'string',
+                                'enum' => ['info', 'warning', 'critical'],
+                            ],
+                            'title' => [
+                                'type' => 'string',
+                                'maxLength' => 120,
+                            ],
+                            'explanation' => [
+                                'type' => 'string',
+                                'maxLength' => 300,
+                            ],
+                            'column_keys' => [
+                                'type' => 'array',
+                                'items' => $columnKeySchema,
+                            ],
+                            'metric_badge' => [
+                                'type' => ['string', 'null'],
+                                'maxLength' => 60,
+                            ],
+                            'estimated_row_count' => [
+                                'type' => ['integer', 'null'],
+                                'minimum' => 0,
+                            ],
+                            'confidence' => [
+                                'type' => 'number',
+                                'minimum' => 0,
+                                'maximum' => 1,
+                            ],
+                            'patch' => $request->schema->toProposedStateJsonSchema(),
+                        ],
                     ],
                 ],
             ],

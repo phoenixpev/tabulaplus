@@ -9,25 +9,29 @@ use PHPUnit\Framework\Assert;
 use RuntimeException;
 use Tabula\Ai\DTO\AiImportAssistDriverResponse;
 use Tabula\Ai\DTO\AiImportAssistRequest;
+use Tabula\Ai\DTO\AiOutlierInvestigationDriverResponse;
+use Tabula\Ai\DTO\AiOutlierInvestigationRequest;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
 use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiSummaryDriverResponse;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Ai\DTO\AiTokenUsage;
-use Tabula\Contracts\TableAiDriver;
+use Tabula\Contracts\OutlierInvestigationAiDriver;
 use Throwable;
 
 /**
  * Deterministic in-memory test double for TableAiDriver with fluent stubbing, request recording, and privacy assertions.
  */
-final class ArrayFakeAiDriver implements TableAiDriver
+final class ArrayFakeAiDriver implements OutlierInvestigationAiDriver
 {
     private AiQueryDriverResponse|Closure|null $queryResponder = null;
 
     private AiSummaryDriverResponse|Closure|null $summaryResponder = null;
 
     private AiImportAssistDriverResponse|Closure|null $importAssistResponder = null;
+
+    private AiOutlierInvestigationDriverResponse|Closure|null $outlierResponder = null;
 
     private ?Throwable $globalFailure = null;
 
@@ -42,6 +46,9 @@ final class ArrayFakeAiDriver implements TableAiDriver
 
     /** @var list<AiImportAssistRequest> */
     private array $recordedImportAssists = [];
+
+    /** @var list<AiOutlierInvestigationRequest> */
+    private array $recordedOutlierInvestigations = [];
 
     /**
      * @param  AiQueryDriverResponse|Closure(AiQueryRequest): (AiQueryDriverResponse|array<string, mixed>)|array<string, mixed>  $response
@@ -100,6 +107,25 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this;
     }
 
+    /**
+     * @param  AiOutlierInvestigationDriverResponse|Closure(AiOutlierInvestigationRequest): (AiOutlierInvestigationDriverResponse|array<string, mixed>)|array<string, mixed>  $response
+     */
+    public function respondWithOutlierInvestigation(AiOutlierInvestigationDriverResponse|Closure|array $response): self
+    {
+        unset($this->capabilityFailures['outlier_investigation']);
+        $this->globalFailure = null;
+
+        if ($response instanceof AiOutlierInvestigationDriverResponse || $response instanceof Closure) {
+            $this->outlierResponder = $response;
+
+            return $this;
+        }
+
+        $this->outlierResponder = $this->normalizeOutlierInvestigationResponse($response);
+
+        return $this;
+    }
+
     public function failWith(Throwable|string $exception, ?string $capability = null): self
     {
         $throwable = is_string($exception) ? new RuntimeException($exception) : $exception;
@@ -120,11 +146,13 @@ final class ArrayFakeAiDriver implements TableAiDriver
         $this->queryResponder = null;
         $this->summaryResponder = null;
         $this->importAssistResponder = null;
+        $this->outlierResponder = null;
         $this->globalFailure = null;
         $this->capabilityFailures = [];
         $this->recordedQueries = [];
         $this->recordedSummaries = [];
         $this->recordedImportAssists = [];
+        $this->recordedOutlierInvestigations = [];
 
         return $this;
     }
@@ -196,6 +224,30 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return new AiImportAssistDriverResponse(suggestions: []);
     }
 
+    public function investigateOutliers(AiOutlierInvestigationRequest $request): AiOutlierInvestigationDriverResponse
+    {
+        $this->recordedOutlierInvestigations[] = $request;
+        $this->throwIfFailing('outlier_investigation');
+
+        if ($this->outlierResponder instanceof Closure) {
+            $result = ($this->outlierResponder)($request);
+
+            return $result instanceof AiOutlierInvestigationDriverResponse
+                ? $result
+                : $this->normalizeOutlierInvestigationResponse(is_array($result) ? $result : []);
+        }
+
+        if ($this->outlierResponder instanceof AiOutlierInvestigationDriverResponse) {
+            return $this->outlierResponder;
+        }
+
+        return new AiOutlierInvestigationDriverResponse(
+            status: 'clean',
+            summary: 'No outliers configured.',
+            cards: [],
+        );
+    }
+
     /**
      * @return list<AiQueryRequest>
      */
@@ -220,6 +272,14 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this->recordedImportAssists;
     }
 
+    /**
+     * @return list<AiOutlierInvestigationRequest>
+     */
+    public function recordedOutlierInvestigations(): array
+    {
+        return $this->recordedOutlierInvestigations;
+    }
+
     public function lastQueryRequest(): ?AiQueryRequest
     {
         return $this->recordedQueries === [] ? null : $this->recordedQueries[array_key_last($this->recordedQueries)];
@@ -233,6 +293,13 @@ final class ArrayFakeAiDriver implements TableAiDriver
     public function lastImportAssistRequest(): ?AiImportAssistRequest
     {
         return $this->recordedImportAssists === [] ? null : $this->recordedImportAssists[array_key_last($this->recordedImportAssists)];
+    }
+
+    public function lastOutlierInvestigationRequest(): ?AiOutlierInvestigationRequest
+    {
+        return $this->recordedOutlierInvestigations === []
+            ? null
+            : $this->recordedOutlierInvestigations[array_key_last($this->recordedOutlierInvestigations)];
     }
 
     public function assertNoRowDataSent(): self
@@ -256,6 +323,46 @@ final class ArrayFakeAiDriver implements TableAiDriver
 
         foreach ($this->recordedImportAssists as $importRequest) {
             Assert::assertSame([], $importRequest->sampleValuesByHeader, 'Expected zero CSV/XLSX sample cell values to be sent to AI driver.');
+        }
+
+        return $this;
+    }
+
+    /**
+     * @param  list<string>  $forbiddenSubstrings
+     */
+    public function assertOutlierProfileHasNoRawText(array $forbiddenSubstrings = []): self
+    {
+        Assert::assertNotEmpty($this->recordedOutlierInvestigations, 'Expected at least one AI outlier investigation request to be recorded.');
+
+        foreach ($this->recordedOutlierInvestigations as $investigationRequest) {
+            foreach ($investigationRequest->profile->columns as $col) {
+                if ($col->kind === 'string') {
+                    Assert::assertNull($col->min, "String column [{$col->key}] must never expose min values to AI driver.");
+                    Assert::assertNull($col->max, "String column [{$col->key}] must never expose max values to AI driver.");
+                    Assert::assertSame([], $col->enumCounts, "String column [{$col->key}] must never expose enum counts to AI driver.");
+                }
+            }
+
+            if ($investigationRequest->profile->aggregates !== null) {
+                foreach ($investigationRequest->profile->aggregates->groups as $group) {
+                    Assert::assertArrayNotHasKey('rows', $group, 'Expected fallback group aggregates to never include raw rows.');
+                }
+            }
+
+            if ($forbiddenSubstrings !== []) {
+                $serialized = json_encode($investigationRequest->toArray(), JSON_THROW_ON_ERROR);
+
+                foreach ($forbiddenSubstrings as $needle) {
+                    if ($needle !== '') {
+                        Assert::assertStringNotContainsString(
+                            $needle,
+                            $serialized,
+                            "Sensitive or raw string [{$needle}] must never appear in outlier investigation request payload.",
+                        );
+                    }
+                }
+            }
         }
 
         return $this;
@@ -314,6 +421,10 @@ final class ArrayFakeAiDriver implements TableAiDriver
         }
 
         foreach ($this->recordedSummaries as $req) {
+            $schemas[] = $req->schema;
+        }
+
+        foreach ($this->recordedOutlierInvestigations as $req) {
             $schemas[] = $req->schema;
         }
 
@@ -410,6 +521,36 @@ final class ArrayFakeAiDriver implements TableAiDriver
             suggestions: $suggestions,
             normalizations: $normalizations,
             warnings: $warnings,
+            usage: $usage,
+            model: is_string($data['model'] ?? null) ? $data['model'] : null,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function normalizeOutlierInvestigationResponse(array $data): AiOutlierInvestigationDriverResponse
+    {
+        /** @var list<array<string, mixed>> $cards */
+        $cards = is_array($data['cards'] ?? null)
+            ? array_values(array_filter($data['cards'], 'is_array'))
+            : [];
+
+        $rawStatus = is_string($data['status'] ?? null)
+            ? strtolower(trim($data['status']))
+            : ($cards === [] ? 'clean' : 'findings');
+        $status = $rawStatus === 'clean' ? 'clean' : 'findings';
+
+        $summary = is_string($data['summary'] ?? null)
+            ? $data['summary']
+            : ($status === 'clean' ? 'No outliers detected.' : 'Detected potential data-quality anomalies.');
+
+        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+
+        return new AiOutlierInvestigationDriverResponse(
+            status: $status,
+            summary: $summary,
+            cards: $cards,
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
         );
