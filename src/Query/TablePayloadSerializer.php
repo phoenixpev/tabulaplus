@@ -533,6 +533,7 @@ final class TablePayloadSerializer
                     'ai_query' => false,
                     'ai_summarize' => false,
                     'ai_import_assist' => false,
+                    'ai_multi_turn' => false,
                 ]);
             }
 
@@ -930,12 +931,14 @@ final class TablePayloadSerializer
         $aiQueryEnabled = false;
         $aiSummarizeEnabled = false;
         $aiImportAssistEnabled = false;
+        $aiMultiTurnEnabled = false;
         $aiSchema = null;
 
         if ($aiConfig instanceof AiConfig) {
             $aiQueryEnabled = $aiConfig->allowsQuery() && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
             $aiSummarizeEnabled = $aiConfig->allowsSummarize() && PolicyResolver::authorizeAi($aiConfig, 'summarize', $table, $config, $request);
             $aiImportAssistEnabled = $importsEnabled && $aiConfig->allowsImportAssist() && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
+            $aiMultiTurnEnabled = $aiQueryEnabled && $aiConfig->allowsMultiTurn();
 
             if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled) {
                 $aiSchema = [
@@ -946,6 +949,8 @@ final class TablePayloadSerializer
                     'merge_mode' => $aiConfig->getMergeMode(),
                     'example_prompts' => $aiConfig->getExamplePrompts(),
                     'allow_row_sample' => $aiConfig->allowsRowSample(),
+                    'multi_turn' => $aiMultiTurnEnabled,
+                    'max_turns' => $aiMultiTurnEnabled ? $aiConfig->getMaxTurns() : 0,
                 ];
             }
         }
@@ -1068,6 +1073,7 @@ final class TablePayloadSerializer
                 'ai_query' => $aiQueryEnabled,
                 'ai_summarize' => $aiSummarizeEnabled,
                 'ai_import_assist' => $aiImportAssistEnabled,
+                'ai_multi_turn' => $aiMultiTurnEnabled,
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',

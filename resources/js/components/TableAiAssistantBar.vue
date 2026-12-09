@@ -1,5 +1,5 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
@@ -23,9 +23,14 @@ const closeIcon = computed(() => resolveIcon('x', plugin.icons))
 const undoIcon = computed(() => resolveIcon('arrowUturnLeft', plugin.icons))
 const checkIcon = computed(() => resolveIcon('check', plugin.icons))
 const alertIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
+const chevronDownIcon = computed(() => resolveIcon('chevronDown', plugin.icons))
+const refreshIcon = computed(() => resolveIcon('refresh', plugin.icons))
 
+const threadListId = useId()
 const promptInputRef = useTemplateRef<HTMLInputElement>('promptInputEl')
 const localPrompt = shallowRef(props.table.ai.prompt.value)
+const isThreadExpanded = shallowRef(false)
+const threadNotice = shallowRef<string | null>(null)
 
 watch(
     () => props.table.ai.prompt.value,
@@ -35,6 +40,23 @@ watch(
         }
     },
     { immediate: true, flush: 'sync' },
+)
+
+watch(
+    () => props.table.ai.turnCount.value,
+    (count) => {
+        if (count === 0) {
+            isThreadExpanded.value = false
+        }
+    },
+)
+
+watch(
+    [() => props.table.ai.queryStatus.value, () => props.table.ai.proposal.value],
+    () => {
+        threadNotice.value = null
+    },
+    { flush: 'sync' },
 )
 
 watch(
@@ -60,6 +82,27 @@ const isLoading = computed<boolean>(() => props.table.ai.queryStatus.value === '
 
 const activeProposal = computed(() => props.table.ai.proposal.value)
 
+const hasActiveThread = computed<boolean>(
+    () => props.table.ai.canMultiTurn.value && props.table.ai.turnCount.value > 0,
+)
+
+const promptPlaceholder = computed<string>(() =>
+    translate(
+        props.table.schema.value,
+        plugin.t,
+        hasActiveThread.value ? 'ai.refine_placeholder' : 'ai.ask_placeholder',
+    ),
+)
+
+const turnCountLabel = computed<string>(() => {
+    const count = props.table.ai.turnCount.value
+    const s = props.table.schema.value
+    if (count === 1) {
+        return translate(s, plugin.t, 'ai.thread_turn_single')
+    }
+    return translate(s, plugin.t, 'ai.thread_turns_count', { count })
+})
+
 const allChipsExcluded = computed<boolean>(() => {
     const current = activeProposal.value
     if (!current || current.applied_chips.length === 0) {
@@ -70,6 +113,9 @@ const allChipsExcluded = computed<boolean>(() => {
 })
 
 const liveAnnouncement = computed<string>(() => {
+    if (threadNotice.value !== null) {
+        return threadNotice.value
+    }
     const status = props.table.ai.queryStatus.value
     const s = props.table.schema.value
     if (status === 'loading') {
@@ -115,6 +161,7 @@ function onSubmit(): void {
     if (localPrompt.value.trim() === '' || isLoading.value) {
         return
     }
+    threadNotice.value = null
     void props.table.ai.submitAiQuery(localPrompt.value)
 }
 
@@ -122,6 +169,7 @@ function onSelectExample(example: string): void {
     const maxLen = maxPromptLength.value
     const clamped = maxLen > 0 && example.length > maxLen ? example.slice(0, maxLen) : example
     localPrompt.value = clamped
+    threadNotice.value = null
     props.table.ai.setPrompt(clamped)
     void props.table.ai.submitAiQuery(clamped)
 }
@@ -131,10 +179,37 @@ function onRefine(): void {
 }
 
 function onDismissProposal(): void {
+    threadNotice.value = null
     props.table.ai.discardAiProposal()
 }
 
+function onUndoLastAiQuery(): void {
+    threadNotice.value = null
+    props.table.ai.undoLastAiQuery()
+}
+
+function onStepBackTurn(turnIndex: number): void {
+    props.table.ai.stepBackToTurn(turnIndex)
+    threadNotice.value = translate(
+        props.table.schema.value,
+        plugin.t,
+        'ai.turn_undone_notice',
+    )
+}
+
+function onResetConversation(): void {
+    isThreadExpanded.value = false
+    props.table.ai.resetConversation()
+    threadNotice.value = translate(
+        props.table.schema.value,
+        plugin.t,
+        'ai.conversation_reset_notice',
+    )
+    promptInputRef.value?.focus()
+}
+
 function onClose(): void {
+    threadNotice.value = null
     if (isLoading.value || props.table.ai.queryStatus.value === 'proposal') {
         props.table.ai.discardAiProposal()
     }
@@ -170,7 +245,7 @@ function onClose(): void {
                     data-tabula-ai-prompt-input
                     :value="localPrompt"
                     :maxlength="maxPromptLength"
-                    :placeholder="translate(props.table.schema.value, plugin.t, 'ai.ask_placeholder')"
+                    :placeholder="promptPlaceholder"
                     :aria-label="translate(props.table.schema.value, plugin.t, 'ai.ask_label')"
                     class="min-h-9 w-full rounded-md border border-tabula-border bg-tabula-surface ps-9 pe-16 py-1.5 text-sm text-tabula-text placeholder:text-tabula-muted focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-0"
                     @input="onPromptInput"
@@ -215,7 +290,101 @@ function onClose(): void {
         </form>
 
         <div
+            v-if="hasActiveThread"
+            data-tabula-ai-thread
+            class="mt-2"
+            :class="props.ui?.aiThread"
+        >
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+                <button
+                    type="button"
+                    data-tabula-ai-thread-toggle
+                    :aria-expanded="isThreadExpanded"
+                    :aria-controls="threadListId"
+                    class="inline-flex min-h-7 items-center gap-1.5 rounded-full border border-tabula-border bg-tabula-surface px-2.5 py-0.5 text-xs font-medium text-tabula-text transition-colors hover:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="isThreadExpanded = !isThreadExpanded"
+                >
+                    <component
+                        :is="chevronDownIcon"
+                        class="h-3.5 w-3.5 text-tabula-muted transition-transform"
+                        :class="isThreadExpanded ? 'rotate-180' : ''"
+                    />
+                    <span class="tabular-nums">{{ turnCountLabel }}</span>
+                </button>
+                <span aria-hidden="true" class="text-tabula-muted">&middot;</span>
+                <button
+                    type="button"
+                    data-tabula-ai-reset-conversation
+                    class="inline-flex min-h-7 items-center gap-1 rounded-md px-2 py-0.5 text-xs font-medium text-tabula-muted transition-colors hover:bg-tabula-surface hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="onResetConversation"
+                >
+                    <component :is="refreshIcon" class="h-3.5 w-3.5" />
+                    <span>{{ translate(props.table.schema.value, plugin.t, 'ai.reset_conversation') }}</span>
+                </button>
+            </div>
+
+            <ol
+                v-if="isThreadExpanded"
+                :id="threadListId"
+                data-tabula-ai-thread-list
+                class="mt-2 space-y-1.5 rounded-tabula border border-tabula-border bg-tabula-surface p-2"
+            >
+                <li
+                    v-for="(turn, index) in props.table.ai.conversationHistory.value"
+                    :key="turn.id"
+                    :data-tabula-ai-thread-turn="index"
+                    class="flex items-start justify-between gap-2 rounded-md border border-tabula-border/70 bg-tabula-surface-subtle/50 px-2.5 py-1.5 text-xs"
+                >
+                    <div class="min-w-0 flex-1 space-y-0.5 text-start">
+                        <div class="flex items-baseline gap-1.5">
+                            <span
+                                class="shrink-0 font-mono text-[11px] font-medium tabular-nums text-tabula-accent"
+                            >
+                                #{{ index + 1 }}
+                            </span>
+                            <span class="break-words font-medium text-tabula-text">
+                                {{ turn.prompt }}
+                            </span>
+                        </div>
+                        <p class="break-words text-[11px] text-tabula-muted">
+                            {{ turn.applied_explanation }}
+                        </p>
+                    </div>
+                    <button
+                        type="button"
+                        :data-tabula-ai-turn-undo="index"
+                        :aria-label="
+                            translate(props.table.schema.value, plugin.t, 'ai.step_back_turn', {
+                                turn: index + 1,
+                            })
+                        "
+                        class="inline-flex min-h-7 min-w-7 shrink-0 items-center justify-center rounded-md border border-tabula-border bg-tabula-surface px-2 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        @click="onStepBackTurn(index)"
+                    >
+                        <component :is="undoIcon" class="h-3.5 w-3.5 text-tabula-muted" />
+                    </button>
+                </li>
+            </ol>
+
+            <p
+                v-if="
+                    isThreadExpanded &&
+                    props.table.ai.turnCount.value >= props.table.ai.maxTurns.value
+                "
+                data-tabula-ai-thread-limit-notice
+                class="mt-1.5 text-[11px] text-tabula-muted"
+            >
+                {{
+                    translate(props.table.schema.value, plugin.t, 'ai.thread_limit_notice', {
+                        max: props.table.ai.maxTurns.value,
+                    })
+                }}
+            </p>
+        </div>
+
+        <div
             v-if="
+                !hasActiveThread &&
                 localPrompt.trim() === '' &&
                 examplePrompts.length > 0 &&
                 props.table.ai.queryStatus.value !== 'proposal'
@@ -377,7 +546,7 @@ function onClose(): void {
                 type="button"
                 data-tabula-ai-undo
                 class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                @click="props.table.ai.undoLastAiQuery()"
+                @click="onUndoLastAiQuery"
             >
                 <component :is="undoIcon" class="h-3.5 w-3.5 text-tabula-muted" />
                 <span>{{ translate(props.table.schema.value, plugin.t, 'ai.undo') }}</span>

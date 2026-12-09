@@ -325,6 +325,15 @@ const DEFAULT_I18N: Record<string, string> = {
     'ai.loading_query': 'Translating request...',
     'ai.loading_summary': 'Summarizing aggregates...',
     'ai.loading_import': 'Analyzing import headers...',
+    'ai.refine_placeholder': 'Refine results (e.g., exclude a category or change sorting)...',
+    'ai.thread_turn_single': '1 turn',
+    'ai.thread_turns_count': ':count turns',
+    'ai.reset_conversation': 'Reset conversation',
+    'ai.new_conversation': 'New conversation',
+    'ai.step_back_turn': 'Undo to before turn :turn',
+    'ai.thread_limit_notice': 'Keeping the last :max turns in context.',
+    'ai.conversation_reset_notice': 'Started a new AI conversation.',
+    'ai.turn_undone_notice': 'Reverted AI refinement turn.',
 }
 
 export function getCachedNumberFormatter(

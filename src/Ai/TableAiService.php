@@ -15,6 +15,7 @@ use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Ai\Drivers\NullAiDriver;
+use Tabula\Ai\DTO\AiConversationTurn;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiSummaryRequest;
@@ -64,11 +65,13 @@ final class TableAiService
         private readonly ImportPreviewService $importPreviewService,
         private readonly ActorResolver $actorResolver,
         private readonly ?PreferenceManager $preferenceManager = null,
+        private readonly ?AiHistorySanitizer $historySanitizer = null,
     ) {}
 
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, mixed>  $rawCurrentState
+     * @param  array<mixed>  $rawHistory
      */
     public function query(
         AbstractTable $table,
@@ -78,6 +81,7 @@ final class TableAiService
         string $rawPrompt,
         array $rawCurrentState = [],
         ?string $mergeMode = null,
+        array $rawHistory = [],
     ): AiQueryProposal {
         $start = hrtime(true);
         $prompt = $this->sanitizePrompt($rawPrompt, $aiConfig, required: true);
@@ -91,6 +95,16 @@ final class TableAiService
 
         $schema = $this->sanitizer->buildSchema($table, $config, $aiConfig, $request);
         $currentState = $this->normalizeContextState($table, $config, $rawCurrentState, $request);
+        $history = $this->resolveHistorySanitizer()->sanitize(
+            rawHistory: $rawHistory,
+            table: $table,
+            config: $config,
+            aiConfig: $aiConfig,
+            schema: $schema,
+            request: $request,
+        );
+        $historyTurnCount = count($history);
+
         $driverName = $this->aiManager->resolveDriverName($config);
         $cacheTtl = $aiConfig->getCacheTtlSeconds();
         $cacheRepo = $cacheTtl > 0 ? $this->resolveCacheRepository($aiConfig) : null;
@@ -105,6 +119,7 @@ final class TableAiService
                 locale: $schema->locale,
                 timezone: $schema->timezone,
                 request: $request,
+                history: $history,
             )
             : null;
 
@@ -126,14 +141,15 @@ final class TableAiService
                     usage: null,
                     status: 'ok',
                     request: $request,
+                    historyTurnCount: $historyTurnCount,
                 );
 
                 return $proposal;
             }
         }
 
-        $driver = $this->resolveNonNullDriver($driverName, $table, 'query', $actorId, $promptHash, $start, $request);
-        $this->enforceDailyLimit($table, $aiConfig, 'query', $driverName, $actorId, $promptHash, $start, $request);
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'query', $actorId, $promptHash, $start, $request, $historyTurnCount);
+        $this->enforceDailyLimit($table, $aiConfig, 'query', $driverName, $actorId, $promptHash, $start, $request, $historyTurnCount);
 
         $aiRequest = new AiQueryRequest(
             tableName: $table->name(),
@@ -142,12 +158,13 @@ final class TableAiService
             currentState: $currentState,
             mergeMode: $effectiveMergeMode,
             maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+            history: $history,
         );
 
         try {
             $driverResponse = $driver->translateQuery($aiRequest);
         } catch (AiDriverUnavailableException|AiRateLimitException $e) {
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request, $historyTurnCount);
 
             throw $e->withContext(
                 provider: $e->provider ?? $driverName,
@@ -155,14 +172,14 @@ final class TableAiService
             );
         } catch (AiProposalException $e) {
             $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, null, $status, $request);
+            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, null, $status, $request, $historyTurnCount);
 
             throw $e->withContext(
                 provider: $e->provider ?? $driverName,
                 model: $e->model ?? $this->resolveDriverModel($driverName),
             );
         } catch (Throwable $e) {
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request, $historyTurnCount);
 
             throw $this->wrapDriverFailure($e, $driverName);
         }
@@ -181,7 +198,7 @@ final class TableAiService
             );
         } catch (AiProposalException $e) {
             $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
-            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $driverResponse->usage, $status, $request);
+            $this->dispatchEvent($table, 'query', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $driverResponse->usage, $status, $request, $historyTurnCount);
 
             throw $e->withContext(
                 provider: $e->provider ?? $driverName,
@@ -205,6 +222,7 @@ final class TableAiService
             usage: $proposal->usage,
             status: 'ok',
             request: $request,
+            historyTurnCount: $historyTurnCount,
         );
 
         return $proposal;
@@ -706,11 +724,12 @@ final class TableAiService
         string $promptHash,
         int $startHrTime,
         Request $request,
+        int $historyTurnCount = 0,
     ): TableAiDriver {
         try {
             $driver = $this->aiManager->driver($driverName);
         } catch (AiDriverUnavailableException $e) {
-            $this->dispatchEvent($table, $capability, $driverName, $actorId, $promptHash, false, $startHrTime, [], null, 'error', $request);
+            $this->dispatchEvent($table, $capability, $driverName, $actorId, $promptHash, false, $startHrTime, [], null, 'error', $request, $historyTurnCount);
 
             throw $e->withContext(
                 provider: $e->provider ?? $driverName,
@@ -719,7 +738,7 @@ final class TableAiService
         }
 
         if ($driver instanceof NullAiDriver) {
-            $this->dispatchEvent($table, $capability, $driverName, $actorId, $promptHash, false, $startHrTime, [], null, 'error', $request);
+            $this->dispatchEvent($table, $capability, $driverName, $actorId, $promptHash, false, $startHrTime, [], null, 'error', $request, $historyTurnCount);
 
             throw AiDriverUnavailableException::unconfigured($driverName);
         }
@@ -739,6 +758,7 @@ final class TableAiService
         string $promptHash,
         int $startHrTime,
         Request $request,
+        int $historyTurnCount = 0,
     ): void {
         $limit = $aiConfig->getDailyLimit();
 
@@ -758,7 +778,7 @@ final class TableAiService
 
         if ($limiter->tooManyAttempts($rateKey, $limit)) {
             $retryAfter = max(1, (int) $limiter->availableIn($rateKey));
-            $this->dispatchEvent($table, $capability, $driverName, $actorId, $promptHash, false, $startHrTime, [], null, 'rate_limited', $request);
+            $this->dispatchEvent($table, $capability, $driverName, $actorId, $promptHash, false, $startHrTime, [], null, 'rate_limited', $request, $historyTurnCount);
 
             throw AiRateLimitException::exceeded(
                 retryAfter: $retryAfter,
@@ -806,6 +826,7 @@ final class TableAiService
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, mixed>  $currentState
+     * @param  list<AiConversationTurn>  $history
      */
     private function buildQueryCacheKey(
         AbstractTable $table,
@@ -817,6 +838,7 @@ final class TableAiService
         string $locale,
         string $timezone,
         Request $request,
+        array $history = [],
     ): string {
         $stateForHash = $currentState;
         unset($stateForHash['now']);
@@ -836,6 +858,10 @@ final class TableAiService
             'locale' => $locale,
             'timezone' => $timezone,
         ];
+
+        if ($history !== []) {
+            $components['history_hash'] = $this->resolveHistorySanitizer()->hashHistory($history);
+        }
 
         return 'tabula:ai:v1:'.sha1(json_encode($components, JSON_THROW_ON_ERROR));
     }
@@ -974,6 +1000,7 @@ final class TableAiService
         ?AiTokenUsage $usage,
         string $status,
         Request $request,
+        int $historyTurnCount = 0,
     ): void {
         $container = Container::getInstance();
         $configRepo = ContainerConfig::config();
@@ -1001,7 +1028,13 @@ final class TableAiService
             usage: $usage,
             status: $status,
             user: $request->user(),
+            historyTurnCount: $historyTurnCount,
         ));
+    }
+
+    private function resolveHistorySanitizer(): AiHistorySanitizer
+    {
+        return $this->historySanitizer ?? new AiHistorySanitizer($this->proposalValidator);
     }
 
     private function sanitizeText(string $text, int $maxLength): string

@@ -9,12 +9,14 @@ import {
 } from '../utils/queryState'
 import type {
     AiAsyncStatus,
+    AiConversationTurnEntry,
     AiQueryStatus,
     UseTableAiOptions,
     UseTableAiReturn,
 } from '../types/components'
 import type { FilterValue, TableQueryState } from '../types/state'
 import type {
+    AiConversationTurnWire,
     AiImportAssistRequestPayload,
     AiImportAssistResponse,
     AiProposedChip,
@@ -225,6 +227,84 @@ function buildAppliedPatch(
     return nextPatch
 }
 
+function buildEffectiveAiPatch(
+    patch: AiQueryPatch,
+    excluded: ReadonlySet<string>,
+): AiQueryPatch {
+    const effective: AiQueryPatch = {}
+
+    if (patch.search !== undefined && !excluded.has('search:search')) {
+        effective.search = patch.search
+    }
+
+    if (patch.filters !== undefined) {
+        const keptFilters: Record<string, FilterValue> = {}
+        for (const [key, value] of Object.entries(patch.filters)) {
+            if (!excluded.has(`filter:${key}`)) {
+                keptFilters[key] = value
+            }
+        }
+        if (Object.keys(keptFilters).length > 0) {
+            effective.filters = keptFilters
+        }
+    }
+
+    if (patch.sort !== undefined) {
+        const keptSorts = patch.sort.filter(
+            (clause) => !excluded.has(`sort:${clause.column}`),
+        )
+        if (keptSorts.length > 0 || patch.sort.length === 0) {
+            effective.sort = keptSorts.map((clause) => ({ ...clause }))
+        }
+    }
+
+    if (patch.tab !== undefined) {
+        const isExcluded = patch.tab !== null && excluded.has(`tab:${patch.tab}`)
+        if (!isExcluded) {
+            effective.tab = patch.tab
+        }
+    }
+
+    if (patch.filter_presets !== undefined) {
+        const keptPresets = patch.filter_presets.filter(
+            (presetKey) => !excluded.has(`preset:${presetKey}`),
+        )
+        if (keptPresets.length > 0 || patch.filter_presets.length === 0) {
+            effective.filter_presets = keptPresets
+        }
+    }
+
+    if (patch.group_by !== undefined) {
+        const isExcluded =
+            patch.group_by !== null && excluded.has(`group_by:${patch.group_by}`)
+        if (!isExcluded) {
+            effective.group_by = patch.group_by
+        }
+    }
+
+    if (patch.mode !== undefined && !excluded.has(`mode:${patch.mode}`)) {
+        effective.mode = patch.mode
+    }
+
+    if (patch.per_page !== undefined) {
+        effective.per_page = patch.per_page
+    }
+
+    if (!excluded.has('date_window:date_window')) {
+        if (patch.date_start !== undefined) {
+            effective.date_start = patch.date_start
+        }
+        if (patch.date_end !== undefined) {
+            effective.date_end = patch.date_end
+        }
+        if (patch.date_period !== undefined) {
+            effective.date_period = patch.date_period
+        }
+    }
+
+    return effective
+}
+
 export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     const queryStatus = shallowRef<AiQueryStatus>('idle')
     const prompt = shallowRef('')
@@ -232,6 +312,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     const excludedChipKeys = shallowRef<ReadonlySet<string>>(new Set())
     const previousStateSnapshot = shallowRef<TableQueryState | null>(null)
     const lastAppliedExplanation = shallowRef<string | null>(null)
+    const conversationHistory = shallowRef<readonly AiConversationTurnEntry[]>([])
     const queryError = shallowRef<string | null>(null)
     const queryErrorDetail = shallowRef<string | null>(null)
 
@@ -246,6 +327,8 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     const importAssistErrorDetail = shallowRef<string | null>(null)
 
     let lastProposalMergeMode: 'merge' | 'replace' | null = null
+    let lastSubmittedPrompt = ''
+    let turnSeq = 0
     let queryController: AbortController | null = null
     let summaryController: AbortController | null = null
     let importController: AbortController | null = null
@@ -285,6 +368,45 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
                 options.endpoints.value.ai_import_assist,
         )
     })
+
+    const canMultiTurn = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            canQuery.value &&
+                s.ai?.multi_turn === true &&
+                s.capabilities.ai_multi_turn === true &&
+                (s.ai.max_turns ?? 0) > 0,
+        )
+    })
+
+    const maxTurns = computed<number>(() => {
+        if (!canMultiTurn.value) {
+            return 0
+        }
+        const rawConfigured = options.schema.value.ai?.max_turns
+        const configured =
+            typeof rawConfigured === 'number' && Number.isFinite(rawConfigured)
+                ? rawConfigured
+                : 5
+        return Math.max(1, Math.min(10, Math.floor(configured)))
+    })
+
+    const turnCount = computed<number>(() => conversationHistory.value.length)
+
+    function restoreSnapshot(snapshot: TableQueryState): void {
+        const currentState = options.queryState.value
+        const restored = cloneQueryState(snapshot)
+        if (currentState.date_start !== undefined && snapshot.date_start === undefined) {
+            restored.date_start = undefined
+        }
+        if (currentState.date_end !== undefined && snapshot.date_end === undefined) {
+            restored.date_end = undefined
+        }
+        if (currentState.date_period !== undefined && snapshot.date_period === undefined) {
+            restored.date_period = undefined
+        }
+        options.applyQueryState(restored)
+    }
 
     function formatAiError(err: unknown): string {
         const s = options.schema.value
@@ -372,16 +494,27 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         const mergeMode =
             requestOptions?.mergeMode ?? options.schema.value.ai?.merge_mode ?? 'merge'
         lastProposalMergeMode = mergeMode
+        lastSubmittedPrompt = trimmed
 
         queryStatus.value = 'loading'
         queryError.value = null
         queryErrorDetail.value = null
         excludedChipKeys.value = new Set()
 
+        const wireHistory: AiConversationTurnWire[] | undefined =
+            canMultiTurn.value && conversationHistory.value.length > 0
+                ? conversationHistory.value.slice(-maxTurns.value).map((turn) => ({
+                      prompt: turn.prompt,
+                      applied_explanation: turn.applied_explanation,
+                      applied_patch: turn.applied_patch,
+                  }))
+                : undefined
+
         const body: AiQueryRequestPayload = {
             prompt: trimmed,
             state: toNonPaginatedQueryState(options.queryState.value),
             merge_mode: mergeMode,
+            ...(wireHistory ? { history: wireHistory } : {}),
         }
 
         try {
@@ -451,6 +584,26 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             defaultTab,
         )
 
+        if (canMultiTurn.value) {
+            const effectivePatch = buildEffectiveAiPatch(
+                currentProposal.patch,
+                excludedChipKeys.value,
+            )
+            const entry: AiConversationTurnEntry = {
+                id: `turn-${++turnSeq}`,
+                prompt: lastSubmittedPrompt || prompt.value.trim(),
+                applied_explanation: currentProposal.explanation,
+                applied_patch: effectivePatch,
+                previous_state: snapshot,
+                applied_at: Date.now(),
+            }
+            conversationHistory.value = [...conversationHistory.value, entry].slice(
+                -maxTurns.value,
+            )
+            prompt.value = ''
+            lastSubmittedPrompt = ''
+        }
+
         previousStateSnapshot.value = snapshot
         lastAppliedExplanation.value = currentProposal.explanation
         proposal.value = null
@@ -471,22 +624,45 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         queryStatus.value = previousStateSnapshot.value !== null ? 'applied' : 'idle'
     }
 
-    function undoLastAiQuery(): void {
-        const snapshot = previousStateSnapshot.value
-        if (!snapshot) {
+    function stepBackToTurn(turnIndex: number): void {
+        if (
+            !Number.isInteger(turnIndex) ||
+            turnIndex < 0 ||
+            turnIndex >= conversationHistory.value.length
+        ) {
+            return
+        }
+        const targetTurn = conversationHistory.value[turnIndex]
+        if (!targetTurn) {
             return
         }
 
-        const currentState = options.queryState.value
-        const restored = cloneQueryState(snapshot)
-        if (currentState.date_start !== undefined && snapshot.date_start === undefined) {
-            restored.date_start = undefined
+        abortQueryRequest()
+        const nextHistory = conversationHistory.value.slice(0, turnIndex)
+        const newTail = nextHistory[nextHistory.length - 1] ?? null
+
+        conversationHistory.value = nextHistory
+        previousStateSnapshot.value = newTail ? newTail.previous_state : null
+        lastAppliedExplanation.value = newTail ? newTail.applied_explanation : null
+        proposal.value = null
+        excludedChipKeys.value = new Set()
+        queryError.value = null
+        queryErrorDetail.value = null
+        lastProposalMergeMode = null
+        queryStatus.value = newTail ? 'applied' : 'idle'
+
+        restoreSnapshot(targetTurn.previous_state)
+    }
+
+    function undoLastAiQuery(): void {
+        if (canMultiTurn.value && conversationHistory.value.length > 0) {
+            stepBackToTurn(conversationHistory.value.length - 1)
+            return
         }
-        if (currentState.date_end !== undefined && snapshot.date_end === undefined) {
-            restored.date_end = undefined
-        }
-        if (currentState.date_period !== undefined && snapshot.date_period === undefined) {
-            restored.date_period = undefined
+
+        const snapshot = previousStateSnapshot.value
+        if (!snapshot) {
+            return
         }
 
         previousStateSnapshot.value = null
@@ -497,7 +673,33 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         queryErrorDetail.value = null
         queryStatus.value = 'idle'
 
-        options.applyQueryState(restored)
+        restoreSnapshot(snapshot)
+    }
+
+    function resetConversation(resetOptions?: {
+        restoreInitialState?: boolean | undefined
+    }): void {
+        abortQueryRequest()
+        const initialSnapshot =
+            resetOptions?.restoreInitialState === true
+                ? (conversationHistory.value[0]?.previous_state ?? previousStateSnapshot.value)
+                : null
+
+        conversationHistory.value = []
+        previousStateSnapshot.value = null
+        lastAppliedExplanation.value = null
+        proposal.value = null
+        excludedChipKeys.value = new Set()
+        queryError.value = null
+        queryErrorDetail.value = null
+        prompt.value = ''
+        lastSubmittedPrompt = ''
+        lastProposalMergeMode = null
+        queryStatus.value = 'idle'
+
+        if (initialSnapshot !== null) {
+            restoreSnapshot(initialSnapshot)
+        }
     }
 
     async function requestAiSummary(
@@ -673,12 +875,17 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         canQuery,
         canSummarize,
         canImportAssist,
+        canMultiTurn,
+        maxTurns,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,
         prompt: prompt as Readonly<Ref<string>>,
         proposal: proposal as Readonly<Ref<AiQueryProposalResponse | null>>,
         excludedChipKeys: excludedChipKeys as Readonly<Ref<ReadonlySet<string>>>,
         previousStateSnapshot: previousStateSnapshot as Readonly<Ref<TableQueryState | null>>,
         lastAppliedExplanation: lastAppliedExplanation as Readonly<Ref<string | null>>,
+        conversationHistory:
+            conversationHistory as Readonly<Ref<readonly AiConversationTurnEntry[]>>,
+        turnCount,
         queryError: queryError as Readonly<Ref<string | null>>,
         queryErrorDetail: queryErrorDetail as Readonly<Ref<string | null>>,
         summaryStatus: summaryStatus as Readonly<Ref<AiAsyncStatus>>,
@@ -695,6 +902,8 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         applyAiProposal,
         discardAiProposal,
         undoLastAiQuery,
+        stepBackToTurn,
+        resetConversation,
         requestAiSummary,
         clearAiSummary,
         requestAiImportAssist,
