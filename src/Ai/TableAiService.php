@@ -14,16 +14,36 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
+use Tabula\Actions\Action;
+use Tabula\Actions\SelectionConfig;
 use Tabula\Ai\Drivers\NullAiDriver;
+use Tabula\Ai\DTO\AiActionProposal;
+use Tabula\Ai\DTO\AiActionRequest;
+use Tabula\Ai\DTO\AiBatchEditRequest;
+use Tabula\Ai\DTO\AiBatchEditStagingResult;
 use Tabula\Ai\DTO\AiCompareRowsRule;
 use Tabula\Ai\DTO\AiCompareRowsSettings;
+use Tabula\Ai\DTO\AiFormattingProposal;
+use Tabula\Ai\DTO\AiFormattingRequest;
+use Tabula\Ai\DTO\AiFormulaDriverResponse;
+use Tabula\Ai\DTO\AiFormulaProposal;
+use Tabula\Ai\DTO\AiFormulaRequest;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiRowPinRule;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Ai\DTO\AiTokenUsage;
+use Tabula\Ai\Formulas\AiFormulaBridge;
+use Tabula\Ai\Formulas\AiFormulaPreviewEvaluator;
+use Tabula\Ai\Formulas\AiFormulaProposalValidator;
+use Tabula\Columns\Column;
+use Tabula\Contracts\AiFormattingRuleSanitizer;
+use Tabula\Contracts\ConditionalFormattingAiDriver;
+use Tabula\Contracts\TableAiActionDriver;
+use Tabula\Contracts\TableAiBatchEditDriver;
 use Tabula\Contracts\TableAiDriver;
+use Tabula\Contracts\TableAiFormulaDriver;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Enums\TableDensity;
 use Tabula\Enums\WrapMode;
@@ -31,16 +51,21 @@ use Tabula\Events\TableAiQueryExecuted;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
 use Tabula\Exceptions\AiRateLimitException;
+use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Imports\ImportConfig;
 use Tabula\Imports\ImportPreviewService;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
 use Tabula\Query\TableRequestValidator;
+use Tabula\Search\SearchQueryApplier;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
+use Tabula\Security\RowKeyEncoderManager;
+use Tabula\Security\RowLockManager;
 use Tabula\Sorting\SortClause;
 use Tabula\Support\ContainerConfig;
+use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Throwable;
 
@@ -74,6 +99,18 @@ final class TableAiService
         private readonly ?AiRowPinResolver $rowPinResolver = null,
         private readonly ?AiCompareRowsSettingsResolver $compareSettingsResolver = null,
         private readonly ?AiCompareRowsResolver $compareRowsResolver = null,
+        private readonly ?AiActionCatalogBuilder $actionCatalogBuilder = null,
+        private readonly ?AiActionProposalValidator $actionProposalValidator = null,
+        private readonly ?AiActionTokenCodec $actionTokenCodec = null,
+        private readonly ?AiActionResolver $actionResolver = null,
+        private readonly ?AiBatchEditStager $batchEditStager = null,
+        private readonly ?RowKeyEncoderManager $rowKeyEncoders = null,
+        private readonly ?AiFormattingSchemaBuilder $formattingSchemaBuilder = null,
+        private readonly ?AiFormattingProposalValidator $formattingProposalValidator = null,
+        private readonly ?AiFormattingRuleSanitizer $formattingRuleSanitizer = null,
+        private readonly ?AiFormulaBridge $formulaBridge = null,
+        private readonly ?AiFormulaProposalValidator $formulaValidator = null,
+        private readonly ?AiFormulaPreviewEvaluator $formulaPreviewEvaluator = null,
     ) {}
 
     /**
@@ -809,6 +846,923 @@ final class TableAiService
         ];
     }
 
+    /**
+     * Propose a single allowlisted row or bulk action, resolve full affected items read-only, and mint a confirmation token.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $rawCurrentState
+     * @param  array<string, mixed>|null  $rawSelection
+     */
+    public function proposeAction(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+        string $rawPrompt,
+        array $rawCurrentState = [],
+        ?string $contextRowKey = null,
+        ?array $rawSelection = null,
+        int $page = 1,
+        ?int $perPage = null,
+    ): AiActionProposal {
+        if ($table->dataSource() !== null) {
+            throw AiProposalException::dataSourceUnsupported();
+        }
+
+        $start = hrtime(true);
+        $prompt = $this->sanitizePrompt($rawPrompt, $aiConfig, required: true);
+        $promptHash = hash('sha256', $prompt);
+        $actorId = $this->actorResolver->resolve($request);
+
+        $catalogBuilder = $this->resolveActionCatalogBuilder();
+        $catalog = $catalogBuilder->build($table, $config, $aiConfig, $request);
+
+        if ($catalog->isEmpty()) {
+            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+        }
+
+        $encoders = $this->resolveRowKeyEncoders();
+        $encoder = $encoders->encoder($config->getRowKeyEncoder());
+        $tableScope = $encoders->tableScope($table);
+        $routeScope = $encoders->routeScope($table);
+        $actorScope = $encoders->actorScope($request);
+
+        $contextRowId = null;
+
+        if ($contextRowKey !== null && trim($contextRowKey) !== '') {
+            try {
+                $contextRowId = $encoder->decode(trim($contextRowKey), $tableScope, $routeScope, $actorScope);
+            } catch (InvalidRowKeyException) {
+                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            }
+        }
+
+        $selectAllMatching = (bool) ($rawSelection['select_all_matching'] ?? false);
+        $baseIds = [];
+        $baseExcludedIds = [];
+        $selectionCohort = is_array($rawSelection['cohort'] ?? null) ? $rawSelection['cohort'] : null;
+
+        if (is_array($rawSelection['keys'] ?? null) && ! $selectAllMatching) {
+            foreach ($rawSelection['keys'] as $keyToken) {
+                if (! is_string($keyToken) || $keyToken === '') {
+                    continue;
+                }
+
+                try {
+                    $baseIds[] = $encoder->decode($keyToken, $tableScope, $routeScope, $actorScope);
+                } catch (InvalidRowKeyException) {
+                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                }
+            }
+
+            $baseIds = array_values(array_unique($baseIds, SORT_REGULAR));
+        }
+
+        if (is_array($rawSelection['excluded_keys'] ?? null) && $selectAllMatching) {
+            foreach ($rawSelection['excluded_keys'] as $exToken) {
+                if (! is_string($exToken) || $exToken === '') {
+                    continue;
+                }
+
+                try {
+                    $baseExcludedIds[] = $encoder->decode($exToken, $tableScope, $routeScope, $actorScope);
+                } catch (InvalidRowKeyException) {
+                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                }
+            }
+
+            $baseExcludedIds = array_values(array_unique($baseExcludedIds, SORT_REGULAR));
+        }
+
+        $hasSelection = $selectAllMatching || $baseIds !== [];
+        $activeSelectionCount = $selectAllMatching ? ($rawSelection !== null && is_int($rawSelection['count'] ?? null) ? max(1, (int) $rawSelection['count']) : 1) : count($baseIds);
+
+        $schema = $this->sanitizer->buildSchema($table, $config, $aiConfig, $request);
+        $currentState = $this->normalizeContextState($table, $config, $rawCurrentState, $request);
+        $driverName = $this->aiManager->resolveDriverName($config);
+
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'action_propose', $actorId, $promptHash, $start, $request);
+
+        if (! $driver instanceof TableAiActionDriver) {
+            $this->dispatchEvent($table, 'action_propose', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw AiDriverUnavailableException::unsupportedCapability(
+                $driverName,
+                'action_propose',
+                $this->resolveDriverModel($driverName),
+            );
+        }
+
+        $this->enforceDailyLimit($table, $aiConfig, 'action_propose', $driverName, $actorId, $promptHash, $start, $request);
+
+        $aiRequest = new AiActionRequest(
+            tableName: $table->name(),
+            prompt: $prompt,
+            schema: $schema,
+            catalog: $catalog,
+            currentState: $currentState,
+            hasActiveSelection: $hasSelection,
+            activeSelectionCount: $activeSelectionCount,
+            hasContextRow: $contextRowId !== null,
+            maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+        );
+
+        try {
+            $driverResponse = $driver->proposeAction($aiRequest);
+        } catch (AiDriverUnavailableException|AiRateLimitException $e) {
+            $this->dispatchEvent($table, 'action_propose', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $this->resolveDriverModel($driverName),
+            );
+        } catch (AiProposalException $e) {
+            $status = $e->errorCode === 'ai_proposal_empty'
+                ? 'empty'
+                : ($e->errorCode === 'ai_action_not_allowed' ? 'rejected' : 'error');
+            $this->dispatchEvent($table, 'action_propose', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, null, $status, $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $this->resolveDriverModel($driverName),
+            );
+        } catch (Throwable $e) {
+            $this->dispatchEvent($table, 'action_propose', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $this->wrapDriverFailure($e, $driverName);
+        }
+
+        $validator = $this->resolveActionProposalValidator($catalogBuilder);
+
+        try {
+            $validated = $validator->validate(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                schema: $schema,
+                catalog: $catalog,
+                response: $driverResponse,
+                currentState: $currentState,
+                hasSelection: $hasSelection,
+                contextRowId: $contextRowId,
+                request: $request,
+            );
+        } catch (AiProposalException $e) {
+            $status = $e->errorCode === 'ai_proposal_empty'
+                ? 'empty'
+                : ($e->errorCode === 'ai_action_not_allowed' ? 'rejected' : 'error');
+            $this->dispatchEvent($table, 'action_propose', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $driverResponse->usage, $status, $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $driverResponse->model ?? $this->resolveDriverModel($driverName),
+            );
+        }
+
+        $sanitizedCohort = null;
+        $effectiveBaseIds = [];
+        $effectiveBaseExcludedIds = [];
+
+        if ($validated['target_mode'] === 'current_selection') {
+            $effectiveBaseIds = $baseIds;
+            $effectiveBaseExcludedIds = $baseExcludedIds;
+
+            if ($selectionCohort !== null) {
+                $sanitizedCohort = $this->sanitizeCohortForAction($selectionCohort, $config->getSelectionConfig(), $validated['action']);
+            }
+        }
+
+        $defaultPerPage = ContainerConfig::int('tabula.ai.actions.default_per_page', 25, min: 1);
+        $maxPerPage = ContainerConfig::int('tabula.ai.actions.max_per_page', 100, min: 1);
+        $effectivePerPage = max(1, min($maxPerPage, $perPage ?? $defaultPerPage));
+        $effectivePage = max(1, $page);
+
+        $resolver = $this->resolveActionResolver($catalogBuilder, $validator);
+
+        $proposal = $resolver->resolveProposal(
+            table: $table,
+            config: $config,
+            aiConfig: $aiConfig,
+            validated: $validated,
+            baseIds: $effectiveBaseIds,
+            baseExcludedIds: $effectiveBaseExcludedIds,
+            cohort: $sanitizedCohort,
+            contextRowId: $contextRowId,
+            promptHash: $promptHash,
+            page: $effectivePage,
+            perPage: $effectivePerPage,
+            request: $request,
+            usage: $driverResponse->usage,
+        );
+
+        $this->dispatchEvent(
+            table: $table,
+            capability: 'action_propose',
+            driver: $driverName,
+            actorId: $actorId,
+            promptHash: $promptHash,
+            cacheHit: false,
+            startHrTime: $start,
+            droppedFields: $proposal->droppedFields,
+            usage: $proposal->usage,
+            status: 'ok',
+            request: $request,
+        );
+
+        return $proposal;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<mixed>  $rawExistingRules
+     */
+    public function proposeFormattingRules(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+        string $rawPrompt,
+        array $rawExistingRules = [],
+        ?string $mergeMode = null,
+    ): AiFormattingProposal {
+        $bridge = new ConditionalFormattingBridge;
+        $ruleSanitizer = $bridge->resolveRuleSanitizer($this->formattingRuleSanitizer);
+
+        if (! $bridge->isFeaturePresent()
+            || ! $bridge->allowsConditionalFormatting($config)
+            || ! $aiConfig->allowsConditionalFormatting()
+            || $this->formattingSchemaBuilder === null
+            || $this->formattingProposalValidator === null
+            || $ruleSanitizer === null) {
+            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+        }
+
+        $start = hrtime(true);
+        $prompt = $this->sanitizePrompt($rawPrompt, $aiConfig, required: true);
+        $promptHash = hash('sha256', $prompt);
+        $actorId = $this->actorResolver->resolve($request);
+        $effectiveMergeMode = $mergeMode !== null ? strtolower(trim($mergeMode)) : $aiConfig->getFormattingMergeMode();
+
+        if (! in_array($effectiveMergeMode, ['merge', 'replace'], true)) {
+            throw ValidationException::withMessages([
+                'merge_mode' => ['The selected merge mode is invalid.'],
+            ]);
+        }
+
+        if (count($rawExistingRules) > 50 || AiFormattingProposalValidator::hasPrototypePollutionKeys($rawExistingRules)) {
+            throw ValidationException::withMessages([
+                'existing_rules' => ['The existing_rules payload is invalid or contains disallowed keys.'],
+            ]);
+        }
+
+        $builder = TableBuilder::resolve($table, $config, $request);
+        $visibleColumns = array_values(array_filter(
+            $builder->columns(),
+            static fn (Column $col): bool => $col->isVisible($request),
+        ));
+
+        $existingRules = $ruleSanitizer->sanitizeForRead($rawExistingRules, $config, $visibleColumns, $builder);
+        $schema = $this->formattingSchemaBuilder->build($table, $config, $aiConfig, $request);
+        $driverName = $this->aiManager->resolveDriverName($config);
+
+        if ($schema->fields === []) {
+            $emptyMessage = trans('tabula::tabula.ai.formatting.no_formattable_fields');
+            $this->dispatchEvent($table, 'conditional_formatting', $driverName, $actorId, $promptHash, false, $start, [], null, 'empty', $request);
+
+            throw AiProposalException::emptyProposal(
+                ambiguities: [$emptyMessage],
+                droppedFields: [],
+                provider: $driverName,
+                model: $this->resolveDriverModel($driverName),
+                message: $emptyMessage,
+            );
+        }
+
+        if ($effectiveMergeMode === 'merge' && count($existingRules) >= $schema->maxRules) {
+            throw ValidationException::withMessages([
+                'existing_rules' => ["Maximum conditional formatting rule limit ({$schema->maxRules}) reached. Switch to replace mode or remove an existing rule."],
+            ]);
+        }
+
+        $existingRulesForHash = $effectiveMergeMode === 'merge' ? $existingRules : [];
+        $cacheTtl = $aiConfig->getCacheTtlSeconds();
+        $cacheRepo = $cacheTtl > 0 ? $this->resolveCacheRepository($aiConfig) : null;
+        $cacheKey = $cacheRepo !== null
+            ? $this->buildFormattingCacheKey(
+                table: $table,
+                driverName: $driverName,
+                schemaHash: $schema->schemaHash,
+                prompt: $prompt,
+                mergeMode: $effectiveMergeMode,
+                existingRules: $existingRulesForHash,
+                locale: $schema->locale,
+                timezone: $schema->timezone,
+                request: $request,
+            )
+            : null;
+
+        if ($cacheRepo !== null && $cacheKey !== null) {
+            $cachedPayload = $cacheRepo->get($cacheKey);
+
+            if (is_array($cachedPayload)) {
+                $hydrated = $this->hydrateCachedFormattingProposal(
+                    cachedPayload: $cachedPayload,
+                    schemaHash: $schema->schemaHash,
+                    mergeMode: $effectiveMergeMode,
+                    ruleSanitizer: $ruleSanitizer,
+                    config: $config,
+                    visibleColumns: $visibleColumns,
+                    builder: $builder,
+                );
+
+                if ($hydrated !== null) {
+                    $this->dispatchEvent(
+                        table: $table,
+                        capability: 'conditional_formatting',
+                        driver: $driverName,
+                        actorId: $actorId,
+                        promptHash: $promptHash,
+                        cacheHit: true,
+                        startHrTime: $start,
+                        droppedFields: $this->droppedRuleTokens($hydrated->droppedRules),
+                        usage: null,
+                        status: 'ok',
+                        request: $request,
+                    );
+
+                    return $hydrated;
+                }
+            }
+        }
+
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'conditional_formatting', $actorId, $promptHash, $start, $request);
+
+        if (! $driver instanceof ConditionalFormattingAiDriver) {
+            $this->dispatchEvent($table, 'conditional_formatting', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw AiDriverUnavailableException::unsupportedCapability(
+                driver: $driverName,
+                capability: 'conditional_formatting',
+                model: $this->resolveDriverModel($driverName),
+            );
+        }
+
+        $this->enforceDailyLimit($table, $aiConfig, 'conditional_formatting', $driverName, $actorId, $promptHash, $start, $request);
+
+        $existingSummaries = [];
+
+        if ($effectiveMergeMode === 'merge') {
+            foreach ($existingRules as $rule) {
+                $existingSummaries[] = [
+                    'name' => is_string($rule['name'] ?? null) ? $rule['name'] : '',
+                    'scope' => is_string($rule['scope'] ?? null) ? $rule['scope'] : 'cell',
+                    'target_column' => is_string($rule['target_column'] ?? null) ? $rule['target_column'] : null,
+                    'enabled' => (bool) ($rule['enabled'] ?? true),
+                    'priority' => is_int($rule['priority'] ?? null) ? $rule['priority'] : 0,
+                ];
+            }
+        }
+
+        $remainingCapacity = max(1, $schema->maxRules - count($existingSummaries));
+        $aiRequest = new AiFormattingRequest(
+            tableName: $table->name(),
+            prompt: $prompt,
+            schema: $schema,
+            existingRules: $existingSummaries,
+            mergeMode: $effectiveMergeMode,
+            maxProposedRules: max(1, min(10, $remainingCapacity)),
+            maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+        );
+
+        try {
+            $driverResponse = $driver->proposeFormattingRules($aiRequest);
+        } catch (AiDriverUnavailableException|AiRateLimitException $e) {
+            $this->dispatchEvent($table, 'conditional_formatting', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $this->resolveDriverModel($driverName),
+            );
+        } catch (AiProposalException $e) {
+            $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
+            $this->dispatchEvent($table, 'conditional_formatting', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, null, $status, $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $this->resolveDriverModel($driverName),
+            );
+        } catch (Throwable $e) {
+            $this->dispatchEvent($table, 'conditional_formatting', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $this->wrapDriverFailure($e, $driverName);
+        }
+
+        try {
+            $proposal = $this->formattingProposalValidator->validate(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                schema: $schema,
+                response: $driverResponse,
+                sanitizedExistingRules: $existingRules,
+                mergeMode: $effectiveMergeMode,
+                visibleColumns: $visibleColumns,
+                builder: $builder,
+                cached: false,
+            );
+        } catch (AiProposalException $e) {
+            $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
+            $this->dispatchEvent($table, 'conditional_formatting', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $driverResponse->usage, $status, $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $driverResponse->model ?? $this->resolveDriverModel($driverName),
+            );
+        }
+
+        if ($cacheRepo !== null && $cacheKey !== null && $cacheTtl > 0) {
+            $cacheRepo->put($cacheKey, $proposal->toArray(), now()->addSeconds($cacheTtl));
+        }
+
+        $this->dispatchEvent(
+            table: $table,
+            capability: 'conditional_formatting',
+            driver: $driverName,
+            actorId: $actorId,
+            promptHash: $promptHash,
+            cacheHit: false,
+            startHrTime: $start,
+            droppedFields: $this->droppedRuleTokens($proposal->droppedRules),
+            usage: $proposal->usage,
+            status: 'ok',
+            request: $request,
+        );
+
+        return $proposal;
+    }
+
+    /**
+     * Paginate, search, or zero-LLM refresh affected items for an active tb_ai_act_... proposal token.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>|null  $input
+     * @param  list<string>|null  $excludedKeys
+     * @return array<string, mixed>
+     */
+    public function listActionItems(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+        string $token,
+        int $page = 1,
+        ?int $perPage = null,
+        ?string $search = null,
+        bool $refresh = false,
+        ?array $input = null,
+        ?array $excludedKeys = null,
+        ?string $selectedRowKey = null,
+    ): array {
+        if ($table->dataSource() !== null) {
+            throw AiProposalException::dataSourceUnsupported();
+        }
+
+        $catalogBuilder = $this->resolveActionCatalogBuilder();
+        $catalog = $catalogBuilder->build($table, $config, $aiConfig, $request);
+
+        if ($catalog->isEmpty()) {
+            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+        }
+
+        $defaultPerPage = ContainerConfig::int('tabula.ai.actions.default_per_page', 25, min: 1);
+        $maxPerPage = ContainerConfig::int('tabula.ai.actions.max_per_page', 100, min: 1);
+        $effectivePerPage = max(1, min($maxPerPage, $perPage ?? $defaultPerPage));
+        $effectivePage = max(1, $page);
+        $effectiveSearch = is_string($search) ? trim($this->stripControlBytes($search)) : '';
+
+        $validator = $this->resolveActionProposalValidator($catalogBuilder);
+        $resolver = $this->resolveActionResolver($catalogBuilder, $validator);
+
+        return $resolver->listItems(
+            table: $table,
+            config: $config,
+            aiConfig: $aiConfig,
+            catalogBuilder: $catalogBuilder,
+            request: $request,
+            token: $token,
+            catalog: $catalog,
+            page: $effectivePage,
+            perPage: $effectivePerPage,
+            search: $effectiveSearch,
+            refresh: $refresh,
+            rawInput: $input,
+            excludedKeys: $excludedKeys,
+            selectedRowKey: $selectedRowKey,
+        );
+    }
+
+    /**
+     * Stage schema-constrained batch cell edit drafts without persisting any database writes.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $rawCurrentState
+     * @param  list<string>  $selectedRowKeys
+     */
+    public function stageBatchEdits(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+        string $rawPrompt,
+        array $rawCurrentState = [],
+        array $selectedRowKeys = [],
+    ): AiBatchEditStagingResult {
+        $start = hrtime(true);
+        $prompt = $this->sanitizePrompt($rawPrompt, $aiConfig, required: true);
+        $promptHash = hash('sha256', $prompt);
+        $actorId = $this->actorResolver->resolve($request);
+        $driverName = $this->aiManager->resolveDriverName($config);
+
+        // Fail fast before running DB queries when no driver or batch-edit capability is configured.
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'batch_edits', $actorId, $promptHash, $start, $request);
+
+        if (! $driver instanceof TableAiBatchEditDriver) {
+            $this->dispatchEvent($table, 'batch_edits', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw AiDriverUnavailableException::unsupportedCapability(
+                driver: $driverName,
+                capability: 'batch_edits',
+                model: $this->resolveDriverModel($driverName),
+            );
+        }
+
+        $decodedSelectedIds = [];
+        if ($selectedRowKeys !== []) {
+            $encoders = $this->resolveRowKeyEncoders();
+            $encoder = $encoders->encoder($config->getRowKeyEncoder());
+            $tableScope = $encoders->tableScope($table);
+            $routeScope = $encoders->routeScope($table);
+            $actorScope = $encoders->actorScope($request);
+
+            foreach ($selectedRowKeys as $rowKey) {
+                try {
+                    $decodedSelectedIds[] = $encoder->decode($rowKey, $tableScope, $routeScope, $actorScope);
+                } catch (InvalidRowKeyException) {
+                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                }
+            }
+        }
+
+        $schema = $this->sanitizer->buildSchema($table, $config, $aiConfig, $request);
+        $editableColumns = $this->sanitizer->buildEditableColumns($table, $config, $aiConfig, $request);
+
+        if ($editableColumns === []) {
+            $this->dispatchEvent($table, 'batch_edits', $driverName, $actorId, $promptHash, false, $start, [], null, 'empty', $request);
+
+            throw AiProposalException::noEditableColumns(
+                provider: $driverName,
+                model: $this->resolveDriverModel($driverName),
+            );
+        }
+
+        $this->enforceDailyLimit($table, $aiConfig, 'batch_edits', $driverName, $actorId, $promptHash, $start, $request);
+
+        $currentState = $this->normalizeContextState($table, $config, $rawCurrentState, $request);
+        $effectiveMaxChanges = max(
+            1,
+            min(
+                $config->getMaxChangesPerBatch(),
+                $aiConfig->getMaxBatchEditChanges() ?? $config->getMaxChangesPerBatch(),
+            ),
+        );
+
+        $aiRequest = new AiBatchEditRequest(
+            tableName: $table->name(),
+            prompt: $prompt,
+            schema: $schema,
+            editableColumns: $editableColumns,
+            currentState: $currentState,
+            selectedRowCount: count($selectedRowKeys),
+            maxChanges: $effectiveMaxChanges,
+            maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+        );
+
+        try {
+            $driverResponse = $driver->proposeBatchEdits($aiRequest);
+        } catch (AiDriverUnavailableException|AiRateLimitException $e) {
+            $this->dispatchEvent($table, 'batch_edits', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $this->resolveDriverModel($driverName),
+            );
+        } catch (AiProposalException $e) {
+            $status = $this->resolveProposalErrorStatus($e);
+            $this->dispatchEvent($table, 'batch_edits', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, null, $status, $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $this->resolveDriverModel($driverName),
+            );
+        } catch (Throwable $e) {
+            $this->dispatchEvent($table, 'batch_edits', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $this->wrapDriverFailure($e, $driverName);
+        }
+
+        try {
+            $result = $this->resolveBatchEditStager()->stage(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                schema: $schema,
+                editableColumns: $editableColumns,
+                driverResponse: $driverResponse,
+                rawCurrentState: $rawCurrentState,
+                selectedRowKeys: $selectedRowKeys,
+                decodedSelectedIds: $decodedSelectedIds,
+                request: $request,
+            );
+        } catch (AiProposalException $e) {
+            $status = $this->resolveProposalErrorStatus($e);
+            $this->dispatchEvent($table, 'batch_edits', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $driverResponse->usage, $status, $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $driverResponse->model ?? $this->resolveDriverModel($driverName),
+            );
+        }
+
+        $this->dispatchEvent(
+            table: $table,
+            capability: 'batch_edits',
+            driver: $driverName,
+            actorId: $actorId,
+            promptHash: $promptHash,
+            cacheHit: false,
+            startHrTime: $start,
+            droppedFields: $result->droppedFields,
+            usage: $result->usage,
+            status: $result->drafts === [] ? 'empty' : 'ok',
+            request: $request,
+        );
+
+        return $result;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $rawState
+     * @param  array<string, mixed>|null  $rawExistingFormula
+     */
+    public function authorFormula(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+        string $rawPrompt,
+        array $rawState = [],
+        ?array $rawExistingFormula = null,
+    ): AiFormulaProposal {
+        $start = hrtime(true);
+        $prompt = $this->sanitizePrompt($rawPrompt, $aiConfig, required: true);
+        $promptHash = hash('sha256', $prompt);
+        $actorId = $this->actorResolver->resolve($request);
+        $driverName = $this->aiManager->resolveDriverName($config);
+
+        $bridge = $this->resolveFormulaBridge();
+        $bridgeConfig = $bridge->resolveConfig($table, $config, $request);
+
+        if ($bridgeConfig === null || ! $aiConfig->allowsFormulaColumns()) {
+            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+        }
+
+        if (! $bridgeConfig->authorizedToManage || ! PolicyResolver::authorizeAi($aiConfig, 'formula_columns', $table, $config, $request)) {
+            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+        }
+
+        $builder = TableBuilder::resolve($table, $config, $request);
+        $referenceContext = $bridge->resolveFilteredReferenceContext($builder, $table, $bridgeConfig, $aiConfig, $request);
+
+        if ($referenceContext->allowedColumns === []) {
+            $this->dispatchEvent($table, 'formula_columns', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw AiProposalException::noReferenceableColumns(
+                provider: $driverName,
+                model: $this->resolveDriverModel($driverName),
+            );
+        }
+
+        $existingFormula = $this->sanitizeExistingFormula($rawExistingFormula);
+        $schema = $this->sanitizer->buildFormulaSchema($table, $config, $aiConfig, $request);
+
+        $cacheTtl = $aiConfig->getCacheTtlSeconds();
+        $cacheRepo = $cacheTtl > 0 ? $this->resolveCacheRepository($aiConfig) : null;
+        $cacheKey = $cacheRepo !== null
+            ? $this->buildFormulaCacheKey(
+                table: $table,
+                builder: $builder,
+                driverName: $driverName,
+                formulaSchemaHash: $schema->schemaHash,
+                prompt: $prompt,
+                existingFormula: $existingFormula,
+                locale: $schema->locale,
+                timezone: $schema->timezone,
+                request: $request,
+            )
+            : null;
+
+        $validator = $this->resolveFormulaValidator();
+        $previewEvaluator = $this->resolveFormulaPreviewEvaluator();
+
+        if ($cacheRepo !== null && $cacheKey !== null) {
+            $cachedPayload = $cacheRepo->get($cacheKey);
+
+            if (is_array($cachedPayload)) {
+                $cachedDriverResponse = $this->hydrateCachedFormulaDriverResponse($cachedPayload);
+
+                try {
+                    // Fail closed if actor permissions/visibility changed since proposal was cached.
+                    $validated = $validator->validate(
+                        table: $table,
+                        config: $config,
+                        aiConfig: $aiConfig,
+                        schema: $schema,
+                        response: $cachedDriverResponse,
+                        bridgeConfig: $bridgeConfig,
+                        referenceContext: $referenceContext,
+                        request: $request,
+                    );
+                } catch (AiProposalException $e) {
+                    $this->dispatchEvent($table, 'formula_columns', $driverName, $actorId, $promptHash, true, $start, $e->droppedFields, null, 'error', $request);
+
+                    throw $e->withContext(
+                        provider: $e->provider ?? $driverName,
+                        model: $e->model ?? $this->resolveDriverModel($driverName),
+                    );
+                }
+
+                $previewRows = $previewEvaluator->evaluate(
+                    table: $table,
+                    config: $config,
+                    aiConfig: $aiConfig,
+                    proposal: $validated,
+                    bridgeConfig: $bridgeConfig,
+                    referenceContext: $referenceContext,
+                    rawState: $rawState,
+                    request: $request,
+                );
+
+                $this->dispatchEvent(
+                    table: $table,
+                    capability: 'formula_columns',
+                    driver: $driverName,
+                    actorId: $actorId,
+                    promptHash: $promptHash,
+                    cacheHit: true,
+                    startHrTime: $start,
+                    droppedFields: $validated->droppedFields,
+                    usage: null,
+                    status: 'ok',
+                    request: $request,
+                );
+
+                return new AiFormulaProposal(
+                    proposalId: (string) Str::ulid(),
+                    label: $validated->label,
+                    expression: $validated->expression,
+                    format: $validated->format,
+                    decimals: $validated->decimals,
+                    currencyCode: $validated->currencyCode,
+                    prefix: $validated->prefix,
+                    suffix: $validated->suffix,
+                    sqlSortable: $validated->sqlSortable,
+                    sqlCompilable: $validated->sqlCompilable,
+                    sqlNonCompilableReason: $validated->sqlNonCompilableReason,
+                    referencedColumns: $validated->referencedColumns,
+                    explanation: $validated->explanation,
+                    confidence: $validated->confidence,
+                    ambiguities: $validated->ambiguities,
+                    warnings: $validated->warnings,
+                    previewRows: $previewRows,
+                    cached: true,
+                    schemaHash: $schema->schemaHash,
+                    usage: null,
+                );
+            }
+        }
+
+        $driver = $this->resolveNonNullFormulaDriver($driverName, $table, $actorId, $promptHash, $start, $request);
+        $this->enforceDailyLimit($table, $aiConfig, 'formula_columns', $driverName, $actorId, $promptHash, $start, $request);
+
+        $aiRequest = new AiFormulaRequest(
+            tableName: $table->name(),
+            prompt: $prompt,
+            schema: $schema,
+            existingFormula: $existingFormula,
+            maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+        );
+
+        try {
+            $driverResponse = $driver->authorFormula($aiRequest);
+        } catch (AiDriverUnavailableException|AiRateLimitException|AiProposalException $e) {
+            $this->dispatchEvent($table, 'formula_columns', $driverName, $actorId, $promptHash, false, $start, $e instanceof AiProposalException ? $e->droppedFields : [], null, 'error', $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $this->resolveDriverModel($driverName),
+            );
+        } catch (Throwable $e) {
+            $this->dispatchEvent($table, 'formula_columns', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $this->wrapDriverFailure($e, $driverName);
+        }
+
+        try {
+            $validated = $validator->validate(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                schema: $schema,
+                response: $driverResponse,
+                bridgeConfig: $bridgeConfig,
+                referenceContext: $referenceContext,
+                request: $request,
+            );
+        } catch (AiProposalException $e) {
+            $this->dispatchEvent($table, 'formula_columns', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $driverResponse->usage, 'error', $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $driverResponse->model ?? $this->resolveDriverModel($driverName),
+            );
+        }
+
+        if ($cacheRepo !== null && $cacheKey !== null && $cacheTtl > 0) {
+            $cacheRepo->put($cacheKey, [
+                'label' => $validated->label,
+                'expression' => $validated->expression,
+                'format' => $validated->format,
+                'decimals' => $validated->decimals,
+                'currency_code' => $validated->currencyCode,
+                'prefix' => $validated->prefix,
+                'suffix' => $validated->suffix,
+                'sql_sortable' => $driverResponse->sqlSortable,
+                'explanation' => $validated->explanation,
+                'confidence' => $validated->confidence,
+                'ambiguities' => $validated->ambiguities,
+            ], now()->addSeconds($cacheTtl));
+        }
+
+        $previewRows = $previewEvaluator->evaluate(
+            table: $table,
+            config: $config,
+            aiConfig: $aiConfig,
+            proposal: $validated,
+            bridgeConfig: $bridgeConfig,
+            referenceContext: $referenceContext,
+            rawState: $rawState,
+            request: $request,
+        );
+
+        $this->dispatchEvent(
+            table: $table,
+            capability: 'formula_columns',
+            driver: $driverName,
+            actorId: $actorId,
+            promptHash: $promptHash,
+            cacheHit: false,
+            startHrTime: $start,
+            droppedFields: $validated->droppedFields,
+            usage: $validated->usage,
+            status: 'ok',
+            request: $request,
+        );
+
+        return new AiFormulaProposal(
+            proposalId: (string) Str::ulid(),
+            label: $validated->label,
+            expression: $validated->expression,
+            format: $validated->format,
+            decimals: $validated->decimals,
+            currencyCode: $validated->currencyCode,
+            prefix: $validated->prefix,
+            suffix: $validated->suffix,
+            sqlSortable: $validated->sqlSortable,
+            sqlCompilable: $validated->sqlCompilable,
+            sqlNonCompilableReason: $validated->sqlNonCompilableReason,
+            referencedColumns: $validated->referencedColumns,
+            explanation: $validated->explanation,
+            confidence: $validated->confidence,
+            ambiguities: $validated->ambiguities,
+            warnings: $validated->warnings,
+            previewRows: $previewRows,
+            cached: false,
+            schemaHash: $schema->schemaHash,
+            usage: $validated->usage,
+        );
+    }
+
     public function sanitizePrompt(string $rawPrompt, AiConfig $aiConfig, bool $required = true): string
     {
         $clean = trim($this->stripControlBytes($rawPrompt));
@@ -897,6 +1851,32 @@ final class TableAiService
     /**
      * @param  AbstractTable<mixed>  $table
      */
+    private function resolveNonNullFormulaDriver(
+        string $driverName,
+        AbstractTable $table,
+        string $actorId,
+        string $promptHash,
+        int $startHrTime,
+        Request $request,
+    ): TableAiFormulaDriver {
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'formula_columns', $actorId, $promptHash, $startHrTime, $request);
+
+        if (! $driver instanceof TableAiFormulaDriver) {
+            $this->dispatchEvent($table, 'formula_columns', $driverName, $actorId, $promptHash, false, $startHrTime, [], null, 'error', $request);
+
+            throw AiDriverUnavailableException::unsupportedCapability(
+                driver: $driverName,
+                capability: 'formula_columns',
+                model: $this->resolveDriverModel($driverName),
+            );
+        }
+
+        return $driver;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
     private function enforceDailyLimit(
         AbstractTable $table,
         AiConfig $aiConfig,
@@ -968,6 +1948,138 @@ final class TableAiService
     {
         return ContainerConfig::optionalCacheStore($aiConfig->getCacheStore(), 'tabula.ai.cache_store')
             ?? ContainerConfig::optionalCacheStore(null, 'tabula.cache.store');
+    }
+
+    private function resolveActionCatalogBuilder(): AiActionCatalogBuilder
+    {
+        if ($this->actionCatalogBuilder !== null) {
+            return $this->actionCatalogBuilder;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(AiActionCatalogBuilder::class)
+            ? $container->make(AiActionCatalogBuilder::class)
+            : new AiActionCatalogBuilder;
+    }
+
+    private function resolveActionProposalValidator(AiActionCatalogBuilder $catalogBuilder): AiActionProposalValidator
+    {
+        if ($this->actionProposalValidator !== null) {
+            return $this->actionProposalValidator;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(AiActionProposalValidator::class)
+            ? $container->make(AiActionProposalValidator::class)
+            : new AiActionProposalValidator($catalogBuilder, $this->proposalValidator, $this->requestValidator);
+    }
+
+    private function resolveActionTokenCodec(): AiActionTokenCodec
+    {
+        if ($this->actionTokenCodec !== null) {
+            return $this->actionTokenCodec;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(AiActionTokenCodec::class)
+            ? $container->make(AiActionTokenCodec::class)
+            : new AiActionTokenCodec;
+    }
+
+    private function resolveActionResolver(
+        AiActionCatalogBuilder $catalogBuilder,
+        AiActionProposalValidator $proposalValidator,
+    ): AiActionResolver {
+        if ($this->actionResolver !== null) {
+            return $this->actionResolver;
+        }
+
+        $container = Container::getInstance();
+
+        if ($container->bound(AiActionResolver::class)) {
+            return $container->make(AiActionResolver::class);
+        }
+
+        $searchApplier = $container->bound(SearchQueryApplier::class)
+            ? $container->make(SearchQueryApplier::class)
+            : new SearchQueryApplier;
+        $prefManager = $this->preferenceManager ?? ($container->bound(PreferenceManager::class)
+            ? $container->make(PreferenceManager::class)
+            : new PreferenceManager);
+        $lockManager = $container->bound(RowLockManager::class)
+            ? $container->make(RowLockManager::class)
+            : null;
+
+        return new AiActionResolver(
+            engine: $this->engine,
+            requestValidator: $this->requestValidator,
+            searchApplier: $searchApplier,
+            rowKeyEncoders: $this->resolveRowKeyEncoders(),
+            actorResolver: $this->actorResolver,
+            preferenceManager: $prefManager,
+            tokenCodec: $this->resolveActionTokenCodec(),
+            rowLockManager: $lockManager,
+            proposalValidator: $proposalValidator,
+        );
+    }
+
+    private function resolveRowKeyEncoders(): RowKeyEncoderManager
+    {
+        if ($this->rowKeyEncoders !== null) {
+            return $this->rowKeyEncoders;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->make(RowKeyEncoderManager::class);
+    }
+
+    /**
+     * @param  array<string, mixed>  $cohort
+     * @param  Action<mixed>  $action
+     * @return array<string, mixed>|null
+     */
+    private function sanitizeCohortForAction(
+        array $cohort,
+        ?SelectionConfig $selectionConfig,
+        Action $action,
+    ): ?array {
+        $hasClosure = ($selectionConfig !== null && $selectionConfig->hasClosureCohort())
+            || $action->hasClosureCohort();
+
+        if ($hasClosure) {
+            return null;
+        }
+
+        $requiredColumns = array_values(array_unique(array_merge(
+            $selectionConfig?->getMatchColumns() ?? [],
+            $action->getMatchColumns(),
+        )));
+
+        if ($requiredColumns === []) {
+            return null;
+        }
+
+        $filtered = [];
+
+        foreach ($requiredColumns as $col) {
+            if (! array_key_exists($col, $cohort)) {
+                return null;
+            }
+
+            $val = $cohort[$col];
+
+            if ($val !== null && ! is_scalar($val)) {
+                return null;
+            }
+
+            $filtered[$col] = SelectionConfig::normalizeCohortValue($val);
+        }
+
+        return $filtered;
     }
 
     /**
@@ -1242,6 +2354,116 @@ final class TableAiService
         return 'tabula:ai:v1:'.sha1(json_encode($components, JSON_THROW_ON_ERROR));
     }
 
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  list<array<string, mixed>>  $existingRules
+     */
+    private function buildFormattingCacheKey(
+        AbstractTable $table,
+        string $driverName,
+        string $schemaHash,
+        string $prompt,
+        string $mergeMode,
+        array $existingRules,
+        string $locale,
+        string $timezone,
+        Request $request,
+    ): string {
+        $components = [
+            'table_class' => $table::class,
+            'table_name' => $table->name(),
+            'capability' => 'conditional_formatting',
+            'driver' => $driverName,
+            'actor_formatting_schema_hash' => $schemaHash,
+            'tenant' => $this->resolveTenantScope($request),
+            'scope' => $table->context()->scopeToken(),
+            'route_params' => $table->context()->routeParameters(),
+            'prompt' => $prompt,
+            'merge_mode' => $mergeMode,
+            'existing_rules_hash' => hash('sha256', json_encode($existingRules, JSON_THROW_ON_ERROR)),
+            'locale' => $locale,
+            'timezone' => $timezone,
+        ];
+
+        return 'tabula:ai:v1:'.sha1(json_encode($components, JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * @param  array<string, mixed>  $cachedPayload
+     * @param  list<Column<mixed>>  $visibleColumns
+     */
+    private function hydrateCachedFormattingProposal(
+        array $cachedPayload,
+        string $schemaHash,
+        string $mergeMode,
+        AiFormattingRuleSanitizer $ruleSanitizer,
+        TableConfig $config,
+        array $visibleColumns,
+        TableBuilder $builder,
+    ): ?AiFormattingProposal {
+        $rawRules = is_array($cachedPayload['proposed_rules'] ?? null)
+            ? array_values(array_filter($cachedPayload['proposed_rules'], 'is_array'))
+            : [];
+
+        if ($rawRules === [] || AiFormattingProposalValidator::hasPrototypePollutionKeys($rawRules)) {
+            return null;
+        }
+
+        try {
+            $validatedRules = $ruleSanitizer->validateOrFail($rawRules, $config, $visibleColumns, $builder);
+        } catch (ValidationException) {
+            return null;
+        }
+
+        /** @var list<string> $ambiguities */
+        $ambiguities = is_array($cachedPayload['ambiguities'] ?? null)
+            ? array_values(array_map('strval', $cachedPayload['ambiguities']))
+            : [];
+
+        /** @var list<array{index: int, name: ?string, reason: string}> $droppedRules */
+        $droppedRules = [];
+
+        foreach (is_array($cachedPayload['dropped_rules'] ?? null) ? $cachedPayload['dropped_rules'] : [] as $entry) {
+            if (! is_array($entry) || ! is_string($entry['reason'] ?? null)) {
+                continue;
+            }
+
+            $droppedRules[] = [
+                'index' => is_int($entry['index'] ?? null) ? $entry['index'] : 0,
+                'name' => is_string($entry['name'] ?? null) ? $entry['name'] : null,
+                'reason' => $entry['reason'],
+            ];
+        }
+
+        return new AiFormattingProposal(
+            proposalId: (string) Str::ulid(),
+            schemaHash: is_string($cachedPayload['schema_hash'] ?? null) ? $cachedPayload['schema_hash'] : $schemaHash,
+            mergeMode: is_string($cachedPayload['merge_mode'] ?? null) ? $cachedPayload['merge_mode'] : $mergeMode,
+            proposedRules: $validatedRules,
+            explanation: is_string($cachedPayload['explanation'] ?? null) ? $cachedPayload['explanation'] : '',
+            confidence: is_numeric($cachedPayload['confidence'] ?? null) ? (float) $cachedPayload['confidence'] : 1.0,
+            ambiguities: $ambiguities,
+            droppedRules: $droppedRules,
+            cached: true,
+            usage: null,
+        );
+    }
+
+    /**
+     * @param  list<array{index: int, name: ?string, reason: string}>  $droppedRules
+     * @return list<string>
+     */
+    private function droppedRuleTokens(array $droppedRules): array
+    {
+        $tokens = [];
+
+        foreach ($droppedRules as $entry) {
+            $tokens[] = "rule_{$entry['index']}:{$entry['reason']}";
+        }
+
+        return array_values(array_unique($tokens));
+    }
+
     private function resolveTenantScope(Request $request): ?string
     {
         if ($this->preferenceManager !== null) {
@@ -1455,9 +2677,9 @@ final class TableAiService
 
     /**
      * @param  AbstractTable<mixed>  $table
-     * @param  'query'|'summarize'|'import_assist'|'pin_rows'|'compare_rows'  $capability
+     * @param  'query'|'summarize'|'import_assist'|'pin_rows'|'compare_rows'|'action_propose'|'batch_edits'|'conditional_formatting'|'formula_columns'  $capability
      * @param  list<string>  $droppedFields
-     * @param  'ok'|'empty'|'error'|'rate_limited'  $status
+     * @param  'ok'|'empty'|'rejected'|'error'|'rate_limited'  $status
      */
     private function dispatchEvent(
         AbstractTable $table,
@@ -1515,5 +2737,156 @@ final class TableAiService
         }
 
         return (string) $cleaned;
+    }
+
+    private function resolveBatchEditStager(): AiBatchEditStager
+    {
+        return $this->batchEditStager ?? Container::getInstance()->make(AiBatchEditStager::class);
+    }
+
+    /**
+     * @return 'empty'|'error'
+     */
+    private function resolveProposalErrorStatus(AiProposalException $e): string
+    {
+        return in_array($e->errorCode, ['ai_proposal_empty', 'ai_no_editable_columns', 'ai_batch_edit_target_required'], true)
+            ? 'empty'
+            : 'error';
+    }
+
+    private function resolveFormulaBridge(): AiFormulaBridge
+    {
+        return $this->formulaBridge ?? Container::getInstance()->make(AiFormulaBridge::class);
+    }
+
+    private function resolveFormulaValidator(): AiFormulaProposalValidator
+    {
+        return $this->formulaValidator ?? Container::getInstance()->make(AiFormulaProposalValidator::class);
+    }
+
+    private function resolveFormulaPreviewEvaluator(): AiFormulaPreviewEvaluator
+    {
+        return $this->formulaPreviewEvaluator ?? Container::getInstance()->make(AiFormulaPreviewEvaluator::class);
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $raw
+     * @return array{
+     *     label?: string|null,
+     *     expression?: string|null,
+     *     format?: string|null,
+     *     decimals?: int|null,
+     *     currency_code?: string|null,
+     *     prefix?: string|null,
+     *     suffix?: string|null,
+     *     sql_sortable?: bool,
+     * }|null
+     */
+    private function sanitizeExistingFormula(?array $raw): ?array
+    {
+        if ($raw === null || $raw === []) {
+            return null;
+        }
+
+        $sanitized = [];
+
+        if (array_key_exists('label', $raw)) {
+            $sanitized['label'] = is_string($raw['label']) ? $this->sanitizeText($raw['label'], 120) : null;
+        }
+
+        if (array_key_exists('expression', $raw)) {
+            $sanitized['expression'] = is_string($raw['expression']) ? $this->sanitizeText($raw['expression'], 1024) : null;
+        }
+
+        if (array_key_exists('format', $raw)) {
+            $fmt = is_string($raw['format']) ? strtolower(trim($this->stripControlBytes($raw['format']))) : '';
+            $sanitized['format'] = in_array($fmt, ['number', 'money', 'text', 'boolean', 'date'], true) ? $fmt : null;
+        }
+
+        if (array_key_exists('decimals', $raw)) {
+            $sanitized['decimals'] = is_numeric($raw['decimals']) ? max(0, min(6, (int) $raw['decimals'])) : null;
+        }
+
+        if (array_key_exists('currency_code', $raw)) {
+            $curr = is_string($raw['currency_code']) ? strtoupper(trim($this->stripControlBytes($raw['currency_code']))) : '';
+            $sanitized['currency_code'] = preg_match('/^[A-Z]{3}$/', $curr) === 1 ? $curr : null;
+        }
+
+        if (array_key_exists('prefix', $raw)) {
+            $sanitized['prefix'] = is_string($raw['prefix']) ? $this->sanitizeText($raw['prefix'], 16) : null;
+        }
+
+        if (array_key_exists('suffix', $raw)) {
+            $sanitized['suffix'] = is_string($raw['suffix']) ? $this->sanitizeText($raw['suffix'], 16) : null;
+        }
+
+        if (array_key_exists('sql_sortable', $raw)) {
+            $sanitized['sql_sortable'] = (bool) $raw['sql_sortable'];
+        }
+
+        return $sanitized === [] ? null : $sanitized;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>|null  $existingFormula
+     */
+    private function buildFormulaCacheKey(
+        AbstractTable $table,
+        TableBuilder $builder,
+        string $driverName,
+        string $formulaSchemaHash,
+        string $prompt,
+        ?array $existingFormula,
+        string $locale,
+        string $timezone,
+        Request $request,
+    ): string {
+        $pluginTenantScopes = method_exists($builder, 'tenantScopeTokens')
+            ? $builder->tenantScopeTokens()
+            : [];
+
+        $components = [
+            'table_class' => $table::class,
+            'table_name' => $table->name(),
+            'capability' => 'formula_columns',
+            'driver' => $driverName,
+            'formula_schema_hash' => $formulaSchemaHash,
+            'tenant' => $this->resolveTenantScope($request),
+            'plugin_tenant_scopes' => $pluginTenantScopes,
+            'scope' => $table->context()->scopeToken(),
+            'route_params' => $table->context()->routeParameters(),
+            'prompt' => $prompt,
+            'existing_formula_hash' => hash('sha256', json_encode($existingFormula, JSON_THROW_ON_ERROR)),
+            'locale' => $locale,
+            'timezone' => $timezone,
+        ];
+
+        return 'tabula:ai:v1:'.sha1(json_encode($components, JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * @param  array<string, mixed>  $cachedPayload
+     */
+    private function hydrateCachedFormulaDriverResponse(array $cachedPayload): AiFormulaDriverResponse
+    {
+        /** @var list<string> $ambiguities */
+        $ambiguities = is_array($cachedPayload['ambiguities'] ?? null)
+            ? array_values(array_map('strval', $cachedPayload['ambiguities']))
+            : [];
+
+        return new AiFormulaDriverResponse(
+            label: is_string($cachedPayload['label'] ?? null) ? $cachedPayload['label'] : '',
+            expression: is_string($cachedPayload['expression'] ?? null) ? $cachedPayload['expression'] : '',
+            format: is_string($cachedPayload['format'] ?? null) ? $cachedPayload['format'] : '',
+            decimals: is_int($cachedPayload['decimals'] ?? null) ? $cachedPayload['decimals'] : null,
+            currencyCode: is_string($cachedPayload['currency_code'] ?? null) ? $cachedPayload['currency_code'] : null,
+            prefix: is_string($cachedPayload['prefix'] ?? null) ? $cachedPayload['prefix'] : null,
+            suffix: is_string($cachedPayload['suffix'] ?? null) ? $cachedPayload['suffix'] : null,
+            sqlSortable: (bool) ($cachedPayload['sql_sortable'] ?? false),
+            explanation: is_string($cachedPayload['explanation'] ?? null) ? $cachedPayload['explanation'] : '',
+            confidence: is_numeric($cachedPayload['confidence'] ?? null) ? (float) $cachedPayload['confidence'] : 1.0,
+            ambiguities: $ambiguities,
+        );
     }
 }

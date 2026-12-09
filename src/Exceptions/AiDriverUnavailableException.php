@@ -95,6 +95,11 @@ final class AiDriverUnavailableException extends RuntimeException
         );
     }
 
+    public static function capabilityUnsupported(string $driver, string $capability, ?string $model = null): self
+    {
+        return self::unsupportedCapability($driver, $capability, $model);
+    }
+
     public function withContext(
         ?string $provider = null,
         ?string $model = null,

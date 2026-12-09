@@ -44,6 +44,8 @@ const emit = defineEmits<{
     'toggle-sidebar': []
     'open-ai-query': []
     'open-ai-summary': []
+    'open-ai-batch-edits': []
+    'open-ai-formula': []
 }>()
 
 const slots = defineSlots<{
@@ -72,6 +74,7 @@ const printIcon = computed(() => resolveIcon('printer', plugin.icons))
 const commandIcon = computed(() => resolveIcon('command', plugin.icons))
 const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
 const summarizeIcon = computed(() => resolveIcon('barChart', plugin.icons))
+const pencilIcon = computed(() => resolveIcon('pencil', plugin.icons))
 
 const isMinimal = computed(() => isMinimalTheme(tableState.schema.value))
 
@@ -474,14 +477,31 @@ defineExpose({
                 />
 
                 <button
-                    v-if="tableState.ai?.canOpenAssistant.value"
+                    v-if="tableState.ai?.canOpenAssistant.value || tableState.ai?.canProposeAction.value"
                     type="button"
                     data-tabula-ai-query-trigger
                     class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
                     @click="emit('open-ai-query')"
                 >
                     <component :is="sparklesIcon" class="h-3.5 w-3.5 text-tabula-accent" />
-                    <span>{{ translate(tableState.schema.value, plugin.t, 'ai.ask_label') }}</span>
+                    <span>
+                        {{
+                            tableState.ai?.canOpenAssistant.value
+                                ? translate(tableState.schema.value, plugin.t, 'ai.ask_label')
+                                : translate(tableState.schema.value, plugin.t, 'ai.actions.title')
+                        }}
+                    </span>
+                </button>
+
+                <button
+                    v-if="!tableState.ai?.canOpenAssistant.value && tableState.ai?.canAuthorFormula.value"
+                    type="button"
+                    data-tabula-ai-formula-trigger
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-ai-formula')"
+                >
+                    <component :is="sparklesIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'ai.mode_formula') }}</span>
                 </button>
 
                 <button
@@ -493,6 +513,17 @@ defineExpose({
                 >
                     <component :is="summarizeIcon" class="h-3.5 w-3.5 text-tabula-accent" />
                     <span>{{ translate(tableState.schema.value, plugin.t, 'ai.summarize_label') }}</span>
+                </button>
+
+                <button
+                    v-if="tableState.ai?.canBatchEdit.value"
+                    type="button"
+                    data-tabula-ai-batch-trigger
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="emit('open-ai-batch-edits')"
+                >
+                    <component :is="pencilIcon" class="h-3.5 w-3.5 text-tabula-accent" />
+                    <span>{{ translate(tableState.schema.value, plugin.t, 'ai.mode_batch_edits') }}</span>
                 </button>
 
                 <button

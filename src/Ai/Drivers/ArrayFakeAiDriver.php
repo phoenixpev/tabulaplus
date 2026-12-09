@@ -7,6 +7,14 @@ namespace Tabula\Ai\Drivers;
 use Closure;
 use PHPUnit\Framework\Assert;
 use RuntimeException;
+use Tabula\Ai\DTO\AiActionDriverResponse;
+use Tabula\Ai\DTO\AiActionRequest;
+use Tabula\Ai\DTO\AiBatchEditDriverResponse;
+use Tabula\Ai\DTO\AiBatchEditRequest;
+use Tabula\Ai\DTO\AiFormattingDriverResponse;
+use Tabula\Ai\DTO\AiFormattingRequest;
+use Tabula\Ai\DTO\AiFormulaDriverResponse;
+use Tabula\Ai\DTO\AiFormulaRequest;
 use Tabula\Ai\DTO\AiImportAssistDriverResponse;
 use Tabula\Ai\DTO\AiImportAssistRequest;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
@@ -15,19 +23,30 @@ use Tabula\Ai\DTO\AiSummaryDriverResponse;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Ai\DTO\AiTokenUsage;
-use Tabula\Contracts\TableAiDriver;
+use Tabula\Contracts\ConditionalFormattingAiDriver;
+use Tabula\Contracts\TableAiActionDriver;
+use Tabula\Contracts\TableAiBatchEditDriver;
+use Tabula\Contracts\TableAiFormulaDriver;
 use Throwable;
 
 /**
- * Deterministic in-memory test double for TableAiDriver with fluent stubbing, request recording, and privacy assertions.
+ * Deterministic in-memory test double for TableAiDriver, TableAiActionDriver, TableAiBatchEditDriver, ConditionalFormattingAiDriver, and TableAiFormulaDriver with fluent stubbing, request recording, and privacy assertions.
  */
-final class ArrayFakeAiDriver implements TableAiDriver
+final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, TableAiActionDriver, TableAiBatchEditDriver, TableAiFormulaDriver
 {
     private AiQueryDriverResponse|Closure|null $queryResponder = null;
 
     private AiSummaryDriverResponse|Closure|null $summaryResponder = null;
 
     private AiImportAssistDriverResponse|Closure|null $importAssistResponder = null;
+
+    private AiActionDriverResponse|Closure|null $actionResponder = null;
+
+    private AiBatchEditDriverResponse|Closure|null $batchEditResponder = null;
+
+    private AiFormattingDriverResponse|Closure|null $formattingResponder = null;
+
+    private AiFormulaDriverResponse|Closure|null $formulaResponder = null;
 
     private ?Throwable $globalFailure = null;
 
@@ -42,6 +61,18 @@ final class ArrayFakeAiDriver implements TableAiDriver
 
     /** @var list<AiImportAssistRequest> */
     private array $recordedImportAssists = [];
+
+    /** @var list<AiActionRequest> */
+    private array $recordedActions = [];
+
+    /** @var list<AiBatchEditRequest> */
+    private array $recordedBatchEdits = [];
+
+    /** @var list<AiFormattingRequest> */
+    private array $recordedFormattings = [];
+
+    /** @var list<AiFormulaRequest> */
+    private array $recordedFormulas = [];
 
     /**
      * @param  AiQueryDriverResponse|Closure(AiQueryRequest): (AiQueryDriverResponse|array<string, mixed>)|array<string, mixed>  $response
@@ -100,6 +131,82 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this;
     }
 
+    /**
+     * @param  AiActionDriverResponse|Closure(AiActionRequest): (AiActionDriverResponse|array<string, mixed>)|array<string, mixed>  $response
+     */
+    public function fakeActionResponse(AiActionDriverResponse|Closure|array $response): self
+    {
+        unset($this->capabilityFailures['action_propose']);
+        $this->globalFailure = null;
+
+        if ($response instanceof AiActionDriverResponse || $response instanceof Closure) {
+            $this->actionResponder = $response;
+
+            return $this;
+        }
+
+        $this->actionResponder = $this->normalizeActionResponse($response);
+
+        return $this;
+    }
+
+    /**
+     * @param  AiBatchEditDriverResponse|Closure(AiBatchEditRequest): (AiBatchEditDriverResponse|array<string, mixed>)|array<string, mixed>  $response
+     */
+    public function respondWithBatchEdits(AiBatchEditDriverResponse|Closure|array $response): self
+    {
+        unset($this->capabilityFailures['batch_edits']);
+        $this->globalFailure = null;
+
+        if ($response instanceof AiBatchEditDriverResponse || $response instanceof Closure) {
+            $this->batchEditResponder = $response;
+
+            return $this;
+        }
+
+        $this->batchEditResponder = $this->normalizeBatchEditResponse($response);
+
+        return $this;
+    }
+
+    /**
+     * @param  AiFormattingDriverResponse|Closure(AiFormattingRequest): (AiFormattingDriverResponse|array<string, mixed>)|array<string, mixed>  $response
+     */
+    public function respondWithFormatting(AiFormattingDriverResponse|Closure|array $response): self
+    {
+        unset($this->capabilityFailures['conditional_formatting']);
+        $this->globalFailure = null;
+
+        if ($response instanceof AiFormattingDriverResponse || $response instanceof Closure) {
+            $this->formattingResponder = $response;
+
+            return $this;
+        }
+
+        $this->formattingResponder = $this->normalizeFormattingResponse($response);
+
+        return $this;
+    }
+
+    /**
+     * @param  AiFormulaDriverResponse|Closure(AiFormulaRequest): (AiFormulaDriverResponse|array<string, mixed>)|array<string, mixed>  $response
+     */
+    public function respondWithFormula(AiFormulaDriverResponse|Closure|array $response): self
+    {
+        unset($this->capabilityFailures['formula_columns']);
+        $this->globalFailure = null;
+
+        if ($response instanceof AiFormulaDriverResponse || $response instanceof Closure) {
+            $this->formulaResponder = $response;
+
+            return $this;
+        }
+
+        $this->formulaResponder = $this->normalizeFormulaResponse($response);
+
+        return $this;
+    }
+
     public function failWith(Throwable|string $exception, ?string $capability = null): self
     {
         $throwable = is_string($exception) ? new RuntimeException($exception) : $exception;
@@ -120,11 +227,19 @@ final class ArrayFakeAiDriver implements TableAiDriver
         $this->queryResponder = null;
         $this->summaryResponder = null;
         $this->importAssistResponder = null;
+        $this->actionResponder = null;
+        $this->batchEditResponder = null;
+        $this->formattingResponder = null;
+        $this->formulaResponder = null;
         $this->globalFailure = null;
         $this->capabilityFailures = [];
         $this->recordedQueries = [];
         $this->recordedSummaries = [];
         $this->recordedImportAssists = [];
+        $this->recordedActions = [];
+        $this->recordedBatchEdits = [];
+        $this->recordedFormattings = [];
+        $this->recordedFormulas = [];
 
         return $this;
     }
@@ -196,6 +311,115 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return new AiImportAssistDriverResponse(suggestions: []);
     }
 
+    public function proposeAction(AiActionRequest $request): AiActionDriverResponse
+    {
+        $this->recordedActions[] = $request;
+        $this->throwIfFailing('action_propose');
+
+        if ($this->actionResponder instanceof Closure) {
+            $result = ($this->actionResponder)($request);
+
+            return $result instanceof AiActionDriverResponse
+                ? $result
+                : $this->normalizeActionResponse(is_array($result) ? $result : []);
+        }
+
+        if ($this->actionResponder instanceof AiActionDriverResponse) {
+            return $this->actionResponder;
+        }
+
+        return new AiActionDriverResponse(
+            actionKey: '',
+            scope: 'bulk',
+            targetMode: 'query',
+            targetQuery: null,
+            inputValues: [],
+            explanation: 'No action proposal configured.',
+            confidence: 0.0,
+        );
+    }
+
+    public function proposeBatchEdits(AiBatchEditRequest $request): AiBatchEditDriverResponse
+    {
+        $this->recordedBatchEdits[] = $request;
+        $this->throwIfFailing('batch_edits');
+
+        if ($this->batchEditResponder instanceof Closure) {
+            $result = ($this->batchEditResponder)($request);
+
+            return $result instanceof AiBatchEditDriverResponse
+                ? $result
+                : $this->normalizeBatchEditResponse(is_array($result) ? $result : []);
+        }
+
+        if ($this->batchEditResponder instanceof AiBatchEditDriverResponse) {
+            return $this->batchEditResponder;
+        }
+
+        return new AiBatchEditDriverResponse(
+            targetScope: 'query',
+            targetQuery: [],
+            edits: [],
+            explanation: 'No batch edit proposal configured.',
+            confidence: 0.0,
+        );
+    }
+
+    public function proposeFormattingRules(AiFormattingRequest $request): AiFormattingDriverResponse
+    {
+        $this->recordedFormattings[] = $request;
+        $this->throwIfFailing('conditional_formatting');
+
+        if ($this->formattingResponder instanceof Closure) {
+            $result = ($this->formattingResponder)($request);
+
+            return $result instanceof AiFormattingDriverResponse
+                ? $result
+                : $this->normalizeFormattingResponse(is_array($result) ? $result : []);
+        }
+
+        if ($this->formattingResponder instanceof AiFormattingDriverResponse) {
+            return $this->formattingResponder;
+        }
+
+        return new AiFormattingDriverResponse(
+            proposedRules: [],
+            explanation: 'No formatting proposal configured.',
+            confidence: 0.0,
+        );
+    }
+
+    public function authorFormula(AiFormulaRequest $request): AiFormulaDriverResponse
+    {
+        $this->recordedFormulas[] = $request;
+        $this->throwIfFailing('formula_columns');
+
+        if ($this->formulaResponder instanceof Closure) {
+            $result = ($this->formulaResponder)($request);
+
+            return $result instanceof AiFormulaDriverResponse
+                ? $result
+                : $this->normalizeFormulaResponse(is_array($result) ? $result : []);
+        }
+
+        if ($this->formulaResponder instanceof AiFormulaDriverResponse) {
+            return $this->formulaResponder;
+        }
+
+        return new AiFormulaDriverResponse(
+            label: 'Formula',
+            expression: '0',
+            format: 'number',
+            decimals: 0,
+            currencyCode: null,
+            prefix: null,
+            suffix: null,
+            sqlSortable: false,
+            explanation: 'No formula proposal configured.',
+            confidence: 0.0,
+        );
+    }
+
     /**
      * @return list<AiQueryRequest>
      */
@@ -220,6 +444,38 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this->recordedImportAssists;
     }
 
+    /**
+     * @return list<AiActionRequest>
+     */
+    public function actionRequests(): array
+    {
+        return $this->recordedActions;
+    }
+
+    /**
+     * @return list<AiBatchEditRequest>
+     */
+    public function recordedBatchEdits(): array
+    {
+        return $this->recordedBatchEdits;
+    }
+
+    /**
+     * @return list<AiFormattingRequest>
+     */
+    public function recordedFormattingRequests(): array
+    {
+        return $this->recordedFormattings;
+    }
+
+    /**
+     * @return list<AiFormulaRequest>
+     */
+    public function recordedFormulas(): array
+    {
+        return $this->recordedFormulas;
+    }
+
     public function lastQueryRequest(): ?AiQueryRequest
     {
         return $this->recordedQueries === [] ? null : $this->recordedQueries[array_key_last($this->recordedQueries)];
@@ -235,15 +491,151 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this->recordedImportAssists === [] ? null : $this->recordedImportAssists[array_key_last($this->recordedImportAssists)];
     }
 
+    public function lastBatchEditRequest(): ?AiBatchEditRequest
+    {
+        return $this->recordedBatchEdits === [] ? null : $this->recordedBatchEdits[array_key_last($this->recordedBatchEdits)];
+    }
+
+    public function assertBatchEditRequested(int $times = 1): self
+    {
+        Assert::assertCount($times, $this->recordedBatchEdits, "Expected [{$times}] AI batch-edit request(s) to be recorded.");
+
+        return $this;
+    }
+
+    public function assertBatchEditSchemaExcludesColumn(string $columnKey): self
+    {
+        Assert::assertNotEmpty($this->recordedBatchEdits, 'Expected at least one AI batch-edit request to be recorded.');
+
+        foreach ($this->recordedBatchEdits as $batchRequest) {
+            foreach ($batchRequest->schema->columns as $col) {
+                Assert::assertNotSame($columnKey, $col['key'] ?? null, "Column [{$columnKey}] must be excluded from AI batch-edit schema.");
+            }
+
+            Assert::assertNotContains($columnKey, $batchRequest->schema->sortableColumns, "Sortable column [{$columnKey}] must be excluded from AI batch-edit schema.");
+
+            foreach ($batchRequest->editableColumns as $editableColumn) {
+                Assert::assertNotSame($columnKey, $editableColumn->key, "Column [{$columnKey}] must be excluded from AI editable_columns.");
+            }
+        }
+
+        return $this;
+    }
+
+    public function lastFormattingRequest(): ?AiFormattingRequest
+    {
+        return $this->recordedFormattings === [] ? null : $this->recordedFormattings[array_key_last($this->recordedFormattings)];
+    }
+
+    public function assertFormattingColumnExcluded(string $columnKey): self
+    {
+        Assert::assertNotEmpty($this->recordedFormattings, 'Expected at least one AI formatting request to be recorded.');
+
+        foreach ($this->recordedFormattings as $req) {
+            foreach ($req->schema->fields as $field) {
+                Assert::assertNotSame($columnKey, $field['key'] ?? null, "Column [{$columnKey}] must be excluded from AI formatting schema.");
+            }
+
+            $outputSchema = $req->schema->toOutputJsonSchema($req->maxProposedRules);
+            $ruleProps = $outputSchema['properties']['proposed_rules']['items']['properties'] ?? [];
+            $targetEnum = $ruleProps['target_column']['enum'] ?? [];
+
+            if (is_array($targetEnum)) {
+                Assert::assertNotContains($columnKey, $targetEnum, "Column [{$columnKey}] must be excluded from formatting output target_column enum.");
+            }
+
+            foreach ($req->existingRules as $existing) {
+                Assert::assertNotSame($columnKey, $existing['target_column'] ?? null, "Column [{$columnKey}] must be excluded from existing formatting rule summaries.");
+            }
+        }
+
+        return $this;
+    }
+
+    public function lastFormulaRequest(): ?AiFormulaRequest
+    {
+        return $this->recordedFormulas === [] ? null : $this->recordedFormulas[array_key_last($this->recordedFormulas)];
+    }
+
+    public function assertFormulaRequested(int $times = 1): self
+    {
+        Assert::assertCount(
+            $times,
+            $this->recordedFormulas,
+            sprintf('Expected %d AI formula request(s), recorded %d.', $times, count($this->recordedFormulas)),
+        );
+
+        return $this;
+    }
+
+    public function assertFormulaSchemaNeverContainsColumn(string $columnKey): self
+    {
+        Assert::assertNotEmpty($this->recordedFormulas, 'Expected at least one AI formula request to be recorded.');
+
+        foreach ($this->recordedFormulas as $formulaRequest) {
+            $refCols = $formulaRequest->schema->formulaSchema['referenceable_columns'] ?? [];
+
+            foreach ($refCols as $col) {
+                Assert::assertNotSame(
+                    $columnKey,
+                    $col['key'] ?? null,
+                    "Column [{$columnKey}] must be excluded from AI formula referenceable_columns."
+                );
+            }
+
+            foreach ($formulaRequest->schema->columns as $col) {
+                Assert::assertNotSame($columnKey, $col['key'] ?? null, "Column [{$columnKey}] must be excluded from AI schema.");
+            }
+
+            Assert::assertNotContains($columnKey, $formulaRequest->schema->sortableColumns, "Sortable column [{$columnKey}] must be excluded from AI schema.");
+        }
+
+        return $this;
+    }
+
+    public function assertFormulaRequestContainsNoRowData(): self
+    {
+        Assert::assertNotEmpty($this->recordedFormulas, 'Expected at least one AI formula request to be recorded.');
+
+        foreach ($this->recordedFormulas as $formulaRequest) {
+            Assert::assertFalse(property_exists($formulaRequest, 'sampleRows'), 'AiFormulaRequest must never define a sampleRows property.');
+            Assert::assertFalse(property_exists($formulaRequest, 'rows'), 'AiFormulaRequest must never define a rows property.');
+            $serialized = $formulaRequest->toArray();
+            Assert::assertArrayNotHasKey('sample_rows', $serialized, 'AiFormulaRequest payload must never include sample_rows.');
+            Assert::assertArrayNotHasKey('rows', $serialized, 'AiFormulaRequest payload must never include rows.');
+        }
+
+        return $this;
+    }
+
     public function assertNoRowDataSent(): self
     {
-        Assert::assertNotEmpty($this->recordedSummaries, 'Expected at least one AI summary request to be recorded.');
+        Assert::assertTrue(
+            $this->recordedSummaries !== [] || $this->recordedBatchEdits !== [],
+            'Expected at least one AI summary or batch-edit request to be recorded.',
+        );
 
         foreach ($this->recordedSummaries as $summaryRequest) {
             Assert::assertSame([], $summaryRequest->sampleRows, 'Expected zero raw sample rows to be sent to AI driver.');
 
             foreach ($summaryRequest->aggregates->groups as $group) {
                 Assert::assertArrayNotHasKey('rows', $group, 'Expected group aggregates to never include raw rows.');
+            }
+        }
+
+        foreach ($this->recordedBatchEdits as $batchRequest) {
+            $payload = $batchRequest->toArray();
+
+            foreach (['rows', 'row_keys', 'selected_row_keys', 'sample_rows', 'data'] as $forbiddenKey) {
+                Assert::assertArrayNotHasKey($forbiddenKey, $payload, "Expected zero [{$forbiddenKey}] data to be sent in AI batch-edit request.");
+                Assert::assertArrayNotHasKey($forbiddenKey, $batchRequest->currentState, "Expected zero [{$forbiddenKey}] data in AI batch-edit currentState.");
+            }
+
+            foreach ($batchRequest->editableColumns as $editableCol) {
+                $colArr = $editableCol->toArray();
+                Assert::assertArrayNotHasKey('rows', $colArr);
+                Assert::assertArrayNotHasKey('row_key', $colArr);
+                Assert::assertArrayNotHasKey('current_value', $colArr);
             }
         }
 
@@ -371,6 +763,14 @@ final class ArrayFakeAiDriver implements TableAiDriver
         }
 
         foreach ($this->recordedSummaries as $req) {
+            $schemas[] = $req->schema;
+        }
+
+        foreach ($this->recordedActions as $req) {
+            $schemas[] = $req->schema;
+        }
+
+        foreach ($this->recordedBatchEdits as $req) {
             $schemas[] = $req->schema;
         }
 
@@ -533,6 +933,138 @@ final class ArrayFakeAiDriver implements TableAiDriver
             suggestions: $suggestions,
             normalizations: $normalizations,
             warnings: $warnings,
+            usage: $usage,
+            model: is_string($data['model'] ?? null) ? $data['model'] : null,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function normalizeActionResponse(array $data): AiActionDriverResponse
+    {
+        $targetQuery = is_array($data['target_query'] ?? null) ? $data['target_query'] : null;
+        /** @var array<string, mixed> $inputValues */
+        $inputValues = is_array($data['input_values'] ?? null) ? $data['input_values'] : [];
+        /** @var list<string> $ambiguities */
+        $ambiguities = is_array($data['ambiguities'] ?? null)
+            ? array_values(array_map('strval', $data['ambiguities']))
+            : [];
+        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+
+        return new AiActionDriverResponse(
+            actionKey: is_scalar($data['action_key'] ?? null) ? (string) $data['action_key'] : '',
+            scope: is_scalar($data['scope'] ?? null) ? (string) $data['scope'] : 'bulk',
+            targetMode: is_scalar($data['target_mode'] ?? null) ? (string) $data['target_mode'] : 'query',
+            targetQuery: $targetQuery,
+            inputValues: $inputValues,
+            explanation: is_string($data['explanation'] ?? null) ? $data['explanation'] : 'Proposed action for human confirmation.',
+            confidence: is_numeric($data['confidence'] ?? null) ? (float) $data['confidence'] : 1.0,
+            ambiguities: $ambiguities,
+            usage: $usage,
+            model: is_string($data['model'] ?? null) ? $data['model'] : null,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function normalizeBatchEditResponse(array $data): AiBatchEditDriverResponse
+    {
+        $targetScope = is_string($data['target_scope'] ?? null) ? $data['target_scope'] : 'query';
+        /** @var array<string, mixed> $targetQuery */
+        $targetQuery = is_array($data['target_query'] ?? null) ? $data['target_query'] : [];
+        /** @var list<array{column_key: string, interaction: string, value: mixed}> $edits */
+        $edits = is_array($data['edits'] ?? null)
+            ? array_values(array_filter($data['edits'], 'is_array'))
+            : [];
+        $explanation = is_string($data['explanation'] ?? null)
+            ? $data['explanation']
+            : 'Staged requested cell edits for review.';
+        $confidence = is_numeric($data['confidence'] ?? null) ? (float) $data['confidence'] : 1.0;
+        /** @var list<string> $ambiguities */
+        $ambiguities = is_array($data['ambiguities'] ?? null)
+            ? array_values(array_map('strval', $data['ambiguities']))
+            : [];
+        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+
+        return new AiBatchEditDriverResponse(
+            targetScope: $targetScope,
+            targetQuery: $targetQuery,
+            edits: $edits,
+            explanation: $explanation,
+            confidence: $confidence,
+            ambiguities: $ambiguities,
+            usage: $usage,
+            model: is_string($data['model'] ?? null) ? $data['model'] : null,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function normalizeFormattingResponse(array $data): AiFormattingDriverResponse
+    {
+        $rawRules = array_key_exists('proposed_rules', $data) && is_array($data['proposed_rules'])
+            ? $data['proposed_rules']
+            : (array_is_list($data) ? $data : []);
+
+        /** @var list<array<string, mixed>> $proposedRules */
+        $proposedRules = array_values(array_filter($rawRules, 'is_array'));
+
+        $explanation = is_string($data['explanation'] ?? null)
+            ? $data['explanation']
+            : 'Proposed conditional formatting rules.';
+
+        $confidence = is_numeric($data['confidence'] ?? null) ? (float) $data['confidence'] : 1.0;
+
+        /** @var list<string> $ambiguities */
+        $ambiguities = is_array($data['ambiguities'] ?? null)
+            ? array_values(array_map('strval', $data['ambiguities']))
+            : [];
+
+        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+
+        return new AiFormattingDriverResponse(
+            proposedRules: $proposedRules,
+            explanation: $explanation,
+            confidence: $confidence,
+            ambiguities: $ambiguities,
+            usage: $usage,
+            model: is_string($data['model'] ?? null) ? $data['model'] : null,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function normalizeFormulaResponse(array $data): AiFormulaDriverResponse
+    {
+        $decimals = $data['decimals'] ?? null;
+        $currencyCode = $data['currency_code'] ?? ($data['currencyCode'] ?? null);
+        $prefix = $data['prefix'] ?? null;
+        $suffix = $data['suffix'] ?? null;
+        $sqlSortable = $data['sql_sortable'] ?? ($data['sqlSortable'] ?? false);
+
+        /** @var list<string> $ambiguities */
+        $ambiguities = is_array($data['ambiguities'] ?? null)
+            ? array_values(array_map('strval', $data['ambiguities']))
+            : [];
+
+        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+
+        return new AiFormulaDriverResponse(
+            label: is_string($data['label'] ?? null) ? $data['label'] : 'Formula',
+            expression: is_string($data['expression'] ?? null) ? $data['expression'] : '0',
+            format: is_string($data['format'] ?? null) ? $data['format'] : 'number',
+            decimals: is_int($decimals) ? $decimals : (is_numeric($decimals) ? (int) $decimals : null),
+            currencyCode: is_string($currencyCode) ? $currencyCode : null,
+            prefix: is_string($prefix) ? $prefix : null,
+            suffix: is_string($suffix) ? $suffix : null,
+            sqlSortable: (bool) $sqlSortable,
+            explanation: is_string($data['explanation'] ?? null) ? $data['explanation'] : 'Formula generated by AI.',
+            confidence: is_numeric($data['confidence'] ?? null) ? (float) $data['confidence'] : 1.0,
+            ambiguities: $ambiguities,
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
         );

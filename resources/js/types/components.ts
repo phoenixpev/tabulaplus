@@ -1,4 +1,4 @@
-import type { Component, ComputedRef, Ref } from 'vue'
+import type { Component, ComputedRef, Ref, ShallowRef } from 'vue'
 import type {
     Cell,
     ColumnOrderState,
@@ -29,13 +29,21 @@ import type {
     ColumnAlignment,
     ColumnGroupSchema,
     ColumnSchema,
+    CuratedPaletteToken,
     DatePeriod,
     EmptyStateSchema,
     FilterOption,
     FilterSchema,
+    FormattingEmphasis,
+    FormattingFieldSchema,
+    FormattingFontWeight,
+    FormattingMergeStrategy,
+    FormattingPrecedence,
+    FormattingTextDecoration,
     ModalActionSchema,
     PinPosition,
     QuickCreateSchema,
+    SemanticTone,
     TableDensity,
     TableSchema,
     TableTabSchema,
@@ -45,8 +53,15 @@ import type {
 } from './schema'
 import type { ActiveFilterChip, FilterValue, TableQueryState } from './state'
 import type { TableHttpClient, TableTransport } from './transport'
+import type { TableHttpError } from '../transports/types'
 import type {
+    ActionExecutionPayload,
     ActionResult,
+    AiActionProposalResponse,
+    AiBatchEditStagingResponse,
+    AiFormattingProposalResponse,
+    AiFormulaExistingDraft,
+    AiFormulaProposalResponse,
     AiImportAssistResponse,
     AiQueryProposalResponse,
     AiSummaryResponse,
@@ -55,12 +70,16 @@ import type {
     BulkActionBatchStatus,
     ComponentInteractionError,
     ComponentInteractionResponse,
+    ConditionalFormattingIndicator,
+    ConditionalFormattingRule,
     CreateSnapshotResponse,
     FilterOptionsResponse,
+    FormulaSaveSetPayload,
     ImportPreviewResponse,
     PaginationMeta,
     RowDetailPayload,
     RowLockInfo,
+    SaveFormulaProposalInput,
     SavedViewSchema,
     SavedViewStateSchema,
     SelectionDriftConflict,
@@ -204,6 +223,7 @@ export interface DataTableUiClasses {
     sidebar?: string | undefined
     charts?: string | undefined
     batchBar?: string | undefined
+    batchDiffPanel?: string | undefined
     commandPalette?: string | undefined
     contextMenu?: string | undefined
     realtimeBanner?: string | undefined
@@ -214,6 +234,11 @@ export interface DataTableUiClasses {
     aiPinPreview?: string | undefined
     aiComparePreview?: string | undefined
     aiSummaryDrawer?: string | undefined
+    aiActionModal?: string | undefined
+    aiFormattingPrompt?: string | undefined
+    aiFormattingBanner?: string | undefined
+    aiFormulaPrompt?: string | undefined
+    aiFormulaModal?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -251,6 +276,19 @@ export interface TabulaEchoClient {
     leave?: ((channel: string) => void) | undefined
 }
 
+export interface StageCellChangeOptions {
+    interaction?: string | undefined
+    payload?: Record<string, unknown> | undefined
+    version?: string | null | undefined
+    originalValue?: unknown
+    source?: 'user' | 'ai' | undefined
+    rowLabel?: string | null | undefined
+    columnLabel?: string | null | undefined
+    currentDisplay?: string | null | undefined
+    proposedDisplay?: string | null | undefined
+    requiresConfirm?: boolean | undefined
+}
+
 export interface DirtyCellChange {
     rowKey: string
     column: string
@@ -259,6 +297,12 @@ export interface DirtyCellChange {
     originalValue: unknown
     payload: Record<string, unknown>
     version: string | null
+    source?: 'user' | 'ai' | undefined
+    rowLabel?: string | null | undefined
+    columnLabel?: string | null | undefined
+    currentDisplay?: string | null | undefined
+    proposedDisplay?: string | null | undefined
+    requiresConfirm?: boolean | undefined
 }
 
 export type ClipboardFormat = 'tsv' | 'markdown' | 'json'
@@ -338,6 +382,49 @@ export interface FrontendActionEvent<TCells extends Record<string, unknown> = Re
     clearSelection: () => void
 }
 
+export interface FormattingEvalContext {
+    nowIso: string
+    timezone: string
+    fieldsByKey: ReadonlyMap<string, FormattingFieldSchema>
+    precedence: FormattingPrecedence
+    mergeStrategy: FormattingMergeStrategy
+}
+
+export interface ResolvedFormattingStyle {
+    tone: SemanticTone | null
+    palette: CuratedPaletteToken | null
+    emphasis: FormattingEmphasis
+    fontWeight: FormattingFontWeight | null
+    textDecoration: FormattingTextDecoration | null
+    indicator: ConditionalFormattingIndicator | null
+    tooltip: string | null
+    matchedRuleIds: readonly string[]
+}
+
+export interface EvaluatedRowFormatting {
+    row: ResolvedFormattingStyle | null
+    cells: ReadonlyMap<string, ResolvedFormattingStyle>
+}
+
+export interface FormattingEvaluatorAdapter<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    evaluateFormattingForRows?:
+        | ((
+              rows: readonly TableRow<TCells>[],
+              rules: readonly ConditionalFormattingRule[],
+              ctx: FormattingEvalContext,
+          ) => ReadonlyMap<string, EvaluatedRowFormatting>)
+        | undefined
+    countRuleMatches?:
+        | ((
+              rows: readonly TableRow<TCells>[],
+              rule: ConditionalFormattingRule,
+              ctx: FormattingEvalContext,
+          ) => number)
+        | undefined
+}
+
 export interface UseServerTableOptions<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 > {
@@ -368,6 +455,7 @@ export interface UseServerTableOptions<
     initialSelectedKeys?: readonly string[] | undefined
     initialQuickCreateValues?: Record<string, unknown> | undefined
     initialDraftEdits?: readonly TablePrefillDraftEdit[] | undefined
+    formattingEvaluator?: FormattingEvaluatorAdapter<TCells> | undefined
 }
 
 export interface ServerTableColumnMeta {
@@ -552,6 +640,29 @@ export interface LastAppliedAiCompare<
     options: CompareModalOpenOptions
 }
 
+export type AiAssistantMode = 'query' | 'action' | 'batch_edits' | 'formula'
+
+export type AiActionProposalStatus =
+    | 'idle'
+    | 'proposing'
+    | 'ready'
+    | 'loading_items'
+    | 'refreshing'
+    | 'submitting'
+    | 'error'
+
+export interface AiActionDriftState {
+    code: 'selection_drift' | 'ai_action_expired' | 'preview_stale' | 'row_locked'
+    message: string
+    expected_count?: number | undefined
+    actual_count?: number | undefined
+    drift_reason?: string | undefined
+}
+
+export type AiBatchEditStatus = 'idle' | 'loading' | 'staged' | 'error'
+
+export type AiFormattingStatus = 'idle' | 'loading' | 'preview' | 'saving' | 'saved' | 'error'
+
 export interface UseTableAiOptions<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 > {
@@ -559,6 +670,7 @@ export interface UseTableAiOptions<
     endpoints: ComputedRef<TableEndpoints> | Readonly<Ref<TableEndpoints>>
     queryState: Readonly<Ref<TableQueryState>>
     httpClient: TableHttpClient
+    transport?: TableTransport | undefined
     applyQueryState: (patch: Partial<TableQueryState>) => void
     getUiSnapshot?: (() => AiUiSnapshot) | undefined
     applyUiSnapshot?: ((snapshot: AiUiSnapshot) => void) | undefined
@@ -574,6 +686,57 @@ export interface UseTableAiOptions<
         | undefined
     getImportMapping?: (() => Record<string, string>) | undefined
     setImportMapping?: ((mapping: Record<string, string>) => void) | undefined
+    getSelection?:
+        | (() => {
+              keys: readonly string[]
+              excluded_keys: readonly string[]
+              select_all_matching: boolean
+              cohort?: Record<string, unknown> | null | undefined
+          })
+        | undefined
+    closeActionDialog?: (() => void) | undefined
+    executeConfirmedAiAction?:
+        | ((opts: {
+              payload: ActionExecutionPayload
+              isBulkEdit: boolean
+              actionKey: string
+              contextRowKey?: string | undefined
+              onSuccess: () => void
+              onAiConflict: (err: TableHttpError) => void
+              onAiValidationError: (errors: Record<string, string[]>, rawError: TableHttpError) => void
+              onUnhandledError: (err: Error) => void
+          }) => Promise<boolean>)
+        | undefined
+    validateActionFieldWithPrecognition?:
+        | ((opts: {
+              fieldName: string
+              isBulkEdit: boolean
+              payload: ActionExecutionPayload
+              currentErrors: Record<string, string[]>
+              onUpdateErrors: (nextErrors: Record<string, string[]>) => void
+          }) => Promise<boolean>)
+        | undefined
+    selectedRowKeys?: ComputedRef<readonly string[]> | Readonly<Ref<readonly string[]>> | undefined
+    dirtyCells?: Readonly<Ref<ReadonlyMap<string, DirtyCellChange>>> | undefined
+    stageCellChange?:
+        | ((
+              rowKey: string,
+              columnKey: string,
+              value: unknown,
+              options?: StageCellChangeOptions,
+          ) => void)
+        | undefined
+    toggleBatchEditMode?: ((enabled?: boolean) => void) | undefined
+    getFormattingRules?: (() => readonly ConditionalFormattingRule[]) | undefined
+    setDraftFormattingRules?:
+        | ((rules: readonly ConditionalFormattingRule[] | null) => void)
+        | undefined
+    saveFormattingRules?:
+        | ((rules: readonly ConditionalFormattingRule[]) => Promise<void>)
+        | undefined
+    canEditFormattingRules?: Readonly<Ref<boolean>> | undefined
+    activeViewId?: Readonly<Ref<string | null>> | undefined
+    saveFormulaColumn?: ((payload: FormulaSaveSetPayload) => Promise<boolean | void>) | undefined
     pluginTranslator?: TabulaTranslator | undefined
     onError?: ((error: Error) => void) | undefined
 }
@@ -589,6 +752,13 @@ export interface UseTableAiReturn<
     canOpenAssistant: ComputedRef<boolean>
     canSummarize: ComputedRef<boolean>
     canImportAssist: ComputedRef<boolean>
+    canProposeAction: ComputedRef<boolean>
+    canProposeBulkAction: ComputedRef<boolean>
+    canBatchEdit: ComputedRef<boolean>
+    canFormatRules: ComputedRef<boolean>
+    canAuthorFormula: ComputedRef<boolean>
+    assistantMode: ShallowRef<AiAssistantMode>
+    setAssistantMode: (mode: AiAssistantMode) => void
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
     proposal: Readonly<Ref<AiQueryProposalResponse<TCells> | null>>
@@ -614,6 +784,40 @@ export interface UseTableAiReturn<
     importAssist: Readonly<Ref<AiImportAssistResponse | null>>
     importAssistError: Readonly<Ref<string | null>>
     importAssistErrorDetail: Readonly<Ref<string | null>>
+    actionProposalStatus: Readonly<Ref<AiActionProposalStatus>>
+    actionProposal: Readonly<Ref<AiActionProposalResponse | null>>
+    actionProposalError: Readonly<Ref<string | null>>
+    actionInputValues: Ref<Record<string, unknown>>
+    actionCheckedFields: Ref<Record<string, boolean>>
+    actionInputErrors: Readonly<Ref<Record<string, string[]>>>
+    actionDeselectedKeys: Readonly<Ref<ReadonlySet<string>>>
+    actionSelectedRowKey: Ref<string | null>
+    actionItemsSearch: Readonly<Ref<string>>
+    actionItemsPerPage: Readonly<Ref<number>>
+    actionDrift: Readonly<Ref<AiActionDriftState | null>>
+    actionDangerAcknowledged: Ref<boolean>
+    actionDangerPhraseInput: Ref<string>
+    actionSelectedCount: ComputedRef<number>
+    canConfirmAiAction: ComputedRef<boolean>
+    batchEditStatus: Readonly<Ref<AiBatchEditStatus>>
+    batchEditPrompt: Readonly<Ref<string>>
+    batchEditResult: Readonly<Ref<AiBatchEditStagingResponse | null>>
+    batchEditError: Readonly<Ref<string | null>>
+    batchEditErrorDetail: Readonly<Ref<string | null>>
+    batchEditPreservedManualCount: Readonly<Ref<number>>
+    formattingStatus: Readonly<Ref<AiFormattingStatus>>
+    formattingPrompt: Readonly<Ref<string>>
+    formattingProposal: Readonly<Ref<AiFormattingProposalResponse | null>>
+    excludedFormattingRuleIds: Readonly<Ref<ReadonlySet<string>>>
+    formattingPreviewRules: ComputedRef<readonly ConditionalFormattingRule[]>
+    previousFormattingRulesSnapshot: Readonly<Ref<readonly ConditionalFormattingRule[] | null>>
+    lastFormattingExplanation: Readonly<Ref<string | null>>
+    formattingError: Readonly<Ref<string | null>>
+    formattingErrorDetail: Readonly<Ref<string | null>>
+    formulaStatus: Readonly<Ref<AiAsyncStatus>>
+    formulaProposal: Readonly<Ref<AiFormulaProposalResponse | null>>
+    formulaError: Readonly<Ref<string | null>>
+    formulaErrorDetail: Readonly<Ref<string | null>>
     setPrompt: (value: string) => void
     submitAiQuery: (
         prompt: string,
@@ -632,6 +836,45 @@ export interface UseTableAiReturn<
     clearAiSummary: () => void
     requestAiImportAssist: (importToken: string) => Promise<AiImportAssistResponse | null>
     applyAiImportSuggestions: (minConfidence?: number) => Record<string, string>
+    proposeAiAction: (
+        prompt: string,
+        opts?: { contextRowKey?: string | null; includeSelection?: boolean },
+    ) => Promise<AiActionProposalResponse | null>
+    fetchAiActionItemsPage: (
+        page: number,
+        opts?: { search?: string; perPage?: number },
+    ) => Promise<void>
+    refreshAiActionProposal: () => Promise<void>
+    toggleAiActionRow: (rowKey: string) => void
+    toggleAiActionPageSelection: (selectAllOnPage: boolean) => void
+    resetAiActionDeselections: () => void
+    selectAiActionSingleRow: (rowKey: string) => void
+    validateAiActionField: (fieldName: string) => Promise<void>
+    confirmAiAction: () => Promise<void>
+    dismissAiActionProposal: () => void
+    setBatchEditPrompt: (value: string) => void
+    requestAiBatchEdits: (
+        prompt: string,
+        options?: { useSelection?: boolean | undefined; overwriteManual?: boolean | undefined },
+    ) => Promise<AiBatchEditStagingResponse | null>
+    applyBatchEditTargetFilter: () => void
+    clearAiBatchEdit: () => void
+    setFormattingPrompt: (value: string) => void
+    submitAiFormatting: (
+        prompt: string,
+        options?: { mergeMode?: 'merge' | 'replace' | undefined },
+    ) => Promise<AiFormattingProposalResponse | null>
+    toggleProposedFormattingRule: (ruleId: string) => void
+    saveAiFormattingProposal: () => Promise<boolean>
+    discardAiFormattingProposal: () => void
+    undoLastAiFormatting: () => Promise<boolean>
+    resetFormattingState: () => void
+    authorFormula: (
+        prompt: string,
+        options?: { existingFormula?: AiFormulaExistingDraft | null | undefined },
+    ) => Promise<AiFormulaProposalResponse | null>
+    clearFormulaProposal: () => void
+    saveFormulaProposal: (payload: SaveFormulaProposalInput) => Promise<boolean>
     cancelAiRequests: () => void
 }
 
@@ -850,12 +1093,11 @@ export interface UseServerTableReturn<
         rowKey: string,
         columnKey: string,
         value: unknown,
-        options?: {
-            interaction?: string | undefined
-            payload?: Record<string, unknown> | undefined
-            version?: string | null | undefined
-        },
+        options?: StageCellChangeOptions,
     ) => void
+    revertCellChange: (rowKey: string, columnKey: string) => void
+    discardAiStagedChanges: () => void
+    aiStagedCount: ComputedRef<number>
     commitBatchChanges: () => Promise<BatchComponentInteractionResponse<TCells>>
     discardBatchChanges: () => void
     pinRow: (rowKey: string, position: 'top' | 'bottom' | false) => void
@@ -907,6 +1149,14 @@ export interface UseServerTableReturn<
      */
     remeasure: () => void
     virtualChunkStats: ComputedRef<VirtualChunkStats>
+    formattingRules: ComputedRef<readonly ConditionalFormattingRule[]>
+    draftFormattingRules: Readonly<Ref<readonly ConditionalFormattingRule[] | null>>
+    effectiveFormattingRules: ComputedRef<readonly ConditionalFormattingRule[]>
+    evaluatedFormatting: ComputedRef<ReadonlyMap<string, EvaluatedRowFormatting>>
+    canEditFormattingRules: ComputedRef<boolean>
+    setDraftFormattingRules: (rules: readonly ConditionalFormattingRule[] | null) => void
+    saveFormattingRules: (rules: readonly ConditionalFormattingRule[]) => Promise<void>
+    countFormattingRuleMatches: (rule: ConditionalFormattingRule) => number | null
     ai: UseTableAiReturn<TCells>
 }
 
@@ -1083,6 +1333,35 @@ export type DataTableNamedSlots<
         | ((props: {
               table: UseServerTableReturn<TCells>
               ai: UseTableAiReturn<TCells>
+          }) => unknown)
+        | undefined
+    'ai-action-confirm-modal'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              ai: UseTableAiReturn
+              proposal: AiActionProposalResponse | null
+          }) => unknown)
+        | undefined
+    'formatting-modal'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              open: boolean
+              close: () => void
+          }) => unknown)
+        | undefined
+    'ai-formatting-prompt'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              ai: UseTableAiReturn
+              open: boolean
+              close: () => void
+          }) => unknown)
+        | undefined
+    'ai-formatting-preview'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              ai: UseTableAiReturn
+              editInModal: () => void
           }) => unknown)
         | undefined
 }

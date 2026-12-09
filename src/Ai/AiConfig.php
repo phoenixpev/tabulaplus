@@ -38,6 +38,20 @@ class AiConfig
 
     protected bool $compareRows = false;
 
+    protected bool $allowActions = false;
+
+    protected bool $allowBulkActions = false;
+
+    protected bool $batchEdits = false;
+
+    protected ?int $maxBatchEditChanges = null;
+
+    protected bool $requireBatchEditTarget = false;
+
+    protected bool $conditionalFormatting = false;
+
+    protected bool $formulaColumns = false;
+
     protected bool|Closure $authorize = true;
 
     protected bool $explicitAuthorize = false;
@@ -57,6 +71,27 @@ class AiConfig
 
     /** @var list<string>|null */
     protected ?array $compareRowSummaryColumns = null;
+
+    protected bool|Closure|null $authorizeActions = null;
+
+    protected bool|Closure|null $authorizeBulkActions = null;
+
+    protected int $maxActionAffectedRows = 2000;
+
+    protected int $hardMaxActionAffectedRows = 10000;
+
+    /** @var list<string>|null */
+    protected ?array $actionPreviewColumns = null;
+
+    protected int $actionTokenTtlSeconds = 300;
+
+    protected bool $requireTypedConfirmForDanger = true;
+
+    protected bool|Closure|null $authorizeBatchEdits = null;
+
+    protected bool|Closure|null $authorizeConditionalFormatting = null;
+
+    protected bool|Closure|null $authorizeFormulaColumns = null;
 
     protected ?string $throttle = null;
 
@@ -80,6 +115,9 @@ class AiConfig
     protected array $excludedColumns = [];
 
     /** @var list<string> */
+    protected array $excludedEditableColumns = [];
+
+    /** @var list<string> */
     protected array $excludedFilters = [];
 
     protected int $maxEnumOptions = 50;
@@ -96,8 +134,21 @@ class AiConfig
 
     protected string $mergeMode = 'merge';
 
+    protected string $formattingMergeMode = 'merge';
+
     /** @var list<string> */
     protected array $examplePrompts = [];
+
+    /** @var list<string> */
+    protected array $batchEditExamplePrompts = [];
+
+    /** @var list<string> */
+    protected array $formattingExamplePrompts = [];
+
+    protected int $maxFormulaPreviewRows = 5;
+
+    /** @var list<string> */
+    protected array $formulaExamplePrompts = [];
 
     protected ?string $systemContext = null;
 
@@ -121,6 +172,11 @@ class AiConfig
                 $this->maxPinRows = max(1, min(self::HARD_MAX_PIN_ROWS, (int) $maxPinRows));
             }
 
+            $batchEditMax = $repo->get('tabula.ai.batch_edit_max_changes');
+            if (is_numeric($batchEditMax) && (int) $batchEditMax >= 1) {
+                $this->maxBatchEditChanges = (int) $batchEditMax;
+            }
+
             $cacheTtl = $repo->get('tabula.ai.cache_ttl_seconds', 300);
             if (is_numeric($cacheTtl)) {
                 $this->cacheTtlSeconds = max(0, (int) $cacheTtl);
@@ -142,6 +198,29 @@ class AiConfig
             $dailyLimit = $repo->get('tabula.ai.daily_limit');
             if (is_numeric($dailyLimit) && (int) $dailyLimit > 0) {
                 $this->dailyLimit = (int) $dailyLimit;
+            }
+
+            $hardMaxAffected = $repo->get('tabula.ai.actions.hard_max_affected_rows', 10000);
+            if (is_numeric($hardMaxAffected)) {
+                $this->hardMaxActionAffectedRows = max(1, (int) $hardMaxAffected);
+            }
+
+            $maxAffected = $repo->get('tabula.ai.actions.max_affected_rows', 2000);
+            if (is_numeric($maxAffected)) {
+                $this->maxActionAffectedRows = max(1, min($this->hardMaxActionAffectedRows, (int) $maxAffected));
+            }
+
+            $actionTtl = $repo->get('tabula.ai.actions.ttl_seconds', 300);
+            if (is_numeric($actionTtl)) {
+                $this->actionTokenTtlSeconds = max(30, min(1800, (int) $actionTtl));
+            }
+
+            $requireTypedDanger = $repo->get('tabula.ai.actions.require_typed_confirm_for_danger', true);
+            $this->requireTypedConfirmForDanger = (bool) $requireTypedDanger;
+
+            $formulaPreviewRows = $repo->get('tabula.ai.formula_preview_rows', 5);
+            if (is_numeric($formulaPreviewRows)) {
+                $this->maxFormulaPreviewRows = max(1, min(10, (int) $formulaPreviewRows));
             }
         }
     }
@@ -204,6 +283,47 @@ class AiConfig
     public function compareRows(bool $enabled = true): static
     {
         $this->compareRows = $enabled;
+
+        return $this;
+    }
+
+    public function actions(bool $enabled = true): static
+    {
+        $this->allowActions = $enabled;
+
+        return $this;
+    }
+
+    public function bulkActions(bool $enabled = true): static
+    {
+        $this->allowBulkActions = $enabled;
+
+        return $this;
+    }
+
+    public function batchEdits(bool $enabled = true, ?int $maxChanges = null, bool $requireTarget = false): static
+    {
+        $this->batchEdits = $enabled;
+
+        if ($maxChanges !== null) {
+            $this->maxBatchEditChanges = max(1, $maxChanges);
+        }
+
+        $this->requireBatchEditTarget = $requireTarget;
+
+        return $this;
+    }
+
+    public function conditionalFormatting(bool $enabled = true): static
+    {
+        $this->conditionalFormatting = $enabled;
+
+        return $this;
+    }
+
+    public function formulaColumns(bool $enabled = true): static
+    {
+        $this->formulaColumns = $enabled;
 
         return $this;
     }
@@ -271,6 +391,88 @@ class AiConfig
         return $this;
     }
 
+    public function authorizeActions(bool|Closure $authorize): static
+    {
+        $this->authorizeActions = $authorize;
+
+        return $this;
+    }
+
+    public function authorizeBulkActions(bool|Closure $authorize): static
+    {
+        $this->authorizeBulkActions = $authorize;
+
+        return $this;
+    }
+
+    public function maxActionAffectedRows(int $max): static
+    {
+        $this->maxActionAffectedRows = max(1, min($this->hardMaxActionAffectedRows, $max));
+
+        return $this;
+    }
+
+    /**
+     * @param  list<string>|null  $columns
+     */
+    public function actionPreviewColumns(?array $columns): static
+    {
+        if ($columns === null) {
+            $this->actionPreviewColumns = null;
+
+            return $this;
+        }
+
+        $this->actionPreviewColumns = array_values(array_unique(array_filter(
+            array_map('strval', $columns),
+            static fn (string $k): bool => $k !== '',
+        )));
+
+        return $this;
+    }
+
+    public function actionTokenTtlSeconds(int $seconds): static
+    {
+        $this->actionTokenTtlSeconds = max(30, min(1800, $seconds));
+
+        return $this;
+    }
+
+    public function requireTypedConfirmForDanger(bool $required = true): static
+    {
+        $this->requireTypedConfirmForDanger = $required;
+
+        return $this;
+    }
+
+    public function authorizeBatchEdits(bool|Closure $callback): static
+    {
+        $this->authorizeBatchEdits = $callback;
+
+        return $this;
+    }
+
+    public function authorizeConditionalFormatting(bool|Closure $callback): static
+    {
+        $this->authorizeConditionalFormatting = $callback;
+
+        return $this;
+    }
+
+    public function authorizeFormulaColumns(bool|Closure $callback): static
+    {
+        $this->authorizeFormulaColumns = $callback;
+
+        return $this;
+    }
+
+    public function maxFormulaPreviewRows(int $rows): static
+    {
+        $this->maxFormulaPreviewRows = max(1, min(10, $rows));
+
+        return $this;
+    }
+
     public function throttle(?string $throttle): static
     {
         $this->throttle = is_string($throttle) && trim($throttle) !== '' ? trim($throttle) : null;
@@ -327,10 +529,17 @@ class AiConfig
      */
     public function excludeColumns(array $keys): static
     {
-        $this->excludedColumns = array_values(array_unique(array_filter(
-            array_map('strval', $keys),
-            static fn (string $k): bool => $k !== '',
-        )));
+        $this->excludedColumns = $this->sanitizeKeyList($keys);
+
+        return $this;
+    }
+
+    /**
+     * @param  list<string>  $keys
+     */
+    public function excludeEditableColumns(array $keys): static
+    {
+        $this->excludedEditableColumns = $this->sanitizeKeyList($keys);
 
         return $this;
     }
@@ -340,10 +549,7 @@ class AiConfig
      */
     public function excludeFilters(array $keys): static
     {
-        $this->excludedFilters = array_values(array_unique(array_filter(
-            array_map('strval', $keys),
-            static fn (string $k): bool => $k !== '',
-        )));
+        $this->excludedFilters = $this->sanitizeKeyList($keys);
 
         return $this;
     }
@@ -395,31 +601,59 @@ class AiConfig
     }
 
     /**
+     * Default merge strategy for AI-authored formatting rules: 'merge' (append) or 'replace'.
+     */
+    public function formattingMergeMode(string $mode = 'merge'): static
+    {
+        $normalized = strtolower(trim($mode));
+
+        if (! in_array($normalized, ['merge', 'replace'], true)) {
+            throw new InvalidArgumentException("Invalid AI formattingMergeMode [{$mode}]. Expected 'merge' or 'replace'.");
+        }
+
+        $this->formattingMergeMode = $normalized;
+
+        return $this;
+    }
+
+    /**
      * @param  list<string>  $prompts
      */
     public function examplePrompts(array $prompts): static
     {
-        $sanitized = [];
+        $this->examplePrompts = $this->sanitizePromptList($prompts);
 
-        foreach ($prompts as $prompt) {
-            if (! is_scalar($prompt)) {
-                continue;
-            }
+        return $this;
+    }
 
-            $clean = trim((string) preg_replace('/[\x00-\x1F\x7F]+/u', ' ', (string) $prompt));
+    /**
+     * @param  list<string>  $prompts
+     */
+    public function batchEditExamplePrompts(array $prompts): static
+    {
+        $this->batchEditExamplePrompts = $this->sanitizePromptList($prompts);
 
-            if ($clean === '') {
-                continue;
-            }
+        return $this;
+    }
 
-            $sanitized[] = mb_substr($clean, 0, 120);
+    /**
+     * Up to 6 sanitized example prompts shown in the AI formatting prompt strip (max 120 chars each).
+     *
+     * @param  list<string>  $prompts
+     */
+    public function formattingExamplePrompts(array $prompts): static
+    {
+        $this->formattingExamplePrompts = $this->sanitizePromptList($prompts);
 
-            if (count($sanitized) >= 6) {
-                break;
-            }
-        }
+        return $this;
+    }
 
-        $this->examplePrompts = $sanitized;
+    /**
+     * @param  list<string>  $prompts
+     */
+    public function formulaExamplePrompts(array $prompts): static
+    {
+        $this->formulaExamplePrompts = $this->sanitizePromptList($prompts);
 
         return $this;
     }
@@ -499,6 +733,74 @@ class AiConfig
         return $this->compareRowSummaryColumns;
     }
 
+    public function allowsActions(): bool
+    {
+        return $this->allowActions;
+    }
+
+    public function allowsBulkActions(): bool
+    {
+        return $this->allowBulkActions;
+    }
+
+    public function getActionsAuthorizer(): bool|Closure|null
+    {
+        return $this->authorizeActions;
+    }
+
+    public function getBulkActionsAuthorizer(): bool|Closure|null
+    {
+        return $this->authorizeBulkActions;
+    }
+
+    public function getMaxActionAffectedRows(): int
+    {
+        return $this->maxActionAffectedRows;
+    }
+
+    /**
+     * @return list<string>|null
+     */
+    public function getActionPreviewColumns(): ?array
+    {
+        return $this->actionPreviewColumns;
+    }
+
+    public function getActionTokenTtlSeconds(): int
+    {
+        return $this->actionTokenTtlSeconds;
+    }
+
+    public function requiresTypedConfirmForDanger(): bool
+    {
+        return $this->requireTypedConfirmForDanger;
+    }
+
+    public function allowsBatchEdits(): bool
+    {
+        return $this->batchEdits;
+    }
+
+    public function getMaxBatchEditChanges(): ?int
+    {
+        return $this->maxBatchEditChanges;
+    }
+
+    public function requiresBatchEditTarget(): bool
+    {
+        return $this->requireBatchEditTarget;
+    }
+
+    public function allowsConditionalFormatting(): bool
+    {
+        return $this->conditionalFormatting;
+    }
+
+    public function allowsFormulaColumns(): bool
+    {
+        return $this->formulaColumns;
+    }
+
     public function isCapabilityEnabled(string $capability): bool
     {
         return match ($capability) {
@@ -507,6 +809,11 @@ class AiConfig
             'import_assist' => $this->importAssist,
             'pin_rows' => $this->pinRows,
             'compare_rows' => $this->compareRows,
+            'actions' => $this->allowActions,
+            'bulk_actions' => $this->allowBulkActions,
+            'batch_edits' => $this->batchEdits,
+            'conditional_formatting' => $this->conditionalFormatting,
+            'formula_columns' => $this->formulaColumns,
             default => false,
         };
     }
@@ -591,6 +898,14 @@ class AiConfig
     /**
      * @return list<string>
      */
+    public function getExcludedEditableColumns(): array
+    {
+        return $this->excludedEditableColumns;
+    }
+
+    /**
+     * @return list<string>
+     */
     public function getExcludedFilters(): array
     {
         return $this->excludedFilters;
@@ -631,12 +946,46 @@ class AiConfig
         return $this->mergeMode;
     }
 
+    public function getFormattingMergeMode(): string
+    {
+        return $this->formattingMergeMode;
+    }
+
     /**
      * @return list<string>
      */
     public function getExamplePrompts(): array
     {
         return $this->examplePrompts;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getBatchEditExamplePrompts(): array
+    {
+        return $this->batchEditExamplePrompts;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getFormattingExamplePrompts(): array
+    {
+        return $this->formattingExamplePrompts;
+    }
+
+    public function getMaxFormulaPreviewRows(): int
+    {
+        return $this->maxFormulaPreviewRows;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getFormulaExamplePrompts(): array
+    {
+        return $this->formulaExamplePrompts;
     }
 
     public function getSystemContext(): ?string
@@ -685,8 +1034,54 @@ class AiConfig
             'import_assist' => $this->authorizeImportAssist,
             'pin_rows' => $this->authorizePinRows,
             'compare_rows' => $this->authorizeCompareRows,
+            'actions' => $this->authorizeActions,
+            'bulk_actions' => $this->authorizeBulkActions,
+            'batch_edits' => $this->authorizeBatchEdits,
+            'conditional_formatting' => $this->authorizeConditionalFormatting,
+            'formula_columns' => $this->authorizeFormulaColumns,
             default => null,
         };
+    }
+
+    /**
+     * @param  list<string>  $keys
+     * @return list<string>
+     */
+    private function sanitizeKeyList(array $keys): array
+    {
+        return array_values(array_unique(array_filter(
+            array_map('strval', $keys),
+            static fn (string $k): bool => $k !== '',
+        )));
+    }
+
+    /**
+     * @param  list<mixed>  $prompts
+     * @return list<string>
+     */
+    private function sanitizePromptList(array $prompts): array
+    {
+        $sanitized = [];
+
+        foreach ($prompts as $prompt) {
+            if (! is_scalar($prompt)) {
+                continue;
+            }
+
+            $clean = trim((string) preg_replace('/[\x00-\x1F\x7F]+/u', ' ', (string) $prompt));
+
+            if ($clean === '') {
+                continue;
+            }
+
+            $sanitized[] = mb_substr($clean, 0, 120);
+
+            if (count($sanitized) >= 6) {
+                break;
+            }
+        }
+
+        return $sanitized;
     }
 
     private function evaluateAuthCallback(bool|Closure $callback, Request $request): bool

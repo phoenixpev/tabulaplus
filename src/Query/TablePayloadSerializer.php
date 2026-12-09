@@ -15,8 +15,11 @@ use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
 use Tabula\Actions\SelectionConfig;
+use Tabula\Ai\AiActionCatalogBuilder;
 use Tabula\Ai\AiCompareRowsSettingsResolver;
 use Tabula\Ai\AiConfig;
+use Tabula\Ai\ConditionalFormattingBridge;
+use Tabula\Ai\Formulas\AiFormulaBridge;
 use Tabula\Broadcasting\TableBroadcastHelper;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
@@ -28,6 +31,7 @@ use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ExpandableRow;
 use Tabula\Components\RowComponent;
+use Tabula\Contracts\ProvidesFormulaBridgeConfig;
 use Tabula\Contracts\RowKeyEncoder;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Enums\ActionType;
@@ -71,6 +75,8 @@ final class TablePayloadSerializer
         private readonly ?SubTableScopeToken $scopeTokens = null,
         private readonly ?RowLockManager $rowLocks = null,
         private readonly ?AiCompareRowsSettingsResolver $compareSettingsResolver = null,
+        private readonly ?AiActionCatalogBuilder $actionCatalogBuilder = null,
+        private readonly ?ConditionalFormattingBridge $formattingBridge = null,
     ) {}
 
     public static function flushRequestCache(?Request $request = null): void
@@ -482,6 +488,10 @@ final class TablePayloadSerializer
             $schema['command_palette'] = false;
             $schema['ai'] = null;
 
+            if (array_key_exists('formulas', $schema)) {
+                $schema['formulas'] = null;
+            }
+
             if (is_array($schema['row_component'] ?? null)) {
                 $schema['row_component']['interactions'] = [];
             }
@@ -539,7 +549,16 @@ final class TablePayloadSerializer
                     'ai_column_layout' => false,
                     'ai_pin_rows' => false,
                     'ai_compare_rows' => false,
+                    'ai_actions' => false,
+                    'ai_bulk_actions' => false,
+                    'ai_batch_edits' => false,
+                    'ai_conditional_formatting' => false,
+                    'ai_formula_columns' => false,
                 ]);
+
+                if (array_key_exists('formula_columns_manage', $schema['capabilities'])) {
+                    $schema['capabilities']['formula_columns_manage'] = false;
+                }
             }
 
             $payload['schema'] = $schema;
@@ -706,6 +725,11 @@ final class TablePayloadSerializer
             'ai_query' => null,
             'ai_summarize' => null,
             'ai_import_assist' => null,
+            'ai_action_propose' => null,
+            'ai_action_items' => null,
+            'ai_batch_edits' => null,
+            'ai_conditional_formatting' => null,
+            'ai_formula' => null,
         ];
 
         return $payload;
@@ -941,7 +965,34 @@ final class TablePayloadSerializer
         $aiPinRowsEnabled = false;
         $aiCompareRowsEnabled = false;
         $compareSettings = null;
+        $aiActionsEnabled = false;
+        $aiBulkActionsEnabled = false;
+        $aiBatchEditsEnabled = false;
+        $aiConditionalFormattingEnabled = false;
+        $aiFormulaEnabled = false;
         $aiSchema = null;
+
+        $formattingBridge = $this->formattingBridge ?? new ConditionalFormattingBridge;
+        $conditionalFormattingEnabled = $formattingBridge->isFeaturePresent()
+            && $formattingBridge->allowsConditionalFormatting($config);
+
+        $formulaBridgeConfig = null;
+        $hasNativeFormula = method_exists($builder, 'formulaColumnsConfig') || method_exists($config, 'getFormulaColumnsConfig');
+        $hasPluginBridge = false;
+
+        if (! $hasNativeFormula) {
+            foreach ($config->getPlugins() as $plugin) {
+                if ($plugin instanceof ProvidesFormulaBridgeConfig) {
+                    $hasPluginBridge = true;
+
+                    break;
+                }
+            }
+        }
+
+        if ($hasNativeFormula || $hasPluginBridge) {
+            $formulaBridgeConfig = Container::getInstance()->make(AiFormulaBridge::class)->resolveConfig($table, $config, $request);
+        }
 
         if ($aiConfig instanceof AiConfig) {
             $aiQueryEnabled = $aiConfig->allowsQuery() && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
@@ -964,7 +1015,28 @@ final class TablePayloadSerializer
                 }
             }
 
-            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled || $aiPinRowsEnabled || $aiCompareRowsEnabled) {
+            $aiBatchEditsEnabled = $config->allowsBatchCellEditing()
+                && $aiConfig->allowsBatchEdits()
+                && PolicyResolver::authorizeAi($aiConfig, 'batch_edits', $table, $config, $request);
+
+            if ($table->dataSource() === null) {
+                $catalogBuilder = $this->actionCatalogBuilder ?? new AiActionCatalogBuilder;
+                $aiActionsEnabled = $aiConfig->allowsActions()
+                    && $catalogBuilder->hasAnyCallableAction($table, $config, $aiConfig, $request, 'row');
+                $aiBulkActionsEnabled = $aiConfig->allowsBulkActions()
+                    && $catalogBuilder->hasAnyCallableAction($table, $config, $aiConfig, $request, 'bulk');
+            }
+
+            $aiConditionalFormattingEnabled = $conditionalFormattingEnabled
+                && $formattingBridge->canManageConditionalFormatting($config, $request)
+                && $aiConfig->allowsConditionalFormatting()
+                && PolicyResolver::authorizeAi($aiConfig, 'conditional_formatting', $table, $config, $request);
+            $aiFormulaEnabled = $formulaBridgeConfig !== null
+                && $formulaBridgeConfig->authorizedToManage
+                && $aiConfig->allowsFormulaColumns()
+                && PolicyResolver::authorizeAi($aiConfig, 'formula_columns', $table, $config, $request);
+
+            if ($aiQueryEnabled || $aiSummarizeEnabled || $aiImportAssistEnabled || $aiPinRowsEnabled || $aiCompareRowsEnabled || $aiActionsEnabled || $aiBulkActionsEnabled || $aiBatchEditsEnabled || $aiConditionalFormattingEnabled || $aiFormulaEnabled) {
                 $aiSchema = [
                     'query' => $aiQueryEnabled,
                     'summarize' => $aiSummarizeEnabled,
@@ -976,11 +1048,34 @@ final class TablePayloadSerializer
                     'compare_rows' => $aiCompareRowsEnabled,
                     'compare_rows_min' => $compareSettings?->minRows ?? 2,
                     'compare_rows_max' => $compareSettings?->maxRows ?? 4,
+                    'actions' => $aiActionsEnabled,
+                    'bulk_actions' => $aiBulkActionsEnabled,
+                    'require_typed_confirm_for_danger' => $aiConfig->requiresTypedConfirmForDanger(),
+                    'batch_edits' => $aiBatchEditsEnabled,
+                    'conditional_formatting' => $aiConditionalFormattingEnabled,
                     'max_prompt_length' => $aiConfig->getMaxPromptLength(),
                     'merge_mode' => $aiConfig->getMergeMode(),
+                    'formatting_merge_mode' => $aiConfig->getFormattingMergeMode(),
                     'example_prompts' => $aiConfig->getExamplePrompts(),
+                    'formatting_example_prompts' => $aiConditionalFormattingEnabled ? $aiConfig->getFormattingExamplePrompts() : [],
                     'allow_row_sample' => $aiConfig->allowsRowSample(),
                 ];
+
+                if ($aiBatchEditsEnabled) {
+                    $aiSchema['batch_edit_max_changes'] = max(
+                        1,
+                        min(
+                            $config->getMaxChangesPerBatch(),
+                            $aiConfig->getMaxBatchEditChanges() ?? $config->getMaxChangesPerBatch(),
+                        ),
+                    );
+                    $aiSchema['batch_edit_example_prompts'] = $aiConfig->getBatchEditExamplePrompts();
+                }
+
+                if ($aiFormulaEnabled) {
+                    $aiSchema['formula_columns'] = true;
+                    $aiSchema['formula_example_prompts'] = $aiConfig->getFormulaExamplePrompts();
+                }
             }
         }
 
@@ -1107,6 +1202,12 @@ final class TablePayloadSerializer
                 'ai_column_layout' => $aiColumnLayoutEnabled,
                 'ai_pin_rows' => $aiPinRowsEnabled,
                 'ai_compare_rows' => $aiCompareRowsEnabled,
+                'ai_actions' => $aiActionsEnabled,
+                'ai_bulk_actions' => $aiBulkActionsEnabled,
+                'ai_batch_edits' => $aiBatchEditsEnabled,
+                'ai_conditional_formatting' => $aiConditionalFormattingEnabled,
+                'ai_formula_columns' => $aiFormulaEnabled,
+                ...($formulaBridgeConfig !== null ? ['formula_columns_manage' => $formulaBridgeConfig->authorizedToManage] : []),
             ],
             'locale' => $locale,
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',

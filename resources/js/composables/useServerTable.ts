@@ -96,6 +96,8 @@ import type {
     ClipboardScope,
     RowPinningBatchOperation,
     RowPinningUndoSnapshot,
+    EvaluatedRowFormatting,
+    FormattingEvalContext,
     SaveViewInput,
     ServerTableColumnMeta,
     ServerTableFeatures,
@@ -125,6 +127,8 @@ import type {
 } from '../types/state'
 import type { TransportConnection } from '../types/transport'
 import type {
+    BatchComponentInteractionResponse,
+    ConditionalFormattingRule,
     CreateSnapshotResponse,
     DeleteViewResponse,
     FilterOptionsResponse,
@@ -155,6 +159,7 @@ import { parseUrlQueryState, useUrlStateCoordinator } from './useUrlStateCoordin
 
 const warnedMissingCellKeys = new Set<string>()
 const warnedMissingViewKeys = new Set<string>()
+const EMPTY_EVALUATED_FORMATTING: ReadonlyMap<string, EvaluatedRowFormatting> = new Map()
 
 export const serverTableFeatures: ServerTableFeatures = tableFeatures({
     rowPaginationFeature,
@@ -291,6 +296,15 @@ export function useServerTable<
     const localServerViews = shallowRef<readonly SavedViewSchema[] | null>(null)
     const isSavingView = shallowRef(false)
     const viewError = shallowRef<string | null>(null)
+    let lastViewMutationError: unknown = null
+    const personalFormattingRules = shallowRef<readonly ConditionalFormattingRule[]>(
+        initialSnapshot.schema.capabilities.conditional_formatting &&
+            Array.isArray(initialSnapshot.dynamic.preferences.formatting_rules)
+            ? [...initialSnapshot.dynamic.preferences.formatting_rules]
+            : [],
+    )
+    const draftFormattingRules = shallowRef<readonly ConditionalFormattingRule[] | null>(null)
+    let resetAiFormattingState: (() => void) | null = null
 
     const rowDetailsCache = shallowRef<Record<string, RowDetailPayload>>({})
     const loadingDetailKeys = shallowRef<ReadonlySet<string>>(new Set())
@@ -1108,6 +1122,13 @@ export function useServerTable<
             searchInput.value = nextInitial.state.search
             activeViewId.value = nextInitial.state.view ?? null
             localServerViews.value = null
+            personalFormattingRules.value =
+                nextInitial.schema.capabilities.conditional_formatting &&
+                Array.isArray(nextInitial.dynamic.preferences.formatting_rules)
+                    ? [...nextInitial.dynamic.preferences.formatting_rules]
+                    : []
+            draftFormattingRules.value = null
+            resetAiFormattingState?.()
             prevResetKey = resetFingerprint(nextInitial.state)
             lastAppendedCursor = nextInitial.state.cursor ?? null
             isAppendingLoadMore.value = false
@@ -1400,6 +1421,7 @@ export function useServerTable<
         columnWrapModes,
         perPage: computed(() => queryState.value.per_page),
         onPerPageChange: (size) => setPerPage(size),
+        formattingRules: personalFormattingRules,
     })
 
     function isRowDetailVersionMismatch(
@@ -1732,11 +1754,131 @@ export function useServerTable<
         }
     }
 
+    const views = computed<readonly SavedViewSchema[]>(() => {
+        const serverViews = localServerViews.value ?? dynamic.value.views
+        if (liveSchema.value.preference_driver !== 'client') {
+            return serverViews
+        }
+        const presets = serverViews.filter((v) => v.is_preset)
+        return [...presets, ...clientPrefs.clientViews.value]
+    })
+
+    const activeView = computed<SavedViewSchema | null>(() => {
+        const viewId = activeViewId.value
+        if (!viewId) {
+            return null
+        }
+        return views.value.find((entry) => entry.id === viewId) ?? null
+    })
+
+    const formattingRules = computed<readonly ConditionalFormattingRule[]>(() => {
+        if (!liveSchema.value.capabilities.conditional_formatting) {
+            return []
+        }
+        return activeView.value?.state?.formatting_rules ?? personalFormattingRules.value
+    })
+
+    const effectiveFormattingRules = computed<readonly ConditionalFormattingRule[]>(() => {
+        if (!liveSchema.value.capabilities.conditional_formatting) {
+            return []
+        }
+        return draftFormattingRules.value ?? formattingRules.value
+    })
+
+    const canEditFormattingRules = computed<boolean>(() =>
+        Boolean(
+            liveSchema.value.capabilities.conditional_formatting &&
+                liveSchema.value.conditional_formatting?.can_manage === true &&
+                (activeView.value === null || activeView.value.can_edit),
+        ),
+    )
+
+    function buildFormattingEvalContext(): FormattingEvalContext {
+        const cfg = liveSchema.value.conditional_formatting
+        const fieldsByKey = new Map(
+            (cfg?.fields ?? []).map((field) => [field.key, field]),
+        )
+        return {
+            nowIso: queryState.value.now,
+            timezone: liveSchema.value.timezone,
+            fieldsByKey,
+            precedence: cfg?.precedence ?? 'php_wins',
+            mergeStrategy: cfg?.merge_strategy ?? 'first_match',
+        }
+    }
+
+    const evaluatedFormatting = computed<ReadonlyMap<string, EvaluatedRowFormatting>>(() => {
+        const evaluator = options.formattingEvaluator?.evaluateFormattingForRows
+        if (
+            !liveSchema.value.capabilities.conditional_formatting ||
+            effectiveFormattingRules.value.length === 0 ||
+            !evaluator
+        ) {
+            return EMPTY_EVALUATED_FORMATTING
+        }
+        return evaluator(
+            rows.value,
+            effectiveFormattingRules.value,
+            buildFormattingEvalContext(),
+        )
+    })
+
+    function setDraftFormattingRules(rules: readonly ConditionalFormattingRule[] | null): void {
+        draftFormattingRules.value = rules === null ? null : [...rules]
+    }
+
+    function countFormattingRuleMatches(rule: ConditionalFormattingRule): number | null {
+        const counter = options.formattingEvaluator?.countRuleMatches
+        if (!liveSchema.value.capabilities.conditional_formatting || !counter) {
+            return null
+        }
+        return counter(rows.value, rule, buildFormattingEvalContext())
+    }
+
+    async function saveFormattingRules(
+        rules: readonly ConditionalFormattingRule[],
+    ): Promise<void> {
+        if (!canEditFormattingRules.value) {
+            throw new Error(
+                'You do not have permission to edit conditional formatting rules for this view.',
+            )
+        }
+
+        const clonedRules = JSON.parse(JSON.stringify(rules)) as ConditionalFormattingRule[]
+        const currentView = activeView.value
+        if (currentView !== null) {
+            const updated = await updateView(currentView.id, {
+                state: {
+                    ...currentView.state,
+                    formatting_rules: clonedRules,
+                },
+            })
+            if (updated === null) {
+                throw lastViewMutationError instanceof Error
+                    ? lastViewMutationError
+                    : new Error(
+                          viewError.value || 'Failed to save conditional formatting rules.',
+                      )
+            }
+            return
+        }
+
+        const previousRules = personalFormattingRules.value
+        personalFormattingRules.value = clonedRules
+        try {
+            await clientPrefs.savePreferences()
+        } catch (err) {
+            personalFormattingRules.value = previousRules
+            throw err
+        }
+    }
+
     const ai = useTableAi<TCells>({
         schema,
         endpoints,
         queryState: readonlyQueryState,
         httpClient,
+        transport: resolvedTransport,
         applyQueryState: applyAiStatePatch,
         getUiSnapshot: captureAiUiSnapshot,
         applyUiSnapshot: applyAiUiSnapshot,
@@ -1747,9 +1889,60 @@ export function useServerTable<
         openCompareModal: tableActions.openCompareModal,
         getImportMapping: () => tableImport.importState.value.mapping,
         setImportMapping: tableImport.setImportMapping,
+        getSelection: () => ({
+            keys: tableActions.selectedKeys.value,
+            excluded_keys: tableActions.excludedKeys.value,
+            select_all_matching: tableActions.selectAllMatching.value,
+            cohort: tableActions.activeSelectionCohort.value,
+        }),
+        closeActionDialog: tableActions.closeActionDialog,
+        executeConfirmedAiAction: tableActions.executeConfirmedAiAction,
+        validateActionFieldWithPrecognition: tableActions.validateActionFieldWithPrecognition,
+        selectedRowKeys: tableActions.selectedKeys,
+        dirtyCells: batchEditing.dirtyCells,
+        stageCellChange: batchEditing.stageCellChange,
+        toggleBatchEditMode: batchEditing.toggleBatchEditMode,
+        getFormattingRules: () => formattingRules.value,
+        setDraftFormattingRules,
+        saveFormattingRules,
+        canEditFormattingRules,
+        activeViewId: activeViewId as Readonly<typeof activeViewId>,
+        saveFormulaColumn: async (payload) => {
+            const setEndpoint = liveEndpoints.value.set
+            if (!setEndpoint) {
+                return false
+            }
+            await resolvedTransport.mutateSet(setEndpoint, payload, {
+                idempotencyKey: generateIdempotencyKey(),
+            })
+            await connection.refresh({
+                forceWriteConnection: true,
+                include: ['schema', 'rows', 'summaries'],
+            })
+            return true
+        },
         pluginTranslator: pluginContext.t,
         onError: options.onError,
     })
+    resetAiFormattingState = ai.resetFormattingState
+
+    async function commitBatchChanges(): Promise<BatchComponentInteractionResponse<TCells>> {
+        const response = await batchEditing.commitBatchChanges()
+        if (response.ok === true && batchEditing.aiStagedCount.value === 0) {
+            ai.clearAiBatchEdit()
+        }
+        return response
+    }
+
+    function discardBatchChanges(): void {
+        batchEditing.discardBatchChanges()
+        ai.clearAiBatchEdit()
+    }
+
+    function discardAiStagedChanges(): void {
+        batchEditing.discardAiStagedChanges()
+        ai.clearAiBatchEdit()
+    }
 
     watch(error, (nextErr) => {
         if (nextErr) {
@@ -2272,6 +2465,7 @@ export function useServerTable<
     function resetAll(): void {
         clearPendingSearchTimer()
         searchInput.value = ''
+        ai.resetFormattingState()
         activeViewId.value = null
         const defaultTab = liveSchema.value.tabs[0]?.key ?? null
         const { defaultPerPage } = resolveModePerPageConfig(
@@ -2659,15 +2853,6 @@ export function useServerTable<
         columnOrder.value = nextOrder
     }
 
-    const views = computed<readonly SavedViewSchema[]>(() => {
-        const serverViews = localServerViews.value ?? dynamic.value.views
-        if (liveSchema.value.preference_driver !== 'client') {
-            return serverViews
-        }
-        const presets = serverViews.filter((v) => v.is_preset)
-        return [...presets, ...clientPrefs.clientViews.value]
-    })
-
     function buildCurrentViewState(): SavedViewStateSchema {
         const visible = liveSchema.value.columns
             .filter((col) => columnVisibility.value[col.key] !== false)
@@ -2698,11 +2883,20 @@ export function useServerTable<
                 },
                 ...(Object.keys(widths).length > 0 ? { widths } : {}),
             },
+            ...(liveSchema.value.capabilities.conditional_formatting &&
+            formattingRules.value.length > 0
+                ? {
+                      formatting_rules: JSON.parse(
+                          JSON.stringify(formattingRules.value),
+                      ) as ConditionalFormattingRule[],
+                  }
+                : {}),
         }
     }
 
     function applyView(viewId: string | null): void {
         if (viewId === null) {
+            ai.resetFormattingState()
             activeViewId.value = null
             commitQueryState({ view: null, page: 1, cursor: null })
             return
@@ -2713,6 +2907,7 @@ export function useServerTable<
             return
         }
 
+        ai.resetFormattingState()
         activeViewId.value = view.id
         const vs = view.state
 
@@ -2853,6 +3048,7 @@ export function useServerTable<
             }
             return null
         } catch (err) {
+            lastViewMutationError = err
             viewError.value = err instanceof Error ? err.message : String(err)
             options.onError?.(err instanceof Error ? err : new Error(viewError.value))
             return null
@@ -2871,6 +3067,7 @@ export function useServerTable<
         }
 
         viewError.value = null
+        lastViewMutationError = null
         const driver = liveSchema.value.preference_driver
 
         if (driver === 'client') {
@@ -2933,6 +3130,7 @@ export function useServerTable<
             }
             return null
         } catch (err) {
+            lastViewMutationError = err
             viewError.value = err instanceof Error ? err.message : String(err)
             options.onError?.(err instanceof Error ? err : new Error(viewError.value))
             return null
@@ -2948,6 +3146,7 @@ export function useServerTable<
         }
 
         viewError.value = null
+        lastViewMutationError = null
         const driver = liveSchema.value.preference_driver
 
         if (driver === 'client') {
@@ -2983,6 +3182,7 @@ export function useServerTable<
             }
             return true
         } catch (err) {
+            lastViewMutationError = err
             viewError.value = err instanceof Error ? err.message : String(err)
             options.onError?.(err instanceof Error ? err : new Error(viewError.value))
             return false
@@ -2998,6 +3198,7 @@ export function useServerTable<
         }
 
         viewError.value = null
+        lastViewMutationError = null
         const driver = liveSchema.value.preference_driver
 
         if (driver === 'client') {
@@ -3044,6 +3245,7 @@ export function useServerTable<
             }
             return null
         } catch (err) {
+            lastViewMutationError = err
             viewError.value = err instanceof Error ? err.message : String(err)
             options.onError?.(err instanceof Error ? err : new Error(viewError.value))
             return null
@@ -3074,6 +3276,7 @@ export function useServerTable<
             }
             return response
         } catch (err) {
+            lastViewMutationError = err
             viewError.value = err instanceof Error ? err.message : String(err)
             options.onError?.(err instanceof Error ? err : new Error(viewError.value))
             return null
@@ -3386,6 +3589,7 @@ export function useServerTable<
             interactions.busyCells.value.size > 0 ||
             interactions.pendingInteractionConfirm.value !== null ||
             tableActions.pendingActionDialog.value !== null ||
+            ai.actionProposal.value !== null ||
             tableActions.managedModal.value !== null ||
             activeDrawerRowKey.value !== null ||
             activeOverlays.value.size > 0,
@@ -3530,6 +3734,7 @@ export function useServerTable<
 
         if (
             tableActions.pendingActionDialog.value !== null ||
+            ai.actionProposal.value !== null ||
             tableActions.managedModal.value !== null ||
             interactions.pendingInteractionConfirm.value !== null ||
             activeDrawerRowKey.value !== null ||
@@ -4411,6 +4616,9 @@ export function useServerTable<
         savePreferences: clientPrefs.savePreferences,
         resetPreferences: async () => {
             await clientPrefs.resetPreferences()
+            if (activeViewId.value === null) {
+                ai.resetFormattingState()
+            }
             const defaults = buildSchemaDefaultColumnState(liveSchema.value)
             wrapMode.value = defaults.wrapMode
             if (Object.keys(columnWrapModes.value).length > 0) {
@@ -4556,8 +4764,11 @@ export function useServerTable<
         batchCommitError: batchEditing.batchCommitError,
         isCommittingBatch: batchEditing.isCommittingBatch,
         stageCellChange: batchEditing.stageCellChange,
-        commitBatchChanges: batchEditing.commitBatchChanges,
-        discardBatchChanges: batchEditing.discardBatchChanges,
+        revertCellChange: batchEditing.revertCellChange,
+        discardAiStagedChanges,
+        aiStagedCount: batchEditing.aiStagedCount,
+        commitBatchChanges,
+        discardBatchChanges,
         pinRow,
         pinnedRowCache: pinnedRowCache as Readonly<Ref<Record<string, TableRow<TCells>>>>,
         isCommandPaletteOpen: isCommandPaletteOpen as Readonly<Ref<boolean>>,
@@ -4589,6 +4800,14 @@ export function useServerTable<
         scrollToRow,
         remeasure,
         virtualChunkStats,
+        formattingRules,
+        draftFormattingRules: draftFormattingRules as Readonly<typeof draftFormattingRules>,
+        effectiveFormattingRules,
+        evaluatedFormatting,
+        canEditFormattingRules,
+        setDraftFormattingRules,
+        saveFormattingRules,
+        countFormattingRuleMatches,
         ai,
     }
 

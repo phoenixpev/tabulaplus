@@ -156,6 +156,46 @@ final class TableSubTableController
         );
     }
 
+    public function aiActionPropose(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleProposeActionForTable($table, $request),
+        );
+    }
+
+    public function aiActionItems(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleActionItemsForTable($table, $request),
+        );
+    }
+
+    public function aiBatchEdits(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleBatchEditsForTable($table, $request),
+        );
+    }
+
+    public function aiConditionalFormatting(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleConditionalFormattingForTable($table, $request),
+        );
+    }
+
+    public function aiFormula(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleFormulaForTable($table, $request),
+        );
+    }
+
     private function resolveAiController(): TableAiController
     {
         return $this->aiController ?? Container::getInstance()->make(TableAiController::class);
