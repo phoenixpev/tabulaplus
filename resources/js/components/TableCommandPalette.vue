@@ -25,6 +25,7 @@ const emit = defineEmits<{
     close: []
     'open-export': []
     'open-import': []
+    'open-formatting': []
 }>()
 
 const plugin = useTabulaContext()
@@ -179,6 +180,16 @@ const allCommands = computed<CommandItem[]>(() => {
             label: translate(schema, plugin.t, 'imports.label'),
             keywords: 'import csv xlsx upload',
             execute: () => emit('open-import'),
+        })
+    }
+
+    if (schema.capabilities.conditional_formatting) {
+        list.push({
+            id: 'utility:formatting',
+            category: 'Appearance',
+            label: translate(schema, plugin.t, 'formatting.command_label'),
+            keywords: 'conditional formatting highlight color rules style',
+            execute: () => emit('open-formatting'),
         })
     }
 

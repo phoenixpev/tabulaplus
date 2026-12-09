@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
 use Tabula\Filters\Filter;
+use Tabula\Formatting\ConditionalFormattingSanitizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\Views\Modes\TableViewMode;
@@ -280,6 +281,18 @@ final readonly class SavedViewData
             if ($cols !== []) {
                 $sanitized['columns'] = $cols;
             }
+        }
+
+        if ($config->allowsConditionalFormatting() && array_key_exists('formatting_rules', $state)) {
+            $resolvedRequest = $request ?? $builder?->request() ?? Request::create('/');
+            $resolvedBuilder = $builder ?? ($table !== null ? TableBuilder::resolve($table, $config, $resolvedRequest) : null);
+            $sanitized['formatting_rules'] = ConditionalFormattingSanitizer::sanitizeForRead(
+                rawRules: $state['formatting_rules'],
+                config: $config,
+                visibleColumns: $visibleColumns,
+                builder: $resolvedBuilder,
+                request: $resolvedRequest,
+            );
         }
 
         return $sanitized;

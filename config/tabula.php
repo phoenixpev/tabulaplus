@@ -93,6 +93,13 @@ return [
     'charts' => [
         'max_buckets' => 60,
     ],
+    'formatting' => [
+        'enabled' => false,
+        'max_rules_per_view' => 20,
+        'max_condition_depth' => 2,
+        'max_predicates_per_rule' => 10,
+        'max_in_values' => 50,
+    ],
     'actions' => [
         'allowed_artisan_commands' => null,
     ],

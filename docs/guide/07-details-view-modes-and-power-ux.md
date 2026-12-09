@@ -159,6 +159,63 @@ Requires an authenticated user. Acquires short-lived leases via `POST {uri}/set`
 
 ---
 
+## User-Configurable Conditional Formatting Rules
+
+Enable per-user and view-scoped row/cell highlighting rules without custom PHP deployments via `$config->allowConditionalFormatting()` *(disabled by default)*:
+
+```php
+use Illuminate\Http\Request;
+use Tabula\Enums\FormattingMergeStrategy;
+use Tabula\Enums\FormattingPrecedence;
+use Tabula\Formatting\ConditionalFormattingRule;
+use Tabula\TableConfig;
+use Tabula\Views\PresetView;
+
+public function configure(TableConfig $config): void
+{
+    $config
+        ->allowSavedViews(true, allowShared: true)
+        ->allowConditionalFormatting(
+            enabled: true,
+            maxRules: 20,
+            maxConditionDepth: 2,
+            maxPredicatesPerRule: 10,
+            precedence: FormattingPrecedence::PhpWins,       // or UserWins
+            mergeStrategy: FormattingMergeStrategy::FirstMatch, // or Merge
+            allowRowScope: true,
+            allowCellScope: true,
+            allowColumnComparison: true,
+            allowCuratedPalette: true,
+            allowExportStyling: false,
+            authorize: fn (Request $request): bool => $request->user() !== null,
+        );
+}
+
+public function presetViews(): array
+{
+    return [
+        PresetView::make('exceptions', 'Exceptions')
+            ->formattingRules([
+                ConditionalFormattingRule::row('over-budget', 'Over Budget')
+                    ->whenColumn('actual_spend', '>', 'budget_amount')
+                    ->tone('danger')
+                    ->emphasis('border_start'),
+                ConditionalFormattingRule::cell('due-soon', 'Due Within 3 Days', targetColumn: 'due_date')
+                    ->when('due_date', 'within_days', 3)
+                    ->andWhen('paid_at', 'is_null')
+                    ->tone('warning')
+                    ->indicator('badge', label: 'Due soon'),
+            ]),
+    ];
+}
+```
+
+- **Zero-migration & zero-overhead design:** Rules persist inside existing `SavedViewData` (`state.formatting_rules`) and `ColumnPreferences` (`formatting_rules`) payloads with no database migrations. On read, rules evaluate purely in memory against serialized `TableRow.cells` (**zero extra SQL queries**); when disabled (`capabilities.conditional_formatting === false`), neither the lazy `<TableFormattingRulesModal>` component nor the `conditionalFormatting` evaluator chunk is fetched.
+- **Column eligibility & `MaskedTextCell` safety:** `ConditionalFormattingFieldResolver` derives eligible fields (`number`, `date`, `boolean`, `enum`, `text`) and operators from visible columns. `MaskedTextCell`, `ActionButtonCell`, `AvatarCell`, `TagListCell`, and multi-`SelectCell` columns are excluded automatically; opt out any other column via `Column::allowConditionalFormatting(false)` (calling `allowConditionalFormatting(true)` on a `MaskedTextCell` throws `InvalidArgumentException`). `ConditionalFormattingSanitizer` enforces `422` validation on save (`TableSetController`), silently prunes stale/unauthorized/masked column references per viewer on read, and strips conditional formatting from `publicEmbed` payloads (`TablePayloadSerializer::stripPayloadForEmbed()`).
+- **Injection-free styling & UI entrypoints:** Styles accept only allowlisted semantic tones (`neutral`, `info`, `success`, `warning`, `danger`, `muted`), curated palettes (`emerald`, `sky`, `amber`, `rose`, `indigo`, `violet`, `teal`, `slate`), emphases (`subtle`, `tinted`, `border_start`), font weights, text decorations, indicators (`dot`, `icon`, `badge`), and plain-text tooltips. Users open the rule builder from the toolbar trigger (`[data-tabula-formatting-trigger]`), a column header menu (`[data-tabula-col-add-formatting]`), or the Command Palette; non-owners of locked team views or preset views open the drawer in read-only inspection mode with a one-click duplicate action.
+
+---
+
 ## Public Signed Embeds (`publicEmbed`) & Response Caching (`cache`)
 
 ### Read-Only Public Embeds
