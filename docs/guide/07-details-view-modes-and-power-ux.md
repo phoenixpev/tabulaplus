@@ -236,20 +236,30 @@ $config->ai(static function (AiConfig $ai): void {
         ->query(true)
         ->summarize(true)
         ->importAssist(true)
+        ->whatIfSimulation(true) // strictly opt-in (default false)
         ->mergeMode('merge') // 'merge' (default) or 'replace'
         ->examplePrompts([
             'High-value pending orders from last 30 days',
             'Top 50 overdue shipments sorted by amount',
+        ])
+        ->whatIfSimulationExamplePrompts([
+            '10% discount on paid orders',
+            '+$5 surcharge on priority shipments by status',
         ])
         ->systemContext('Amounts are stored in minor units (cents).')
         ->maxPromptLength(500)
         ->maxOutputTokens(1024)
         ->cacheTtlSeconds(300)
         ->summaryCacheTtlSeconds(120)
+        ->whatIfSimulationCacheTtlSeconds(120)
+        ->whatIfSimulationMaxRows(25000)
+        ->whatIfSimulationMaxGroups(25)
         ->throttle('20,1')
         ->dailyLimit(100)
         ->excludeColumns(['internal_cost_cents'])
+        ->whatIfSimulationExcludeColumns(['margin_cents'])
         ->excludeFilters(['internal_audit_flag'])
+        ->authorizeWhatIfSimulation(fn (Request $req): bool => $req->user() !== null)
         ->authorize(fn (Request $req): bool => $req->user() !== null);
 });
 ```
@@ -257,6 +267,7 @@ $config->ai(static function (AiConfig $ai): void {
 - **Natural-language query translation (`POST {uri}/ai/query`):** `AiSchemaSanitizer` builds `AiTableSchema` (with `toOutputJsonSchema()` generating a Draft 2020-12 JSON Schema constrained to authorized columns, filters, sorts, tabs, presets, groups, view modes, and date windows, placing `explanation` before `proposed_state` with schema field descriptions to improve structured-output adherence). `AiQueryProposalValidator` validates the driver's `AiQueryDriverResponse` through `TableRequestValidator` and returns an `AiQueryProposal` (`applied_chips`, `patch`, `validated_state`, `dropped_fields`, `ambiguities`, `confidence`). On the frontend, `<TableToolbar>` and `<TableCommandPalette>` (`Ask AI: "..."` fallback) open the lazy `<TableAiAssistantBar>` where users can toggle individual chips, click **Apply**, refine, dismiss, or **Undo** (`undoLastAiQuery()`).
 - **Aggregate executive summary (`POST {uri}/ai/summarize`):** Runs `TableQueryEngine` for counts, summaries, grouped subtotals, charts, and tab counts into `AiAggregateSnapshot` (sending zero raw rows unless `allowRowSample(true, maxRows: 5)` and optional `redactSampleRow()` are opted in). `<TableAiSummaryDrawer>` renders the headline, bullets, privacy badge, severity-tagged anomalies (`info` | `warning` | `critical`), and clickable `suggested_follow_ups` that pre-fill `<TableAiAssistantBar>`.
 - **Smart import mapping (`POST {uri}/ai/import-assist`):** Analyzes uploaded CSV/XLSX headers against `ImportColumn` definitions (without sending cell values unless `allowImportSampleValues(true)` is opted in). Inside `<TableImportModal>`, `<TableAiImportSuggestions>` displays confidence-scored header mappings, normalization hints (`trim`, `lowercase`, `uppercase`, `date_format`, `currency_strip`, `boolean_map`, `enum_map`, `custom`), and one-click application to the column mapping state.
+- **Read-only "What-If" impact simulation (`POST {uri}/ai/what-if`):** Opt in via `$ai->whatIfSimulation(true)` (requires a driver implementing `Tabula\Contracts\TableAiSimulationDriver`, such as built-in `'array'` or `'gemini'`; custom legacy drivers implementing only `TableAiDriver` return HTTP `503` `ai_driver_unavailable` with `reason: 'unsupported_capability'`). `AiSchemaSanitizer::buildWhatIfCatalog()` exposes only actor-authorized, non-sensitive numeric/currency columns (`MoneyColumn`/`NumberColumn`) and dimensions (`RowGroup`, `EnumColumn`, `BooleanColumn`) into a Draft 2020-12 structured output schema without sending any row data. `AiWhatIfSimulationValidator` validates `TableAiSimulationDriver::proposeWhatIfSimulation()` or zero-LLM `spec_override` tweaks across 7 closed-world operations (`discount_percent`, `markup_percent`, `multiply_percent`, `add_constant`, `set_constant`, `cap_max`, `floor_min`), optional bounds (`clamp_min`, `clamp_max`), non-negative guards, and `scope_patch`. `AiWhatIfSimulationEngine` then computes live Before/After/Delta impacts strictly inside `$table->query()` + actor scope using parameterized aggregate SQL (`AiWhatIfSqlCompiler`) or bounded `chunked_php` fallback (`whatIfSimulationMaxRows`), grouping strictly by ISO-4217 currency (`multi_currency: true`, `summary: null`, `combined_total_omitted_reason: 'heterogeneous_currencies'` when `> 1` currency) and capping dimension breakdowns with a reconciled `__tabula_other__` bucket. On the frontend, `<TableAiWhatIfDrawer>` renders read-only Before/After cards, inline `spec_override` recalculation (`0` LLM tokens), and safe filter/handoff actions.
 
 > **Security, Events & Testing:** See [AI Assistant Privacy & Proposal Validation](09-security-datasources-cli-and-testing.md#ai-assistant-privacy--proposal-validation) and [Testing AI Tables (`Tabula::fakeAi()`)](09-security-datasources-cli-and-testing.md#testing-ai-tables-tabulafakeai).
 

@@ -50,6 +50,8 @@ import type {
     AiImportAssistResponse,
     AiQueryProposalResponse,
     AiSummaryResponse,
+    AiWhatIfSimulationResponse,
+    AiWhatIfSpecOverride,
     BatchComponentInteractionItem,
     BatchComponentInteractionResponse,
     BulkActionBatchStatus,
@@ -211,6 +213,7 @@ export interface DataTableUiClasses {
     aiBar?: string | undefined
     aiProposal?: string | undefined
     aiSummaryDrawer?: string | undefined
+    aiWhatIfDrawer?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -523,6 +526,7 @@ export interface UseTableAiReturn {
     canQuery: ComputedRef<boolean>
     canSummarize: ComputedRef<boolean>
     canImportAssist: ComputedRef<boolean>
+    canWhatIfSimulation: ComputedRef<boolean>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
     proposal: Readonly<Ref<AiQueryProposalResponse | null>>
@@ -539,6 +543,11 @@ export interface UseTableAiReturn {
     importAssist: Readonly<Ref<AiImportAssistResponse | null>>
     importAssistError: Readonly<Ref<string | null>>
     importAssistErrorDetail: Readonly<Ref<string | null>>
+    whatIfStatus: Readonly<Ref<AiAsyncStatus>>
+    whatIfPrompt: Readonly<Ref<string>>
+    whatIfResult: Readonly<Ref<AiWhatIfSimulationResponse | null>>
+    whatIfError: Readonly<Ref<string | null>>
+    whatIfErrorDetail: Readonly<Ref<string | null>>
     setPrompt: (value: string) => void
     submitAiQuery: (
         prompt: string,
@@ -552,6 +561,13 @@ export interface UseTableAiReturn {
     clearAiSummary: () => void
     requestAiImportAssist: (importToken: string) => Promise<AiImportAssistResponse | null>
     applyAiImportSuggestions: (minConfidence?: number) => Record<string, string>
+    setWhatIfPrompt: (value: string) => void
+    submitWhatIfSimulation: (prompt?: string) => Promise<AiWhatIfSimulationResponse | null>
+    recalculateWhatIfSimulation: (
+        override: AiWhatIfSpecOverride,
+    ) => Promise<AiWhatIfSimulationResponse | null>
+    applyWhatIfScopeToView: () => boolean
+    clearWhatIfSimulation: () => void
     cancelAiRequests: () => void
 }
 
@@ -994,6 +1010,12 @@ export type DataTableNamedSlots<
           }) => unknown)
         | undefined
     'ai-summary'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              ai: UseTableAiReturn
+          }) => unknown)
+        | undefined
+    'ai-what-if'?:
         | ((props: {
               table: UseServerTableReturn<TCells>
               ai: UseTableAiReturn
