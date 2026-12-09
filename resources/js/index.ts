@@ -147,6 +147,9 @@ export const TableAiAssistantBar = defineAsyncComponent(
 export const TableAiActionConfirmModal = defineAsyncComponent(
     () => import('@tabula/components/TableAiActionConfirmModal.vue'),
 )
+export const TableAiBatchEditReview = defineAsyncComponent(
+    () => import('@tabula/components/TableAiBatchEditReview.vue'),
+)
 export const TableAiSummaryDrawer = defineAsyncComponent(
     () => import('@tabula/components/TableAiSummaryDrawer.vue'),
 )

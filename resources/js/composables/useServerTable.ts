@@ -119,6 +119,7 @@ import type {
 } from '../types/state'
 import type { TransportConnection } from '../types/transport'
 import type {
+    BatchComponentInteractionResponse,
     CreateSnapshotResponse,
     DeleteViewResponse,
     FilterOptionsResponse,
@@ -1604,9 +1605,31 @@ export function useServerTable<
         closeActionDialog: tableActions.closeActionDialog,
         executeConfirmedAiAction: tableActions.executeConfirmedAiAction,
         validateActionFieldWithPrecognition: tableActions.validateActionFieldWithPrecognition,
+        selectedRowKeys: tableActions.selectedKeys,
+        dirtyCells: batchEditing.dirtyCells,
+        stageCellChange: batchEditing.stageCellChange,
+        toggleBatchEditMode: batchEditing.toggleBatchEditMode,
         pluginTranslator: pluginContext.t,
         onError: options.onError,
     })
+
+    async function commitBatchChanges(): Promise<BatchComponentInteractionResponse<TCells>> {
+        const response = await batchEditing.commitBatchChanges()
+        if (response.ok === true && batchEditing.aiStagedCount.value === 0) {
+            ai.clearAiBatchEdit()
+        }
+        return response
+    }
+
+    function discardBatchChanges(): void {
+        batchEditing.discardBatchChanges()
+        ai.clearAiBatchEdit()
+    }
+
+    function discardAiStagedChanges(): void {
+        batchEditing.discardAiStagedChanges()
+        ai.clearAiBatchEdit()
+    }
 
     watch(error, (nextErr) => {
         if (nextErr) {
@@ -4391,8 +4414,11 @@ export function useServerTable<
         batchCommitError: batchEditing.batchCommitError,
         isCommittingBatch: batchEditing.isCommittingBatch,
         stageCellChange: batchEditing.stageCellChange,
-        commitBatchChanges: batchEditing.commitBatchChanges,
-        discardBatchChanges: batchEditing.discardBatchChanges,
+        revertCellChange: batchEditing.revertCellChange,
+        discardAiStagedChanges,
+        aiStagedCount: batchEditing.aiStagedCount,
+        commitBatchChanges,
+        discardBatchChanges,
         pinRow,
         pinnedRowCache: pinnedRowCache as Readonly<Ref<Record<string, TableRow<TCells>>>>,
         isCommandPaletteOpen: isCommandPaletteOpen as Readonly<Ref<boolean>>,

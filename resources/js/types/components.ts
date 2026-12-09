@@ -50,6 +50,7 @@ import type {
     ActionExecutionPayload,
     ActionResult,
     AiActionProposalResponse,
+    AiBatchEditStagingResponse,
     AiImportAssistResponse,
     AiQueryProposalResponse,
     AiSummaryResponse,
@@ -206,6 +207,7 @@ export interface DataTableUiClasses {
     sidebar?: string | undefined
     charts?: string | undefined
     batchBar?: string | undefined
+    batchDiffPanel?: string | undefined
     commandPalette?: string | undefined
     contextMenu?: string | undefined
     realtimeBanner?: string | undefined
@@ -252,6 +254,19 @@ export interface TabulaEchoClient {
     leave?: ((channel: string) => void) | undefined
 }
 
+export interface StageCellChangeOptions {
+    interaction?: string | undefined
+    payload?: Record<string, unknown> | undefined
+    version?: string | null | undefined
+    originalValue?: unknown
+    source?: 'user' | 'ai' | undefined
+    rowLabel?: string | null | undefined
+    columnLabel?: string | null | undefined
+    currentDisplay?: string | null | undefined
+    proposedDisplay?: string | null | undefined
+    requiresConfirm?: boolean | undefined
+}
+
 export interface DirtyCellChange {
     rowKey: string
     column: string
@@ -260,6 +275,12 @@ export interface DirtyCellChange {
     originalValue: unknown
     payload: Record<string, unknown>
     version: string | null
+    source?: 'user' | 'ai' | undefined
+    rowLabel?: string | null | undefined
+    columnLabel?: string | null | undefined
+    currentDisplay?: string | null | undefined
+    proposedDisplay?: string | null | undefined
+    requiresConfirm?: boolean | undefined
 }
 
 export type ClipboardFormat = 'tsv' | 'markdown' | 'json'
@@ -511,6 +532,8 @@ export type AiQueryStatus = 'idle' | 'loading' | 'proposal' | 'applied' | 'error
 
 export type AiAsyncStatus = 'idle' | 'loading' | 'ready' | 'error'
 
+export type AiAssistantMode = 'query' | 'action' | 'batch_edits'
+
 export type AiActionProposalStatus =
     | 'idle'
     | 'proposing'
@@ -527,6 +550,8 @@ export interface AiActionDriftState {
     actual_count?: number | undefined
     drift_reason?: string | undefined
 }
+
+export type AiBatchEditStatus = 'idle' | 'loading' | 'staged' | 'error'
 
 export interface UseTableAiOptions {
     schema: ComputedRef<TableSchema> | Readonly<Ref<TableSchema>>
@@ -567,6 +592,17 @@ export interface UseTableAiOptions {
               onUpdateErrors: (nextErrors: Record<string, string[]>) => void
           }) => Promise<boolean>)
         | undefined
+    selectedRowKeys?: ComputedRef<readonly string[]> | Readonly<Ref<readonly string[]>> | undefined
+    dirtyCells?: Readonly<Ref<ReadonlyMap<string, DirtyCellChange>>> | undefined
+    stageCellChange?:
+        | ((
+              rowKey: string,
+              columnKey: string,
+              value: unknown,
+              options?: StageCellChangeOptions,
+          ) => void)
+        | undefined
+    toggleBatchEditMode?: ((enabled?: boolean) => void) | undefined
     pluginTranslator?: TabulaTranslator | undefined
     onError?: ((error: Error) => void) | undefined
 }
@@ -577,8 +613,9 @@ export interface UseTableAiReturn {
     canImportAssist: ComputedRef<boolean>
     canProposeAction: ComputedRef<boolean>
     canProposeBulkAction: ComputedRef<boolean>
-    assistantMode: ShallowRef<'query' | 'action'>
-    setAssistantMode: (mode: 'query' | 'action') => void
+    canBatchEdit: ComputedRef<boolean>
+    assistantMode: ShallowRef<AiAssistantMode>
+    setAssistantMode: (mode: AiAssistantMode) => void
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
     proposal: Readonly<Ref<AiQueryProposalResponse | null>>
@@ -610,6 +647,12 @@ export interface UseTableAiReturn {
     actionDangerPhraseInput: Ref<string>
     actionSelectedCount: ComputedRef<number>
     canConfirmAiAction: ComputedRef<boolean>
+    batchEditStatus: Readonly<Ref<AiBatchEditStatus>>
+    batchEditPrompt: Readonly<Ref<string>>
+    batchEditResult: Readonly<Ref<AiBatchEditStagingResponse | null>>
+    batchEditError: Readonly<Ref<string | null>>
+    batchEditErrorDetail: Readonly<Ref<string | null>>
+    batchEditPreservedManualCount: Readonly<Ref<number>>
     setPrompt: (value: string) => void
     submitAiQuery: (
         prompt: string,
@@ -639,6 +682,13 @@ export interface UseTableAiReturn {
     validateAiActionField: (fieldName: string) => Promise<void>
     confirmAiAction: () => Promise<void>
     dismissAiActionProposal: () => void
+    setBatchEditPrompt: (value: string) => void
+    requestAiBatchEdits: (
+        prompt: string,
+        options?: { useSelection?: boolean | undefined; overwriteManual?: boolean | undefined },
+    ) => Promise<AiBatchEditStagingResponse | null>
+    applyBatchEditTargetFilter: () => void
+    clearAiBatchEdit: () => void
     cancelAiRequests: () => void
 }
 
@@ -855,12 +905,11 @@ export interface UseServerTableReturn<
         rowKey: string,
         columnKey: string,
         value: unknown,
-        options?: {
-            interaction?: string | undefined
-            payload?: Record<string, unknown> | undefined
-            version?: string | null | undefined
-        },
+        options?: StageCellChangeOptions,
     ) => void
+    revertCellChange: (rowKey: string, columnKey: string) => void
+    discardAiStagedChanges: () => void
+    aiStagedCount: ComputedRef<number>
     commitBatchChanges: () => Promise<BatchComponentInteractionResponse<TCells>>
     discardBatchChanges: () => void
     pinRow: (rowKey: string, position: 'top' | 'bottom' | false) => void

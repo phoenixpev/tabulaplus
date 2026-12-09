@@ -92,6 +92,23 @@ final class AiProposalException extends RuntimeException
         );
     }
 
+    public static function noEditableColumns(
+        ?string $provider = null,
+        ?string $model = null,
+        string $reason = 'no_editable_columns',
+        ?string $detail = null,
+    ): self {
+        return new self(
+            message: trans('tabula::tabula.ai.no_editable_columns'),
+            httpStatus: 422,
+            errorCode: 'ai_no_editable_columns',
+            provider: $provider,
+            model: $model,
+            reason: $reason,
+            detail: $detail,
+        );
+    }
+
     public static function dataSourceUnsupported(): self
     {
         return self::actionNotAllowed(
@@ -198,6 +215,23 @@ final class AiProposalException extends RuntimeException
             errorCode: 'row_locked',
             reason: 'row_locked',
             extraPayload: $extra,
+        );
+    }
+
+    public static function batchEditTargetRequired(
+        ?string $provider = null,
+        ?string $model = null,
+        string $reason = 'batch_edit_target_required',
+        ?string $detail = null,
+    ): self {
+        return new self(
+            message: trans('tabula::tabula.ai.batch_edit_target_required'),
+            httpStatus: 422,
+            errorCode: 'ai_batch_edit_target_required',
+            provider: $provider,
+            model: $model,
+            reason: $reason,
+            detail: $detail,
         );
     }
 

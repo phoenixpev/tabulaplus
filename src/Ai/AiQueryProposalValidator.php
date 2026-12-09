@@ -38,6 +38,18 @@ final class AiQueryProposalValidator
         'per_page',
     ];
 
+    /** @var list<string> */
+    private const array TARGET_QUERY_ALLOWED_KEYS = [
+        'search',
+        'filters',
+        'sort',
+        'tab',
+        'filter_presets',
+        'date_start',
+        'date_end',
+        'date_period',
+    ];
+
     public function __construct(
         private readonly TableRequestValidator $requestValidator,
     ) {}
@@ -58,8 +70,159 @@ final class AiQueryProposalValidator
         bool $cached = false,
     ): AiQueryProposal {
         $ambiguities = $this->sanitizeAmbiguities($response->ambiguities);
-        $droppedFields = [];
+        $context = $this->extractSchemaContext($schema);
 
+        [$patch, $droppedFields] = $this->sanitizeProposedState(
+            rawProposedState: $response->proposedState,
+            allowedKeys: self::ALLOWED_KEYS,
+            schema: $schema,
+            currentState: $currentState,
+            mergeMode: $mergeMode,
+            context: $context,
+        );
+
+        if ($patch === []) {
+            throw AiProposalException::emptyProposal($ambiguities, $droppedFields);
+        }
+
+        $baseState = $mergeMode === 'merge'
+            ? $this->sanitizeBaseState($table, $config, $currentState, $request)
+            : [];
+
+        $strictConfig = (clone $config)->strictApiValidation(true);
+        $validatedState = $this->validateIteratively(
+            table: $table,
+            strictConfig: $strictConfig,
+            baseState: $baseState,
+            patch: $patch,
+            mergeMode: $mergeMode,
+            request: $request,
+            droppedFields: $droppedFields,
+            ambiguities: $ambiguities,
+        );
+
+        $appliedChips = $this->buildAppliedChips(
+            patch: $patch,
+            filtersByKey: $context['filtersByKey'],
+            colLabels: $context['colLabels'],
+            tabLabels: $context['tabLabels'],
+            presetLabels: $context['presetLabels'],
+            groupLabels: $context['groupLabels'],
+            modeLabels: $context['modeLabels'],
+        );
+
+        return new AiQueryProposal(
+            proposalId: (string) Str::ulid(),
+            validatedState: $validatedState,
+            patch: $patch,
+            appliedChips: $appliedChips,
+            explanation: $this->sanitizeText($response->explanation, 500),
+            confidence: max(0.0, min(1.0, $response->confidence)),
+            ambiguities: $ambiguities,
+            droppedFields: array_values(array_unique($droppedFields)),
+            cached: $cached,
+            schemaHash: $schema->schemaHash,
+            usage: $response->usage,
+        );
+    }
+
+    /**
+     * Sanitize and validate an AI batch-edit target_query payload without throwing emptyProposal()
+     * when the target query is empty or resolves to an unfiltered state.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $targetQuery
+     * @param  array<string, mixed>  $currentState
+     * @return array{
+     *     state: TableQueryState,
+     *     patch: array<string, mixed>,
+     *     chips: list<array{type: string, key: string, label: string, value_label: string}>,
+     *     dropped_fields: list<string>,
+     * }
+     */
+    public function validateTargetQuery(
+        AbstractTable $table,
+        TableConfig $config,
+        AiTableSchema $schema,
+        array $targetQuery,
+        Request $request,
+        string $mergeMode = 'replace',
+        array $currentState = [],
+    ): array {
+        $context = $this->extractSchemaContext($schema);
+
+        [$patch, $droppedFields] = $this->sanitizeProposedState(
+            rawProposedState: $targetQuery,
+            allowedKeys: self::TARGET_QUERY_ALLOWED_KEYS,
+            schema: $schema,
+            currentState: $currentState,
+            mergeMode: $mergeMode,
+            context: $context,
+        );
+
+        $baseState = $mergeMode === 'merge'
+            ? $this->sanitizeBaseState($table, $config, $currentState, $request)
+            : [];
+
+        $strictConfig = (clone $config)->strictApiValidation(true);
+
+        if ($patch === []) {
+            $validatedState = $this->validateFallbackBaseState($table, $strictConfig, $baseState, $mergeMode, $request);
+
+            return [
+                'state' => $validatedState,
+                'patch' => [],
+                'chips' => [],
+                'dropped_fields' => $droppedFields,
+            ];
+        }
+
+        $validatedState = $this->validateIteratively(
+            table: $table,
+            strictConfig: $strictConfig,
+            baseState: $baseState,
+            patch: $patch,
+            mergeMode: $mergeMode,
+            request: $request,
+            droppedFields: $droppedFields,
+            ambiguities: [],
+            throwOnEmpty: false,
+        );
+
+        $appliedChips = $patch !== []
+            ? $this->buildAppliedChips(
+                patch: $patch,
+                filtersByKey: $context['filtersByKey'],
+                colLabels: $context['colLabels'],
+                tabLabels: $context['tabLabels'],
+                presetLabels: $context['presetLabels'],
+                groupLabels: $context['groupLabels'],
+                modeLabels: $context['modeLabels'],
+            )
+            : [];
+
+        return [
+            'state' => $validatedState,
+            'patch' => $patch,
+            'chips' => $appliedChips,
+            'dropped_fields' => array_values(array_unique($droppedFields)),
+        ];
+    }
+
+    /**
+     * @return array{
+     *     filtersByKey: array<string, array<string, mixed>>,
+     *     qbAllowedFields: array<string, array<string, true>>,
+     *     sortableSet: array<string, int>,
+     *     tabLabels: array<string, string>,
+     *     presetLabels: array<string, string>,
+     *     groupLabels: array<string, string>,
+     *     modeLabels: array<string, string>,
+     *     colLabels: array<string, string>,
+     * }
+     */
+    private function extractSchemaContext(AiTableSchema $schema): array
+    {
         $filtersByKey = [];
         $qbAllowedFields = [];
 
@@ -85,19 +248,57 @@ final class AiQueryProposalValidator
             }
         }
 
-        $sortableSet = array_flip($schema->sortableColumns);
-        $tabLabels = $this->mapLabels($schema->tabs);
-        $presetLabels = $this->mapLabels($schema->filterPresets);
-        $groupLabels = $this->mapLabels($schema->groupByOptions);
-        $modeLabels = $this->mapLabels($schema->viewModes);
-        $colLabels = $this->mapLabels($schema->columns);
+        return [
+            'filtersByKey' => $filtersByKey,
+            'qbAllowedFields' => $qbAllowedFields,
+            'sortableSet' => array_flip($schema->sortableColumns),
+            'tabLabels' => $this->mapLabels($schema->tabs),
+            'presetLabels' => $this->mapLabels($schema->filterPresets),
+            'groupLabels' => $this->mapLabels($schema->groupByOptions),
+            'modeLabels' => $this->mapLabels($schema->viewModes),
+            'colLabels' => $this->mapLabels($schema->columns),
+        ];
+    }
 
+    /**
+     * @param  array<string, mixed>  $rawProposedState
+     * @param  list<string>  $allowedKeys
+     * @param  array<string, mixed>  $currentState
+     * @param  array{
+     *     filtersByKey: array<string, array<string, mixed>>,
+     *     qbAllowedFields: array<string, array<string, true>>,
+     *     sortableSet: array<string, int>,
+     *     tabLabels: array<string, string>,
+     *     presetLabels: array<string, string>,
+     *     groupLabels: array<string, string>,
+     *     modeLabels: array<string, string>,
+     *     colLabels: array<string, string>,
+     * }  $context
+     * @return array{0: array<string, mixed>, 1: list<string>}
+     */
+    private function sanitizeProposedState(
+        array $rawProposedState,
+        array $allowedKeys,
+        AiTableSchema $schema,
+        array $currentState,
+        string $mergeMode,
+        array $context,
+    ): array {
+        $filtersByKey = $context['filtersByKey'];
+        $qbAllowedFields = $context['qbAllowedFields'];
+        $sortableSet = $context['sortableSet'];
+        $tabLabels = $context['tabLabels'];
+        $presetLabels = $context['presetLabels'];
+        $groupLabels = $context['groupLabels'];
+        $modeLabels = $context['modeLabels'];
+
+        $droppedFields = [];
         $patch = [];
 
-        foreach ($response->proposedState as $rawKey => $value) {
+        foreach ($rawProposedState as $rawKey => $value) {
             $key = (string) $rawKey;
 
-            if (self::isPrototypePollutionKey($key) || ! in_array($key, self::ALLOWED_KEYS, true)) {
+            if (self::isPrototypePollutionKey($key) || ! in_array($key, $allowedKeys, true)) {
                 $droppedFields[] = $key;
 
                 continue;
@@ -383,51 +584,27 @@ final class AiQueryProposalValidator
             }
         }
 
-        $droppedFields = array_values(array_unique($droppedFields));
+        return [$patch, array_values(array_unique($droppedFields))];
+    }
 
-        if ($patch === []) {
-            throw AiProposalException::emptyProposal($ambiguities, $droppedFields);
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $baseState
+     */
+    private function validateFallbackBaseState(
+        AbstractTable $table,
+        TableConfig $strictConfig,
+        array $baseState,
+        string $mergeMode,
+        Request $request,
+    ): TableQueryState {
+        try {
+            $candidate = $mergeMode === 'merge' ? $baseState : [];
+
+            return $this->requestValidator->validateQueryStateArray($table, $strictConfig, $candidate, $request);
+        } catch (ValidationException) {
+            return $this->requestValidator->validateQueryStateArray($table, $strictConfig, [], $request);
         }
-
-        $baseState = $mergeMode === 'merge'
-            ? $this->sanitizeBaseState($table, $config, $currentState, $request)
-            : [];
-
-        $strictConfig = (clone $config)->strictApiValidation(true);
-        $validatedState = $this->validateIteratively(
-            table: $table,
-            strictConfig: $strictConfig,
-            baseState: $baseState,
-            patch: $patch,
-            mergeMode: $mergeMode,
-            request: $request,
-            droppedFields: $droppedFields,
-            ambiguities: $ambiguities,
-        );
-
-        $appliedChips = $this->buildAppliedChips(
-            patch: $patch,
-            filtersByKey: $filtersByKey,
-            colLabels: $colLabels,
-            tabLabels: $tabLabels,
-            presetLabels: $presetLabels,
-            groupLabels: $groupLabels,
-            modeLabels: $modeLabels,
-        );
-
-        return new AiQueryProposal(
-            proposalId: (string) Str::ulid(),
-            validatedState: $validatedState,
-            patch: $patch,
-            appliedChips: $appliedChips,
-            explanation: $this->sanitizeText($response->explanation, 500),
-            confidence: max(0.0, min(1.0, $response->confidence)),
-            ambiguities: $ambiguities,
-            droppedFields: array_values(array_unique($droppedFields)),
-            cached: $cached,
-            schemaHash: $schema->schemaHash,
-            usage: $response->usage,
-        );
     }
 
     /**
@@ -446,11 +623,16 @@ final class AiQueryProposalValidator
         Request $request,
         array &$droppedFields,
         array $ambiguities,
+        bool $throwOnEmpty = true,
     ): TableQueryState {
         $maxAttempts = 40;
 
         for ($attempt = 0; $attempt < $maxAttempts; $attempt++) {
             if ($patch === []) {
+                if (! $throwOnEmpty) {
+                    return $this->validateFallbackBaseState($table, $strictConfig, $baseState, $mergeMode, $request);
+                }
+
                 throw AiProposalException::emptyProposal($ambiguities, array_values(array_unique($droppedFields)));
             }
 
@@ -468,9 +650,19 @@ final class AiQueryProposalValidator
                     }
                     $patch = [];
 
+                    if (! $throwOnEmpty) {
+                        return $this->validateFallbackBaseState($table, $strictConfig, $baseState, $mergeMode, $request);
+                    }
+
                     throw AiProposalException::emptyProposal($ambiguities, array_values(array_unique($droppedFields)));
                 }
             }
+        }
+
+        if (! $throwOnEmpty) {
+            $patch = [];
+
+            return $this->validateFallbackBaseState($table, $strictConfig, $baseState, $mergeMode, $request);
         }
 
         throw AiProposalException::emptyProposal($ambiguities, array_values(array_unique($droppedFields)));

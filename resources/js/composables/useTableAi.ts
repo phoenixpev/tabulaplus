@@ -12,7 +12,9 @@ import { buildActionFieldInput, normalizeActionFieldErrors } from './useTableAct
 import type {
     AiActionDriftState,
     AiActionProposalStatus,
+    AiAssistantMode,
     AiAsyncStatus,
+    AiBatchEditStatus,
     AiQueryStatus,
     UseTableAiOptions,
     UseTableAiReturn,
@@ -25,6 +27,8 @@ import type {
     AiActionItemsResponse,
     AiActionProposalResponse,
     AiActionProposeRequestPayload,
+    AiBatchEditRequestPayload,
+    AiBatchEditStagingResponse,
     AiImportAssistRequestPayload,
     AiImportAssistResponse,
     AiProposedChip,
@@ -312,17 +316,26 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     const actionDangerAcknowledged = ref(false)
     const actionDangerPhraseInput = ref('')
 
+    const batchEditStatus = shallowRef<AiBatchEditStatus>('idle')
+    const batchEditPrompt = shallowRef('')
+    const batchEditResult = shallowRef<AiBatchEditStagingResponse | null>(null)
+    const batchEditError = shallowRef<string | null>(null)
+    const batchEditErrorDetail = shallowRef<string | null>(null)
+    const batchEditPreservedManualCount = shallowRef(0)
+
     let lastProposalMergeMode: 'merge' | 'replace' | null = null
     let queryController: AbortController | null = null
     let summaryController: AbortController | null = null
     let importController: AbortController | null = null
     let actionProposeController: AbortController | null = null
     let actionItemsController: AbortController | null = null
+    let batchEditController: AbortController | null = null
     let querySeq = 0
     let summarySeq = 0
     let importSeq = 0
     let actionProposeSeq = 0
     let actionItemsSeq = 0
+    let batchEditSeq = 0
     let lastProposedQueryState: NonPaginatedTableQueryState | null = null
     let lastProposedSelection: {
         keys: readonly string[]
@@ -395,27 +408,45 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         )
     })
 
-    const assistantMode = shallowRef<'query' | 'action'>(
-        canQuery.value ? 'query' : canProposeAction.value ? 'action' : 'query',
-    )
+    const canBatchEdit = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            s.ai !== null &&
+                s.ai !== undefined &&
+                s.ai.batch_edits === true &&
+                s.capabilities.ai_batch_edits === true &&
+                s.capabilities.batch_cell_editing === true &&
+                options.endpoints.value.ai_batch_edits,
+        )
+    })
 
-    function setAssistantMode(mode: 'query' | 'action'): void {
-        if (mode === 'action' && !canProposeAction.value) {
-            return
-        }
-        if (mode === 'query' && !canQuery.value) {
+    function isModeEnabled(mode: AiAssistantMode): boolean {
+        if (mode === 'query') return canQuery.value
+        if (mode === 'action') return canProposeAction.value
+        return canBatchEdit.value
+    }
+
+    function resolveFallbackMode(): AiAssistantMode {
+        if (canQuery.value) return 'query'
+        if (canProposeAction.value) return 'action'
+        if (canBatchEdit.value) return 'batch_edits'
+        return 'query'
+    }
+
+    const assistantMode = shallowRef<AiAssistantMode>(resolveFallbackMode())
+
+    function setAssistantMode(mode: AiAssistantMode): void {
+        if (!isModeEnabled(mode)) {
             return
         }
         assistantMode.value = mode
     }
 
     watch(
-        [canQuery, canProposeAction],
-        ([queryOk, actionOk]) => {
-            if (assistantMode.value === 'query' && !queryOk && actionOk) {
-                assistantMode.value = 'action'
-            } else if (assistantMode.value === 'action' && !actionOk && queryOk) {
-                assistantMode.value = 'query'
+        [canQuery, canProposeAction, canBatchEdit],
+        () => {
+            if (!isModeEnabled(assistantMode.value)) {
+                assistantMode.value = resolveFallbackMode()
             }
         },
         { flush: 'sync' },
@@ -546,7 +577,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         return true
     })
 
-    function formatAiError(err: unknown, context: 'query' | 'action' = 'query'): string {
+    function formatAiError(err: unknown, context: AiAssistantMode = 'query'): string {
         const s = options.schema.value
         const t = options.pluginTranslator
 
@@ -576,6 +607,12 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
                     t,
                     context === 'action' ? 'ai.actions.errors.ai_proposal_empty' : 'ai.proposal_empty',
                 )
+            }
+            if (err.code === 'ai_no_editable_columns') {
+                return translate(s, t, 'ai.no_editable_columns')
+            }
+            if (err.code === 'ai_batch_edit_target_required') {
+                return translate(s, t, 'ai.batch_edit_target_required')
             }
             if (err.status === 429 || err.code === 'ai_rate_limited') {
                 return translate(s, t, 'ai.rate_limited')
@@ -637,6 +674,14 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         if (actionItemsController !== null) {
             actionItemsController.abort()
             actionItemsController = null
+        }
+    }
+
+    function abortBatchEditRequest(): void {
+        batchEditSeq++
+        if (batchEditController !== null) {
+            batchEditController.abort()
+            batchEditController = null
         }
     }
 
@@ -758,7 +803,6 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         })
         return response.data
     }
-
     async function submitAiQuery(
         rawPrompt: string,
         requestOptions?: { mergeMode?: 'merge' | 'replace' | undefined },
@@ -1050,12 +1094,152 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         return mergedMapping
     }
 
+    function setBatchEditPrompt(value: string): void {
+        batchEditPrompt.value = value
+    }
+
+    function stageAiBatchEditDrafts(
+        result: AiBatchEditStagingResponse,
+        stageOptions?: { overwriteManual?: boolean | undefined },
+    ): void {
+        if (result.drafts.length > 0) {
+            options.toggleBatchEditMode?.(true)
+        }
+
+        let preservedCount = 0
+        for (const draft of result.drafts) {
+            const cellKey = `${draft.row_key}:${draft.column}`
+            const existing = options.dirtyCells?.value.get(cellKey)
+            if (
+                existing !== undefined &&
+                existing.source !== 'ai' &&
+                stageOptions?.overwriteManual !== true
+            ) {
+                preservedCount++
+                continue
+            }
+
+            options.stageCellChange?.(draft.row_key, draft.column, draft.proposed_value, {
+                interaction: draft.interaction,
+                payload: { value: draft.proposed_value },
+                version: draft._version,
+                originalValue: draft.current_value,
+                source: 'ai',
+                rowLabel: draft.row_label,
+                columnLabel: draft.column_label,
+                currentDisplay: draft.current_display,
+                proposedDisplay: draft.proposed_display,
+                requiresConfirm: draft.requires_confirm,
+            })
+        }
+
+        batchEditPreservedManualCount.value = preservedCount
+    }
+
+    async function requestAiBatchEdits(
+        rawPrompt: string,
+        requestOptions?: { useSelection?: boolean | undefined; overwriteManual?: boolean | undefined },
+    ): Promise<AiBatchEditStagingResponse | null> {
+        batchEditPrompt.value = rawPrompt
+        const trimmed = rawPrompt.trim()
+        const endpoint = options.endpoints.value.ai_batch_edits
+        if (trimmed === '' || !canBatchEdit.value || !endpoint) {
+            return null
+        }
+
+        abortBatchEditRequest()
+        const seq = batchEditSeq
+        const controller = new AbortController()
+        batchEditController = controller
+
+        batchEditStatus.value = 'loading'
+        batchEditError.value = null
+        batchEditErrorDetail.value = null
+        batchEditPreservedManualCount.value = 0
+
+        const selectedKeys =
+            requestOptions?.useSelection !== false
+                ? (options.selectedRowKeys?.value ?? [])
+                : []
+        const body: AiBatchEditRequestPayload = {
+            prompt: trimmed,
+            state: toNonPaginatedQueryState(options.queryState.value),
+            ...(selectedKeys.length > 0 ? { selected_row_keys: [...selectedKeys] } : {}),
+        }
+
+        try {
+            const response = await options.httpClient.request<AiBatchEditStagingResponse>({
+                url: endpoint,
+                method: 'POST',
+                body,
+                signal: controller.signal,
+            })
+
+            if (seq !== batchEditSeq || controller.signal.aborted) {
+                return null
+            }
+
+            batchEditController = null
+            batchEditResult.value = response.data
+            batchEditError.value = null
+            batchEditErrorDetail.value = null
+            stageAiBatchEditDrafts(response.data, {
+                overwriteManual: requestOptions?.overwriteManual,
+            })
+            batchEditStatus.value = 'staged'
+            return response.data
+        } catch (err) {
+            if (isAbortError(err) || seq !== batchEditSeq || controller.signal.aborted) {
+                return null
+            }
+
+            batchEditController = null
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const primaryMessage = formatAiError(err, 'batch_edits')
+            batchEditResult.value = null
+            batchEditError.value = primaryMessage
+            batchEditErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            batchEditStatus.value = 'error'
+            options.onError?.(errObj)
+            return null
+        }
+    }
+
+    function applyBatchEditTargetFilter(): void {
+        const patch = batchEditResult.value?.target_query_patch
+        if (!patch) {
+            return
+        }
+
+        const defaultTab = options.schema.value.tabs[0]?.key ?? null
+        const nextPatch = buildAppliedPatch(
+            patch,
+            cloneQueryState(options.queryState.value),
+            new Set(),
+            'replace',
+            options.schema.value.default_sort,
+            defaultTab,
+        )
+
+        options.applyQueryState(nextPatch)
+    }
+
+    function clearAiBatchEdit(): void {
+        abortBatchEditRequest()
+        batchEditResult.value = null
+        batchEditError.value = null
+        batchEditErrorDetail.value = null
+        batchEditPreservedManualCount.value = 0
+        batchEditStatus.value = 'idle'
+    }
+
     function cancelAiRequests(): void {
         abortQueryRequest()
         abortSummaryRequest()
         abortImportRequest()
         abortActionProposeRequest()
         abortActionItemsRequest()
+        abortBatchEditRequest()
 
         if (queryStatus.value === 'loading') {
             queryStatus.value =
@@ -1071,13 +1255,15 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         if (importAssistStatus.value === 'loading') {
             importAssistStatus.value = importAssist.value !== null ? 'ready' : 'idle'
         }
-        if (actionProposalStatus.value === 'proposing') {
-            actionProposalStatus.value = actionProposal.value !== null ? 'ready' : 'idle'
-        } else if (
+        if (
+            actionProposalStatus.value === 'proposing' ||
             actionProposalStatus.value === 'loading_items' ||
             actionProposalStatus.value === 'refreshing'
         ) {
             actionProposalStatus.value = actionProposal.value !== null ? 'ready' : 'idle'
+        }
+        if (batchEditStatus.value === 'loading') {
+            batchEditStatus.value = batchEditResult.value !== null ? 'staged' : 'idle'
         }
     }
 
@@ -1570,6 +1756,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         canImportAssist,
         canProposeAction,
         canProposeBulkAction,
+        canBatchEdit,
         assistantMode,
         setAssistantMode,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,
@@ -1603,6 +1790,12 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         actionDangerPhraseInput,
         actionSelectedCount,
         canConfirmAiAction,
+        batchEditStatus: batchEditStatus as Readonly<Ref<AiBatchEditStatus>>,
+        batchEditPrompt: batchEditPrompt as Readonly<Ref<string>>,
+        batchEditResult: batchEditResult as Readonly<Ref<AiBatchEditStagingResponse | null>>,
+        batchEditError: batchEditError as Readonly<Ref<string | null>>,
+        batchEditErrorDetail: batchEditErrorDetail as Readonly<Ref<string | null>>,
+        batchEditPreservedManualCount: batchEditPreservedManualCount as Readonly<Ref<number>>,
         setPrompt,
         submitAiQuery,
         toggleProposalChip,
@@ -1623,6 +1816,10 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         validateAiActionField,
         confirmAiAction,
         dismissAiActionProposal,
+        setBatchEditPrompt,
+        requestAiBatchEdits,
+        applyBatchEditTargetFilter,
+        clearAiBatchEdit,
         cancelAiRequests,
     }
 }

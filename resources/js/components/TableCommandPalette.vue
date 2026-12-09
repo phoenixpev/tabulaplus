@@ -28,6 +28,7 @@ const emit = defineEmits<{
     'open-ai-query': [prompt?: string]
     'open-ai-action': []
     'open-ai-summary': []
+    'open-ai-batch-edits': []
 }>()
 
 const plugin = useTabulaContext()
@@ -257,6 +258,16 @@ const allCommands = computed<CommandItem[]>(() => {
             label: 'Summarize current view with AI',
             keywords: 'ai summarize summary aggregates insights anomalies',
             execute: () => emit('open-ai-summary'),
+        })
+    }
+
+    if (props.table.ai?.canBatchEdit.value) {
+        list.push({
+            id: 'ai:batch_edits',
+            category: 'AI',
+            label: 'Stage batch cell edits with AI',
+            keywords: 'ai batch edit stage bulk update cells',
+            execute: () => emit('open-ai-batch-edits'),
         })
     }
 

@@ -73,6 +73,7 @@ export interface TableCapabilities {
     ai_import_assist?: boolean | undefined
     ai_actions?: boolean | undefined
     ai_bulk_actions?: boolean | undefined
+    ai_batch_edits?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -473,6 +474,9 @@ export interface TableAiSchema {
     actions?: boolean | undefined
     bulk_actions?: boolean | undefined
     require_typed_confirm_for_danger?: boolean | undefined
+    batch_edits?: boolean | undefined
+    batch_edit_max_changes?: number | undefined
+    batch_edit_example_prompts?: string[] | undefined
     max_prompt_length: number
     merge_mode: 'merge' | 'replace'
     example_prompts: string[]

@@ -231,41 +231,51 @@ Tabula::extendAiDriver('openai', fn ($app, array $cfg) => $app->make(OpenAiTable
 
 ```php
 // Inside AbstractTable::configure(TableConfig $config):
-$config->ai(static function (AiConfig $ai): void {
-    $ai->driver('openai') // optional override; falls back to config('tabula.ai.driver')
-        ->query(true)
-        ->summarize(true)
-        ->importAssist(true)
-        ->actions(true)     // opt-in AI proposal support for rowActions() marked ->aiCallable()
-        ->bulkActions(true) // opt-in AI proposal support for bulkActions() marked ->aiCallable()
-        ->authorizeActions(fn (Request $req): bool => $req->user()?->can('run-actions') ?? false)
-        ->authorizeBulkActions(fn (Request $req): bool => $req->user()?->can('run-bulk-actions') ?? false)
-        ->maxActionAffectedRows(2000)
-        ->actionPreviewColumns(['order_number', 'status', 'amount_cents'])
-        ->actionTokenTtlSeconds(300)
-        ->requireTypedConfirmForDanger(true)
-        ->mergeMode('merge') // 'merge' (default) or 'replace'
-        ->examplePrompts([
-            'High-value pending orders from last 30 days',
-            'Top 50 overdue shipments sorted by amount',
-        ])
-        ->systemContext('Amounts are stored in minor units (cents).')
-        ->maxPromptLength(500)
-        ->maxOutputTokens(1024)
-        ->cacheTtlSeconds(300)
-        ->summaryCacheTtlSeconds(120)
-        ->throttle('20,1')
-        ->dailyLimit(100)
-        ->excludeColumns(['internal_cost_cents'])
-        ->excludeFilters(['internal_audit_flag'])
-        ->authorize(fn (Request $req): bool => $req->user() !== null);
-});
+$config
+    ->allowBatchCellEditing(enabled: true, transactional: true, maxChangesPerBatch: 200)
+    ->ai(static function (AiConfig $ai): void {
+        $ai->driver('openai') // optional override; falls back to config('tabula.ai.driver')
+            ->query(true)
+            ->summarize(true)
+            ->importAssist(true)
+            ->actions(true)     // opt-in AI proposal support for rowActions() marked ->aiCallable()
+            ->bulkActions(true) // opt-in AI proposal support for bulkActions() marked ->aiCallable()
+            ->authorizeActions(fn (Request $req): bool => $req->user()?->can('run-actions') ?? false)
+            ->authorizeBulkActions(fn (Request $req): bool => $req->user()?->can('run-bulk-actions') ?? false)
+            ->maxActionAffectedRows(2000)
+            ->actionPreviewColumns(['order_number', 'status', 'amount_cents'])
+            ->actionTokenTtlSeconds(300)
+            ->requireTypedConfirmForDanger(true)
+            ->batchEdits(enabled: true, maxChanges: 50, requireTarget: false) // requires allowBatchCellEditing(true)
+            ->mergeMode('merge') // 'merge' (default) or 'replace'
+            ->examplePrompts([
+                'High-value pending orders from last 30 days',
+                'Top 50 overdue shipments sorted by amount',
+            ])
+            ->batchEditExamplePrompts([
+                'Mark selected pending orders as priority',
+                'Set shipping notes to Expedited on pending orders over $500',
+            ])
+            ->systemContext('Amounts are stored in minor units (cents).')
+            ->maxPromptLength(500)
+            ->maxOutputTokens(1024)
+            ->cacheTtlSeconds(300)
+            ->summaryCacheTtlSeconds(120)
+            ->throttle('20,1')
+            ->dailyLimit(100)
+            ->excludeColumns(['internal_cost_cents'])
+            ->excludeEditableColumns(['approved_by'])
+            ->excludeFilters(['internal_audit_flag'])
+            ->authorize(fn (Request $req): bool => $req->user() !== null)
+            ->authorizeBatchEdits(fn (Request $req): bool => $req->user()?->can('update', Order::class) === true);
+    });
 ```
 
 - **Natural-language query translation (`POST {uri}/ai/query`):** `AiSchemaSanitizer` builds `AiTableSchema` (with `toOutputJsonSchema()` generating a Draft 2020-12 JSON Schema constrained to authorized columns, filters, sorts, tabs, presets, groups, view modes, and date windows, placing `explanation` before `proposed_state` with schema field descriptions to improve structured-output adherence). `AiQueryProposalValidator` validates the driver's `AiQueryDriverResponse` through `TableRequestValidator` and returns an `AiQueryProposal` (`applied_chips`, `patch`, `validated_state`, `dropped_fields`, `ambiguities`, `confidence`). On the frontend, `<TableToolbar>` and `<TableCommandPalette>` (`Ask AI: "..."` fallback) open the lazy `<TableAiAssistantBar>` where users can toggle individual chips, click **Apply**, refine, dismiss, or **Undo** (`undoLastAiQuery()`).
 - **Aggregate executive summary (`POST {uri}/ai/summarize`):** Runs `TableQueryEngine` for counts, summaries, grouped subtotals, charts, and tab counts into `AiAggregateSnapshot` (sending zero raw rows unless `allowRowSample(true, maxRows: 5)` and optional `redactSampleRow()` are opted in). `<TableAiSummaryDrawer>` renders the headline, bullets, privacy badge, severity-tagged anomalies (`info` | `warning` | `critical`), and clickable `suggested_follow_ups` that pre-fill `<TableAiAssistantBar>`.
 - **Smart import mapping (`POST {uri}/ai/import-assist`):** Analyzes uploaded CSV/XLSX headers against `ImportColumn` definitions (without sending cell values unless `allowImportSampleValues(true)` is opted in). Inside `<TableImportModal>`, `<TableAiImportSuggestions>` displays confidence-scored header mappings, normalization hints (`trim`, `lowercase`, `uppercase`, `date_format`, `currency_strip`, `boolean_map`, `enum_map`, `custom`), and one-click application to the column mapping state.
 - **Confirmed row & bulk actions (`POST {uri}/ai/action/propose` + `POST {uri}/ai/action/items`):** Drivers implementing the companion interface `Tabula\Contracts\TableAiActionDriver extends TableAiDriver` (including built-in `GeminiAiDriver` and `ArrayFakeAiDriver`) propose one allowlisted action from `AiActionCatalog`, optional constrained `target_query` / `current_selection` / `context_row`, and draft `input_values`. Both propose and items endpoints are strictly read-only: Tabula resolves the full set of eligible rows using per-row authorization, eligibility, cohort, and `RowLockManager` checks, mints an AAD-bound `tb_ai_act_` HMAC-SIV confirmation token (`AiActionTokenCodec`), and opens the lazy `<TableAiActionConfirmModal>` (`0 KB` entry bundle cost) so humans can paginate/search all affected rows, deselect items (`bulk`) or choose a single candidate (`row`), edit fields with Precognition, confirm danger phrases (`ForceDeleteAction` defaults to `'DELETE'`), and commit via standard `POST {uri}/action` with `Idempotency-Key` and TOCTOU verification (`409 selection_drift` / `ai_action_expired` / `preview_stale` / `row_locked` + zero-LLM `refresh: true` recovery). Optionally bridges runtime `DryRunConfig` evaluations when present.
+- **AI-staged inline/batch cell edits (`POST {uri}/ai/batch-edits`):** Protected by double opt-in gating (`$config->allowBatchCellEditing(true)` + `$ai->batchEdits(true)`), `TableAiBatchEditDriver` (an optional extension of `TableAiDriver` implemented by `GeminiAiDriver`, `NullAiDriver`, and `ArrayFakeAiDriver`) receives only `AiTableSchema` and allowlisted `AiEditableColumnDescriptor` metadata (`EditableTextCell`, `EditableNumberCell`, `EditableMoneyCell`, `EditableDateCell`, `SelectCell`, `ToggleCell`, `CheckboxCell` — excluding `MaskedTextCell`, computed/aggregate columns, sensitive/excluded columns, unauthorized interactions, and dot-relation columns without `allowRelationSave()`). `AiBatchEditStager` resolves candidate rows strictly via `$table->query()` / `DataSource` (`selected`, `current_view`, or validated `query` scope; optionally requiring an active filter/search/tab/date constraint via `requireTarget: true`), runs `authorizeMany()`, enforces per-cell authorization, skips locked rows (`lockOnEdit`), validates against Laravel rules, filters no-op edits, and caps drafts at `min($config->getMaxChangesPerBatch(), $ai->getMaxBatchEditChanges())` **without writing to the database**. The frontend enters batch edit mode with inline `CellDirtyDiffStrip` diffs (`before → after` + per-cell revert), preserves existing manual dirty edits by default, and surfaces `<TableAiBatchEditReview>` inside `<TableBatchEditBar>` (including `requires_confirm` warnings, skipped/dropped summaries, and **Filter to affected**), requiring an explicit human click on **Save changes** (`POST {uri}/set` `batch_component_interaction`) to persist.
 
 > **Security, Events & Testing:** See [AI Assistant Privacy & Proposal Validation](09-security-datasources-cli-and-testing.md#ai-assistant-privacy--proposal-validation) and [Testing AI Tables (`Tabula::fakeAi()`)](09-security-datasources-cli-and-testing.md#testing-ai-tables-tabulafakeai).
 
