@@ -14,6 +14,7 @@ import {
 } from '../utils/cellOptions'
 import { handleMenuKeydown, handleMenuTriggerKeydown } from '../utils/menuKeyboard'
 import { BADGE_TONE_CLASSES } from '../utils/styles'
+import CellDirtyDiffStrip from './CellDirtyDiffStrip.vue'
 import SelectCellOverflowModal from './SelectCellOverflowModal.vue'
 import { useTabulaCellEnv } from './cellEnv'
 
@@ -46,7 +47,9 @@ const listboxId = useId()
 const isMultiple = computed(() => props.componentProps.multiple === true)
 const {
     canInteract: canUpdate,
+    stagedEntry,
     isDirty,
+    isAiStaged,
     effectiveValue,
     commitOrStage,
 } = useCellBatchState(props, env, 'update')
@@ -114,11 +117,7 @@ const fallbackToneClass = computed(() => {
     return BADGE_TONE_CLASSES[tone] ?? BADGE_TONE_CLASSES.neutral
 })
 
-const selectedValues = computed<readonly string[]>(() => {
-    if (!isMultiple.value) {
-        return []
-    }
-    const raw = effectiveValue.value
+function normalizeMultiValues(raw: unknown): string[] {
     if (raw === null || raw === undefined) {
         return []
     }
@@ -137,7 +136,40 @@ const selectedValues = computed<readonly string[]>(() => {
         normalized.push(value)
     }
     return normalized
+}
+
+const selectedValues = computed<readonly string[]>(() => {
+    if (!isMultiple.value) {
+        return []
+    }
+    return normalizeMultiValues(effectiveValue.value)
 })
+
+function formatSelectDisplay(val: unknown): string {
+    if (isMultiple.value) {
+        const list = normalizeMultiValues(val)
+        return list.length === 0
+            ? (props.componentProps.placeholder ?? '—')
+            : list.map((item) => resolveLabel(item)).join(', ')
+    }
+    if (val === null || val === undefined || val === '' || Array.isArray(val)) {
+        return props.componentProps.placeholder ?? '—'
+    }
+    return resolveLabel(String(val))
+}
+
+const beforeDisplay = computed(
+    () => stagedEntry.value?.currentDisplay ?? formatSelectDisplay(stagedEntry.value?.originalValue),
+)
+const afterDisplay = computed(
+    () => stagedEntry.value?.proposedDisplay ?? formatSelectDisplay(effectiveValue.value),
+)
+const showDiffStrip = computed(
+    () =>
+        isDirty.value &&
+        stagedEntry.value !== undefined &&
+        stagedEntry.value.originalValue !== undefined,
+)
 
 const selectedSet = computed(() => new Set(selectedValues.value))
 
@@ -333,6 +365,7 @@ async function onChange(event: Event): Promise<void> {
     <div
         class="flex flex-col gap-1"
         :data-tabula-cell-dirty="isDirty ? 'true' : undefined"
+        :data-tabula-cell-ai-staged="isAiStaged ? 'true' : undefined"
         :class="isDirty ? 'rounded ring-2 ring-amber-400/70 bg-amber-50/40 dark:bg-amber-950/20' : ''"
     >
         <template v-if="isMultiple">
@@ -544,6 +577,15 @@ async function onChange(event: Event): Promise<void> {
                 {{ displayLabel }}
             </span>
         </template>
+
+        <CellDirtyDiffStrip
+            v-if="showDiffStrip"
+            :row-key="row._key"
+            :column-key="column.key"
+            :column-label="column.label"
+            :before-display="beforeDisplay"
+            :after-display="afterDisplay"
+        />
 
         <p v-if="error !== null" role="alert" class="text-xs text-tabula-danger">
             {{ error }}

@@ -71,6 +71,7 @@ export interface TableCapabilities {
     ai_query?: boolean | undefined
     ai_summarize?: boolean | undefined
     ai_import_assist?: boolean | undefined
+    ai_batch_edits?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -465,6 +466,9 @@ export interface TableAiSchema {
     query: boolean
     summarize: boolean
     import_assist: boolean
+    batch_edits?: boolean | undefined
+    batch_edit_max_changes?: number | undefined
+    batch_edit_example_prompts?: string[] | undefined
     max_prompt_length: number
     merge_mode: 'merge' | 'replace'
     example_prompts: string[]

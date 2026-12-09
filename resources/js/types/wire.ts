@@ -209,6 +209,7 @@ export interface TableEndpoints {
     ai_query?: string | null | undefined
     ai_summarize?: string | null | undefined
     ai_import_assist?: string | null | undefined
+    ai_batch_edits?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -845,6 +846,66 @@ export interface AiImportAssistResponse {
     unmapped_headers: string[]
     warnings: string[]
     cached: boolean
+}
+
+export interface AiBatchEditRequestPayload {
+    prompt: string
+    state: NonPaginatedTableQueryState
+    selected_row_keys?: string[] | undefined
+}
+
+export interface AiStagedCellDraft {
+    row_key: string
+    row_label: string
+    column: string
+    column_label: string
+    interaction: 'update' | 'toggle'
+    current_value: unknown
+    proposed_value: unknown
+    current_display: string
+    proposed_display: string
+    _version: string | null
+    requires_confirm?: boolean | undefined
+}
+
+export interface AiBatchEditDroppedEdit {
+    column_key: string
+    reason: 'column_not_editable' | 'invalid_interaction' | 'duplicate'
+}
+
+export interface AiBatchEditValidationSkippedItem {
+    row_key: string
+    row_label: string
+    column: string
+    column_label: string
+    messages: string[]
+}
+
+export interface AiBatchEditSkippedSummary {
+    unauthorized_count: number
+    locked_count: number
+    validation_failed_count: number
+    unchanged_count: number
+}
+
+export interface AiBatchEditStagingResponse {
+    proposal_id: string
+    schema_hash: string
+    target_scope: 'query' | 'current_view' | 'selected'
+    target_query_patch: AiQueryPatch | null
+    target_chips: AiProposedChip[]
+    drafts: AiStagedCellDraft[]
+    explanation: string
+    confidence: number
+    ambiguities: string[]
+    dropped_edits: AiBatchEditDroppedEdit[]
+    dropped_fields: string[]
+    skipped_summary: AiBatchEditSkippedSummary
+    validation_skipped: AiBatchEditValidationSkippedItem[]
+    total_matching_rows: number
+    affected_row_count: number
+    truncated: boolean
+    capped_at: number
 }
 
 export interface TabulaErrorPayload {

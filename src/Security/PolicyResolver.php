@@ -424,6 +424,10 @@ final class PolicyResolver
             return false;
         }
 
+        if ($capability === 'batch_edits' && ! $config->allowsBatchCellEditing()) {
+            return false;
+        }
+
         if ($capability === 'import_assist') {
             $importConfig = $table->import();
 
@@ -447,6 +451,7 @@ final class PolicyResolver
                 'query' => 'aiQuery',
                 'summarize' => 'aiSummarize',
                 'import_assist' => 'aiImportAssist',
+                'batch_edits' => 'aiBatchEdits',
                 default => null,
             };
 
@@ -605,7 +610,7 @@ final class PolicyResolver
         return $allowed;
     }
 
-    private static function allowsSchemaLevel(
+    public static function allowsSchemaLevel(
         Request $request,
         TableConfig $config,
         AbstractTable $table,
@@ -741,7 +746,7 @@ final class PolicyResolver
         }
 
         if (! self::resolvePolicyMethodMeta($policy::class, $ability)['exists']) {
-            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist'], true)) {
+            if (in_array($ability, ['export', 'import', 'aiQuery', 'aiSummarize', 'aiImportAssist', 'aiBatchEdits'], true)) {
                 return Gate::has($ability)
                     ? Gate::forUser($user)->allows($ability, $target)
                     : true;

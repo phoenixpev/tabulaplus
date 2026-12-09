@@ -15,16 +15,20 @@ use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Ai\Drivers\NullAiDriver;
+use Tabula\Ai\DTO\AiBatchEditRequest;
+use Tabula\Ai\DTO\AiBatchEditStagingResult;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTokenUsage;
+use Tabula\Contracts\TableAiBatchEditDriver;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Events\TableAiQueryExecuted;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
 use Tabula\Exceptions\AiRateLimitException;
+use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Imports\ImportConfig;
 use Tabula\Imports\ImportPreviewService;
 use Tabula\Query\TableQueryEngine;
@@ -32,6 +36,7 @@ use Tabula\Query\TableQueryState;
 use Tabula\Query\TableRequestValidator;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
+use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Sorting\SortClause;
 use Tabula\Support\ContainerConfig;
 use Tabula\TableConfig;
@@ -64,6 +69,8 @@ final class TableAiService
         private readonly ImportPreviewService $importPreviewService,
         private readonly ActorResolver $actorResolver,
         private readonly ?PreferenceManager $preferenceManager = null,
+        private readonly ?AiBatchEditStager $batchEditStager = null,
+        private readonly ?RowKeyEncoderManager $rowKeyEncoders = null,
     ) {}
 
     /**
@@ -642,6 +649,155 @@ final class TableAiService
         ];
     }
 
+    /**
+     * Stage schema-constrained batch cell edit drafts without persisting any database writes.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $rawCurrentState
+     * @param  list<string>  $selectedRowKeys
+     */
+    public function stageBatchEdits(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+        string $rawPrompt,
+        array $rawCurrentState = [],
+        array $selectedRowKeys = [],
+    ): AiBatchEditStagingResult {
+        $start = hrtime(true);
+        $prompt = $this->sanitizePrompt($rawPrompt, $aiConfig, required: true);
+        $promptHash = hash('sha256', $prompt);
+        $actorId = $this->actorResolver->resolve($request);
+        $driverName = $this->aiManager->resolveDriverName($config);
+
+        // Fail fast before running DB queries when no driver or batch-edit capability is configured.
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'batch_edits', $actorId, $promptHash, $start, $request);
+
+        if (! $driver instanceof TableAiBatchEditDriver) {
+            $this->dispatchEvent($table, 'batch_edits', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw AiDriverUnavailableException::unsupportedCapability(
+                driver: $driverName,
+                capability: 'batch_edits',
+                model: $this->resolveDriverModel($driverName),
+            );
+        }
+
+        $decodedSelectedIds = [];
+        if ($selectedRowKeys !== []) {
+            $encoders = $this->resolveRowKeyEncoders();
+            $encoder = $encoders->encoder($config->getRowKeyEncoder());
+            $tableScope = $encoders->tableScope($table);
+            $routeScope = $encoders->routeScope($table);
+            $actorScope = $encoders->actorScope($request);
+
+            foreach ($selectedRowKeys as $rowKey) {
+                try {
+                    $decodedSelectedIds[] = $encoder->decode($rowKey, $tableScope, $routeScope, $actorScope);
+                } catch (InvalidRowKeyException) {
+                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                }
+            }
+        }
+
+        $schema = $this->sanitizer->buildSchema($table, $config, $aiConfig, $request);
+        $editableColumns = $this->sanitizer->buildEditableColumns($table, $config, $aiConfig, $request);
+
+        if ($editableColumns === []) {
+            $this->dispatchEvent($table, 'batch_edits', $driverName, $actorId, $promptHash, false, $start, [], null, 'empty', $request);
+
+            throw AiProposalException::noEditableColumns(
+                provider: $driverName,
+                model: $this->resolveDriverModel($driverName),
+            );
+        }
+
+        $this->enforceDailyLimit($table, $aiConfig, 'batch_edits', $driverName, $actorId, $promptHash, $start, $request);
+
+        $currentState = $this->normalizeContextState($table, $config, $rawCurrentState, $request);
+        $effectiveMaxChanges = max(
+            1,
+            min(
+                $config->getMaxChangesPerBatch(),
+                $aiConfig->getMaxBatchEditChanges() ?? $config->getMaxChangesPerBatch(),
+            ),
+        );
+
+        $aiRequest = new AiBatchEditRequest(
+            tableName: $table->name(),
+            prompt: $prompt,
+            schema: $schema,
+            editableColumns: $editableColumns,
+            currentState: $currentState,
+            selectedRowCount: count($selectedRowKeys),
+            maxChanges: $effectiveMaxChanges,
+            maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+        );
+
+        try {
+            $driverResponse = $driver->proposeBatchEdits($aiRequest);
+        } catch (AiDriverUnavailableException|AiRateLimitException $e) {
+            $this->dispatchEvent($table, 'batch_edits', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $this->resolveDriverModel($driverName),
+            );
+        } catch (AiProposalException $e) {
+            $status = $this->resolveProposalErrorStatus($e);
+            $this->dispatchEvent($table, 'batch_edits', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, null, $status, $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $this->resolveDriverModel($driverName),
+            );
+        } catch (Throwable $e) {
+            $this->dispatchEvent($table, 'batch_edits', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
+
+            throw $this->wrapDriverFailure($e, $driverName);
+        }
+
+        try {
+            $result = $this->resolveBatchEditStager()->stage(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                schema: $schema,
+                editableColumns: $editableColumns,
+                driverResponse: $driverResponse,
+                rawCurrentState: $rawCurrentState,
+                selectedRowKeys: $selectedRowKeys,
+                decodedSelectedIds: $decodedSelectedIds,
+                request: $request,
+            );
+        } catch (AiProposalException $e) {
+            $status = $this->resolveProposalErrorStatus($e);
+            $this->dispatchEvent($table, 'batch_edits', $driverName, $actorId, $promptHash, false, $start, $e->droppedFields, $driverResponse->usage, $status, $request);
+
+            throw $e->withContext(
+                provider: $e->provider ?? $driverName,
+                model: $e->model ?? $driverResponse->model ?? $this->resolveDriverModel($driverName),
+            );
+        }
+
+        $this->dispatchEvent(
+            table: $table,
+            capability: 'batch_edits',
+            driver: $driverName,
+            actorId: $actorId,
+            promptHash: $promptHash,
+            cacheHit: false,
+            startHrTime: $start,
+            droppedFields: $result->droppedFields,
+            usage: $result->usage,
+            status: $result->drafts === [] ? 'empty' : 'ok',
+            request: $request,
+        );
+
+        return $result;
+    }
+
     public function sanitizePrompt(string $rawPrompt, AiConfig $aiConfig, bool $required = true): string
     {
         $clean = trim($this->stripControlBytes($rawPrompt));
@@ -958,7 +1114,7 @@ final class TableAiService
 
     /**
      * @param  AbstractTable<mixed>  $table
-     * @param  'query'|'summarize'|'import_assist'  $capability
+     * @param  'query'|'summarize'|'import_assist'|'batch_edits'  $capability
      * @param  list<string>  $droppedFields
      * @param  'ok'|'empty'|'error'|'rate_limited'  $status
      */
@@ -1018,5 +1174,25 @@ final class TableAiService
         }
 
         return (string) $cleaned;
+    }
+
+    private function resolveBatchEditStager(): AiBatchEditStager
+    {
+        return $this->batchEditStager ?? Container::getInstance()->make(AiBatchEditStager::class);
+    }
+
+    private function resolveRowKeyEncoders(): RowKeyEncoderManager
+    {
+        return $this->rowKeyEncoders ?? Container::getInstance()->make(RowKeyEncoderManager::class);
+    }
+
+    /**
+     * @return 'empty'|'error'
+     */
+    private function resolveProposalErrorStatus(AiProposalException $e): string
+    {
+        return in_array($e->errorCode, ['ai_proposal_empty', 'ai_no_editable_columns', 'ai_batch_edit_target_required'], true)
+            ? 'empty'
+            : 'error';
     }
 }

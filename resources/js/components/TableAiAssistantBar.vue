@@ -1,37 +1,97 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, nextTick, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import { buildProposalChipKey } from '../composables/useTableAi'
+import { computeRovingIndex } from '../utils/menuKeyboard'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 import type { AiProposedChip } from '../types/wire'
 
 const props = defineProps<{
     table: UseServerTableReturn<TCells>
     open: boolean
+    mode?: 'query' | 'batch_edits' | undefined
     ui?: DataTableUiClasses | undefined
 }>()
 
 const emit = defineEmits<{
     close: []
+    'update:mode': [mode: 'query' | 'batch_edits']
 }>()
 
 const plugin = useTabulaContext()
 const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
+const pencilIcon = computed(() => resolveIcon('pencil', plugin.icons))
 const closeIcon = computed(() => resolveIcon('x', plugin.icons))
 const undoIcon = computed(() => resolveIcon('arrowUturnLeft', plugin.icons))
 const checkIcon = computed(() => resolveIcon('check', plugin.icons))
 const alertIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
 
 const promptInputRef = useTemplateRef<HTMLInputElement>('promptInputEl')
+const modeTablistRef = useTemplateRef<HTMLElement>('modeTablistEl')
+const queryTabId = useId()
+const batchTabId = useId()
+const tabPanelId = useId()
+const modeTabs = ['query', 'batch_edits'] as const
+
 const localPrompt = shallowRef(props.table.ai.prompt.value)
+const localBatchPrompt = shallowRef(props.table.ai.batchEditPrompt.value)
+const localMode = shallowRef<'query' | 'batch_edits'>('query')
+const limitToSelection = shallowRef(true)
+
+const canQuery = computed<boolean>(() => props.table.ai.canQuery.value)
+const canBatchEdit = computed<boolean>(() => props.table.ai.canBatchEdit.value)
+const hasModeSwitch = computed<boolean>(() => canQuery.value && canBatchEdit.value)
+
+const resolvedMode = computed<'query' | 'batch_edits'>(() => {
+    const candidate = props.mode ?? localMode.value
+    if (candidate === 'batch_edits' && canBatchEdit.value) {
+        return 'batch_edits'
+    }
+    if (candidate === 'query' && canQuery.value) {
+        return 'query'
+    }
+    return canQuery.value ? 'query' : 'batch_edits'
+})
+
+const isBatchMode = computed<boolean>(() => resolvedMode.value === 'batch_edits' && canBatchEdit.value)
+const activeTabId = computed<string>(() =>
+    resolvedMode.value === 'batch_edits' ? batchTabId : queryTabId,
+)
+const explicitSelectedCount = computed<number>(() => props.table.selectedKeys.value.length)
+const isSelectAllMatching = computed<boolean>(() => props.table.selectAllMatching.value)
+const batchEditMaxChanges = computed<number | null>(
+    () => props.table.schema.value.ai?.batch_edit_max_changes ?? null,
+)
+const exceedsSelectionCap = computed<boolean>(
+    () =>
+        batchEditMaxChanges.value !== null &&
+        explicitSelectedCount.value > batchEditMaxChanges.value,
+)
+const isBatchSelectionBlocked = computed<boolean>(
+    () =>
+        isBatchMode.value &&
+        explicitSelectedCount.value > 0 &&
+        limitToSelection.value &&
+        exceedsSelectionCap.value,
+)
 
 watch(
     () => props.table.ai.prompt.value,
     (nextPrompt) => {
         if (nextPrompt !== localPrompt.value) {
             localPrompt.value = nextPrompt
+        }
+    },
+    { immediate: true, flush: 'sync' },
+)
+
+watch(
+    () => props.table.ai.batchEditPrompt.value,
+    (nextPrompt) => {
+        if (nextPrompt !== localBatchPrompt.value) {
+            localBatchPrompt.value = nextPrompt
         }
     },
     { immediate: true, flush: 'sync' },
@@ -52,13 +112,53 @@ const maxPromptLength = computed<number>(
     () => props.table.schema.value.ai?.max_prompt_length ?? 500,
 )
 
-const examplePrompts = computed<readonly string[]>(
-    () => props.table.schema.value.ai?.example_prompts ?? [],
+const examplePrompts = computed<readonly string[]>(() =>
+    isBatchMode.value
+        ? (props.table.schema.value.ai?.batch_edit_example_prompts ?? [])
+        : (props.table.schema.value.ai?.example_prompts ?? []),
 )
 
-const isLoading = computed<boolean>(() => props.table.ai.queryStatus.value === 'loading')
+const activeInputValue = computed<string>(() =>
+    isBatchMode.value ? localBatchPrompt.value : localPrompt.value,
+)
+
+const isLoading = computed<boolean>(() =>
+    isBatchMode.value
+        ? props.table.ai.batchEditStatus.value === 'loading'
+        : props.table.ai.queryStatus.value === 'loading',
+)
 
 const activeProposal = computed(() => props.table.ai.proposal.value)
+const activeBatchResult = computed(() => props.table.ai.batchEditResult.value)
+
+const batchEmptyDetails = computed<string>(() => {
+    const res = activeBatchResult.value
+    if (!res) {
+        return ''
+    }
+    const parts: string[] = []
+    if (res.skipped_summary.unchanged_count > 0) {
+        parts.push(`${res.skipped_summary.unchanged_count} already matched`)
+    }
+    if (res.skipped_summary.unauthorized_count > 0) {
+        parts.push(`${res.skipped_summary.unauthorized_count} skipped due to permissions`)
+    }
+    if (res.skipped_summary.locked_count > 0) {
+        parts.push(`${res.skipped_summary.locked_count} locked`)
+    }
+    if (res.skipped_summary.validation_failed_count > 0) {
+        parts.push(`${res.skipped_summary.validation_failed_count} failed validation`)
+    }
+    return parts.join(', ')
+})
+
+const batchEmptyNoticeText = computed<string>(() => {
+    const base = translate(props.table.schema.value, plugin.t, 'ai.batch_edit_empty_notice')
+    if (batchEmptyDetails.value !== '') {
+        return `${base} (${batchEmptyDetails.value})`
+    }
+    return activeBatchResult.value?.explanation || base
+})
 
 const allChipsExcluded = computed<boolean>(() => {
     const current = activeProposal.value
@@ -70,8 +170,27 @@ const allChipsExcluded = computed<boolean>(() => {
 })
 
 const liveAnnouncement = computed<string>(() => {
-    const status = props.table.ai.queryStatus.value
     const s = props.table.schema.value
+    if (isBatchMode.value) {
+        const status = props.table.ai.batchEditStatus.value
+        if (status === 'loading') {
+            return translate(s, plugin.t, 'ai.batch_edit_loading')
+        }
+        if (status === 'staged' && activeBatchResult.value !== null) {
+            if (activeBatchResult.value.drafts.length > 0) {
+                return translate(s, plugin.t, 'ai.batch_edit_staged_notice', {
+                    count: activeBatchResult.value.drafts.length,
+                })
+            }
+            return batchEmptyNoticeText.value
+        }
+        if (status === 'error' && props.table.ai.batchEditError.value) {
+            return props.table.ai.batchEditError.value
+        }
+        return ''
+    }
+
+    const status = props.table.ai.queryStatus.value
     if (status === 'loading') {
         return translate(s, plugin.t, 'ai.loading_query')
     }
@@ -87,6 +206,42 @@ const liveAnnouncement = computed<string>(() => {
     return ''
 })
 
+function selectMode(next: 'query' | 'batch_edits', focusPrompt = false): void {
+    if (next === 'query' && !canQuery.value) {
+        return
+    }
+    if (next === 'batch_edits' && !canBatchEdit.value) {
+        return
+    }
+    localMode.value = next
+    emit('update:mode', next)
+    if (focusPrompt) {
+        void nextTick(() => {
+            promptInputRef.value?.focus()
+        })
+    }
+}
+
+function onModeKeydown(event: KeyboardEvent, currentIndex: number): void {
+    const nextIndex = computeRovingIndex(event.key, currentIndex, modeTabs.length, {
+        orientation: 'horizontal',
+        rtl: props.table.schema.value.dir === 'rtl',
+    })
+    if (nextIndex === null) {
+        return
+    }
+    const nextMode = modeTabs[nextIndex]
+    if (!nextMode) {
+        return
+    }
+    event.preventDefault()
+    selectMode(nextMode, false)
+    void nextTick(() => {
+        const buttons = modeTablistRef.value?.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+        buttons?.[nextIndex]?.focus()
+    })
+}
+
 function isChipExcluded(chip: AiProposedChip): boolean {
     return props.table.ai.excludedChipKeys.value.has(buildProposalChipKey(chip))
 }
@@ -101,18 +256,35 @@ function onPromptInput(event: Event): void {
         return
     }
     const maxLen = maxPromptLength.value
-    const value = maxLen > 0 && target.value.length > maxLen
-        ? target.value.slice(0, maxLen)
-        : target.value
+    const value =
+        maxLen > 0 && target.value.length > maxLen ? target.value.slice(0, maxLen) : target.value
     if (value !== target.value) {
         target.value = value
     }
-    localPrompt.value = value
-    props.table.ai.setPrompt(value)
+    if (isBatchMode.value) {
+        localBatchPrompt.value = value
+        props.table.ai.setBatchEditPrompt(value)
+    } else {
+        localPrompt.value = value
+        props.table.ai.setPrompt(value)
+    }
+}
+
+function submitBatchPrompt(text: string): void {
+    const useSelection =
+        explicitSelectedCount.value > 0 ? limitToSelection.value : false
+    if (useSelection && exceedsSelectionCap.value) {
+        return
+    }
+    void props.table.ai.requestAiBatchEdits(text, { useSelection })
 }
 
 function onSubmit(): void {
-    if (localPrompt.value.trim() === '' || isLoading.value) {
+    if (activeInputValue.value.trim() === '' || isLoading.value || isBatchSelectionBlocked.value) {
+        return
+    }
+    if (isBatchMode.value) {
+        submitBatchPrompt(localBatchPrompt.value)
         return
     }
     void props.table.ai.submitAiQuery(localPrompt.value)
@@ -121,6 +293,14 @@ function onSubmit(): void {
 function onSelectExample(example: string): void {
     const maxLen = maxPromptLength.value
     const clamped = maxLen > 0 && example.length > maxLen ? example.slice(0, maxLen) : example
+    if (isBatchMode.value) {
+        localBatchPrompt.value = clamped
+        props.table.ai.setBatchEditPrompt(clamped)
+        if (!isBatchSelectionBlocked.value) {
+            submitBatchPrompt(clamped)
+        }
+        return
+    }
     localPrompt.value = clamped
     props.table.ai.setPrompt(clamped)
     void props.table.ai.submitAiQuery(clamped)
@@ -135,7 +315,11 @@ function onDismissProposal(): void {
 }
 
 function onClose(): void {
-    if (isLoading.value || props.table.ai.queryStatus.value === 'proposal') {
+    if (isBatchMode.value) {
+        if (isLoading.value) {
+            props.table.ai.cancelAiRequests()
+        }
+    } else if (isLoading.value || props.table.ai.queryStatus.value === 'proposal') {
         props.table.ai.discardAiProposal()
     }
     emit('close')
@@ -146,7 +330,13 @@ function onClose(): void {
     <div
         v-if="props.open"
         role="region"
-        :aria-label="translate(props.table.schema.value, plugin.t, 'ai.ask_label')"
+        :aria-label="
+            translate(
+                props.table.schema.value,
+                plugin.t,
+                isBatchMode ? 'ai.batch_edit_label' : 'ai.ask_label',
+            )
+        "
         data-tabula-ai-assistant-bar
         data-tabula-no-print
         class="border-b border-tabula-border bg-tabula-surface-subtle/60 px-4 py-3 text-start text-tabula-text sm:px-5"
@@ -157,21 +347,89 @@ function onClose(): void {
             {{ liveAnnouncement }}
         </p>
 
+        <div v-if="hasModeSwitch" class="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div
+                ref="modeTablistEl"
+                role="tablist"
+                data-tabula-ai-mode-switch
+                :aria-label="translate(props.table.schema.value, plugin.t, 'ai.ask_label')"
+                class="inline-flex rounded-md border border-tabula-border bg-tabula-surface p-0.5"
+            >
+                <button
+                    :id="queryTabId"
+                    type="button"
+                    role="tab"
+                    data-tabula-ai-mode="query"
+                    :aria-selected="resolvedMode === 'query' ? 'true' : 'false'"
+                    :aria-controls="tabPanelId"
+                    :tabindex="resolvedMode === 'query' ? 0 : -1"
+                    class="inline-flex min-h-7 items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    :class="
+                        resolvedMode === 'query'
+                            ? 'bg-tabula-accent text-white shadow-2xs'
+                            : 'text-tabula-muted hover:text-tabula-text'
+                    "
+                    @click="selectMode('query', true)"
+                    @keydown="onModeKeydown($event, 0)"
+                >
+                    <component :is="sparklesIcon" class="h-3.5 w-3.5" />
+                    <span>{{ translate(props.table.schema.value, plugin.t, 'ai.mode_query') }}</span>
+                </button>
+                <button
+                    :id="batchTabId"
+                    type="button"
+                    role="tab"
+                    data-tabula-ai-mode="batch_edits"
+                    :aria-selected="resolvedMode === 'batch_edits' ? 'true' : 'false'"
+                    :aria-controls="tabPanelId"
+                    :tabindex="resolvedMode === 'batch_edits' ? 0 : -1"
+                    class="inline-flex min-h-7 items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    :class="
+                        resolvedMode === 'batch_edits'
+                            ? 'bg-tabula-accent text-white shadow-2xs'
+                            : 'text-tabula-muted hover:text-tabula-text'
+                    "
+                    @click="selectMode('batch_edits', true)"
+                    @keydown="onModeKeydown($event, 1)"
+                >
+                    <component :is="pencilIcon" class="h-3.5 w-3.5" />
+                    <span>{{ translate(props.table.schema.value, plugin.t, 'ai.mode_batch_edits') }}</span>
+                </button>
+            </div>
+        </div>
+
+        <div
+            :id="hasModeSwitch ? tabPanelId : undefined"
+            :role="hasModeSwitch ? 'tabpanel' : undefined"
+            :aria-labelledby="hasModeSwitch ? activeTabId : undefined"
+        >
         <form class="flex flex-wrap items-center gap-2" @submit.prevent="onSubmit">
             <div class="relative min-w-60 flex-1">
                 <span
                     class="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-3 text-tabula-accent"
                 >
-                    <component :is="sparklesIcon" class="h-4 w-4" />
+                    <component :is="isBatchMode ? pencilIcon : sparklesIcon" class="h-4 w-4" />
                 </span>
                 <input
                     ref="promptInputEl"
                     type="text"
                     data-tabula-ai-prompt-input
-                    :value="localPrompt"
+                    :value="activeInputValue"
                     :maxlength="maxPromptLength"
-                    :placeholder="translate(props.table.schema.value, plugin.t, 'ai.ask_placeholder')"
-                    :aria-label="translate(props.table.schema.value, plugin.t, 'ai.ask_label')"
+                    :placeholder="
+                        translate(
+                            props.table.schema.value,
+                            plugin.t,
+                            isBatchMode ? 'ai.batch_edit_placeholder' : 'ai.ask_placeholder',
+                        )
+                    "
+                    :aria-label="
+                        translate(
+                            props.table.schema.value,
+                            plugin.t,
+                            isBatchMode ? 'ai.batch_edit_label' : 'ai.ask_label',
+                        )
+                    "
                     class="min-h-9 w-full rounded-md border border-tabula-border bg-tabula-surface ps-9 pe-16 py-1.5 text-sm text-tabula-text placeholder:text-tabula-muted focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-0"
                     @input="onPromptInput"
                 />
@@ -179,7 +437,7 @@ function onClose(): void {
                     data-tabula-ai-char-count
                     class="pointer-events-none absolute inset-y-0 end-0 flex items-center pe-2.5 text-[11px] tabular-nums text-tabula-muted"
                 >
-                    {{ localPrompt.length }}/{{ maxPromptLength }}
+                    {{ activeInputValue.length }}/{{ maxPromptLength }}
                 </span>
             </div>
 
@@ -196,11 +454,19 @@ function onClose(): void {
                 v-else
                 type="submit"
                 data-tabula-ai-submit
-                :disabled="localPrompt.trim() === ''"
+                :disabled="activeInputValue.trim() === '' || isBatchSelectionBlocked"
                 class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
             >
-                <component :is="sparklesIcon" class="h-3.5 w-3.5" />
-                <span>{{ translate(props.table.schema.value, plugin.t, 'ai.submit') }}</span>
+                <component :is="isBatchMode ? pencilIcon : sparklesIcon" class="h-3.5 w-3.5" />
+                <span>
+                    {{
+                        translate(
+                            props.table.schema.value,
+                            plugin.t,
+                            isBatchMode ? 'ai.batch_edit_submit' : 'ai.submit',
+                        )
+                    }}
+                </span>
             </button>
 
             <button
@@ -215,10 +481,64 @@ function onClose(): void {
         </form>
 
         <div
+            v-if="isBatchMode"
+            class="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs text-tabula-muted"
+        >
+            <p data-tabula-ai-batch-safety-note>
+                {{ translate(props.table.schema.value, plugin.t, 'ai.batch_edit_safety_note') }}
+            </p>
+
+            <label
+                v-if="explicitSelectedCount > 0"
+                data-tabula-ai-limit-selection
+                class="inline-flex min-h-7 cursor-pointer items-center gap-1.5 rounded-full border border-tabula-border bg-tabula-surface px-2.5 py-0.5 text-xs text-tabula-text"
+            >
+                <input
+                    v-model="limitToSelection"
+                    type="checkbox"
+                    data-tabula-ai-limit-selection-checkbox
+                    class="h-3.5 w-3.5 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                />
+                <span>
+                    {{
+                        translate(
+                            props.table.schema.value,
+                            plugin.t,
+                            'ai.batch_edit_limit_selection',
+                            { count: explicitSelectedCount },
+                        )
+                    }}
+                </span>
+            </label>
+
+            <p
+                v-else-if="isSelectAllMatching"
+                data-tabula-ai-select-all-notice
+                class="text-[11px] text-amber-800 dark:text-amber-300"
+            >
+                Select specific rows to scope by selection — "Select all matching" targets active filters instead<template v-if="batchEditMaxChanges !== null"> (up to {{ batchEditMaxChanges }} changes)</template>.
+            </p>
+        </div>
+
+        <p
+            v-if="isBatchMode && explicitSelectedCount > 0 && exceedsSelectionCap"
+            data-tabula-ai-selection-cap-notice
+            role="status"
+            class="mt-1.5 rounded-md border border-amber-300 bg-amber-50/80 px-2.5 py-1.5 text-[11px] text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-200"
+        >
+            <template v-if="limitToSelection">
+                Selected {{ explicitSelectedCount }} rows exceeds the {{ batchEditMaxChanges }}-change AI batch limit. Deselect rows or uncheck "Limit to {{ explicitSelectedCount }} selected rows" to target by filters instead.
+            </template>
+            <template v-else>
+                Selection limit unchecked ({{ explicitSelectedCount }} selected exceeds {{ batchEditMaxChanges }}-change cap) — edits will target active filters instead.
+            </template>
+        </p>
+
+        <div
             v-if="
-                localPrompt.trim() === '' &&
+                activeInputValue.trim() === '' &&
                 examplePrompts.length > 0 &&
-                props.table.ai.queryStatus.value !== 'proposal'
+                (isBatchMode || props.table.ai.queryStatus.value !== 'proposal')
             "
             class="mt-2 flex flex-wrap items-center gap-1.5"
         >
@@ -227,7 +547,8 @@ function onClose(): void {
                 :key="example"
                 type="button"
                 data-tabula-ai-example-prompt
-                class="inline-flex min-h-7 items-center rounded-full border border-tabula-border bg-tabula-surface px-2.5 py-0.5 text-xs text-tabula-muted transition-colors hover:border-tabula-accent hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                :disabled="isBatchSelectionBlocked"
+                class="inline-flex min-h-7 items-center rounded-full border border-tabula-border bg-tabula-surface px-2.5 py-0.5 text-xs text-tabula-muted transition-colors hover:border-tabula-accent hover:text-tabula-text disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
                 @click="onSelectExample(example)"
             >
                 {{ example }}
@@ -239,149 +560,231 @@ function onClose(): void {
             data-tabula-ai-loading
             class="mt-2 text-xs text-tabula-muted"
         >
-            {{ translate(props.table.schema.value, plugin.t, 'ai.loading_query') }}
+            {{
+                translate(
+                    props.table.schema.value,
+                    plugin.t,
+                    isBatchMode ? 'ai.batch_edit_loading' : 'ai.loading_query',
+                )
+            }}
         </p>
 
-        <div
-            v-if="props.table.ai.queryError.value"
-            role="alert"
-            data-tabula-ai-error
-            class="mt-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-tabula-danger dark:border-rose-800/70 dark:bg-rose-950/40"
-        >
-            <p class="font-medium">
-                {{ props.table.ai.queryError.value }}
-            </p>
-            <p
-                v-if="props.table.ai.queryErrorDetail.value"
-                data-tabula-ai-error-detail
-                class="mt-1 break-words font-mono text-[11px] opacity-90"
+        <template v-if="isBatchMode">
+            <div
+                v-if="props.table.ai.batchEditError.value"
+                role="alert"
+                data-tabula-ai-error
+                class="mt-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-tabula-danger dark:border-rose-800/70 dark:bg-rose-950/40"
             >
-                {{ props.table.ai.queryErrorDetail.value }}
-            </p>
-        </div>
-
-        <div
-            v-if="props.table.ai.queryStatus.value === 'proposal' && activeProposal !== null"
-            data-tabula-ai-proposal
-            class="mt-3 rounded-tabula border border-tabula-border bg-tabula-surface p-3 shadow-2xs"
-            :class="props.ui?.aiProposal"
-        >
-            <div class="flex flex-wrap items-start justify-between gap-2">
-                <p class="text-xs font-medium text-tabula-text">
-                    {{ activeProposal.explanation }}
+                <p class="font-medium">
+                    {{ props.table.ai.batchEditError.value }}
                 </p>
-                <span
-                    data-tabula-ai-confidence
-                    class="inline-flex shrink-0 items-center rounded-full bg-tabula-accent/15 px-2 py-0.5 text-[11px] font-medium text-tabula-accent"
+                <p
+                    v-if="props.table.ai.batchEditErrorDetail.value"
+                    data-tabula-ai-error-detail
+                    class="mt-1 break-words font-mono text-[11px] opacity-90"
                 >
-                    {{
-                        translate(props.table.schema.value, plugin.t, 'ai.confidence', {
-                            percent: Math.round(activeProposal.confidence * 100),
-                        })
-                    }}
-                </span>
+                    {{ props.table.ai.batchEditErrorDetail.value }}
+                </p>
             </div>
 
             <div
-                v-if="activeProposal.applied_chips.length > 0"
-                class="mt-2.5 flex flex-wrap items-center gap-1.5"
+                v-if="
+                    props.table.ai.batchEditStatus.value === 'staged' &&
+                    activeBatchResult !== null
+                "
+                class="mt-2.5"
             >
-                <button
-                    v-for="chip in activeProposal.applied_chips"
-                    :key="buildProposalChipKey(chip)"
-                    type="button"
-                    :data-tabula-ai-proposal-chip="buildProposalChipKey(chip)"
-                    :aria-pressed="!isChipExcluded(chip)"
-                    class="inline-flex min-h-7 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                    :class="
-                        isChipExcluded(chip)
-                            ? 'border-tabula-border bg-tabula-surface-subtle text-tabula-muted line-through opacity-65'
-                            : 'border-tabula-accent bg-tabula-accent/10 text-tabula-text'
-                    "
-                    @click="onToggleChip(chip)"
+                <div
+                    v-if="activeBatchResult.drafts.length > 0"
+                    data-tabula-ai-batch-staged-banner
+                    class="rounded-md border border-tabula-border bg-tabula-surface px-3 py-2 text-xs text-tabula-text"
                 >
-                    <span class="font-medium text-tabula-muted">{{ chip.label }}:</span>
-                    <span>{{ chip.value_label }}</span>
-                </button>
-            </div>
-
-            <div
-                v-if="activeProposal.dropped_fields.length > 0 || activeProposal.ambiguities.length > 0"
-                data-tabula-ai-dropped-warning
-                class="mt-2.5 space-y-1 rounded-md border border-amber-300 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-200"
-            >
-                <p v-if="activeProposal.dropped_fields.length > 0" class="flex items-start gap-1.5 font-medium">
-                    <component :is="alertIcon" class="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span>
+                    <p class="font-medium">
                         {{
-                            translate(props.table.schema.value, plugin.t, 'ai.dropped_fields_notice', {
-                                fields: activeProposal.dropped_fields.join(', '),
+                            translate(
+                                props.table.schema.value,
+                                plugin.t,
+                                'ai.batch_edit_staged_notice',
+                                { count: activeBatchResult.drafts.length },
+                            )
+                        }}
+                    </p>
+                    <p v-if="activeBatchResult.explanation" class="mt-0.5 text-tabula-muted">
+                        {{ activeBatchResult.explanation }}
+                    </p>
+                    <p
+                        v-if="props.table.ai.batchEditPreservedManualCount.value > 0"
+                        data-tabula-ai-batch-preserved-manual
+                        class="mt-1 text-[11px] text-amber-800 dark:text-amber-300"
+                    >
+                        Preserved {{ props.table.ai.batchEditPreservedManualCount.value }} existing manual edits.
+                    </p>
+                    <ul
+                        v-if="activeBatchResult.ambiguities.length > 0"
+                        class="mt-1 list-disc space-y-0.5 ps-5 text-[11px] text-amber-800 dark:text-amber-300"
+                    >
+                        <li v-for="(amb, idx) in activeBatchResult.ambiguities" :key="idx">
+                            {{ amb }}
+                        </li>
+                    </ul>
+                </div>
+
+                <div
+                    v-else
+                    data-tabula-ai-batch-empty-notice
+                    class="rounded-md border border-amber-300 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-200"
+                >
+                    <p class="font-medium">
+                        {{ batchEmptyNoticeText }}
+                    </p>
+                </div>
+            </div>
+        </template>
+
+        <template v-else>
+            <div
+                v-if="props.table.ai.queryError.value"
+                role="alert"
+                data-tabula-ai-error
+                class="mt-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-tabula-danger dark:border-rose-800/70 dark:bg-rose-950/40"
+            >
+                <p class="font-medium">
+                    {{ props.table.ai.queryError.value }}
+                </p>
+                <p
+                    v-if="props.table.ai.queryErrorDetail.value"
+                    data-tabula-ai-error-detail
+                    class="mt-1 break-words font-mono text-[11px] opacity-90"
+                >
+                    {{ props.table.ai.queryErrorDetail.value }}
+                </p>
+            </div>
+
+            <div
+                v-if="props.table.ai.queryStatus.value === 'proposal' && activeProposal !== null"
+                data-tabula-ai-proposal
+                class="mt-3 rounded-tabula border border-tabula-border bg-tabula-surface p-3 shadow-2xs"
+                :class="props.ui?.aiProposal"
+            >
+                <div class="flex flex-wrap items-start justify-between gap-2">
+                    <p class="text-xs font-medium text-tabula-text">
+                        {{ activeProposal.explanation }}
+                    </p>
+                    <span
+                        data-tabula-ai-confidence
+                        class="inline-flex shrink-0 items-center rounded-full bg-tabula-accent/15 px-2 py-0.5 text-[11px] font-medium text-tabula-accent"
+                    >
+                        {{
+                            translate(props.table.schema.value, plugin.t, 'ai.confidence', {
+                                percent: Math.round(activeProposal.confidence * 100),
                             })
                         }}
                     </span>
-                </p>
-                <ul v-if="activeProposal.ambiguities.length > 0" class="list-disc space-y-0.5 ps-5">
-                    <li v-for="(amb, idx) in activeProposal.ambiguities" :key="idx">
-                        {{ amb }}
-                    </li>
-                </ul>
+                </div>
+
+                <div
+                    v-if="activeProposal.applied_chips.length > 0"
+                    class="mt-2.5 flex flex-wrap items-center gap-1.5"
+                >
+                    <button
+                        v-for="chip in activeProposal.applied_chips"
+                        :key="buildProposalChipKey(chip)"
+                        type="button"
+                        :data-tabula-ai-proposal-chip="buildProposalChipKey(chip)"
+                        :aria-pressed="!isChipExcluded(chip)"
+                        class="inline-flex min-h-7 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        :class="
+                            isChipExcluded(chip)
+                                ? 'border-tabula-border bg-tabula-surface-subtle text-tabula-muted line-through opacity-65'
+                                : 'border-tabula-accent bg-tabula-accent/10 text-tabula-text'
+                        "
+                        @click="onToggleChip(chip)"
+                    >
+                        <span class="font-medium text-tabula-muted">{{ chip.label }}:</span>
+                        <span>{{ chip.value_label }}</span>
+                    </button>
+                </div>
+
+                <div
+                    v-if="activeProposal.dropped_fields.length > 0 || activeProposal.ambiguities.length > 0"
+                    data-tabula-ai-dropped-warning
+                    class="mt-2.5 space-y-1 rounded-md border border-amber-300 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-200"
+                >
+                    <p v-if="activeProposal.dropped_fields.length > 0" class="flex items-start gap-1.5 font-medium">
+                        <component :is="alertIcon" class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                        <span>
+                            {{
+                                translate(props.table.schema.value, plugin.t, 'ai.dropped_fields_notice', {
+                                    fields: activeProposal.dropped_fields.join(', '),
+                                })
+                            }}
+                        </span>
+                    </p>
+                    <ul v-if="activeProposal.ambiguities.length > 0" class="list-disc space-y-0.5 ps-5">
+                        <li v-for="(amb, idx) in activeProposal.ambiguities" :key="idx">
+                            {{ amb }}
+                        </li>
+                    </ul>
+                </div>
+
+                <div class="mt-3 flex flex-wrap items-center gap-2">
+                    <button
+                        type="button"
+                        data-tabula-ai-apply
+                        :disabled="allChipsExcluded"
+                        class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        @click="props.table.ai.applyAiProposal()"
+                    >
+                        <component :is="checkIcon" class="h-3.5 w-3.5" />
+                        <span>{{ translate(props.table.schema.value, plugin.t, 'ai.apply') }}</span>
+                    </button>
+                    <button
+                        type="button"
+                        data-tabula-ai-refine
+                        class="inline-flex min-h-9 items-center rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        @click="onRefine"
+                    >
+                        {{ translate(props.table.schema.value, plugin.t, 'ai.refine') }}
+                    </button>
+                    <button
+                        type="button"
+                        data-tabula-ai-dismiss
+                        class="inline-flex min-h-9 items-center rounded-md px-2.5 py-1.5 text-xs font-medium text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        @click="onDismissProposal"
+                    >
+                        {{ translate(props.table.schema.value, plugin.t, 'ai.dismiss') }}
+                    </button>
+                </div>
             </div>
 
-            <div class="mt-3 flex flex-wrap items-center gap-2">
-                <button
-                    type="button"
-                    data-tabula-ai-apply
-                    :disabled="allChipsExcluded"
-                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                    @click="props.table.ai.applyAiProposal()"
-                >
-                    <component :is="checkIcon" class="h-3.5 w-3.5" />
-                    <span>{{ translate(props.table.schema.value, plugin.t, 'ai.apply') }}</span>
-                </button>
-                <button
-                    type="button"
-                    data-tabula-ai-refine
-                    class="inline-flex min-h-9 items-center rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                    @click="onRefine"
-                >
-                    {{ translate(props.table.schema.value, plugin.t, 'ai.refine') }}
-                </button>
-                <button
-                    type="button"
-                    data-tabula-ai-dismiss
-                    class="inline-flex min-h-9 items-center rounded-md px-2.5 py-1.5 text-xs font-medium text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                    @click="onDismissProposal"
-                >
-                    {{ translate(props.table.schema.value, plugin.t, 'ai.dismiss') }}
-                </button>
-            </div>
-        </div>
-
-        <div
-            v-else-if="props.table.ai.queryStatus.value === 'applied'"
-            data-tabula-ai-applied-banner
-            class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-tabula-border bg-tabula-surface px-3 py-2 text-xs"
-        >
-            <div class="min-w-0 flex-1">
-                <span class="font-medium text-tabula-text">
-                    {{ translate(props.table.schema.value, plugin.t, 'ai.applied_notice') }}
-                </span>
-                <span
-                    v-if="props.table.ai.lastAppliedExplanation.value"
-                    class="ms-2 text-tabula-muted"
-                >
-                    {{ props.table.ai.lastAppliedExplanation.value }}
-                </span>
-            </div>
-            <button
-                type="button"
-                data-tabula-ai-undo
-                class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                @click="props.table.ai.undoLastAiQuery()"
+            <div
+                v-else-if="props.table.ai.queryStatus.value === 'applied'"
+                data-tabula-ai-applied-banner
+                class="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-tabula-border bg-tabula-surface px-3 py-2 text-xs"
             >
-                <component :is="undoIcon" class="h-3.5 w-3.5 text-tabula-muted" />
-                <span>{{ translate(props.table.schema.value, plugin.t, 'ai.undo') }}</span>
-            </button>
+                <div class="min-w-0 flex-1">
+                    <span class="font-medium text-tabula-text">
+                        {{ translate(props.table.schema.value, plugin.t, 'ai.applied_notice') }}
+                    </span>
+                    <span
+                        v-if="props.table.ai.lastAppliedExplanation.value"
+                        class="ms-2 text-tabula-muted"
+                    >
+                        {{ props.table.ai.lastAppliedExplanation.value }}
+                    </span>
+                </div>
+                <button
+                    type="button"
+                    data-tabula-ai-undo
+                    class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="props.table.ai.undoLastAiQuery()"
+                >
+                    <component :is="undoIcon" class="h-3.5 w-3.5 text-tabula-muted" />
+                    <span>{{ translate(props.table.schema.value, plugin.t, 'ai.undo') }}</span>
+                </button>
+            </div>
+        </template>
         </div>
     </div>
 </template>

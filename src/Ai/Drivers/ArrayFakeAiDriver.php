@@ -7,6 +7,8 @@ namespace Tabula\Ai\Drivers;
 use Closure;
 use PHPUnit\Framework\Assert;
 use RuntimeException;
+use Tabula\Ai\DTO\AiBatchEditDriverResponse;
+use Tabula\Ai\DTO\AiBatchEditRequest;
 use Tabula\Ai\DTO\AiImportAssistDriverResponse;
 use Tabula\Ai\DTO\AiImportAssistRequest;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
@@ -15,19 +17,21 @@ use Tabula\Ai\DTO\AiSummaryDriverResponse;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Ai\DTO\AiTokenUsage;
-use Tabula\Contracts\TableAiDriver;
+use Tabula\Contracts\TableAiBatchEditDriver;
 use Throwable;
 
 /**
- * Deterministic in-memory test double for TableAiDriver with fluent stubbing, request recording, and privacy assertions.
+ * Deterministic in-memory test double for TableAiDriver and TableAiBatchEditDriver with fluent stubbing, request recording, and privacy assertions.
  */
-final class ArrayFakeAiDriver implements TableAiDriver
+final class ArrayFakeAiDriver implements TableAiBatchEditDriver
 {
     private AiQueryDriverResponse|Closure|null $queryResponder = null;
 
     private AiSummaryDriverResponse|Closure|null $summaryResponder = null;
 
     private AiImportAssistDriverResponse|Closure|null $importAssistResponder = null;
+
+    private AiBatchEditDriverResponse|Closure|null $batchEditResponder = null;
 
     private ?Throwable $globalFailure = null;
 
@@ -42,6 +46,9 @@ final class ArrayFakeAiDriver implements TableAiDriver
 
     /** @var list<AiImportAssistRequest> */
     private array $recordedImportAssists = [];
+
+    /** @var list<AiBatchEditRequest> */
+    private array $recordedBatchEdits = [];
 
     /**
      * @param  AiQueryDriverResponse|Closure(AiQueryRequest): (AiQueryDriverResponse|array<string, mixed>)|array<string, mixed>  $response
@@ -100,6 +107,25 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this;
     }
 
+    /**
+     * @param  AiBatchEditDriverResponse|Closure(AiBatchEditRequest): (AiBatchEditDriverResponse|array<string, mixed>)|array<string, mixed>  $response
+     */
+    public function respondWithBatchEdits(AiBatchEditDriverResponse|Closure|array $response): self
+    {
+        unset($this->capabilityFailures['batch_edits']);
+        $this->globalFailure = null;
+
+        if ($response instanceof AiBatchEditDriverResponse || $response instanceof Closure) {
+            $this->batchEditResponder = $response;
+
+            return $this;
+        }
+
+        $this->batchEditResponder = $this->normalizeBatchEditResponse($response);
+
+        return $this;
+    }
+
     public function failWith(Throwable|string $exception, ?string $capability = null): self
     {
         $throwable = is_string($exception) ? new RuntimeException($exception) : $exception;
@@ -120,11 +146,13 @@ final class ArrayFakeAiDriver implements TableAiDriver
         $this->queryResponder = null;
         $this->summaryResponder = null;
         $this->importAssistResponder = null;
+        $this->batchEditResponder = null;
         $this->globalFailure = null;
         $this->capabilityFailures = [];
         $this->recordedQueries = [];
         $this->recordedSummaries = [];
         $this->recordedImportAssists = [];
+        $this->recordedBatchEdits = [];
 
         return $this;
     }
@@ -196,6 +224,32 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return new AiImportAssistDriverResponse(suggestions: []);
     }
 
+    public function proposeBatchEdits(AiBatchEditRequest $request): AiBatchEditDriverResponse
+    {
+        $this->recordedBatchEdits[] = $request;
+        $this->throwIfFailing('batch_edits');
+
+        if ($this->batchEditResponder instanceof Closure) {
+            $result = ($this->batchEditResponder)($request);
+
+            return $result instanceof AiBatchEditDriverResponse
+                ? $result
+                : $this->normalizeBatchEditResponse(is_array($result) ? $result : []);
+        }
+
+        if ($this->batchEditResponder instanceof AiBatchEditDriverResponse) {
+            return $this->batchEditResponder;
+        }
+
+        return new AiBatchEditDriverResponse(
+            targetScope: 'query',
+            targetQuery: [],
+            edits: [],
+            explanation: 'No batch edit proposal configured.',
+            confidence: 0.0,
+        );
+    }
+
     /**
      * @return list<AiQueryRequest>
      */
@@ -220,6 +274,14 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this->recordedImportAssists;
     }
 
+    /**
+     * @return list<AiBatchEditRequest>
+     */
+    public function recordedBatchEdits(): array
+    {
+        return $this->recordedBatchEdits;
+    }
+
     public function lastQueryRequest(): ?AiQueryRequest
     {
         return $this->recordedQueries === [] ? null : $this->recordedQueries[array_key_last($this->recordedQueries)];
@@ -235,15 +297,65 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this->recordedImportAssists === [] ? null : $this->recordedImportAssists[array_key_last($this->recordedImportAssists)];
     }
 
+    public function lastBatchEditRequest(): ?AiBatchEditRequest
+    {
+        return $this->recordedBatchEdits === [] ? null : $this->recordedBatchEdits[array_key_last($this->recordedBatchEdits)];
+    }
+
+    public function assertBatchEditRequested(int $times = 1): self
+    {
+        Assert::assertCount($times, $this->recordedBatchEdits, "Expected [{$times}] AI batch-edit request(s) to be recorded.");
+
+        return $this;
+    }
+
+    public function assertBatchEditSchemaExcludesColumn(string $columnKey): self
+    {
+        Assert::assertNotEmpty($this->recordedBatchEdits, 'Expected at least one AI batch-edit request to be recorded.');
+
+        foreach ($this->recordedBatchEdits as $batchRequest) {
+            foreach ($batchRequest->schema->columns as $col) {
+                Assert::assertNotSame($columnKey, $col['key'] ?? null, "Column [{$columnKey}] must be excluded from AI batch-edit schema.");
+            }
+
+            Assert::assertNotContains($columnKey, $batchRequest->schema->sortableColumns, "Sortable column [{$columnKey}] must be excluded from AI batch-edit schema.");
+
+            foreach ($batchRequest->editableColumns as $editableColumn) {
+                Assert::assertNotSame($columnKey, $editableColumn->key, "Column [{$columnKey}] must be excluded from AI editable_columns.");
+            }
+        }
+
+        return $this;
+    }
+
     public function assertNoRowDataSent(): self
     {
-        Assert::assertNotEmpty($this->recordedSummaries, 'Expected at least one AI summary request to be recorded.');
+        Assert::assertTrue(
+            $this->recordedSummaries !== [] || $this->recordedBatchEdits !== [],
+            'Expected at least one AI summary or batch-edit request to be recorded.',
+        );
 
         foreach ($this->recordedSummaries as $summaryRequest) {
             Assert::assertSame([], $summaryRequest->sampleRows, 'Expected zero raw sample rows to be sent to AI driver.');
 
             foreach ($summaryRequest->aggregates->groups as $group) {
                 Assert::assertArrayNotHasKey('rows', $group, 'Expected group aggregates to never include raw rows.');
+            }
+        }
+
+        foreach ($this->recordedBatchEdits as $batchRequest) {
+            $payload = $batchRequest->toArray();
+
+            foreach (['rows', 'row_keys', 'selected_row_keys', 'sample_rows', 'data'] as $forbiddenKey) {
+                Assert::assertArrayNotHasKey($forbiddenKey, $payload, "Expected zero [{$forbiddenKey}] data to be sent in AI batch-edit request.");
+                Assert::assertArrayNotHasKey($forbiddenKey, $batchRequest->currentState, "Expected zero [{$forbiddenKey}] data in AI batch-edit currentState.");
+            }
+
+            foreach ($batchRequest->editableColumns as $editableCol) {
+                $colArr = $editableCol->toArray();
+                Assert::assertArrayNotHasKey('rows', $colArr);
+                Assert::assertArrayNotHasKey('row_key', $colArr);
+                Assert::assertArrayNotHasKey('current_value', $colArr);
             }
         }
 
@@ -314,6 +426,10 @@ final class ArrayFakeAiDriver implements TableAiDriver
         }
 
         foreach ($this->recordedSummaries as $req) {
+            $schemas[] = $req->schema;
+        }
+
+        foreach ($this->recordedBatchEdits as $req) {
             $schemas[] = $req->schema;
         }
 
@@ -410,6 +526,40 @@ final class ArrayFakeAiDriver implements TableAiDriver
             suggestions: $suggestions,
             normalizations: $normalizations,
             warnings: $warnings,
+            usage: $usage,
+            model: is_string($data['model'] ?? null) ? $data['model'] : null,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function normalizeBatchEditResponse(array $data): AiBatchEditDriverResponse
+    {
+        $targetScope = is_string($data['target_scope'] ?? null) ? $data['target_scope'] : 'query';
+        /** @var array<string, mixed> $targetQuery */
+        $targetQuery = is_array($data['target_query'] ?? null) ? $data['target_query'] : [];
+        /** @var list<array{column_key: string, interaction: string, value: mixed}> $edits */
+        $edits = is_array($data['edits'] ?? null)
+            ? array_values(array_filter($data['edits'], 'is_array'))
+            : [];
+        $explanation = is_string($data['explanation'] ?? null)
+            ? $data['explanation']
+            : 'Staged requested cell edits for review.';
+        $confidence = is_numeric($data['confidence'] ?? null) ? (float) $data['confidence'] : 1.0;
+        /** @var list<string> $ambiguities */
+        $ambiguities = is_array($data['ambiguities'] ?? null)
+            ? array_values(array_map('strval', $data['ambiguities']))
+            : [];
+        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+
+        return new AiBatchEditDriverResponse(
+            targetScope: $targetScope,
+            targetQuery: $targetQuery,
+            edits: $edits,
+            explanation: $explanation,
+            confidence: $confidence,
+            ambiguities: $ambiguities,
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
         );
