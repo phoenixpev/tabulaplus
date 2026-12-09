@@ -1,20 +1,30 @@
-import { computed, onScopeDispose, shallowRef, type Ref } from 'vue'
+import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue'
 import { translate } from '../formatters'
 import { TableHttpError } from '../transports/types'
+import { buildInitialFieldValues, isActionFieldRequired, isActionFieldVisible } from '../utils/actionFields'
 import {
     cleanFilterMap,
     cloneQueryState,
     isEmptyFilterValue,
     toNonPaginatedQueryState,
 } from '../utils/queryState'
+import { buildActionFieldInput, normalizeActionFieldErrors } from './useTableActions'
 import type {
+    AiActionDriftState,
+    AiActionProposalStatus,
     AiAsyncStatus,
     AiQueryStatus,
     UseTableAiOptions,
     UseTableAiReturn,
 } from '../types/components'
-import type { FilterValue, TableQueryState } from '../types/state'
+import type { ActionFieldSchema } from '../types/schema'
+import type { FilterValue, NonPaginatedTableQueryState, TableQueryState } from '../types/state'
 import type {
+    ActionExecutionPayload,
+    AiActionItemsRequestPayload,
+    AiActionItemsResponse,
+    AiActionProposalResponse,
+    AiActionProposeRequestPayload,
     AiImportAssistRequestPayload,
     AiImportAssistResponse,
     AiProposedChip,
@@ -88,6 +98,49 @@ function isAbortError(err: unknown): boolean {
 
 function buildProposalChipKey(chip: Pick<AiProposedChip, 'type' | 'key'>): string {
     return `${chip.type}:${chip.key}`
+}
+
+function isActionFieldValueMissing(field: ActionFieldSchema, value: unknown): boolean {
+    if (field.type === 'checkbox') {
+        return value !== true && value !== 1 && value !== '1' && value !== 'true'
+    }
+    if (value === null || value === undefined) {
+        return true
+    }
+    if (Array.isArray(value)) {
+        return value.length === 0
+    }
+    return String(value).trim() === ''
+}
+
+function buildProposalInputValues(proposal: AiActionProposalResponse): Record<string, unknown> {
+    const base = buildInitialFieldValues(proposal.fields)
+    for (const [key, value] of Object.entries(proposal.input_values ?? {})) {
+        if (value !== undefined) {
+            base[key] = value
+        }
+    }
+    return base
+}
+
+function buildProposalCheckedFields(proposal: AiActionProposalResponse): Record<string, boolean> {
+    const checked: Record<string, boolean> = {}
+    if (proposal.is_bulk_edit) {
+        for (const field of proposal.fields) {
+            checked[field.name] = proposal.checked_fields.includes(field.name)
+        }
+    }
+    return checked
+}
+
+const AI_ACTION_ERROR_TRANSLATIONS: Record<string, string> = {
+    ai_action_not_allowed: 'ai.actions.errors.ai_action_not_allowed',
+    ai_action_expired: 'ai.actions.errors.ai_action_expired',
+    invalid_ai_action_token: 'ai.actions.errors.invalid_ai_action_token',
+    ai_action_blocked: 'ai.actions.errors.ai_action_blocked',
+    affected_items_capped: 'ai.actions.errors.affected_items_capped',
+    preview_stale: 'ai.actions.errors.preview_stale',
+    row_locked: 'ai.actions.errors.row_locked',
 }
 
 function buildAppliedPatch(
@@ -245,13 +298,40 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
     const importAssistError = shallowRef<string | null>(null)
     const importAssistErrorDetail = shallowRef<string | null>(null)
 
+    const actionProposalStatus = shallowRef<AiActionProposalStatus>('idle')
+    const actionProposal = shallowRef<AiActionProposalResponse | null>(null)
+    const actionProposalError = shallowRef<string | null>(null)
+    const actionInputValues = ref<Record<string, unknown>>({})
+    const actionCheckedFields = ref<Record<string, boolean>>({})
+    const actionInputErrors = shallowRef<Record<string, string[]>>({})
+    const actionDeselectedKeys = shallowRef<ReadonlySet<string>>(new Set())
+    const actionSelectedRowKey = ref<string | null>(null)
+    const actionItemsSearch = shallowRef('')
+    const actionItemsPerPage = shallowRef(25)
+    const actionDrift = shallowRef<AiActionDriftState | null>(null)
+    const actionDangerAcknowledged = ref(false)
+    const actionDangerPhraseInput = ref('')
+
     let lastProposalMergeMode: 'merge' | 'replace' | null = null
     let queryController: AbortController | null = null
     let summaryController: AbortController | null = null
     let importController: AbortController | null = null
+    let actionProposeController: AbortController | null = null
+    let actionItemsController: AbortController | null = null
     let querySeq = 0
     let summarySeq = 0
     let importSeq = 0
+    let actionProposeSeq = 0
+    let actionItemsSeq = 0
+    let lastProposedQueryState: NonPaginatedTableQueryState | null = null
+    let lastProposedSelection: {
+        keys: readonly string[]
+        excluded_keys: readonly string[]
+        select_all_matching: boolean
+        cohort?: Record<string, unknown> | null | undefined
+    } | null = null
+    let prevInputValuesSnapshot: Record<string, unknown> = {}
+    let isSyncingActionInputs = false
 
     const canQuery = computed<boolean>(() => {
         const s = options.schema.value
@@ -286,7 +366,187 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         )
     })
 
-    function formatAiError(err: unknown): string {
+    const canProposeAction = computed<boolean>(() => {
+        const s = options.schema.value
+        const e = options.endpoints.value
+        const hasRowCap = Boolean(s.capabilities.ai_actions && s.ai?.actions)
+        const hasBulkCap = Boolean(s.capabilities.ai_bulk_actions && s.ai?.bulk_actions)
+        return Boolean(
+            s.ai !== null &&
+                s.ai !== undefined &&
+                (hasRowCap || hasBulkCap) &&
+                e.ai_action_propose &&
+                e.ai_action_items &&
+                e.action,
+        )
+    })
+
+    const canProposeBulkAction = computed<boolean>(() => {
+        const s = options.schema.value
+        const e = options.endpoints.value
+        return Boolean(
+            s.ai !== null &&
+                s.ai !== undefined &&
+                s.ai.bulk_actions &&
+                s.capabilities.ai_bulk_actions &&
+                e.ai_action_propose &&
+                e.ai_action_items &&
+                e.action,
+        )
+    })
+
+    const assistantMode = shallowRef<'query' | 'action'>(
+        canQuery.value ? 'query' : canProposeAction.value ? 'action' : 'query',
+    )
+
+    function setAssistantMode(mode: 'query' | 'action'): void {
+        if (mode === 'action' && !canProposeAction.value) {
+            return
+        }
+        if (mode === 'query' && !canQuery.value) {
+            return
+        }
+        assistantMode.value = mode
+    }
+
+    watch(
+        [canQuery, canProposeAction],
+        ([queryOk, actionOk]) => {
+            if (assistantMode.value === 'query' && !queryOk && actionOk) {
+                assistantMode.value = 'action'
+            } else if (assistantMode.value === 'action' && !actionOk && queryOk) {
+                assistantMode.value = 'query'
+            }
+        },
+        { flush: 'sync' },
+    )
+
+    watch(
+        actionInputValues,
+        (nextValues) => {
+            if (isSyncingActionInputs) {
+                prevInputValuesSnapshot = { ...nextValues }
+                return
+            }
+            const currentErrors = actionInputErrors.value
+            let updatedErrors: Record<string, string[]> | null = null
+            for (const key of Object.keys(currentErrors)) {
+                if (key === '_form') {
+                    continue
+                }
+                if (nextValues[key] !== prevInputValuesSnapshot[key]) {
+                    updatedErrors ??= { ...currentErrors }
+                    delete updatedErrors[key]
+                }
+            }
+            prevInputValuesSnapshot = { ...nextValues }
+            if (updatedErrors !== null) {
+                actionInputErrors.value = updatedErrors
+            }
+        },
+        { deep: true, flush: 'sync' },
+    )
+
+    watch(
+        actionCheckedFields,
+        (nextChecked) => {
+            if (isSyncingActionInputs) {
+                return
+            }
+            const currentErrors = actionInputErrors.value
+            let updatedErrors: Record<string, string[]> | null = null
+            for (const [key, checked] of Object.entries(nextChecked)) {
+                if (!checked && key in currentErrors) {
+                    updatedErrors ??= { ...currentErrors }
+                    delete updatedErrors[key]
+                }
+            }
+            if (updatedErrors !== null) {
+                actionInputErrors.value = updatedErrors
+            }
+        },
+        { deep: true, flush: 'sync' },
+    )
+
+    const actionSelectedCount = computed<number>(() => {
+        const current = actionProposal.value
+        if (!current) {
+            return 0
+        }
+        if (current.scope === 'row') {
+            return actionSelectedRowKey.value !== null && actionSelectedRowKey.value !== '' ? 1 : 0
+        }
+        return Math.max(0, current.eligible_count - actionDeselectedKeys.value.size)
+    })
+
+    const dangerAckSatisfied = computed<boolean>(() => {
+        const current = actionProposal.value
+        if (!current || !current.requires_danger_ack) {
+            return true
+        }
+        if (!actionDangerAcknowledged.value) {
+            return false
+        }
+        if (current.danger_confirm_phrase !== null && current.danger_confirm_phrase !== '') {
+            return actionDangerPhraseInput.value.trim() === current.danger_confirm_phrase
+        }
+        return true
+    })
+
+    const canConfirmAiAction = computed<boolean>(() => {
+        const current = actionProposal.value
+        if (!current || actionProposalStatus.value !== 'ready') {
+            return false
+        }
+        if (!current.can_execute || current.blockers.length > 0) {
+            return false
+        }
+        if (actionSelectedCount.value <= 0 || actionDrift.value !== null) {
+            return false
+        }
+        if (!dangerAckSatisfied.value) {
+            return false
+        }
+
+        const values = actionInputValues.value
+        const checked = actionCheckedFields.value
+        const fieldByName = new Map<string, ActionFieldSchema>()
+        for (const field of current.fields) {
+            fieldByName.set(field.name, field)
+            if (!isActionFieldVisible(field, values)) {
+                continue
+            }
+            if (current.is_bulk_edit && checked[field.name] !== true) {
+                continue
+            }
+            if (
+                isActionFieldRequired(field, values) &&
+                isActionFieldValueMissing(field, values[field.name])
+            ) {
+                return false
+            }
+        }
+
+        for (const [errorKey, messages] of Object.entries(actionInputErrors.value)) {
+            if (errorKey === '_form' || messages.length === 0) {
+                continue
+            }
+            const field = fieldByName.get(errorKey)
+            if (field !== undefined) {
+                if (!isActionFieldVisible(field, values)) {
+                    continue
+                }
+                if (current.is_bulk_edit && checked[field.name] !== true) {
+                    continue
+                }
+            }
+            return false
+        }
+
+        return true
+    })
+
+    function formatAiError(err: unknown, context: 'query' | 'action' = 'query'): string {
         const s = options.schema.value
         const t = options.pluginTranslator
 
@@ -303,8 +563,19 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
                 return serverMessage
             }
 
+            if (err.code && err.code in AI_ACTION_ERROR_TRANSLATIONS) {
+                const translationKey = AI_ACTION_ERROR_TRANSLATIONS[err.code]
+                if (translationKey) {
+                    return translate(s, t, translationKey)
+                }
+            }
+
             if (err.code === 'ai_proposal_empty') {
-                return translate(s, t, 'ai.proposal_empty')
+                return translate(
+                    s,
+                    t,
+                    context === 'action' ? 'ai.actions.errors.ai_proposal_empty' : 'ai.proposal_empty',
+                )
             }
             if (err.status === 429 || err.code === 'ai_rate_limited') {
                 return translate(s, t, 'ai.rate_limited')
@@ -351,6 +622,141 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
             importController.abort()
             importController = null
         }
+    }
+
+    function abortActionProposeRequest(): void {
+        actionProposeSeq++
+        if (actionProposeController !== null) {
+            actionProposeController.abort()
+            actionProposeController = null
+        }
+    }
+
+    function abortActionItemsRequest(): void {
+        actionItemsSeq++
+        if (actionItemsController !== null) {
+            actionItemsController.abort()
+            actionItemsController = null
+        }
+    }
+
+    function extractActionDriftState(err: TableHttpError): AiActionDriftState {
+        const code: AiActionDriftState['code'] =
+            err.isAiActionExpired
+                ? 'ai_action_expired'
+                : err.isPreviewStale
+                  ? 'preview_stale'
+                  : err.isRowLocked
+                    ? 'row_locked'
+                    : 'selection_drift'
+        const fallbackKey =
+            code === 'selection_drift'
+                ? 'errors.selection_drift'
+                : AI_ACTION_ERROR_TRANSLATIONS[code] ?? 'errors.selection_drift'
+        return {
+            code,
+            message: extractServerErrorMessage(err) ?? translate(options.schema.value, options.pluginTranslator, fallbackKey),
+            ...(err.payload?.expected_count !== undefined
+                ? { expected_count: err.payload.expected_count }
+                : {}),
+            ...(err.payload?.actual_count !== undefined
+                ? { actual_count: err.payload.actual_count }
+                : {}),
+            ...(err.payload?.drift_reason !== undefined
+                ? { drift_reason: err.payload.drift_reason }
+                : {}),
+        }
+    }
+
+    function buildAiActionExecutionPayload(current: AiActionProposalResponse): ActionExecutionPayload {
+        const input = buildActionFieldInput(
+            current.fields,
+            current.is_bulk_edit,
+            actionInputValues.value,
+            actionCheckedFields.value,
+        )
+        const dangerFields = current.requires_danger_ack
+            ? {
+                  danger_confirmed: actionDangerAcknowledged.value,
+                  ...(current.danger_confirm_phrase !== null && current.danger_confirm_phrase !== ''
+                      ? { danger_confirm_phrase: actionDangerPhraseInput.value }
+                      : {}),
+              }
+            : {}
+
+        if (current.scope === 'row') {
+            return {
+                scope: 'row',
+                action: current.action_key,
+                row_key: actionSelectedRowKey.value ?? '',
+                input,
+                ai_action_token: current.ai_action_token,
+                ...dangerFields,
+            }
+        }
+
+        const isMatching = current.selection_mode === 'matching'
+        const baseExcluded =
+            current.target_mode === 'current_selection'
+                ? (lastProposedSelection?.excluded_keys ?? [])
+                : []
+        const mergedExcluded = Array.from(
+            new Set([...baseExcluded, ...actionDeselectedKeys.value]),
+        )
+
+        return {
+            scope: 'bulk',
+            action: current.action_key,
+            select_all_matching: isMatching,
+            keys: isMatching ? [] : [...(lastProposedSelection?.keys ?? [])],
+            excluded_keys: mergedExcluded,
+            expected_count: actionSelectedCount.value,
+            ...(current.target_mode === 'current_selection' &&
+            lastProposedSelection?.cohort !== null &&
+            lastProposedSelection?.cohort !== undefined
+                ? { cohort: lastProposedSelection.cohort }
+                : {}),
+            ...(isMatching
+                ? { query: lastProposedQueryState ?? toNonPaginatedQueryState(options.queryState.value) }
+                : {}),
+            input,
+            ai_action_token: current.ai_action_token,
+            ...dangerFields,
+        }
+    }
+
+    async function callAiProposeEndpoint(
+        endpoint: string,
+        body: AiActionProposeRequestPayload,
+        signal: AbortSignal,
+    ): Promise<AiActionProposalResponse> {
+        if (options.transport?.aiProposeAction) {
+            return await options.transport.aiProposeAction(endpoint, body, { signal })
+        }
+        const response = await options.httpClient.request<AiActionProposalResponse>({
+            url: endpoint,
+            method: 'POST',
+            body,
+            signal,
+        })
+        return response.data
+    }
+
+    async function callAiItemsEndpoint(
+        endpoint: string,
+        body: AiActionItemsRequestPayload,
+        signal: AbortSignal,
+    ): Promise<AiActionItemsResponse> {
+        if (options.transport?.aiActionItems) {
+            return await options.transport.aiActionItems(endpoint, body, { signal })
+        }
+        const response = await options.httpClient.request<AiActionItemsResponse>({
+            url: endpoint,
+            method: 'POST',
+            body,
+            signal,
+        })
+        return response.data
     }
 
     async function submitAiQuery(
@@ -648,6 +1054,8 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         abortQueryRequest()
         abortSummaryRequest()
         abortImportRequest()
+        abortActionProposeRequest()
+        abortActionItemsRequest()
 
         if (queryStatus.value === 'loading') {
             queryStatus.value =
@@ -663,6 +1071,493 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         if (importAssistStatus.value === 'loading') {
             importAssistStatus.value = importAssist.value !== null ? 'ready' : 'idle'
         }
+        if (actionProposalStatus.value === 'proposing') {
+            actionProposalStatus.value = actionProposal.value !== null ? 'ready' : 'idle'
+        } else if (
+            actionProposalStatus.value === 'loading_items' ||
+            actionProposalStatus.value === 'refreshing'
+        ) {
+            actionProposalStatus.value = actionProposal.value !== null ? 'ready' : 'idle'
+        }
+    }
+
+    async function proposeAiAction(
+        rawPrompt: string,
+        opts?: { contextRowKey?: string | null; includeSelection?: boolean },
+    ): Promise<AiActionProposalResponse | null> {
+        prompt.value = rawPrompt
+        const trimmed = rawPrompt.trim()
+        const endpoint = options.endpoints.value.ai_action_propose
+        if (trimmed === '' || !canProposeAction.value || !endpoint) {
+            return null
+        }
+
+        abortActionProposeRequest()
+        abortActionItemsRequest()
+        const seq = actionProposeSeq
+        const controller = new AbortController()
+        actionProposeController = controller
+
+        actionProposalStatus.value = 'proposing'
+        actionProposalError.value = null
+        actionDrift.value = null
+
+        const stateSnapshot = toNonPaginatedQueryState(options.queryState.value)
+        const currentSelection = options.getSelection?.()
+        const hasActiveTableSelection = Boolean(
+            currentSelection &&
+                (currentSelection.select_all_matching || currentSelection.keys.length > 0),
+        )
+        const shouldIncludeSelection =
+            opts?.includeSelection === true ||
+            (opts?.includeSelection === undefined && hasActiveTableSelection)
+
+        lastProposedQueryState = stateSnapshot
+        lastProposedSelection = shouldIncludeSelection && currentSelection
+            ? {
+                  keys: [...currentSelection.keys],
+                  excluded_keys: [...currentSelection.excluded_keys],
+                  select_all_matching: currentSelection.select_all_matching,
+                  ...(currentSelection.cohort !== undefined
+                      ? { cohort: currentSelection.cohort }
+                      : {}),
+              }
+            : null
+
+        const body: AiActionProposeRequestPayload = {
+            prompt: trimmed,
+            state: stateSnapshot,
+            page: 1,
+            per_page: actionItemsPerPage.value,
+            ...(opts?.contextRowKey !== undefined && opts.contextRowKey !== null && opts.contextRowKey !== ''
+                ? { context_row_key: opts.contextRowKey }
+                : {}),
+            ...(shouldIncludeSelection && currentSelection
+                ? {
+                      selection: {
+                          keys: currentSelection.select_all_matching ? [] : [...currentSelection.keys],
+                          excluded_keys: currentSelection.select_all_matching
+                              ? [...currentSelection.excluded_keys]
+                              : [],
+                          select_all_matching: currentSelection.select_all_matching,
+                      },
+                  }
+                : {}),
+        }
+
+        try {
+            const data = await callAiProposeEndpoint(endpoint, body, controller.signal)
+            if (seq !== actionProposeSeq || controller.signal.aborted) {
+                return null
+            }
+
+            actionProposeController = null
+            isSyncingActionInputs = true
+            try {
+                const nextValues = buildProposalInputValues(data)
+                const nextChecked = buildProposalCheckedFields(data)
+                prevInputValuesSnapshot = { ...nextValues }
+                actionInputValues.value = nextValues
+                actionCheckedFields.value = nextChecked
+            } finally {
+                isSyncingActionInputs = false
+            }
+
+            actionProposal.value = data
+            actionInputErrors.value = normalizeActionFieldErrors(
+                data.input_errors ?? {},
+                data.is_bulk_edit,
+            )
+            actionDeselectedKeys.value = new Set()
+            actionSelectedRowKey.value =
+                data.scope === 'row' &&
+                !data.requires_row_choice &&
+                data.affected_items.rows.length === 1
+                    ? (data.affected_items.rows[0]?._key ?? null)
+                    : null
+            actionItemsSearch.value = data.affected_items.meta.search ?? ''
+            actionItemsPerPage.value = data.affected_items.meta.per_page || 25
+            actionDrift.value = null
+            actionDangerAcknowledged.value = false
+            actionDangerPhraseInput.value = ''
+            actionProposalError.value = null
+            actionProposalStatus.value = 'ready'
+            options.closeActionDialog?.()
+            return data
+        } catch (err) {
+            if (isAbortError(err) || seq !== actionProposeSeq || controller.signal.aborted) {
+                return null
+            }
+
+            actionProposeController = null
+            actionProposalError.value = formatAiError(err, 'action')
+            actionProposalStatus.value = 'error'
+            options.onError?.(err instanceof Error ? err : new Error(String(err)))
+            return null
+        }
+    }
+
+    async function fetchAiActionItemsPage(
+        page: number,
+        opts?: { search?: string; perPage?: number },
+    ): Promise<void> {
+        const current = actionProposal.value
+        const endpoint = options.endpoints.value.ai_action_items
+        if (!current || !endpoint || actionProposalStatus.value === 'submitting') {
+            return
+        }
+
+        const nextSearch = opts?.search !== undefined ? opts.search : actionItemsSearch.value
+        const nextPerPage = opts?.perPage !== undefined ? opts.perPage : actionItemsPerPage.value
+        actionItemsSearch.value = nextSearch
+        actionItemsPerPage.value = nextPerPage
+
+        abortActionItemsRequest()
+        const seq = actionItemsSeq
+        const controller = new AbortController()
+        actionItemsController = controller
+
+        actionProposalStatus.value = 'loading_items'
+        actionProposalError.value = null
+
+        const body: AiActionItemsRequestPayload = {
+            ai_action_token: current.ai_action_token,
+            page: Math.max(1, Math.floor(page)),
+            per_page: nextPerPage,
+            search: nextSearch,
+        }
+
+        try {
+            const res = await callAiItemsEndpoint(endpoint, body, controller.signal)
+            if (seq !== actionItemsSeq || controller.signal.aborted || !actionProposal.value) {
+                return
+            }
+
+            actionItemsController = null
+            actionProposal.value = {
+                ...actionProposal.value,
+                affected_items: res.affected_items,
+                ...(res.ai_action_token !== undefined ? { ai_action_token: res.ai_action_token } : {}),
+                ...(res.impact_token !== undefined ? { impact_token: res.impact_token } : {}),
+                ...(res.expires_at !== undefined ? { expires_at: res.expires_at } : {}),
+                ...(res.state_hash !== undefined ? { state_hash: res.state_hash } : {}),
+            }
+            actionProposalStatus.value = 'ready'
+        } catch (err) {
+            if (isAbortError(err) || seq !== actionItemsSeq || controller.signal.aborted) {
+                return
+            }
+
+            actionItemsController = null
+            if (
+                err instanceof TableHttpError &&
+                (err.isSelectionDrift ||
+                    err.isAiActionExpired ||
+                    err.isPreviewStale ||
+                    err.isRowLocked)
+            ) {
+                actionDrift.value = extractActionDriftState(err)
+                actionProposalStatus.value = 'ready'
+                return
+            }
+
+            actionProposalError.value = formatAiError(err, 'action')
+            actionProposalStatus.value = 'ready'
+            options.onError?.(err instanceof Error ? err : new Error(String(err)))
+        }
+    }
+
+    async function refreshAiActionProposal(): Promise<void> {
+        const current = actionProposal.value
+        const endpoint = options.endpoints.value.ai_action_items
+        if (!current || !endpoint || actionProposalStatus.value === 'submitting') {
+            return
+        }
+
+        abortActionItemsRequest()
+        const seq = actionItemsSeq
+        const controller = new AbortController()
+        actionItemsController = controller
+
+        actionProposalStatus.value = 'refreshing'
+        actionProposalError.value = null
+
+        const formattedInput = buildActionFieldInput(
+            current.fields,
+            current.is_bulk_edit,
+            actionInputValues.value,
+            actionCheckedFields.value,
+        )
+        const targetPage =
+            actionDrift.value !== null ? 1 : current.affected_items.meta.page || 1
+
+        const sentDeselected =
+            current.scope === 'bulk' ? new Set(actionDeselectedKeys.value) : new Set<string>()
+        const sentSelectedRowKey =
+            current.scope === 'row' &&
+            actionSelectedRowKey.value !== null &&
+            actionSelectedRowKey.value !== ''
+                ? actionSelectedRowKey.value
+                : null
+
+        const body: AiActionItemsRequestPayload = {
+            ai_action_token: current.ai_action_token,
+            page: targetPage,
+            per_page: actionItemsPerPage.value,
+            search: actionItemsSearch.value,
+            refresh: true,
+            input: formattedInput,
+            ...(current.scope === 'bulk' && sentDeselected.size > 0
+                ? { excluded_keys: Array.from(sentDeselected) }
+                : {}),
+            ...(sentSelectedRowKey !== null ? { selected_row_key: sentSelectedRowKey } : {}),
+        }
+
+        try {
+            const res = await callAiItemsEndpoint(endpoint, body, controller.signal)
+            if (seq !== actionItemsSeq || controller.signal.aborted || !actionProposal.value) {
+                return
+            }
+
+            actionItemsController = null
+            const base = actionProposal.value
+            const nextEligibleCount = res.eligible_count ?? base.eligible_count
+            const nextRequiresRowChoice =
+                base.scope === 'row' ? nextEligibleCount > 1 : base.requires_row_choice
+
+            actionProposal.value = {
+                ...base,
+                affected_items: res.affected_items,
+                eligible_count: nextEligibleCount,
+                requires_row_choice: nextRequiresRowChoice,
+                ...(res.ai_action_token !== undefined ? { ai_action_token: res.ai_action_token } : {}),
+                ...(res.impact_token !== undefined ? { impact_token: res.impact_token } : {}),
+                ...(res.expires_at !== undefined ? { expires_at: res.expires_at } : {}),
+                ...(res.state_hash !== undefined ? { state_hash: res.state_hash } : {}),
+                ...(res.skipped_count !== undefined ? { skipped_count: res.skipped_count } : {}),
+                ...(res.skipped_reasons !== undefined ? { skipped_reasons: res.skipped_reasons } : {}),
+                ...(res.impacts !== undefined ? { impacts: res.impacts } : {}),
+                ...(res.warnings !== undefined ? { warnings: res.warnings } : {}),
+                ...(res.blockers !== undefined ? { blockers: res.blockers } : {}),
+                ...(res.input_errors !== undefined ? { input_errors: res.input_errors } : {}),
+                ...(res.can_execute !== undefined ? { can_execute: res.can_execute } : {}),
+                ...(res.will_queue !== undefined ? { will_queue: res.will_queue } : {}),
+            }
+
+            if (res.input_errors !== undefined) {
+                actionInputErrors.value = normalizeActionFieldErrors(
+                    res.input_errors,
+                    base.is_bulk_edit,
+                )
+            }
+
+            const itemsMeta = res.affected_items.meta
+            const visibleRowKeys =
+                itemsMeta.page === 1 &&
+                itemsMeta.last_page === 1 &&
+                itemsMeta.search.trim() === ''
+                    ? new Set(res.affected_items.rows.map((row) => row._key))
+                    : null
+
+            if (base.scope === 'bulk') {
+                if (nextEligibleCount <= 0) {
+                    actionDeselectedKeys.value = new Set()
+                } else {
+                    const serverValidExcluded =
+                        res.excluded_keys !== undefined ? new Set(res.excluded_keys) : null
+                    const nextDeselected = new Set<string>()
+                    for (const key of actionDeselectedKeys.value) {
+                        if (
+                            serverValidExcluded !== null &&
+                            sentDeselected.has(key) &&
+                            !serverValidExcluded.has(key)
+                        ) {
+                            continue
+                        }
+                        if (visibleRowKeys !== null && !visibleRowKeys.has(key)) {
+                            continue
+                        }
+                        nextDeselected.add(key)
+                    }
+                    actionDeselectedKeys.value = nextDeselected
+                }
+            } else if (base.scope === 'row') {
+                if (nextEligibleCount <= 0) {
+                    actionSelectedRowKey.value = null
+                } else if (!nextRequiresRowChoice && res.affected_items.rows.length === 1) {
+                    actionSelectedRowKey.value = res.affected_items.rows[0]?._key ?? null
+                } else if (
+                    actionSelectedRowKey.value !== null &&
+                    actionSelectedRowKey.value !== ''
+                ) {
+                    const currentSelected = actionSelectedRowKey.value
+                    const failedServerCheck =
+                        res.selected_row_valid === false &&
+                        currentSelected === sentSelectedRowKey
+                    const missingFromFullPage =
+                        visibleRowKeys !== null && !visibleRowKeys.has(currentSelected)
+                    if (failedServerCheck || missingFromFullPage) {
+                        actionSelectedRowKey.value = null
+                    }
+                }
+            }
+
+            actionDrift.value = null
+            actionProposalStatus.value = 'ready'
+        } catch (err) {
+            if (isAbortError(err) || seq !== actionItemsSeq || controller.signal.aborted) {
+                return
+            }
+
+            actionItemsController = null
+            if (
+                err instanceof TableHttpError &&
+                (err.isSelectionDrift ||
+                    err.isAiActionExpired ||
+                    err.isPreviewStale ||
+                    err.isRowLocked)
+            ) {
+                actionDrift.value = extractActionDriftState(err)
+                actionProposalStatus.value = 'ready'
+                return
+            }
+
+            actionProposalError.value = formatAiError(err, 'action')
+            actionProposalStatus.value = 'ready'
+            options.onError?.(err instanceof Error ? err : new Error(String(err)))
+        }
+    }
+
+    function toggleAiActionRow(rowKey: string): void {
+        const current = actionProposal.value
+        if (!current || current.scope !== 'bulk') {
+            return
+        }
+        const next = new Set(actionDeselectedKeys.value)
+        if (next.has(rowKey)) {
+            next.delete(rowKey)
+        } else {
+            next.add(rowKey)
+        }
+        actionDeselectedKeys.value = next
+    }
+
+    function toggleAiActionPageSelection(selectAllOnPage: boolean): void {
+        const current = actionProposal.value
+        if (!current || current.scope !== 'bulk') {
+            return
+        }
+        const next = new Set(actionDeselectedKeys.value)
+        for (const row of current.affected_items.rows) {
+            if (selectAllOnPage) {
+                next.delete(row._key)
+            } else {
+                next.add(row._key)
+            }
+        }
+        actionDeselectedKeys.value = next
+    }
+
+    function resetAiActionDeselections(): void {
+        actionDeselectedKeys.value = new Set()
+    }
+
+    function selectAiActionSingleRow(rowKey: string): void {
+        if (!actionProposal.value || actionProposal.value.scope !== 'row') {
+            return
+        }
+        actionSelectedRowKey.value = rowKey
+    }
+
+    async function validateAiActionField(fieldName: string): Promise<void> {
+        const current = actionProposal.value
+        if (!current || !options.validateActionFieldWithPrecognition) {
+            return
+        }
+        const payload = buildAiActionExecutionPayload(current)
+        await options.validateActionFieldWithPrecognition({
+            fieldName,
+            isBulkEdit: current.is_bulk_edit,
+            payload,
+            currentErrors: actionInputErrors.value,
+            onUpdateErrors: (next) => {
+                actionInputErrors.value = next
+            },
+        })
+    }
+
+    function dismissAiActionProposal(): void {
+        abortActionProposeRequest()
+        abortActionItemsRequest()
+        actionProposal.value = null
+        actionProposalStatus.value = 'idle'
+        actionProposalError.value = null
+        isSyncingActionInputs = true
+        try {
+            prevInputValuesSnapshot = {}
+            actionInputValues.value = {}
+            actionCheckedFields.value = {}
+        } finally {
+            isSyncingActionInputs = false
+        }
+        actionInputErrors.value = {}
+        actionDeselectedKeys.value = new Set()
+        actionSelectedRowKey.value = null
+        actionItemsSearch.value = ''
+        actionItemsPerPage.value = 25
+        actionDrift.value = null
+        actionDangerAcknowledged.value = false
+        actionDangerPhraseInput.value = ''
+        lastProposedQueryState = null
+        lastProposedSelection = null
+    }
+
+    async function confirmAiAction(): Promise<void> {
+        const current = actionProposal.value
+        if (!current || !canConfirmAiAction.value || !options.executeConfirmedAiAction) {
+            return
+        }
+
+        abortActionItemsRequest()
+        actionProposalStatus.value = 'submitting'
+        actionProposalError.value = null
+        if ('_form' in actionInputErrors.value) {
+            const nextErrors = { ...actionInputErrors.value }
+            delete nextErrors['_form']
+            actionInputErrors.value = nextErrors
+        }
+
+        const payload = buildAiActionExecutionPayload(current)
+        await options.executeConfirmedAiAction({
+            payload,
+            isBulkEdit: current.is_bulk_edit,
+            actionKey: current.action_key,
+            contextRowKey:
+                current.scope === 'row' ? (actionSelectedRowKey.value ?? undefined) : undefined,
+            onSuccess: () => {
+                dismissAiActionProposal()
+            },
+            onAiConflict: (err) => {
+                actionDrift.value = extractActionDriftState(err)
+                actionProposalStatus.value = 'ready'
+            },
+            onAiValidationError: (normalizedErrors, rawError) => {
+                if (Object.keys(normalizedErrors).length > 0) {
+                    actionInputErrors.value = normalizedErrors
+                } else {
+                    actionInputErrors.value = {
+                        _form: [formatAiError(rawError, 'action')],
+                    }
+                }
+                actionProposalStatus.value = 'ready'
+            },
+            onUnhandledError: (err) => {
+                const msg = formatAiError(err, 'action')
+                actionInputErrors.value = { _form: [msg] }
+                actionProposalError.value = msg
+                actionProposalStatus.value = 'ready'
+            },
+        })
     }
 
     onScopeDispose(() => {
@@ -673,6 +1568,10 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         canQuery,
         canSummarize,
         canImportAssist,
+        canProposeAction,
+        canProposeBulkAction,
+        assistantMode,
+        setAssistantMode,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,
         prompt: prompt as Readonly<Ref<string>>,
         proposal: proposal as Readonly<Ref<AiQueryProposalResponse | null>>,
@@ -689,6 +1588,21 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         importAssist: importAssist as Readonly<Ref<AiImportAssistResponse | null>>,
         importAssistError: importAssistError as Readonly<Ref<string | null>>,
         importAssistErrorDetail: importAssistErrorDetail as Readonly<Ref<string | null>>,
+        actionProposalStatus: actionProposalStatus as Readonly<Ref<AiActionProposalStatus>>,
+        actionProposal: actionProposal as Readonly<Ref<AiActionProposalResponse | null>>,
+        actionProposalError: actionProposalError as Readonly<Ref<string | null>>,
+        actionInputValues,
+        actionCheckedFields,
+        actionInputErrors: actionInputErrors as Readonly<Ref<Record<string, string[]>>>,
+        actionDeselectedKeys: actionDeselectedKeys as Readonly<Ref<ReadonlySet<string>>>,
+        actionSelectedRowKey,
+        actionItemsSearch: actionItemsSearch as Readonly<Ref<string>>,
+        actionItemsPerPage: actionItemsPerPage as Readonly<Ref<number>>,
+        actionDrift: actionDrift as Readonly<Ref<AiActionDriftState | null>>,
+        actionDangerAcknowledged,
+        actionDangerPhraseInput,
+        actionSelectedCount,
+        canConfirmAiAction,
         setPrompt,
         submitAiQuery,
         toggleProposalChip,
@@ -699,6 +1613,16 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         clearAiSummary,
         requestAiImportAssist,
         applyAiImportSuggestions,
+        proposeAiAction,
+        fetchAiActionItemsPage,
+        refreshAiActionProposal,
+        toggleAiActionRow,
+        toggleAiActionPageSelection,
+        resetAiActionDeselections,
+        selectAiActionSingleRow,
+        validateAiActionField,
+        confirmAiAction,
+        dismissAiActionProposal,
         cancelAiRequests,
     }
 }

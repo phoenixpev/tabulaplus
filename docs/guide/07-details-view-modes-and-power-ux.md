@@ -236,6 +236,14 @@ $config->ai(static function (AiConfig $ai): void {
         ->query(true)
         ->summarize(true)
         ->importAssist(true)
+        ->actions(true)     // opt-in AI proposal support for rowActions() marked ->aiCallable()
+        ->bulkActions(true) // opt-in AI proposal support for bulkActions() marked ->aiCallable()
+        ->authorizeActions(fn (Request $req): bool => $req->user()?->can('run-actions') ?? false)
+        ->authorizeBulkActions(fn (Request $req): bool => $req->user()?->can('run-bulk-actions') ?? false)
+        ->maxActionAffectedRows(2000)
+        ->actionPreviewColumns(['order_number', 'status', 'amount_cents'])
+        ->actionTokenTtlSeconds(300)
+        ->requireTypedConfirmForDanger(true)
         ->mergeMode('merge') // 'merge' (default) or 'replace'
         ->examplePrompts([
             'High-value pending orders from last 30 days',
@@ -257,6 +265,7 @@ $config->ai(static function (AiConfig $ai): void {
 - **Natural-language query translation (`POST {uri}/ai/query`):** `AiSchemaSanitizer` builds `AiTableSchema` (with `toOutputJsonSchema()` generating a Draft 2020-12 JSON Schema constrained to authorized columns, filters, sorts, tabs, presets, groups, view modes, and date windows, placing `explanation` before `proposed_state` with schema field descriptions to improve structured-output adherence). `AiQueryProposalValidator` validates the driver's `AiQueryDriverResponse` through `TableRequestValidator` and returns an `AiQueryProposal` (`applied_chips`, `patch`, `validated_state`, `dropped_fields`, `ambiguities`, `confidence`). On the frontend, `<TableToolbar>` and `<TableCommandPalette>` (`Ask AI: "..."` fallback) open the lazy `<TableAiAssistantBar>` where users can toggle individual chips, click **Apply**, refine, dismiss, or **Undo** (`undoLastAiQuery()`).
 - **Aggregate executive summary (`POST {uri}/ai/summarize`):** Runs `TableQueryEngine` for counts, summaries, grouped subtotals, charts, and tab counts into `AiAggregateSnapshot` (sending zero raw rows unless `allowRowSample(true, maxRows: 5)` and optional `redactSampleRow()` are opted in). `<TableAiSummaryDrawer>` renders the headline, bullets, privacy badge, severity-tagged anomalies (`info` | `warning` | `critical`), and clickable `suggested_follow_ups` that pre-fill `<TableAiAssistantBar>`.
 - **Smart import mapping (`POST {uri}/ai/import-assist`):** Analyzes uploaded CSV/XLSX headers against `ImportColumn` definitions (without sending cell values unless `allowImportSampleValues(true)` is opted in). Inside `<TableImportModal>`, `<TableAiImportSuggestions>` displays confidence-scored header mappings, normalization hints (`trim`, `lowercase`, `uppercase`, `date_format`, `currency_strip`, `boolean_map`, `enum_map`, `custom`), and one-click application to the column mapping state.
+- **Confirmed row & bulk actions (`POST {uri}/ai/action/propose` + `POST {uri}/ai/action/items`):** Drivers implementing the companion interface `Tabula\Contracts\TableAiActionDriver extends TableAiDriver` (including built-in `GeminiAiDriver` and `ArrayFakeAiDriver`) propose one allowlisted action from `AiActionCatalog`, optional constrained `target_query` / `current_selection` / `context_row`, and draft `input_values`. Both propose and items endpoints are strictly read-only: Tabula resolves the full set of eligible rows using per-row authorization, eligibility, cohort, and `RowLockManager` checks, mints an AAD-bound `tb_ai_act_` HMAC-SIV confirmation token (`AiActionTokenCodec`), and opens the lazy `<TableAiActionConfirmModal>` (`0 KB` entry bundle cost) so humans can paginate/search all affected rows, deselect items (`bulk`) or choose a single candidate (`row`), edit fields with Precognition, confirm danger phrases (`ForceDeleteAction` defaults to `'DELETE'`), and commit via standard `POST {uri}/action` with `Idempotency-Key` and TOCTOU verification (`409 selection_drift` / `ai_action_expired` / `preview_stale` / `row_locked` + zero-LLM `refresh: true` recovery). Optionally bridges runtime `DryRunConfig` evaluations when present.
 
 > **Security, Events & Testing:** See [AI Assistant Privacy & Proposal Validation](09-security-datasources-cli-and-testing.md#ai-assistant-privacy--proposal-validation) and [Testing AI Tables (`Tabula::fakeAi()`)](09-security-datasources-cli-and-testing.md#testing-ai-tables-tabulafakeai).
 

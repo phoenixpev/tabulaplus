@@ -58,6 +58,9 @@ const TableRealtimeBanner = defineAsyncComponent(() => import('@tabula/component
 const TableRowContextMenu = defineAsyncComponent(() => import('@tabula/components/TableRowContextMenu.vue'))
 const TableCompareRowsModal = defineAsyncComponent(() => import('@tabula/components/TableCompareRowsModal.vue'))
 const TableAiAssistantBar = defineAsyncComponent(() => import('@tabula/components/TableAiAssistantBar.vue'))
+const TableAiActionConfirmModal = defineAsyncComponent(
+    () => import('@tabula/components/TableAiActionConfirmModal.vue'),
+)
 const TableAiSummaryDrawer = defineAsyncComponent(() => import('@tabula/components/TableAiSummaryDrawer.vue'))
 
 const props = withDefaults(
@@ -128,6 +131,7 @@ const hasOpenedActionModal = shallowRef(
     tableState.pendingInteractionConfirm.value !== null ||
         tableState.pendingActionDialog.value !== null,
 )
+const hasOpenedAiActionConfirm = shallowRef(tableState.ai.actionProposal.value !== null)
 const hasOpenedManagedModal = shallowRef(tableState.managedModal.value !== null)
 const hasOpenedExport = shallowRef(false)
 const hasOpenedImport = shallowRef(false)
@@ -159,6 +163,16 @@ watch(
     (isOpen) => {
         if (isOpen) {
             hasOpenedActionModal.value = true
+        }
+    },
+    { flush: 'sync' },
+)
+
+watch(
+    () => tableState.ai.actionProposal.value !== null,
+    (isOpen) => {
+        if (isOpen) {
+            hasOpenedAiActionConfirm.value = true
         }
     },
     { flush: 'sync' },
@@ -213,16 +227,23 @@ function openImportModal(): void {
     isImportModalOpen.value = true
 }
 
-function openAiAssistantBar(initialPrompt?: string): void {
-    if (!tableState.ai.canQuery.value) {
+function openAiAssistantBar(initialPrompt?: string, mode?: 'query' | 'action'): void {
+    if (!tableState.ai.canQuery.value && !tableState.ai.canProposeAction.value) {
         return
+    }
+    if (mode !== undefined) {
+        tableState.ai.setAssistantMode(mode)
     }
     hasOpenedAiBar.value = true
     isAiBarOpen.value = true
     if (typeof initialPrompt === 'string' && initialPrompt.trim() !== '') {
         const trimmed = initialPrompt.trim()
         tableState.ai.setPrompt(trimmed)
-        void tableState.ai.submitAiQuery(trimmed)
+        if (tableState.ai.assistantMode.value === 'action' && tableState.ai.canProposeAction.value) {
+            void tableState.ai.proposeAiAction(trimmed)
+        } else if (tableState.ai.canQuery.value) {
+            void tableState.ai.submitAiQuery(trimmed)
+        }
     }
 }
 
@@ -259,7 +280,7 @@ function closeAiSummaryDrawer(): void {
 function onRunSummaryFollowUp(followUpPrompt: string): void {
     isAiSummaryOpen.value = false
     if (tableState.ai.canQuery.value) {
-        openAiAssistantBar(followUpPrompt)
+        openAiAssistantBar(followUpPrompt, 'query')
     }
 }
 
@@ -584,7 +605,9 @@ function onRootKeydown(event: KeyboardEvent): void {
             v-else-if="
                 hasOpenedAiBar &&
                 tableState.schema.value.ai !== null &&
-                tableState.schema.value.capabilities.ai_query
+                (tableState.schema.value.capabilities.ai_query ||
+                    tableState.schema.value.capabilities.ai_actions ||
+                    tableState.schema.value.capabilities.ai_bulk_actions)
             "
             :table="tableState"
             :open="isAiBarOpen"
@@ -638,7 +661,12 @@ function onRootKeydown(event: KeyboardEvent): void {
             name="bulk-bar"
             :table="tableState"
         />
-        <TableBulkBar v-else :table="tableState" :ui="effectiveUi" />
+        <TableBulkBar
+            v-else
+            :table="tableState"
+            :ui="effectiveUi"
+            @open-ai-action="openAiAssistantBar(undefined, 'action')"
+        />
 
         <template
             v-if="
@@ -857,7 +885,23 @@ function onRootKeydown(event: KeyboardEvent): void {
             :ui="effectiveUi"
         />
 
-        <TableActionModal v-if="hasOpenedActionModal" :table="tableState" :ui="effectiveUi" />
+        <TableActionModal
+            v-if="hasOpenedActionModal && tableState.ai.actionProposal.value === null"
+            :table="tableState"
+            :ui="effectiveUi"
+        />
+        <slot
+            v-if="slots['ai-action-confirm-modal']"
+            name="ai-action-confirm-modal"
+            :table="tableState"
+            :ai="tableState.ai"
+            :proposal="tableState.ai.actionProposal.value"
+        />
+        <TableAiActionConfirmModal
+            v-else-if="hasOpenedAiActionConfirm"
+            :table="tableState"
+            :ui="effectiveUi"
+        />
         <TableManagedModal
             v-if="hasOpenedManagedModal"
             :table="tableState"
@@ -898,6 +942,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-export="openExportModal()"
             @open-import="openImportModal()"
             @open-ai-query="(prompt) => openAiAssistantBar(prompt)"
+            @open-ai-action="openAiAssistantBar(undefined, 'action')"
             @open-ai-summary="openAiSummaryDrawer()"
         />
         <slot

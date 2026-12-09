@@ -18,6 +18,7 @@ use ReflectionNamedType;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
+use Tabula\Ai\AiActionCatalogBuilder;
 use Tabula\Ai\AiConfig;
 use Tabula\Exceptions\AmbiguousTableRouteException;
 use Tabula\Query\TablePrefill;
@@ -43,6 +44,7 @@ final class TableRouteRegistry
 
     public function __construct(
         private readonly Router $router,
+        private readonly ?AiActionCatalogBuilder $actionCatalogBuilder = null,
     ) {}
 
     public function register(TableRouteDefinition $definition): void
@@ -180,6 +182,8 @@ final class TableRouteRegistry
                 'ai.query' => 'ai_query',
                 'ai.summarize' => 'ai_summarize',
                 'ai.import_assist' => 'ai_import_assist',
+                'ai.action.propose' => 'ai_action_propose',
+                'ai.action.items' => 'ai_action_items',
                 'scoped.get' => 'scoped',
                 default => $capability,
             };
@@ -206,6 +210,8 @@ final class TableRouteRegistry
             'ai_query' => $aiUrls['ai_query'],
             'ai_summarize' => $aiUrls['ai_summarize'],
             'ai_import_assist' => $aiUrls['ai_import_assist'],
+            'ai_action_propose' => $aiUrls['ai_action_propose'],
+            'ai_action_items' => $aiUrls['ai_action_items'],
         ];
     }
 
@@ -249,6 +255,8 @@ final class TableRouteRegistry
                 'ai.query' => 'ai_query',
                 'ai.summarize' => 'ai_summarize',
                 'ai.import_assist' => 'ai_import_assist',
+                'ai.action.propose' => 'ai_action_propose',
+                'ai.action.items' => 'ai_action_items',
                 default => $short,
             };
 
@@ -277,13 +285,15 @@ final class TableRouteRegistry
             'ai_query' => $aiUrls['ai_query'],
             'ai_summarize' => $aiUrls['ai_summarize'],
             'ai_import_assist' => $aiUrls['ai_import_assist'],
+            'ai_action_propose' => $aiUrls['ai_action_propose'],
+            'ai_action_items' => $aiUrls['ai_action_items'],
         ];
     }
 
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, string>  $urls
-     * @return array{ai_query: string|null, ai_summarize: string|null, ai_import_assist: string|null}
+     * @return array{ai_query: string|null, ai_summarize: string|null, ai_import_assist: string|null, ai_action_propose: string|null, ai_action_items: string|null}
      */
     private function resolveAiEndpointUrls(
         AbstractTable $table,
@@ -298,6 +308,8 @@ final class TableRouteRegistry
                 'ai_query' => null,
                 'ai_summarize' => null,
                 'ai_import_assist' => null,
+                'ai_action_propose' => null,
+                'ai_action_items' => null,
             ];
         }
 
@@ -313,11 +325,31 @@ final class TableRouteRegistry
             && $aiConfig->allowsImportAssist()
             && PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request);
 
+        $canAiActions = false;
+
+        if ($table->dataSource() === null && isset($urls['ai_action_propose'], $urls['ai_action_items'])) {
+            $catalogBuilder = $this->resolveActionCatalogBuilder();
+
+            $hasRow = $aiConfig->allowsActions()
+                && $catalogBuilder->hasAnyCallableAction($table, $config, $aiConfig, $request, 'row');
+            $hasBulk = $aiConfig->allowsBulkActions()
+                && $catalogBuilder->hasAnyCallableAction($table, $config, $aiConfig, $request, 'bulk');
+
+            $canAiActions = $hasRow || $hasBulk;
+        }
+
         return [
             'ai_query' => $canQuery ? $urls['ai_query'] : null,
             'ai_summarize' => $canSummarize ? $urls['ai_summarize'] : null,
             'ai_import_assist' => $canImportAssist ? $urls['ai_import_assist'] : null,
+            'ai_action_propose' => $canAiActions ? $urls['ai_action_propose'] : null,
+            'ai_action_items' => $canAiActions ? $urls['ai_action_items'] : null,
         ];
+    }
+
+    private function resolveActionCatalogBuilder(): AiActionCatalogBuilder
+    {
+        return $this->actionCatalogBuilder ?? new AiActionCatalogBuilder;
     }
 
     /**

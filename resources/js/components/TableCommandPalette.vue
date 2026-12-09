@@ -26,6 +26,7 @@ const emit = defineEmits<{
     'open-export': []
     'open-import': []
     'open-ai-query': [prompt?: string]
+    'open-ai-action': []
     'open-ai-summary': []
 }>()
 
@@ -236,6 +237,16 @@ const allCommands = computed<CommandItem[]>(() => {
             label: 'Ask AI to filter this table',
             keywords: 'ai ask natural language filter sort query',
             execute: () => emit('open-ai-query'),
+        })
+    }
+
+    if (props.table.ai?.canProposeAction.value) {
+        list.push({
+            id: 'ai:action',
+            category: 'AI',
+            label: translate(schema, plugin.t, 'ai.actions.propose_mode'),
+            keywords: 'ai action propose bulk row confirm',
+            execute: () => emit('open-ai-action'),
         })
     }
 

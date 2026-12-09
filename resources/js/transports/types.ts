@@ -6,6 +6,10 @@ import type { TableQueryState } from '../types/state'
 import type {
     ActionExecutionPayload,
     ActionExecutionResponse,
+    AiActionItemsRequestPayload,
+    AiActionItemsResponse,
+    AiActionProposalResponse,
+    AiActionProposeRequestPayload,
     BulkActionStatusResponse,
     ExportInitResponse,
     ExportRequestPayload,
@@ -111,6 +115,18 @@ export class TableHttpError extends Error {
 
     get isSelectionDrift(): boolean {
         return this.status === 409 && this.code === 'selection_drift'
+    }
+
+    get isAiActionExpired(): boolean {
+        return this.status === 409 && this.code === 'ai_action_expired'
+    }
+
+    get isPreviewStale(): boolean {
+        return this.status === 409 && this.code === 'preview_stale'
+    }
+
+    get isRowLocked(): boolean {
+        return this.status === 409 && this.code === 'row_locked'
     }
 
     get payload(): TabulaErrorPayload | null {
@@ -663,6 +679,34 @@ export function createBaseTransportWriteMethods(
             const response = await httpClient.request<ImportStatusResponse>({
                 url: statusUrl,
                 method: 'GET',
+            })
+            return response.data
+        },
+
+        async aiProposeAction(
+            endpoint: string,
+            payload: AiActionProposeRequestPayload,
+            options?: Pick<WriteRequestOptions, 'signal'>,
+        ): Promise<AiActionProposalResponse> {
+            const response = await httpClient.request<AiActionProposalResponse>({
+                url: endpoint,
+                method: 'POST',
+                body: payload,
+                ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+            })
+            return response.data
+        },
+
+        async aiActionItems(
+            endpoint: string,
+            payload: AiActionItemsRequestPayload,
+            options?: Pick<WriteRequestOptions, 'signal'>,
+        ): Promise<AiActionItemsResponse> {
+            const response = await httpClient.request<AiActionItemsResponse>({
+                url: endpoint,
+                method: 'POST',
+                body: payload,
+                ...(options?.signal !== undefined ? { signal: options.signal } : {}),
             })
             return response.data
         },

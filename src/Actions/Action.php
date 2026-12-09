@@ -15,6 +15,7 @@ use Illuminate\Support\Traits\Macroable;
 use ReflectionFunction;
 use ReflectionNamedType;
 use Tabula\AbstractTable;
+use Tabula\Ai\AiConfig;
 use Tabula\Enums\ActionType;
 use Tabula\Enums\ActionVariant;
 use Tabula\Enums\DetailPresentation;
@@ -135,6 +136,20 @@ abstract class Action
     /** @var array<string, mixed> */
     protected array $meta = [];
 
+    protected bool $aiCallable = false;
+
+    protected ?string $aiDescription = null;
+
+    /** @var list<string> */
+    protected array $aiExamples = [];
+
+    /** @var list<string>|null */
+    protected ?array $aiPreviewColumns = null;
+
+    protected bool $aiRequiresDangerAck = false;
+
+    protected ?string $aiDangerConfirmPhrase = null;
+
     protected function __construct(
         protected readonly string $key,
         ?string $label = null,
@@ -190,6 +205,138 @@ abstract class Action
         $this->variant = $variant;
 
         return $this;
+    }
+
+    public function getVariant(): ActionVariant
+    {
+        return $this->variant;
+    }
+
+    public function getConfirm(): ?ActionConfirm
+    {
+        return $this->confirm;
+    }
+
+    public function aiCallable(bool $allow = true): static
+    {
+        $this->aiCallable = $allow;
+
+        return $this;
+    }
+
+    public function isAiCallable(): bool
+    {
+        return $this->aiCallable && $this->type === ActionType::Function;
+    }
+
+    public function aiDescription(?string $description): static
+    {
+        if ($description === null) {
+            $this->aiDescription = null;
+
+            return $this;
+        }
+
+        $clean = trim((string) (preg_replace('/[\x00-\x1F\x7F]+/u', ' ', $description) ?? $description));
+        $this->aiDescription = $clean !== '' ? mb_substr($clean, 0, 240) : null;
+
+        return $this;
+    }
+
+    public function getAiDescription(): ?string
+    {
+        return $this->aiDescription;
+    }
+
+    /**
+     * @param  list<string>  $examples
+     */
+    public function aiExamples(array $examples): static
+    {
+        $cleaned = [];
+
+        foreach ($examples as $example) {
+            if (! is_scalar($example)) {
+                continue;
+            }
+
+            $text = trim((string) (preg_replace('/[\x00-\x1F\x7F]+/u', ' ', (string) $example) ?? (string) $example));
+
+            if ($text === '') {
+                continue;
+            }
+
+            $cleaned[] = mb_substr($text, 0, 120);
+
+            if (count($cleaned) >= 3) {
+                break;
+            }
+        }
+
+        $this->aiExamples = $cleaned;
+
+        return $this;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getAiExamples(): array
+    {
+        return $this->aiExamples;
+    }
+
+    /**
+     * @param  list<string>|null  $columns
+     */
+    public function aiPreviewColumns(?array $columns): static
+    {
+        if ($columns === null) {
+            $this->aiPreviewColumns = null;
+
+            return $this;
+        }
+
+        $this->aiPreviewColumns = array_values(array_unique(array_filter(
+            array_map('strval', $columns),
+            static fn (string $k): bool => $k !== '',
+        )));
+
+        return $this;
+    }
+
+    /**
+     * @return list<string>|null
+     */
+    public function getAiPreviewColumns(): ?array
+    {
+        return $this->aiPreviewColumns;
+    }
+
+    public function aiRequireDangerConfirm(bool $required = true, ?string $phrase = null): static
+    {
+        $this->aiRequiresDangerAck = $required;
+
+        if (! $required) {
+            $this->aiDangerConfirmPhrase = null;
+
+            return $this;
+        }
+
+        $trimmed = $phrase !== null ? trim((string) (preg_replace('/[\x00-\x1F\x7F]+/u', '', $phrase) ?? $phrase)) : null;
+        $this->aiDangerConfirmPhrase = ($trimmed !== null && $trimmed !== '') ? $trimmed : null;
+
+        return $this;
+    }
+
+    public function requiresAiDangerConfirm(AiConfig $aiConfig): bool
+    {
+        return $this->aiRequiresDangerAck || ($this->variant === ActionVariant::Danger && $aiConfig->requiresTypedConfirmForDanger());
+    }
+
+    public function getAiDangerConfirmPhrase(): ?string
+    {
+        return $this->aiDangerConfirmPhrase;
     }
 
     public function authorize(bool|Closure $callback): static
@@ -263,6 +410,20 @@ abstract class Action
     public function getFields(): array
     {
         return $this->fields;
+    }
+
+    /**
+     * Resolve serialized field schemas for the table/request context.
+     *
+     * @param  AbstractTable<mixed>|null  $table
+     * @return list<array<string, mixed>>
+     */
+    public function resolveFieldsForTable(?AbstractTable $table, Request $request, mixed $row = null): array
+    {
+        return array_map(
+            static fn (ActionField $field): array => $field->toSchema($request),
+            $this->fields,
+        );
     }
 
     public function transactional(bool $enabled = true): static
@@ -1177,6 +1338,10 @@ abstract class Action
             $schema['match_columns'] = $this->matchColumns;
             $schema['match_reason'] = $this->matchReason;
             $schema['max_records'] = $this->maxRecords;
+        }
+
+        if ($this->isAiCallable()) {
+            $schema['ai_callable'] = true;
         }
 
         return $schema;

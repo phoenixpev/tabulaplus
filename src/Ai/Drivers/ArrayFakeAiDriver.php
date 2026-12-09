@@ -7,6 +7,8 @@ namespace Tabula\Ai\Drivers;
 use Closure;
 use PHPUnit\Framework\Assert;
 use RuntimeException;
+use Tabula\Ai\DTO\AiActionDriverResponse;
+use Tabula\Ai\DTO\AiActionRequest;
 use Tabula\Ai\DTO\AiImportAssistDriverResponse;
 use Tabula\Ai\DTO\AiImportAssistRequest;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
@@ -15,19 +17,21 @@ use Tabula\Ai\DTO\AiSummaryDriverResponse;
 use Tabula\Ai\DTO\AiSummaryRequest;
 use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Ai\DTO\AiTokenUsage;
-use Tabula\Contracts\TableAiDriver;
+use Tabula\Contracts\TableAiActionDriver;
 use Throwable;
 
 /**
  * Deterministic in-memory test double for TableAiDriver with fluent stubbing, request recording, and privacy assertions.
  */
-final class ArrayFakeAiDriver implements TableAiDriver
+final class ArrayFakeAiDriver implements TableAiActionDriver
 {
     private AiQueryDriverResponse|Closure|null $queryResponder = null;
 
     private AiSummaryDriverResponse|Closure|null $summaryResponder = null;
 
     private AiImportAssistDriverResponse|Closure|null $importAssistResponder = null;
+
+    private AiActionDriverResponse|Closure|null $actionResponder = null;
 
     private ?Throwable $globalFailure = null;
 
@@ -42,6 +46,9 @@ final class ArrayFakeAiDriver implements TableAiDriver
 
     /** @var list<AiImportAssistRequest> */
     private array $recordedImportAssists = [];
+
+    /** @var list<AiActionRequest> */
+    private array $recordedActions = [];
 
     /**
      * @param  AiQueryDriverResponse|Closure(AiQueryRequest): (AiQueryDriverResponse|array<string, mixed>)|array<string, mixed>  $response
@@ -100,6 +107,25 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return $this;
     }
 
+    /**
+     * @param  AiActionDriverResponse|Closure(AiActionRequest): (AiActionDriverResponse|array<string, mixed>)|array<string, mixed>  $response
+     */
+    public function fakeActionResponse(AiActionDriverResponse|Closure|array $response): self
+    {
+        unset($this->capabilityFailures['action_propose']);
+        $this->globalFailure = null;
+
+        if ($response instanceof AiActionDriverResponse || $response instanceof Closure) {
+            $this->actionResponder = $response;
+
+            return $this;
+        }
+
+        $this->actionResponder = $this->normalizeActionResponse($response);
+
+        return $this;
+    }
+
     public function failWith(Throwable|string $exception, ?string $capability = null): self
     {
         $throwable = is_string($exception) ? new RuntimeException($exception) : $exception;
@@ -120,11 +146,13 @@ final class ArrayFakeAiDriver implements TableAiDriver
         $this->queryResponder = null;
         $this->summaryResponder = null;
         $this->importAssistResponder = null;
+        $this->actionResponder = null;
         $this->globalFailure = null;
         $this->capabilityFailures = [];
         $this->recordedQueries = [];
         $this->recordedSummaries = [];
         $this->recordedImportAssists = [];
+        $this->recordedActions = [];
 
         return $this;
     }
@@ -196,6 +224,34 @@ final class ArrayFakeAiDriver implements TableAiDriver
         return new AiImportAssistDriverResponse(suggestions: []);
     }
 
+    public function proposeAction(AiActionRequest $request): AiActionDriverResponse
+    {
+        $this->recordedActions[] = $request;
+        $this->throwIfFailing('action_propose');
+
+        if ($this->actionResponder instanceof Closure) {
+            $result = ($this->actionResponder)($request);
+
+            return $result instanceof AiActionDriverResponse
+                ? $result
+                : $this->normalizeActionResponse(is_array($result) ? $result : []);
+        }
+
+        if ($this->actionResponder instanceof AiActionDriverResponse) {
+            return $this->actionResponder;
+        }
+
+        return new AiActionDriverResponse(
+            actionKey: '',
+            scope: 'bulk',
+            targetMode: 'query',
+            targetQuery: null,
+            inputValues: [],
+            explanation: 'No action proposal configured.',
+            confidence: 0.0,
+        );
+    }
+
     /**
      * @return list<AiQueryRequest>
      */
@@ -218,6 +274,14 @@ final class ArrayFakeAiDriver implements TableAiDriver
     public function recordedImportAssists(): array
     {
         return $this->recordedImportAssists;
+    }
+
+    /**
+     * @return list<AiActionRequest>
+     */
+    public function actionRequests(): array
+    {
+        return $this->recordedActions;
     }
 
     public function lastQueryRequest(): ?AiQueryRequest
@@ -317,6 +381,10 @@ final class ArrayFakeAiDriver implements TableAiDriver
             $schemas[] = $req->schema;
         }
 
+        foreach ($this->recordedActions as $req) {
+            $schemas[] = $req->schema;
+        }
+
         return $schemas;
     }
 
@@ -410,6 +478,34 @@ final class ArrayFakeAiDriver implements TableAiDriver
             suggestions: $suggestions,
             normalizations: $normalizations,
             warnings: $warnings,
+            usage: $usage,
+            model: is_string($data['model'] ?? null) ? $data['model'] : null,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function normalizeActionResponse(array $data): AiActionDriverResponse
+    {
+        $targetQuery = is_array($data['target_query'] ?? null) ? $data['target_query'] : null;
+        /** @var array<string, mixed> $inputValues */
+        $inputValues = is_array($data['input_values'] ?? null) ? $data['input_values'] : [];
+        /** @var list<string> $ambiguities */
+        $ambiguities = is_array($data['ambiguities'] ?? null)
+            ? array_values(array_map('strval', $data['ambiguities']))
+            : [];
+        $usage = ($data['usage'] ?? null) instanceof AiTokenUsage ? $data['usage'] : null;
+
+        return new AiActionDriverResponse(
+            actionKey: is_scalar($data['action_key'] ?? null) ? (string) $data['action_key'] : '',
+            scope: is_scalar($data['scope'] ?? null) ? (string) $data['scope'] : 'bulk',
+            targetMode: is_scalar($data['target_mode'] ?? null) ? (string) $data['target_mode'] : 'query',
+            targetQuery: $targetQuery,
+            inputValues: $inputValues,
+            explanation: is_string($data['explanation'] ?? null) ? $data['explanation'] : 'Proposed action for human confirmation.',
+            confidence: is_numeric($data['confidence'] ?? null) ? (float) $data['confidence'] : 1.0,
+            ambiguities: $ambiguities,
             usage: $usage,
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
         );

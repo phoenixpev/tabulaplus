@@ -73,6 +73,9 @@ function getChartSlotNames(): Array<`chart-${string}`> {
         <template v-if="slots['ai-summary']" #ai-summary="slotProps">
             <slot name="ai-summary" v-bind="slotProps" />
         </template>
+        <template v-if="slots['ai-action-confirm-modal']" #ai-action-confirm-modal="slotProps">
+            <slot name="ai-action-confirm-modal" v-bind="slotProps" />
+        </template>
         <template v-if="slots.filters" #filters="slotProps">
             <slot name="filters" v-bind="slotProps" />
         </template>

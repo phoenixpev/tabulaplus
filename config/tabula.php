@@ -259,6 +259,17 @@ return [
         'cache_ttl_seconds' => 300,
         'summary_cache_ttl_seconds' => 120,
         'daily_limit' => null,
+        'actions' => [
+            'ttl_seconds' => 300,
+            'default_per_page' => 25,
+            'max_per_page' => 100,
+            'max_affected_rows' => 2000,
+            'hard_max_affected_rows' => 10000,
+            'max_preview_columns' => 6,
+            'max_row_candidates' => 200,
+            'require_typed_confirm_for_danger' => true,
+            'read_only_transaction' => true,
+        ],
         'drivers' => [
             'null' => [],
             'array' => [],
@@ -287,5 +298,7 @@ return [
         'export_throttle' => '10,1',
         'filter_options_throttle' => '60,1',
         'ai_throttle' => '20,1',
+        'ai_action_propose_throttle' => 20,
+        'ai_action_items_throttle' => 60,
     ],
 ];
