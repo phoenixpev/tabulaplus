@@ -9,6 +9,8 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
+use Tabula\Approvals\ApprovalChain;
+use Tabula\Approvals\ApprovalEngine;
 use Tabula\Query\TableQueryContext;
 use Tabula\Support\JsonPathSql;
 use Tabula\Support\ScalarNormalizer;
@@ -58,6 +60,19 @@ class TableTab
     public static function make(string $key, ?string $label = null): static
     {
         return new static($key, $label);
+    }
+
+    public static function pendingMyApproval(
+        ApprovalChain $chain,
+        string $key = 'pending_my_approval',
+        ?string $label = null,
+    ): static {
+        return self::make($key, $label ?? trans('tabula::tabula.approvals.pending_my_approval'))
+            ->badgeTone('warning')
+            ->withCounts(true)
+            ->query(static function (Builder $query, TableQueryContext $context) use ($chain): void {
+                ApprovalEngine::resolveInstance()->applyPendingMyApprovalFilter($query, $chain, $context->request);
+            });
     }
 
     public function label(string $label): static

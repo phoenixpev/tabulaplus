@@ -18,6 +18,8 @@ import {
     isBulkEditAction,
     stripErrorKeyPrefix,
 } from '../utils/actionFields'
+import { resolveRowActionDisabledReason } from '../components/rowHelpers'
+import { extractPartialFailures } from '../utils/approvals'
 import { copyTextToClipboard } from '../utils/clipboard'
 import { toNonPaginatedQueryState } from '../utils/queryState'
 import { isSameOriginSafeUrl, sanitizeSafeUrl } from '../utils/url'
@@ -42,6 +44,7 @@ import type {
     ActionDownloadResponse,
     ActionExecutionPayload,
     ActionExecutionResponse,
+    ActionPartialFailureMeta,
     ActionResult,
     BulkActionBatchStatus,
     BulkActionQueuedResponse,
@@ -189,6 +192,8 @@ export interface UseTableActionsReturn<
     closeManagedModal: () => void
     bulkActionBatch: Readonly<Ref<BulkActionBatchStatus | null>>
     dismissBulkActionBatch: () => void
+    lastBulkPartialFailures: Readonly<Ref<ActionPartialFailureMeta | null>>
+    dismissBulkPartialFailures: () => void
     undoToasts: Readonly<Ref<readonly UndoToastItem[]>>
     registerUndoToast: (undo: UndoTokenPayload) => void
     executeUndo: (token: string) => Promise<void>
@@ -251,6 +256,7 @@ export function useTableActions<
     let managedModalSeq = 0
 
     const bulkActionBatch = shallowRef<BulkActionBatchStatus | null>(null)
+    const lastBulkPartialFailures = shallowRef<ActionPartialFailureMeta | null>(null)
 
     const undoToasts = shallowRef<readonly UndoToastItem[]>([])
     let undoTicker: ReturnType<typeof setInterval> | undefined
@@ -874,9 +880,11 @@ export function useTableActions<
             return `Maximum ${action.max_records} records allowed.`
         }
 
-        for (const row of selectedRowsOnPage.value) {
-            if (row._bulk_actions !== undefined && !row._bulk_actions.includes(action.key)) {
-                return 'Some selected rows are ineligible for this action.'
+        if (action.allow_partial_failures !== true) {
+            for (const row of selectedRowsOnPage.value) {
+                if (row._bulk_actions !== undefined && !row._bulk_actions.includes(action.key)) {
+                    return 'Some selected rows are ineligible for this action.'
+                }
             }
         }
 
@@ -982,7 +990,18 @@ export function useTableActions<
         return id
     }
 
-    async function handleActionResult(result: ActionResult, contextRowKey?: string): Promise<void> {
+    async function handleActionResult(
+        result: ActionResult,
+        contextRowKey?: string,
+        scope?: 'table' | 'row' | 'detail' | 'bulk',
+    ): Promise<void> {
+        const partialFailures = extractPartialFailures(result)
+        if (partialFailures !== null) {
+            lastBulkPartialFailures.value = partialFailures
+        } else if (scope === 'bulk') {
+            lastBulkPartialFailures.value = null
+        }
+
         if (result.clear_selection) {
             clearSelection()
         }
@@ -990,6 +1009,9 @@ export function useTableActions<
         if (result.refresh === 'row' && result.row) {
             options.connection.patchRow(result.row._key, result.row as TableRow<TCells>)
         } else if (result.refresh === 'detail') {
+            if (result.row) {
+                options.connection.patchRow(result.row._key, result.row as TableRow<TCells>)
+            }
             const targetKey = result.row?._key ?? contextRowKey
             if (targetKey) {
                 await options.onRefreshDetail?.(targetKey)
@@ -1062,8 +1084,9 @@ export function useTableActions<
             bulkActionBatch.value = status
             if (status.status === 'completed') {
                 if (status.result) {
-                    await handleActionResult(status.result)
+                    await handleActionResult(status.result, undefined, 'bulk')
                 } else {
+                    lastBulkPartialFailures.value = null
                     clearSelection()
                     await options.connection.refresh({ forceWriteConnection: true })
                 }
@@ -1096,6 +1119,10 @@ export function useTableActions<
     function dismissBulkActionBatch(): void {
         batchPoller.cancelPolling()
         bulkActionBatch.value = null
+    }
+
+    function dismissBulkPartialFailures(): void {
+        lastBulkPartialFailures.value = null
     }
 
     function openCompareModal(targetRows?: readonly TableRow<TCells>[]): void {
@@ -1595,9 +1622,28 @@ export function useTableActions<
                 return
             }
 
-            await handleActionResult(response, row?._key)
+            await handleActionResult(response, row?._key, scope)
         } catch (err) {
             if (err instanceof TableHttpError) {
+                if (err.isApprovalStateConflict) {
+                    if (fromDialog || pendingActionDialog.value !== null) {
+                        closeActionDialog()
+                    }
+                    const freshRow = err.payload?.row
+                    if (freshRow) {
+                        options.connection.patchRow(freshRow._key, freshRow as TableRow<TCells>)
+                    } else {
+                        await options.connection.refresh({ forceWriteConnection: true })
+                    }
+                    if (scope === 'detail') {
+                        const targetKey = freshRow?._key ?? row?._key
+                        if (targetKey) {
+                            await options.onRefreshDetail?.(targetKey)
+                        }
+                    }
+                    pushActionToast(err.message, 'warning')
+                    return
+                }
                 if (err.isSelectionDrift) {
                     const drift: SelectionDriftConflict = {
                         message: err.message,
@@ -1617,8 +1663,13 @@ export function useTableActions<
                     return
                 }
                 if (err.status === 422) {
-                    actionModalErrors.value = normalizeActionErrors(err.errors, isBulkEdit)
+                    const normalized = normalizeActionErrors(err.errors, isBulkEdit)
+                    actionModalErrors.value =
+                        Object.keys(normalized).length > 0
+                            ? normalized
+                            : { _form: [err.message] }
                     if (!fromDialog && pendingActionDialog.value === null) {
+                        pushActionToast(err.message, 'error')
                         options.onError?.(err)
                     }
                     return
@@ -1628,6 +1679,8 @@ export function useTableActions<
             const errorObj = err instanceof Error ? err : new Error(String(err))
             if (fromDialog || pendingActionDialog.value !== null) {
                 actionModalErrors.value = { _form: [errorObj.message] }
+            } else {
+                pushActionToast(errorObj.message, 'error')
             }
             options.onError?.(errorObj)
         } finally {
@@ -1701,6 +1754,13 @@ export function useTableActions<
         }
 
         if (scope === 'bulk' && !canRunBulkAction(action)) {
+            return
+        }
+
+        if (
+            (scope === 'row' || scope === 'detail') &&
+            resolveRowActionDisabledReason(action, row) !== null
+        ) {
             return
         }
 
@@ -1983,6 +2043,10 @@ export function useTableActions<
         closeManagedModal,
         bulkActionBatch: bulkActionBatch as Readonly<Ref<BulkActionBatchStatus | null>>,
         dismissBulkActionBatch,
+        lastBulkPartialFailures: lastBulkPartialFailures as Readonly<
+            Ref<ActionPartialFailureMeta | null>
+        >,
+        dismissBulkPartialFailures,
         undoToasts: undoToasts as Readonly<Ref<readonly UndoToastItem[]>>,
         registerUndoToast,
         executeUndo,

@@ -15,6 +15,7 @@ use Illuminate\Support\Traits\Macroable;
 use ReflectionFunction;
 use ReflectionNamedType;
 use Tabula\AbstractTable;
+use Tabula\Approvals\ApprovalChain;
 use Tabula\Enums\ActionType;
 use Tabula\Enums\ActionVariant;
 use Tabula\Enums\DetailPresentation;
@@ -132,6 +133,12 @@ abstract class Action
 
     protected int $maxRecords = 5000;
 
+    protected bool $allowPartialFailures = false;
+
+    protected bool $showWhenDisabled = false;
+
+    protected string|Closure|null $disabledReasonResolver = null;
+
     /** @var array<string, mixed> */
     protected array $meta = [];
 
@@ -225,6 +232,8 @@ abstract class Action
             $this instanceof RestoreAction => 'restore',
             $this instanceof DeleteAction => 'delete',
             $this instanceof OpenDetailAction => 'view',
+            $this instanceof SubmitForApprovalAction => 'submitForApproval',
+            $this instanceof WithdrawApprovalAction => 'withdrawApproval',
             default => null,
         };
     }
@@ -616,6 +625,79 @@ abstract class Action
         return $this->maxRecords;
     }
 
+    public function allowPartialFailures(bool $enabled = true): static
+    {
+        $this->allowPartialFailures = $enabled;
+
+        return $this;
+    }
+
+    public function allowsPartialFailures(): bool
+    {
+        return $this->allowPartialFailures;
+    }
+
+    public function showDisabled(bool $enabled = true): static
+    {
+        $this->showWhenDisabled = $enabled;
+
+        return $this;
+    }
+
+    public function showsWhenDisabled(): bool
+    {
+        return $this->showWhenDisabled;
+    }
+
+    public function disabledReason(string|Closure $reason): static
+    {
+        $this->disabledReasonResolver = $reason;
+
+        return $this;
+    }
+
+    public function resolveDisabledReason(mixed $row, Request $request): ?string
+    {
+        if ($this->disabledReasonResolver instanceof Closure) {
+            $resolved = ($this->disabledReasonResolver)($row, $request);
+
+            return is_string($resolved) && $resolved !== '' ? $resolved : null;
+        }
+
+        if (is_string($this->disabledReasonResolver) && $this->disabledReasonResolver !== '') {
+            return $this->disabledReasonResolver;
+        }
+
+        if ($row !== null && ! $this->isRowEligible($row, $request)) {
+            return $this->getIneligibleReason($row, $request);
+        }
+
+        return null;
+    }
+
+    /**
+     * @return array{code: string, message: string}
+     */
+    public function resolveRowFailureReason(mixed $row, Request $request): array
+    {
+        if ($row !== null && ! $this->isRowEligible($row, $request)) {
+            return [
+                'code' => 'ineligible',
+                'message' => $this->getIneligibleReason($row, $request),
+            ];
+        }
+
+        return [
+            'code' => 'unauthorized',
+            'message' => trans('tabula::tabula.errors.unauthorized'),
+        ];
+    }
+
+    public function getChain(): ?ApprovalChain
+    {
+        return null;
+    }
+
     /**
      * @param  array<string, mixed>  $meta
      */
@@ -786,6 +868,16 @@ abstract class Action
      */
     public function isAuthorized(Request $request, mixed $row = null): bool
     {
+        return $this->isExplicitlyAuthorized($request, $row);
+    }
+
+    /**
+     * Evaluate only the base Action authorize callback / authorizeMany map without subclass state/chain guards.
+     *
+     * @param  TRow|null  $row
+     */
+    public function isExplicitlyAuthorized(Request $request, mixed $row = null): bool
+    {
         if (is_bool($this->authorize)) {
             if (! $this->authorize) {
                 return false;
@@ -845,12 +937,22 @@ abstract class Action
     public function validateInput(array $rawInput, Request $request, ?array $validateOnly = null): array
     {
         return ActionField::validateFields(
-            fields: $this->fields,
+            fields: $this->getFields(),
             rawInput: $rawInput,
             request: $request,
             errorPrefix: 'input',
             validateOnly: $validateOnly,
         );
+    }
+
+    /**
+     * @param  array<string, mixed>  $rawInput
+     * @param  list<string>|null  $validateOnly
+     * @return array<string, mixed>
+     */
+    public function validateInputForRow(array $rawInput, Request $request, mixed $row = null, ?array $validateOnly = null): array
+    {
+        return $this->validateInput($rawInput, $request, $validateOnly);
     }
 
     /**
@@ -1133,7 +1235,7 @@ abstract class Action
             'confirm' => $this->confirm?->toArray(),
             'fields' => array_map(
                 static fn (ActionField $field): array => $field->toSchema($request),
-                $this->fields,
+                $this->getFields(),
             ),
         ];
 
@@ -1177,9 +1279,21 @@ abstract class Action
             $schema['match_columns'] = $this->matchColumns;
             $schema['match_reason'] = $this->matchReason;
             $schema['max_records'] = $this->maxRecords;
+
+            if ($this->allowPartialFailures) {
+                $schema['allow_partial_failures'] = true;
+            }
         }
 
         return $schema;
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    public function toSchemaForRow(mixed $row, Request $request, bool $forBulk = false): array
+    {
+        return $this->toSchema($request, $forBulk);
     }
 
     private function resolveRouteUrl(mixed $row, Request $request): ?string

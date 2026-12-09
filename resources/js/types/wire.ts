@@ -222,6 +222,7 @@ export interface RowActionMeta {
     label?: string | undefined
     copy?: string | undefined
     filters?: Record<string, FilterValue> | undefined
+    disabled_reason?: string | null | undefined
 }
 
 export interface CellMetaEntry {
@@ -676,7 +677,14 @@ export interface RowDetailSection {
     key: string
     title?: string | undefined
     tab?: string | undefined
-    type: 'fields' | 'key_value' | 'stats' | 'sub_table' | 'component' | (string & {})
+    type:
+        | 'fields'
+        | 'key_value'
+        | 'stats'
+        | 'sub_table'
+        | 'component'
+        | 'approval_trail'
+        | (string & {})
     data: Record<string, unknown>
 }
 
@@ -687,6 +695,117 @@ export interface RowDetailPayload {
     sections: RowDetailSection[]
     actions: ActionSchema[]
     sub_tables?: Record<string, TableInitialPayload> | undefined
+}
+
+export type ApprovalRequestStatus = 'pending' | 'approved' | 'rejected' | 'cancelled'
+
+export interface ApprovalStatusCellValue {
+    status: ApprovalRequestStatus
+    submission_attempt?: number | undefined
+    current_stage_key: string | null
+    current_stage_label: string | null
+    stage_index: number
+    total_stages: number
+    quorum_current: number
+    quorum_required: number
+    due_at: string | null
+    is_overdue: boolean
+    overdue_seconds: number
+    can_act: boolean
+    maker_blocked: boolean
+    external_driver?: string | null | undefined
+    external_reference_id?: string | null | undefined
+    external_reference_url?: string | null | undefined
+    tone: SemanticTone
+}
+
+export type ApprovalStageState = 'approved' | 'rejected' | 'active' | 'pending' | 'skipped'
+
+export interface ApprovalTrailStageItem {
+    key: string
+    label: string
+    state: ApprovalStageState
+    quorum_current: number
+    quorum_required: number
+    started_at: string | null
+    due_at: string | null
+    completed_at: string | null
+    is_overdue: boolean
+    overdue_seconds: number
+    can_act: boolean
+}
+
+export interface ApprovalTrailStepItem {
+    id: string
+    submission_attempt: number
+    stage_key: string
+    stage_label: string
+    stage_attempt: number
+    decision: 'submit' | 'withdraw' | 'approve' | 'reject' | 'return' | 'skip'
+    actor_label: string
+    delegated_from_label: string | null
+    is_break_glass: boolean
+    break_glass_reason: string | null
+    comment: string | null
+    decided_at: string
+}
+
+export interface ApprovalTrailSectionData {
+    chain_key: string
+    status: ApprovalRequestStatus
+    submission_attempt: number
+    submitted_by_label?: string | null | undefined
+    submitted_at?: string | null | undefined
+    submission_note?: string | null | undefined
+    external_driver?: string | null | undefined
+    external_reference_id?: string | null | undefined
+    external_reference_url?: string | null | undefined
+    current_stage_key: string | null
+    show_pending_stages: boolean
+    show_sla: boolean
+    stages: ApprovalTrailStageItem[]
+    steps: ApprovalTrailStepItem[]
+    maker_checker?:
+        | {
+              blocked: boolean
+              can_break_glass: boolean
+              reason: string | null
+          }
+        | null
+        | undefined
+}
+
+export interface ActionSubmissionResultMeta {
+    driver: string
+    status: 'submitted' | 'resubmitted' | 'withdrawn' | 'skipped' | 'failed'
+    submission_attempt?: number | undefined
+    external_id?: string | null | undefined
+    external_url?: string | null | undefined
+    stage_key?: string | null | undefined
+    due_at?: string | null | undefined
+}
+
+export interface ActionPartialFailureItem {
+    row_key: string
+    label?: string | null | undefined
+    code:
+        | 'maker_checker_violation'
+        | 'stage_unauthorized'
+        | 'already_decided'
+        | 'already_submitted'
+        | 'external_driver_error'
+        | 'ineligible'
+        | 'conflict'
+        | (string & {})
+    message: string
+}
+
+export interface ActionPartialFailureMeta {
+    succeeded_count: number
+    failed_count: number
+    total_count: number
+    partial_failures: ActionPartialFailureItem[]
+    truncated_failure_count?: number | undefined
 }
 
 export interface ImportPreviewResponse {

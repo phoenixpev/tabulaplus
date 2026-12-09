@@ -8,6 +8,7 @@ import {
     getVisibleRowActions as filterVisibleRowActions,
     handleRowSurfaceClick,
     openRowDetail,
+    resolveRowActionDisabledReason,
     resolveRowActionLabel,
 } from '../components/rowHelpers'
 import { translate } from '../formatters'
@@ -341,7 +342,14 @@ function onCardClick(row: TableRow<TCells>, event: MouseEvent): void {
                                     type="button"
                                     data-tabula-stop-row-click
                                     :data-tabula-action="action.key"
-                                    class="inline-flex min-h-7 items-center rounded border px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                    :disabled="resolveRowActionDisabledReason(action, row) !== null"
+                                    :title="
+                                        resolveRowActionDisabledReason(action, row) ??
+                                        (action.icon_only
+                                            ? resolveRowActionLabel(action, row)
+                                            : undefined)
+                                    "
+                                    class="inline-flex min-h-7 items-center rounded border px-2 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-45"
                                     :class="ACTION_VARIANT_CLASSES[action.variant]"
                                     @click.stop="triggerRowAction(action, row)"
                                 >

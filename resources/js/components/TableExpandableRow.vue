@@ -8,16 +8,30 @@ import type {
     UseServerTableReturn,
 } from '../types/components'
 import type { ActionSchema } from '../types/schema'
-import type { RowDetailPayload, RowDetailSection, TableInitialPayload, TableRow } from '../types/wire'
+import type {
+    ApprovalTrailSectionData,
+    RowDetailPayload,
+    RowDetailSection,
+    TableInitialPayload,
+    TableRow,
+} from '../types/wire'
+import { extractApprovalTrailData } from '../utils/approvals'
 import {
     extractKeyValuePairs,
     extractStats,
     resolveSectionComponentProps,
     resolveSubTableKey,
 } from '../utils/rowDetail'
-import { ACTION_VARIANT_CLASSES } from './rowHelpers'
+import {
+    ACTION_VARIANT_CLASSES,
+    resolveRowActionDisabledReason,
+    resolveRowActionLabel,
+} from './rowHelpers'
 
 const EmbeddedDataTable = defineAsyncComponent(() => import('@tabula/components/DataTable.vue'))
+const TableApprovalTrail = defineAsyncComponent(
+    () => import('@tabula/components/TableApprovalTrail.vue'),
+)
 
 const {
     table: tableState,
@@ -91,6 +105,19 @@ const visibleSections = computed<readonly RowDetailSection[]>(() => {
         return all
     }
     return all.filter((sec) => !sec.tab || sec.tab === selectedTab.value)
+})
+
+const approvalTrailBySectionKey = computed<ReadonlyMap<string, ApprovalTrailSectionData>>(() => {
+    const map = new Map<string, ApprovalTrailSectionData>()
+    for (const sec of visibleSections.value) {
+        if (sec.type === 'approval_trail') {
+            const parsed = extractApprovalTrailData(sec)
+            if (parsed !== null) {
+                map.set(sec.key, parsed)
+            }
+        }
+    }
+    return map
 })
 
 const unreferencedSubTables = computed<Array<[string, TableInitialPayload]>>(() => {
@@ -192,11 +219,13 @@ async function onDetailAction(action: ActionSchema): Promise<void> {
                             :key="action.key"
                             type="button"
                             :data-tabula-detail-action="action.key"
-                            class="inline-flex min-h-8 items-center rounded border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                            :disabled="resolveRowActionDisabledReason(action, row) !== null"
+                            :title="resolveRowActionDisabledReason(action, row) ?? undefined"
+                            class="inline-flex min-h-8 items-center rounded border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-45"
                             :class="ACTION_VARIANT_CLASSES[action.variant]"
                             @click="onDetailAction(action)"
                         >
-                            {{ action.label }}
+                            {{ resolveRowActionLabel(action, row) }}
                         </button>
                     </div>
                 </div>
@@ -264,6 +293,16 @@ async function onDetailAction(action: ActionSchema): Promise<void> {
                             (interaction: string, payload?: Record<string, unknown>) =>
                                 tableState.invokeCellInteraction(row._key, null, interaction, payload)
                         "
+                    />
+
+                    <TableApprovalTrail
+                        v-else-if="
+                            section.type === 'approval_trail' &&
+                            approvalTrailBySectionKey.has(section.key)
+                        "
+                        :data="approvalTrailBySectionKey.get(section.key)!"
+                        :locale="tableState.schema.value.locale"
+                        :timezone="tableState.schema.value.timezone"
                     />
 
                     <div

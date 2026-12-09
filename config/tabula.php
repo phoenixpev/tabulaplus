@@ -254,4 +254,43 @@ return [
         'export_throttle' => '10,1',
         'filter_options_throttle' => '60,1',
     ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Multi-Stage Approvals, Maker-Checker & Submission Drivers (Opt-In)
+    |--------------------------------------------------------------------------
+    */
+    'approvals' => [
+        'enabled' => false,
+        'store' => env('TABULA_APPROVAL_STORE', 'null'),
+        'submission_driver' => env('TABULA_APPROVAL_SUBMISSION_DRIVER', 'chain'),
+        'retention_days' => null,
+        'role_checker' => null,
+        'drivers' => [
+            'database' => [
+                'connection' => null,
+                'requests_table' => 'tabula_approval_requests',
+                'steps_table' => 'tabula_approval_steps',
+                'scope_resolver' => null,
+            ],
+            'json_column' => [
+                'column' => 'approval_state',
+            ],
+        ],
+        'submission_drivers' => [
+            'chain' => [
+                'allow_resubmit' => true,
+                'withdraw_to_status' => 'draft',
+            ],
+            'status' => [
+                'from_states' => ['draft', 'rejected'],
+                'to_status' => 'pending',
+                'withdraw_to_status' => 'draft',
+                'submitted_by_column' => null,
+                'submitted_at_column' => null,
+                'note_column' => null,
+            ],
+            'null' => [],
+        ],
+    ],
 ];

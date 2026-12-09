@@ -227,6 +227,15 @@ export function resolveRowActionLabel(
     return row._action_meta?.[action.key]?.label ?? action.label
 }
 
+/** Resolves an action's per-row `disabled_reason` from `row._action_meta`, or `null` when enabled. */
+export function resolveRowActionDisabledReason(
+    action: Pick<ActionSchema, 'key'>,
+    row: Pick<TableRow, '_action_meta'> | undefined,
+): string | null {
+    const reason = row?._action_meta?.[action.key]?.disabled_reason
+    return typeof reason === 'string' && reason.trim() !== '' ? reason : null
+}
+
 /** Navigates to a sanitized row `_url` via Inertia visit (when internal & inertia transport) or full location assign. */
 export function navigateToRowUrl(
     row: Pick<TableRow, '_url' | 'meta'>,

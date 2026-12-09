@@ -46,6 +46,7 @@ import type {
 import type { ActiveFilterChip, FilterValue, TableQueryState } from './state'
 import type { TableHttpClient, TableTransport } from './transport'
 import type {
+    ActionPartialFailureMeta,
     ActionResult,
     BatchComponentInteractionItem,
     BatchComponentInteractionResponse,
@@ -204,6 +205,7 @@ export interface DataTableUiClasses {
     realtimeBanner?: string | undefined
     globalSearch?: string | undefined
     compareModal?: string | undefined
+    bulkPartialFailureNotice?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -675,6 +677,8 @@ export interface UseServerTableReturn<
     closeManagedModal: () => void
     bulkActionBatch: Readonly<Ref<BulkActionBatchStatus | null>>
     dismissBulkActionBatch: () => void
+    lastBulkPartialFailures: Readonly<Ref<ActionPartialFailureMeta | null>>
+    dismissBulkPartialFailures: () => void
     undoToasts: Readonly<Ref<readonly UndoToastItem[]>>
     executeUndo: (token: string) => Promise<void>
     dismissUndo: (token: string) => void

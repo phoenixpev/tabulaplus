@@ -21,7 +21,10 @@ use PHPUnit\Framework\TestCase;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Tabula\AbstractTable;
+use Tabula\Exceptions\ApprovalConflictException;
+use Tabula\Exceptions\ApprovalSubmissionException;
 use Tabula\Exceptions\InvalidScopeTokenException;
+use Tabula\Exceptions\MakerCheckerViolationException;
 use Tabula\Exceptions\TableQueryTimeoutException;
 use Tabula\Http\Controllers\TableActionController;
 use Tabula\Http\Controllers\TableExportController;
@@ -798,6 +801,22 @@ final class PendingTableTest
             }
 
             $response = $handler($request);
+        } catch (MakerCheckerViolationException $e) {
+            $response = new JsonResponse([
+                'message' => $e->getMessage(),
+                'code' => $e->errorCode,
+            ], 403);
+        } catch (ApprovalSubmissionException $e) {
+            $response = new JsonResponse([
+                'message' => $e->getMessage(),
+                'code' => $e->errorCode,
+            ], 422);
+        } catch (ApprovalConflictException $e) {
+            $response = new JsonResponse([
+                'message' => $e->getMessage(),
+                'code' => $e->errorCode,
+                'row' => null,
+            ], 409);
         } catch (ValidationException|AuthorizationException|HttpExceptionInterface|TableQueryTimeoutException $e) {
             $response = $this->app->make(ExceptionHandler::class)->render($request, $e);
         } catch (InvalidScopeTokenException $e) {

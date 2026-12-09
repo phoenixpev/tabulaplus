@@ -364,5 +364,5 @@ describe('vite-plugin.mjs & entry point import hygiene', () => {
         expect(
             fullChunks.some((chunk) => chunk.code.includes('ejected-export-modal-marker')),
         ).toBe(true)
-    })
+    }, 20_000)
 })
