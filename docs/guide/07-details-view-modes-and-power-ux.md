@@ -223,6 +223,7 @@ GEMINI_MODEL=gemini-3.5-flash-lite
 use App\Services\OpenAiTableDriver;
 use Illuminate\Http\Request;
 use Tabula\Ai\AiConfig;
+use Tabula\Enums\ChartType;
 use Tabula\Tabula;
 
 // Register your application's TableAiDriver once (e.g., AppServiceProvider::boot):
@@ -243,10 +244,18 @@ $config->ai(static function (AiConfig $ai): void {
         ->diagnosticsCacheTtlSeconds(60)
         ->diagnosticsRevealLockHolders(true)
         ->diagnosticsRevealPolicyMessages(false)
+        ->chartComposer(true) // opt-in AI chart & grouping composer (default: false)
+        ->chartTypes([ChartType::Bar, ChartType::Line, ChartType::Area, ChartType::Donut])
+        ->maxChartBuckets(25) // clamped to 2..tabula.charts.max_buckets (hard cap 60)
+        ->allowSeriesBreakdown(true)
+        ->multiCurrencyChartPolicy('split') // 'split' (default) | 'require_filter'
+        ->requireDeclaredChartsOrGroups(false)
+        ->excludeChartColumns(['internal_notes'])
         ->mergeMode('merge') // 'merge' (default) or 'replace'
         ->examplePrompts([
             'High-value pending orders from last 30 days',
             'Top 50 overdue shipments sorted by amount',
+            'Chart revenue by status as a bar chart',
         ])
         ->systemContext('Amounts are stored in minor units (cents).')
         ->maxPromptLength(500)
@@ -257,11 +266,13 @@ $config->ai(static function (AiConfig $ai): void {
         ->dailyLimit(100)
         ->excludeColumns(['internal_cost_cents'])
         ->excludeFilters(['internal_audit_flag'])
-        ->authorize(fn (Request $req): bool => $req->user() !== null);
+        ->authorize(fn (Request $req): bool => $req->user() !== null)
+        ->authorizeChartComposer(fn (Request $req): bool => $req->user() !== null);
 });
 ```
 
 - **Natural-language query translation (`POST {uri}/ai/query`):** `AiSchemaSanitizer` builds `AiTableSchema` (with `toOutputJsonSchema()` generating a Draft 2020-12 JSON Schema constrained to authorized columns, filters, sorts, tabs, presets, groups, view modes, and date windows, placing `explanation` before `proposed_state` with schema field descriptions to improve structured-output adherence). `AiQueryProposalValidator` validates the driver's `AiQueryDriverResponse` through `TableRequestValidator` and returns an `AiQueryProposal` (`applied_chips`, `patch`, `validated_state`, `dropped_fields`, `ambiguities`, `confidence`). On the frontend, `<TableToolbar>` and `<TableCommandPalette>` (`Ask AI: "..."` fallback) open the lazy `<TableAiAssistantBar>` where users can toggle individual chips, click **Apply**, refine, dismiss, or **Undo** (`undoLastAiQuery()`).
+- **Opt-in AI chart & grouping composer (`AiConfig::chartComposer(true)` + `POST {uri}/ai/chart-resolve`):** Requires `allowsQuery()`, `DataSourceCapabilities::$charts === true` (auto-disabled for `ScoutDataSource`), optional `requireDeclaredChartsOrGroups(true)`, and actor authorization (`aiChartComposer`). `AiSchemaSanitizer` exposes SQL/queryable-backed `chart_dimensions` and `chart_metrics` (omitting `MaskedTextCell`, excluded columns, relation aggregates, unjoined dot relations, and `MoneyColumn`s whose `currencyColumn` is sensitive). When the driver emits `chart_proposal`, `AiChartProposalValidator` validates it strictly against `AiTableSchema`, `AiChartComposerService` compiles transient `ChartSeries` and executes bounded server-side aggregation (`ChartDataResolver::resolveWithRollup()` / `resolveMultiSeries()` or `CollectionDataSource` parity) under `TableGuardrails::runWithTimeout()` with automatic multi-currency safety (`single`, `per_bucket`, `split`, or `blocked`). LLM prompt cache stores only the validated `chart_proposal` specification and **never** caches live `chart_preview` numbers (always recomputed authoritatively on every cache hit). `POST {uri}/ai/chart-resolve` provides zero-LLM, zero-quota re-resolution for chart-type switches, date-bucket changes, currency quick-filters, and live post-Apply filter reactivity via `<TableAiChartPreview>` and `<TableChartRenderer>`.
 - **Aggregate executive summary (`POST {uri}/ai/summarize`):** Runs `TableQueryEngine` for counts, summaries, grouped subtotals, charts, and tab counts into `AiAggregateSnapshot` (sending zero raw rows unless `allowRowSample(true, maxRows: 5)` and optional `redactSampleRow()` are opted in). `<TableAiSummaryDrawer>` renders the headline, bullets, privacy badge, severity-tagged anomalies (`info` | `warning` | `critical`), and clickable `suggested_follow_ups` that pre-fill `<TableAiAssistantBar>`.
 - **Smart import mapping (`POST {uri}/ai/import-assist`):** Analyzes uploaded CSV/XLSX headers against `ImportColumn` definitions (without sending cell values unless `allowImportSampleValues(true)` is opted in). Inside `<TableImportModal>`, `<TableAiImportSuggestions>` displays confidence-scored header mappings, normalization hints (`trim`, `lowercase`, `uppercase`, `date_format`, `currency_strip`, `boolean_map`, `enum_map`, `custom`), and one-click application to the column mapping state.
 - **Self-service diagnostics (`POST {uri}/ai/diagnose`):** Strictly opt-in via `$ai->diagnostics(true)` (default `false`; drivers opt in to natural-language extraction via the additive `Tabula\Contracts\DiagnosticsAiDriver` interface). Supports **Mode 1 (`missing_record`)** to probe strictly inside `$table->query()` + `$table->beforeQuery()`, enforce anti-oracle opaque `not_found_in_scope` parity (gated soft-deletes via authorized visible `TrashedFilter`), isolate individual blocking tabs/search/filters/rules/presets/date windows deterministically in PHP, and return verified 1-click query remediations with **1-Click Undo**; and **Mode 2 (`action_eligibility`)** to inspect `SelectionConfig`, `Action` / `TransitionAction` / `CompareRowsAction` eligibility & cohorts, batch `PolicyResolver`, `RowLockManager`, and optional `FEAT-03` maker-checker / approval stages with **0 LLM calls** when `action_key` or `action_scope: 'selection'` is supplied, returning verified `deselect_rows` / `keep_rows` selection patches. Zero DB rows or `MaskedTextCell` values ever reach the AI driver.

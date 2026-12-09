@@ -15,6 +15,7 @@ use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Ai\Drivers\NullAiDriver;
+use Tabula\Ai\DTO\AiChartProposal;
 use Tabula\Ai\DTO\AiDiagnosticIntentDriverResponse;
 use Tabula\Ai\DTO\AiDiagnosticIntentRequest;
 use Tabula\Ai\DTO\AiDiagnosticResult;
@@ -71,6 +72,8 @@ final class TableAiService
         private readonly ?PreferenceManager $preferenceManager = null,
         private readonly ?MissingRecordDiagnosticEngine $missingRecordEngine = null,
         private readonly ?ActionEligibilityDiagnosticEngine $actionEligibilityEngine = null,
+        private readonly AiChartProposalValidator $chartProposalValidator = new AiChartProposalValidator,
+        private readonly AiChartComposerService $chartComposer = new AiChartComposerService,
     ) {}
 
     /**
@@ -120,6 +123,19 @@ final class TableAiService
 
             if (is_array($cachedPayload)) {
                 $proposal = $this->hydrateCachedProposal($cachedPayload, $schema->schemaHash);
+
+                if ($proposal->chartProposal !== null && $schema->chartComposerEnabled) {
+                    $chartPreview = $this->chartComposer->resolve(
+                        table: $table,
+                        config: $config,
+                        aiConfig: $aiConfig,
+                        schema: $schema,
+                        proposal: $proposal->chartProposal,
+                        state: $proposal->validatedState,
+                        request: $request,
+                    );
+                    $proposal = $proposal->withChartPreview($chartPreview);
+                }
 
                 $this->dispatchEvent(
                     table: $table,
@@ -197,7 +213,20 @@ final class TableAiService
         }
 
         if ($cacheRepo !== null && $cacheKey !== null && $cacheTtl > 0) {
-            $cacheRepo->put($cacheKey, $proposal->toArray(), now()->addSeconds($cacheTtl));
+            $cacheRepo->put($cacheKey, $proposal->toCacheArray(), now()->addSeconds($cacheTtl));
+        }
+
+        if ($proposal->chartProposal !== null && $schema->chartComposerEnabled) {
+            $chartPreview = $this->chartComposer->resolve(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                schema: $schema,
+                proposal: $proposal->chartProposal,
+                state: $proposal->validatedState,
+                request: $request,
+            );
+            $proposal = $proposal->withChartPreview($chartPreview);
         }
 
         $this->dispatchEvent(
@@ -215,6 +244,64 @@ final class TableAiService
         );
 
         return $proposal;
+    }
+
+    /**
+     * Resolve an interactive or reactive AI chart specification against live scoped data
+     * without calling any LLM driver or consuming daily AI quota.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $rawSpec
+     * @param  array<string, mixed>  $rawState
+     * @return array{chart_proposal: array<string, mixed>, chart_preview: array<string, mixed>}
+     */
+    public function resolveChart(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+        array $rawSpec,
+        array $rawState = [],
+    ): array {
+        $schema = $this->sanitizer->buildSchema($table, $config, $aiConfig, $request);
+
+        $ambiguities = [];
+        $droppedFields = [];
+        $chartProposal = $this->chartProposalValidator->validate(
+            schema: $schema,
+            rawProposal: $rawSpec,
+            droppedFields: $droppedFields,
+            ambiguities: $ambiguities,
+        );
+
+        if ($chartProposal === null) {
+            throw AiProposalException::emptyProposal(
+                ambiguities: array_values(array_unique($ambiguities)),
+                droppedFields: array_values(array_unique($droppedFields)),
+            );
+        }
+
+        $validatedState = $this->requestValidator->validateQueryStateArray(
+            $table,
+            (clone $config)->strictApiValidation(false),
+            $rawState,
+            $request,
+        );
+
+        $chartPreview = $this->chartComposer->resolve(
+            table: $table,
+            config: $config,
+            aiConfig: $aiConfig,
+            schema: $schema,
+            proposal: $chartProposal,
+            state: $validatedState,
+            request: $request,
+        );
+
+        return [
+            'chart_proposal' => $chartProposal->toArray(),
+            'chart_preview' => $chartPreview->toArray(),
+        ];
     }
 
     /**
@@ -1346,6 +1433,8 @@ final class TableAiService
         $ambiguities = is_array($cachedPayload['ambiguities'] ?? null) ? array_values(array_map('strval', $cachedPayload['ambiguities'])) : [];
         /** @var list<string> $droppedFields */
         $droppedFields = is_array($cachedPayload['dropped_fields'] ?? null) ? array_values(array_map('strval', $cachedPayload['dropped_fields'])) : [];
+        $rawChartProposal = $cachedPayload['chart_proposal'] ?? null;
+        $chartProposal = is_array($rawChartProposal) ? AiChartProposal::fromArray($rawChartProposal) : null;
 
         return new AiQueryProposal(
             proposalId: (string) Str::ulid(),
@@ -1359,6 +1448,7 @@ final class TableAiService
             cached: true,
             schemaHash: is_string($cachedPayload['schema_hash'] ?? null) ? $cachedPayload['schema_hash'] : $schemaHash,
             usage: null,
+            chartProposal: $chartProposal,
         );
     }
 

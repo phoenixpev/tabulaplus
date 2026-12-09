@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use InvalidArgumentException;
 use ReflectionFunction;
 use ReflectionNamedType;
+use Tabula\Enums\ChartType;
 use Tabula\Support\ContainerConfig;
 
 /**
@@ -26,6 +27,8 @@ class AiConfig
 
     protected bool $diagnostics = false;
 
+    protected bool $chartComposer = false;
+
     protected bool|Closure $authorize = true;
 
     protected bool $explicitAuthorize = false;
@@ -37,6 +40,27 @@ class AiConfig
     protected bool|Closure|null $authorizeImportAssist = null;
 
     protected bool|Closure|null $authorizeDiagnostics = null;
+
+    protected bool|Closure|null $authorizeChartComposer = null;
+
+    /** @var list<ChartType> */
+    protected array $chartTypes = [
+        ChartType::Bar,
+        ChartType::Line,
+        ChartType::Area,
+        ChartType::Donut,
+    ];
+
+    protected int $maxChartBuckets = 25;
+
+    protected bool $allowSeriesBreakdown = true;
+
+    protected string $multiCurrencyChartPolicy = 'split';
+
+    protected bool $requireDeclaredChartsOrGroups = false;
+
+    /** @var list<string> */
+    protected array $excludedChartColumns = [];
 
     protected ?string $throttle = null;
 
@@ -185,6 +209,13 @@ class AiConfig
         return $this;
     }
 
+    public function chartComposer(bool $enabled = true): static
+    {
+        $this->chartComposer = $enabled;
+
+        return $this;
+    }
+
     public function authorize(bool|Closure $callback): static
     {
         $this->authorize = $callback;
@@ -217,6 +248,103 @@ class AiConfig
     public function authorizeDiagnostics(bool|Closure $callback): static
     {
         $this->authorizeDiagnostics = $callback;
+
+        return $this;
+    }
+
+    public function authorizeChartComposer(bool|Closure $callback): static
+    {
+        $this->authorizeChartComposer = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @param  list<ChartType|string>  $types
+     */
+    public function chartTypes(array $types): static
+    {
+        $resolved = [];
+
+        foreach ($types as $type) {
+            if ($type instanceof ChartType) {
+                $resolved[$type->value] = $type;
+
+                continue;
+            }
+
+            if (! is_scalar($type)) {
+                continue;
+            }
+
+            $normalized = strtolower(trim((string) $type));
+
+            if ($normalized === 'pie') {
+                $resolved[ChartType::Donut->value] = ChartType::Donut;
+
+                continue;
+            }
+
+            $enum = ChartType::tryFrom($normalized);
+
+            if ($enum !== null) {
+                $resolved[$enum->value] = $enum;
+            }
+        }
+
+        if ($resolved === []) {
+            throw new InvalidArgumentException('AiConfig::chartTypes() requires at least one valid ChartType.');
+        }
+
+        $this->chartTypes = array_values($resolved);
+
+        return $this;
+    }
+
+    public function maxChartBuckets(int $max): static
+    {
+        $globalMax = ContainerConfig::int('tabula.charts.max_buckets', 60, min: 1);
+        $this->maxChartBuckets = max(1, min($globalMax, max(2, $max)));
+
+        return $this;
+    }
+
+    public function allowSeriesBreakdown(bool $enabled = true): static
+    {
+        $this->allowSeriesBreakdown = $enabled;
+
+        return $this;
+    }
+
+    public function multiCurrencyChartPolicy(string $policy = 'split'): static
+    {
+        $normalized = strtolower(trim($policy));
+
+        if (! in_array($normalized, ['split', 'require_filter'], true)) {
+            throw new InvalidArgumentException("Invalid multiCurrencyChartPolicy [{$policy}]. Expected 'split' or 'require_filter'.");
+        }
+
+        $this->multiCurrencyChartPolicy = $normalized;
+
+        return $this;
+    }
+
+    public function requireDeclaredChartsOrGroups(bool $required = true): static
+    {
+        $this->requireDeclaredChartsOrGroups = $required;
+
+        return $this;
+    }
+
+    /**
+     * @param  list<string>  $keys
+     */
+    public function excludeChartColumns(array $keys): static
+    {
+        $this->excludedChartColumns = array_values(array_unique(array_filter(
+            array_map('strval', $keys),
+            static fn (string $k): bool => $k !== '',
+        )));
 
         return $this;
     }
@@ -456,6 +584,47 @@ class AiConfig
         return $this->diagnostics;
     }
 
+    public function allowsChartComposer(): bool
+    {
+        return $this->chartComposer;
+    }
+
+    /**
+     * @return list<ChartType>
+     */
+    public function getChartTypes(): array
+    {
+        return $this->chartTypes;
+    }
+
+    public function getMaxChartBuckets(): int
+    {
+        return $this->maxChartBuckets;
+    }
+
+    public function allowsSeriesBreakdown(): bool
+    {
+        return $this->allowSeriesBreakdown;
+    }
+
+    public function getMultiCurrencyChartPolicy(): string
+    {
+        return $this->multiCurrencyChartPolicy;
+    }
+
+    public function requiresDeclaredChartsOrGroups(): bool
+    {
+        return $this->requireDeclaredChartsOrGroups;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getExcludedChartColumns(): array
+    {
+        return $this->excludedChartColumns;
+    }
+
     public function isCapabilityEnabled(string $capability): bool
     {
         return match ($capability) {
@@ -463,6 +632,7 @@ class AiConfig
             'summarize' => $this->summarize,
             'import_assist' => $this->importAssist,
             'diagnostics' => $this->diagnostics,
+            'chart_composer' => $this->chartComposer,
             default => false,
         };
     }
@@ -645,6 +815,7 @@ class AiConfig
             'summarize' => $this->authorizeSummarize,
             'import_assist' => $this->authorizeImportAssist,
             'diagnostics' => $this->authorizeDiagnostics,
+            'chart_composer' => $this->authorizeChartComposer,
             default => null,
         };
     }

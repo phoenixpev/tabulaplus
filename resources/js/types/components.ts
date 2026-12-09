@@ -47,6 +47,11 @@ import type { ActiveFilterChip, FilterValue, TableQueryState } from './state'
 import type { TableHttpClient, TableTransport } from './transport'
 import type {
     ActionResult,
+    AiChartPreviewPayload,
+    AiChartProposalSpec,
+    AiChartResolveRequestPayload,
+    AiChartResolveResponse,
+    AiChartType,
     AiDiagnosticActionScope,
     AiDiagnosticLookupClause,
     AiDiagnosticRemediation,
@@ -513,6 +518,17 @@ export type AiQueryStatus = 'idle' | 'loading' | 'proposal' | 'applied' | 'error
 
 export type AiAsyncStatus = 'idle' | 'loading' | 'ready' | 'error'
 
+export interface ComposedAiChartEntry {
+    spec: AiChartProposalSpec
+    preview: AiChartPreviewPayload
+    isRefreshing?: boolean | undefined
+}
+
+export interface AiChartSnapshot {
+    composedCharts: readonly ComposedAiChartEntry[]
+    isChartsExpanded: boolean
+}
+
 export interface UseTableAiOptions {
     schema: ComputedRef<TableSchema> | Readonly<Ref<TableSchema>>
     endpoints: ComputedRef<TableEndpoints> | Readonly<Ref<TableEndpoints>>
@@ -522,12 +538,15 @@ export interface UseTableAiOptions {
     applySelectionPatch?: ((patch: AiDiagnosticSelectionPatch) => void) | undefined
     getImportMapping?: (() => Record<string, string>) | undefined
     setImportMapping?: ((mapping: Record<string, string>) => void) | undefined
+    getChartSnapshot?: (() => AiChartSnapshot) | undefined
+    applyChartSnapshot?: ((snapshot: AiChartSnapshot) => void) | undefined
     pluginTranslator?: TabulaTranslator | undefined
     onError?: ((error: Error) => void) | undefined
 }
 
 export interface UseTableAiReturn {
     canQuery: ComputedRef<boolean>
+    canChartComposer: ComputedRef<boolean>
     canSummarize: ComputedRef<boolean>
     canImportAssist: ComputedRef<boolean>
     canDiagnose: ComputedRef<boolean>
@@ -536,6 +555,10 @@ export interface UseTableAiReturn {
     proposal: Readonly<Ref<AiQueryProposalResponse | null>>
     excludedChipKeys: Readonly<Ref<ReadonlySet<string>>>
     previousStateSnapshot: Readonly<Ref<TableQueryState | null>>
+    previousChartSnapshot: Readonly<Ref<AiChartSnapshot | null>>
+    stagedChartFilters: Readonly<Ref<Record<string, FilterValue>>>
+    chartPreviewStatus: Readonly<Ref<'idle' | 'loading' | 'error'>>
+    chartPreviewOverride: Readonly<Ref<AiChartResolveResponse | null>>
     lastAppliedExplanation: Readonly<Ref<string | null>>
     queryError: Readonly<Ref<string | null>>
     queryErrorDetail: Readonly<Ref<string | null>>
@@ -560,6 +583,14 @@ export interface UseTableAiReturn {
     applyAiProposal: () => void
     discardAiProposal: () => void
     undoLastAiQuery: () => void
+    updateProposedChartSpec: (
+        patch: Partial<AiChartResolveRequestPayload['spec']>,
+        filterOverride?: Record<string, FilterValue>,
+    ) => Promise<AiChartResolveResponse | null>
+    resolveChartForState: (
+        spec: AiChartProposalSpec,
+        state: Partial<TableQueryState>,
+    ) => Promise<AiChartResolveResponse | null>
     requestAiSummary: (focusPrompt?: string) => Promise<AiSummaryResponse | null>
     clearAiSummary: () => void
     requestAiImportAssist: (importToken: string) => Promise<AiImportAssistResponse | null>
@@ -781,8 +812,11 @@ export interface UseServerTableReturn<
     setGroupBy: (key: string | null) => void
     groups: ComputedRef<readonly TableGroupItem[]>
     charts: ComputedRef<Record<string, TableChartSeries>>
+    composedCharts: Readonly<Ref<readonly ComposedAiChartEntry[]>>
     isChartsExpanded: Readonly<Ref<boolean>>
     toggleCharts: (expanded?: boolean) => Promise<void>
+    removeComposedChart: (key: string) => void
+    updateComposedChartType: (key: string, nextType: AiChartType | 'pie') => Promise<void>
     activeFilterPresets: ComputedRef<readonly string[]>
     toggleFilterPreset: (key: string) => void
     isBatchEditMode: Readonly<Ref<boolean>>

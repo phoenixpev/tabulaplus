@@ -252,6 +252,7 @@ final class PendingTableRoute
         $filterOptionsUri = $baseUri === '' ? 'filters/{filter}/options' : "{$baseUri}/filters/{filter}/options";
         $rowDetailsUri = $baseUri === '' ? 'row/{rowKey}/details' : "{$baseUri}/row/{rowKey}/details";
         $aiQueryUri = $baseUri === '' ? 'ai/query' : "{$baseUri}/ai/query";
+        $aiChartResolveUri = $baseUri === '' ? 'ai/chart-resolve' : "{$baseUri}/ai/chart-resolve";
         $aiSummarizeUri = $baseUri === '' ? 'ai/summarize' : "{$baseUri}/ai/summarize";
         $aiImportAssistUri = $baseUri === '' ? 'ai/import-assist' : "{$baseUri}/ai/import-assist";
         $aiDiagnoseUri = $baseUri === '' ? 'ai/diagnose' : "{$baseUri}/ai/diagnose";
@@ -287,6 +288,7 @@ final class PendingTableRoute
             $filterOptionsUri,
             $rowDetailsUri,
             $aiQueryUri,
+            $aiChartResolveUri,
             $aiSummarizeUri,
             $aiImportAssistUri,
             $aiDiagnoseUri,
@@ -411,6 +413,12 @@ final class PendingTableRoute
                 $endpoints['ai.query'] = (string) $aiQueryRoute->getName();
             }
 
+            if ($enabled['ai.chart_resolve']) {
+                $aiChartResolveRoute = $this->router->post($aiChartResolveUri, [TableAiController::class, 'resolveChart'])->name('ai.chart_resolve');
+                $this->applyRouteOptions($aiChartResolveRoute, 'ai.chart_resolve', $getThrottle, $aiThrottle);
+                $endpoints['ai.chart_resolve'] = (string) $aiChartResolveRoute->getName();
+            }
+
             if ($enabled['ai.summarize']) {
                 $aiSummarizeRoute = $this->router->post($aiSummarizeUri, [TableAiController::class, 'summarize'])->name('ai.summarize');
                 $this->applyRouteOptions($aiSummarizeRoute, 'ai.summarize', $getThrottle, $aiThrottle);
@@ -482,6 +490,7 @@ final class PendingTableRoute
             'scoped.filter.options' => ['get', "{$scopedUri}/filters/{filter}/options", 'filterOptions'],
             'scoped.row.details' => ['get', "{$scopedUri}/row/{rowKey}/details", 'rowDetails'],
             'scoped.ai.query' => ['post', "{$scopedUri}/ai/query", 'aiQuery'],
+            'scoped.ai.chart_resolve' => ['post', "{$scopedUri}/ai/chart-resolve", 'aiChartResolve'],
             'scoped.ai.summarize' => ['post', "{$scopedUri}/ai/summarize", 'aiSummarize'],
             'scoped.ai.import_assist' => ['post', "{$scopedUri}/ai/import-assist", 'aiImportAssist'],
             'scoped.ai.diagnose' => ['post', "{$scopedUri}/ai/diagnose", 'aiDiagnose'],
@@ -526,6 +535,7 @@ final class PendingTableRoute
             'filter.options' => true,
             'row.details' => true,
             'ai.query' => true,
+            'ai.chart_resolve' => true,
             'ai.summarize' => true,
             'ai.import_assist' => true,
             'ai.diagnose' => true,
@@ -546,6 +556,7 @@ final class PendingTableRoute
             'scoped.filter.options' => true,
             'scoped.row.details' => true,
             'scoped.ai.query' => true,
+            'scoped.ai.chart_resolve' => true,
             'scoped.ai.summarize' => true,
             'scoped.ai.import_assist' => true,
             'scoped.ai.diagnose' => true,
@@ -579,6 +590,7 @@ final class PendingTableRoute
 
             $aiGroupEnabled = in_array('ai', $this->only, true);
             $enabled['ai.query'] = $aiGroupEnabled || in_array('ai.query', $this->only, true);
+            $enabled['ai.chart_resolve'] = $aiGroupEnabled || in_array('ai.chart_resolve', $this->only, true);
             $enabled['ai.summarize'] = $aiGroupEnabled || in_array('ai.summarize', $this->only, true);
             $enabled['ai.import_assist'] = $aiGroupEnabled || in_array('ai.import_assist', $this->only, true);
             $enabled['ai.diagnose'] = $aiGroupEnabled || in_array('ai.diagnose', $this->only, true);
@@ -661,7 +673,7 @@ final class PendingTableRoute
             $enabled['scoped.import.status'] = false;
         }
 
-        foreach (['import.template', 'import.preview', 'import.errors', 'import.status', 'filter.options', 'row.details', 'ai.query', 'ai.summarize', 'ai.import_assist', 'ai.diagnose'] as $sub) {
+        foreach (['import.template', 'import.preview', 'import.errors', 'import.status', 'filter.options', 'row.details', 'ai.query', 'ai.chart_resolve', 'ai.summarize', 'ai.import_assist', 'ai.diagnose'] as $sub) {
             if (in_array($sub, $this->except, true)) {
                 $enabled[$sub] = false;
             }
@@ -669,10 +681,12 @@ final class PendingTableRoute
 
         if (in_array('ai', $this->except, true)) {
             $enabled['ai.query'] = false;
+            $enabled['ai.chart_resolve'] = false;
             $enabled['ai.summarize'] = false;
             $enabled['ai.import_assist'] = false;
             $enabled['ai.diagnose'] = false;
             $enabled['scoped.ai.query'] = false;
+            $enabled['scoped.ai.chart_resolve'] = false;
             $enabled['scoped.ai.summarize'] = false;
             $enabled['scoped.ai.import_assist'] = false;
             $enabled['scoped.ai.diagnose'] = false;
@@ -680,6 +694,7 @@ final class PendingTableRoute
 
         if (in_array('scoped.ai.*', $this->except, true)) {
             $enabled['scoped.ai.query'] = false;
+            $enabled['scoped.ai.chart_resolve'] = false;
             $enabled['scoped.ai.summarize'] = false;
             $enabled['scoped.ai.import_assist'] = false;
             $enabled['scoped.ai.diagnose'] = false;
@@ -771,7 +786,13 @@ final class PendingTableRoute
             }
         }
 
-        if (in_array($endpoint, ['ai.query', 'ai.summarize', 'ai.import_assist', 'ai.diagnose', 'scoped.ai.query', 'scoped.ai.summarize', 'scoped.ai.import_assist', 'scoped.ai.diagnose'], true)) {
+        if (in_array($endpoint, ['ai.chart_resolve', 'scoped.ai.chart_resolve'], true)) {
+            $throttle = $getThrottle ?? $aiThrottle ?? $this->resolveConfiguredThrottle('tabula.routing.ai_throttle', '20,1');
+
+            if ($throttle !== null) {
+                $route->middleware("throttle:{$throttle}");
+            }
+        } elseif (in_array($endpoint, ['ai.query', 'ai.summarize', 'ai.import_assist', 'ai.diagnose', 'scoped.ai.query', 'scoped.ai.summarize', 'scoped.ai.import_assist', 'scoped.ai.diagnose'], true)) {
             $throttle = $aiThrottle ?? $this->resolveConfiguredThrottle('tabula.routing.ai_throttle', '20,1');
 
             if ($throttle !== null) {
