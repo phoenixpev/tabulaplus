@@ -30,6 +30,8 @@ class AiConfig
 
     protected bool $alertPrefill = false;
 
+    protected bool $viewNavigation = false;
+
     protected bool|Closure $authorize = true;
 
     protected bool $explicitAuthorize = false;
@@ -179,6 +181,13 @@ class AiConfig
     public function alertPrefill(bool $enabled = true): static
     {
         $this->alertPrefill = $enabled;
+
+        return $this;
+    }
+
+    public function viewNavigation(bool $enabled = true): static
+    {
+        $this->viewNavigation = $enabled;
 
         return $this;
     }
@@ -438,6 +447,11 @@ class AiConfig
     public function allowsAnyPrefill(): bool
     {
         return $this->exportPrefill || $this->schedulePrefill || $this->alertPrefill;
+    }
+
+    public function allowsViewNavigation(): bool
+    {
+        return $this->viewNavigation;
     }
 
     public function isCapabilityEnabled(string $capability): bool

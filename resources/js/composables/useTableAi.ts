@@ -5,6 +5,7 @@ import {
     cleanFilterMap,
     cloneQueryState,
     isEmptyFilterValue,
+    sanitizeViewOptions,
     toNonPaginatedQueryState,
 } from '../utils/queryState'
 import type {
@@ -13,6 +14,7 @@ import type {
     UseTableAiOptions,
     UseTableAiReturn,
 } from '../types/components'
+import type { TableSchema } from '../types/schema'
 import type { FilterValue, TableQueryState } from '../types/state'
 import type {
     AiAlertPrefill,
@@ -91,8 +93,80 @@ function isAbortError(err: unknown): boolean {
     return err instanceof Error && err.name === 'AbortError'
 }
 
+const DATE_PAGINATED_VIEW_KEYS = new Set(['calendar', 'timeline', 'gantt'])
+const DATE_PAGINATED_COMPONENTS = new Set([
+    'tabula:view-calendar',
+    'tabula:view-timeline',
+    'tabula:view-gantt',
+])
+
+export function isViewModeDatePaginated(
+    schema: Pick<TableSchema, 'view_modes'>,
+    modeKey: string | null | undefined,
+): boolean {
+    const resolvedKey =
+        modeKey && modeKey !== ''
+            ? modeKey
+            : schema.view_modes.find((mode) => mode.default)?.key ??
+              schema.view_modes[0]?.key ??
+              'table'
+
+    const matched = schema.view_modes.find((mode) => mode.key === resolvedKey)
+    if (matched?.date_paginated === false || matched?.props?.['date_paginated'] === false) {
+        return false
+    }
+    if (matched?.date_paginated === true || matched?.props?.['date_paginated'] === true) {
+        return true
+    }
+
+    return (
+        DATE_PAGINATED_VIEW_KEYS.has(resolvedKey) ||
+        (matched?.component !== undefined && DATE_PAGINATED_COMPONENTS.has(matched.component))
+    )
+}
+
 function buildProposalChipKey(chip: Pick<AiProposedChip, 'type' | 'key'>): string {
     return `${chip.type}:${chip.key}`
+}
+
+export function findExcludedModeChip(
+    chips: readonly AiProposedChip[],
+    excluded: ReadonlySet<string>,
+): AiProposedChip | null {
+    return (
+        chips.find((chip) => chip.type === 'mode' && excluded.has(buildProposalChipKey(chip))) ??
+        null
+    )
+}
+
+export function isProposalChipDisabledByExcludedMode(
+    chip: AiProposedChip,
+    excludedModeChip: AiProposedChip | null,
+    currentModeIsDatePaginated: boolean,
+): boolean {
+    if (!excludedModeChip) {
+        return false
+    }
+    if (chip.type === 'view_option') {
+        const optionMode = chip.meta?.mode
+        return optionMode === undefined || optionMode === excludedModeChip.key
+    }
+    if (chip.type === 'date_window') {
+        return !currentModeIsDatePaginated
+    }
+    return false
+}
+
+export function isProposalChipEffectivelyExcluded(
+    chip: AiProposedChip,
+    excluded: ReadonlySet<string>,
+    excludedModeChip: AiProposedChip | null,
+    currentModeIsDatePaginated: boolean,
+): boolean {
+    return (
+        excluded.has(buildProposalChipKey(chip)) ||
+        isProposalChipDisabledByExcludedMode(chip, excludedModeChip, currentModeIsDatePaginated)
+    )
 }
 
 function buildAppliedPatch(
@@ -100,9 +174,17 @@ function buildAppliedPatch(
     snapshot: TableQueryState,
     excluded: ReadonlySet<string>,
     mergeMode: 'merge' | 'replace',
-    defaultSort: TableQueryState['sort'],
-    defaultTab: string | null,
+    schema: TableSchema,
 ): Partial<TableQueryState> {
+    const defaultSort = schema.default_sort
+    const defaultTab = schema.tabs[0]?.key ?? null
+    const hasModePatch = patch.mode !== undefined
+    const modeExcluded = hasModePatch && excluded.has(`mode:${patch.mode}`)
+    const modeApplied = hasModePatch && !modeExcluded
+    const effectiveMode = modeApplied && patch.mode !== undefined ? patch.mode : snapshot.mode
+    const modeIsSwitching = modeApplied && patch.mode !== snapshot.mode
+    const effectiveModeIsDatePaginated = isViewModeDatePaginated(schema, effectiveMode)
+
     const nextPatch: Partial<TableQueryState> =
         mergeMode === 'replace'
             ? {
@@ -115,6 +197,9 @@ function buildAppliedPatch(
                   ...(snapshot.date_start !== undefined ? { date_start: null } : {}),
                   ...(snapshot.date_end !== undefined ? { date_end: null } : {}),
                   ...(snapshot.date_period !== undefined ? { date_period: null } : {}),
+                  ...(snapshot.view_options !== undefined && !modeExcluded
+                      ? { view_options: {} }
+                      : {}),
                   page: 1,
                   cursor: null,
               }
@@ -197,23 +282,47 @@ function buildAppliedPatch(
         }
     }
 
-    if (patch.mode !== undefined && !excluded.has(`mode:${patch.mode}`)) {
+    if (modeApplied && patch.mode !== undefined) {
         nextPatch.mode = patch.mode
     }
 
-    if (patch.per_page !== undefined) {
+    if (patch.per_page !== undefined && !modeExcluded) {
         nextPatch.per_page = patch.per_page
     }
 
-    if (!excluded.has('date_window:date_window')) {
-        if (patch.date_start !== undefined) {
-            nextPatch.date_start = patch.date_start
-        }
-        if (patch.date_end !== undefined) {
-            nextPatch.date_end = patch.date_end
-        }
-        if (patch.date_period !== undefined) {
-            nextPatch.date_period = patch.date_period
+    const shouldClearStaleDates =
+        modeIsSwitching &&
+        !effectiveModeIsDatePaginated &&
+        (snapshot.date_start !== undefined ||
+            snapshot.date_end !== undefined ||
+            snapshot.date_period !== undefined ||
+            isViewModeDatePaginated(schema, snapshot.mode))
+
+    if (shouldClearStaleDates) {
+        nextPatch.date_start = null
+        nextPatch.date_end = null
+        nextPatch.date_period = null
+    } else if (!(modeExcluded && !effectiveModeIsDatePaginated)) {
+        if (!excluded.has('date_window:date_window')) {
+            if (patch.date_start !== undefined) {
+                nextPatch.date_start = patch.date_start
+            }
+            if (patch.date_end !== undefined) {
+                nextPatch.date_end = patch.date_end
+            }
+            if (patch.date_period !== undefined) {
+                nextPatch.date_period = patch.date_period
+            }
+        } else if (mergeMode === 'replace') {
+            if (snapshot.date_start !== undefined) {
+                nextPatch.date_start = snapshot.date_start
+            }
+            if (snapshot.date_end !== undefined) {
+                nextPatch.date_end = snapshot.date_end
+            }
+            if (snapshot.date_period !== undefined) {
+                nextPatch.date_period = snapshot.date_period
+            }
         }
     } else if (mergeMode === 'replace') {
         if (snapshot.date_start !== undefined) {
@@ -224,6 +333,36 @@ function buildAppliedPatch(
         }
         if (snapshot.date_period !== undefined) {
             nextPatch.date_period = snapshot.date_period
+        }
+    }
+
+    if (!modeExcluded) {
+        if (patch.view_options !== undefined) {
+            const sanitizedIncoming = sanitizeViewOptions(patch.view_options)
+            const keptOptions: Record<string, string | number | boolean | null> = {}
+            if (sanitizedIncoming) {
+                for (const [optKey, optVal] of Object.entries(sanitizedIncoming)) {
+                    if (!excluded.has(`view_option:${optKey}`)) {
+                        keptOptions[optKey] = optVal
+                    }
+                }
+            }
+
+            if (Object.keys(keptOptions).length > 0) {
+                if (modeIsSwitching || mergeMode === 'replace') {
+                    nextPatch.view_options = keptOptions
+                } else {
+                    const existingOptions = sanitizeViewOptions(snapshot.view_options) ?? {}
+                    nextPatch.view_options = {
+                        ...existingOptions,
+                        ...keptOptions,
+                    }
+                }
+            } else if (modeIsSwitching && snapshot.view_options !== undefined) {
+                nextPatch.view_options = {}
+            }
+        } else if (modeIsSwitching && snapshot.view_options !== undefined) {
+            nextPatch.view_options = {}
         }
     }
 
@@ -327,6 +466,15 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
                 s.capabilities.ai_alert_prefill &&
                 s.capabilities.table_alerts &&
                 options.endpoints.value.ai_query,
+        )
+    })
+
+    const canViewNavigation = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            canQuery.value &&
+                s.ai?.view_navigation === true &&
+                s.capabilities.ai_view_navigation === true,
         )
     })
 
@@ -446,9 +594,17 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         queryErrorDetail.value = null
         excludedChipKeys.value = new Set()
 
+        const rawState = toNonPaginatedQueryState(options.queryState.value)
+        let requestState: Partial<TableQueryState> = rawState
+        if (canViewNavigation.value) {
+            // Omit stale SSR/page-load timestamp so PHP resolves relative dates in live timezone.
+            const { now: _omittedNow, ...rest } = rawState
+            requestState = rest
+        }
+
         const body: AiQueryRequestPayload = {
             prompt: trimmed,
-            state: toNonPaginatedQueryState(options.queryState.value),
+            state: requestState,
             merge_mode: mergeMode,
             ...(requestOptions?.intent !== undefined ? { intent: requestOptions.intent } : {}),
         }
@@ -509,8 +665,20 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         if (currentProposal.applied_chips.length === 0) {
             return true
         }
+        const excluded = excludedChipKeys.value
+        const excludedMode = findExcludedModeChip(currentProposal.applied_chips, excluded)
+        const currentModeDatePaginated =
+            excludedMode !== null
+                ? isViewModeDatePaginated(options.schema.value, options.queryState.value.mode)
+                : false
+
         return !currentProposal.applied_chips.every((chip) =>
-            excludedChipKeys.value.has(buildProposalChipKey(chip)),
+            isProposalChipEffectivelyExcluded(
+                chip,
+                excluded,
+                excludedMode,
+                currentModeDatePaginated,
+            ),
         )
     }
 
@@ -537,15 +705,13 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         const snapshot = cloneQueryState(currentState)
         const mergeMode =
             lastProposalMergeMode ?? options.schema.value.ai?.merge_mode ?? 'merge'
-        const defaultTab = options.schema.value.tabs[0]?.key ?? null
 
         const appliedPatch = buildAppliedPatch(
             currentProposal.patch,
             snapshot,
             excludedChipKeys.value,
             mergeMode,
-            options.schema.value.default_sort,
-            defaultTab,
+            options.schema.value,
         )
 
         previousStateSnapshot.value = snapshot
@@ -637,6 +803,11 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         }
         if (currentState.date_period !== undefined && snapshot.date_period === undefined) {
             restored.date_period = undefined
+        }
+        if (currentState.view_options !== undefined && snapshot.view_options === undefined) {
+            restored.view_options = undefined
+        } else if (snapshot.view_options !== undefined) {
+            restored.view_options = { ...snapshot.view_options }
         }
 
         previousStateSnapshot.value = null
@@ -826,6 +997,7 @@ export function useTableAi(options: UseTableAiOptions): UseTableAiReturn {
         canExportPrefill,
         canSchedulePrefill,
         canAlertPrefill,
+        canViewNavigation,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,
         prompt: prompt as Readonly<Ref<string>>,
         proposal: proposal as Readonly<Ref<AiQueryProposalResponse | null>>,

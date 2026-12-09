@@ -94,6 +94,9 @@ final class AiSchemaSanitizer
 
         $locale = app()->getLocale();
         $timezone = $config->resolveTimezone($request);
+        $currentDate = CarbonImmutable::now($timezone)->toDateString();
+        $queryAuthorized = PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
+        $viewNavigationEnabled = $aiConfig->allowsQuery() && $aiConfig->allowsViewNavigation() && $queryAuthorized;
         $user = $request->user();
         $userKey = $user !== null
             ? (is_object($user) ? spl_object_id($user).':' : '').(string) $user->getAuthIdentifier()
@@ -105,6 +108,9 @@ final class AiSchemaSanitizer
             spl_object_id($aiConfig),
             $locale,
             $timezone,
+            $currentDate,
+            $queryAuthorized ? 'qa1' : 'qa0',
+            $viewNavigationEnabled ? 'vn1' : 'vn0',
             $userKey,
             $normalizedIntent,
         ]);
@@ -119,14 +125,20 @@ final class AiSchemaSanitizer
         $targets = TableQueryEngine::resolveSensitiveColumnTargets($builder);
         $sensitiveKeys = $targets['keys'];
         $sensitiveAttributes = $targets['attributes'];
-        $excludedColumns = array_flip($aiConfig->getExcludedColumns());
+        $excludedColumns = array_fill_keys($aiConfig->getExcludedColumns(), true);
         $excludedFilters = array_flip($aiConfig->getExcludedFilters());
 
         $columns = [];
         $sortableColumns = [];
+        $hiddenColumns = [];
+        $visibleColumnMap = [];
 
         foreach ($builder->columns() as $column) {
             if (! $column->isVisible($request)) {
+                if ($viewNavigationEnabled) {
+                    $hiddenColumns[$column->getKey()] = true;
+                }
+
                 continue;
             }
 
@@ -157,6 +169,10 @@ final class AiSchemaSanitizer
             }
 
             $columns[] = $entry;
+
+            if ($viewNavigationEnabled) {
+                $visibleColumnMap[$colKey] = $column->getLabel();
+            }
 
             if ($column->isSortable()) {
                 $sortableColumns[] = $colKey;
@@ -234,21 +250,84 @@ final class AiSchemaSanitizer
         }
 
         $viewModes = [];
+        $viewOptionSchemas = [];
 
-        foreach ($builder->viewModes() as $mode) {
-            if ($mode instanceof TableViewMode && $mode->isAuthorized($request)) {
+        if (! $viewNavigationEnabled) {
+            foreach ($builder->viewModes() as $mode) {
+                if ($mode instanceof TableViewMode && $mode->isAuthorized($request)) {
+                    $viewModes[] = [
+                        'key' => $mode->key(),
+                        'label' => (string) $mode->label(),
+                    ];
+                }
+            }
+
+            if ($viewModes === []) {
                 $viewModes[] = [
-                    'key' => $mode->key(),
-                    'label' => (string) $mode->label(),
+                    'key' => 'table',
+                    'label' => 'Table',
                 ];
             }
-        }
-
-        if ($viewModes === []) {
-            $viewModes[] = [
-                'key' => 'table',
-                'label' => 'Table',
+        } else {
+            $sensitivityContext = [
+                'sensitive_keys' => $sensitiveKeys,
+                'sensitive_attributes' => $sensitiveAttributes,
+                'excluded_columns' => $excludedColumns,
+                'hidden_columns' => $hiddenColumns,
+                'visible_columns' => $visibleColumnMap,
             ];
+
+            foreach ($builder->viewModes() as $mode) {
+                if (! $mode instanceof TableViewMode || ! $mode->isAuthorized($request)) {
+                    continue;
+                }
+
+                $modeKey = $mode->key();
+                $isDatePaginated = $mode->isDatePaginated();
+                $descriptor = [
+                    'key' => $modeKey,
+                    'label' => $this->stripControlBytes((string) $mode->label()),
+                    'type' => $mode->viewType(),
+                    'date_paginated' => $isDatePaginated,
+                    'supported_granularities' => $isDatePaginated ? array_values($mode->supportedDatePeriods()) : [],
+                ];
+
+                if ($isDatePaginated) {
+                    $descriptor['default_date_period'] = $mode->getDefaultDatePeriod();
+                }
+
+                $metadata = $mode->aiViewMetadata($request, $sensitivityContext, $aiConfig->getMaxEnumOptions());
+
+                if ($metadata !== []) {
+                    $sanitizedMeta = $this->sanitizeMetadataValue($metadata);
+
+                    if (is_array($sanitizedMeta)) {
+                        $descriptor = array_merge($sanitizedMeta, $descriptor);
+
+                        if ($isDatePaginated && is_string($sanitizedMeta['default_date_period'] ?? null)) {
+                            $descriptor['default_date_period'] = $sanitizedMeta['default_date_period'];
+                        }
+                    }
+                }
+
+                $viewModes[] = $descriptor;
+
+                $optSchema = $mode->aiViewOptionSchema($builder, $request, $sensitivityContext, $aiConfig->getMaxEnumOptions());
+
+                if ($optSchema !== []) {
+                    $viewOptionSchemas[$modeKey] = $optSchema;
+                }
+            }
+
+            if ($viewModes === []) {
+                $viewModes[] = [
+                    'key' => 'table',
+                    'label' => 'Table',
+                    'type' => 'table',
+                    'date_paginated' => false,
+                    'supported_granularities' => [],
+                ];
+            }
         }
 
         $searchConfig = $table->search();
@@ -258,9 +337,6 @@ final class AiSchemaSanitizer
         $maxSortColumns = $config->allowsMultiSort() ? max(1, $config->getMaxSortColumns()) : 1;
         $perPageOptions = $config->getPerPageOptions();
         $systemContext = $aiConfig->getSystemContext();
-        $currentDate = CarbonImmutable::now($timezone)->toDateString();
-        $queryAuthorized = PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
-
         $exportPrefillSchema = null;
         $schedulePrefillSchema = null;
         $alertPrefillSchema = null;
@@ -280,7 +356,6 @@ final class AiSchemaSanitizer
                 $alertPrefillSchema = $prefillBuilder->buildAlertSchema($table, $config, $aiConfig, $request);
             }
         }
-
         $hashPayload = [
             'table_name' => $table->name(),
             'locale' => $locale,
@@ -316,6 +391,11 @@ final class AiSchemaSanitizer
             $hashPayload['alert_prefill'] = $alertPrefillSchema;
         }
 
+        if ($viewNavigationEnabled) {
+            $hashPayload['view_navigation_enabled'] = true;
+            $hashPayload['view_option_schemas'] = $viewOptionSchemas;
+        }
+
         $schemaHash = hash('sha256', json_encode($hashPayload, JSON_THROW_ON_ERROR));
 
         $schema = new AiTableSchema(
@@ -340,6 +420,8 @@ final class AiSchemaSanitizer
             exportPrefillSchema: $exportPrefillSchema,
             schedulePrefillSchema: $schedulePrefillSchema,
             alertPrefillSchema: $alertPrefillSchema,
+            viewNavigationEnabled: $viewNavigationEnabled,
+            viewOptionSchemas: $viewOptionSchemas,
         );
 
         $bucket = self::$requestSchemaCache[$request] ?? [];
@@ -909,6 +991,26 @@ final class AiSchemaSanitizer
         }
 
         return array_values(array_unique($hints));
+    }
+
+    private function sanitizeMetadataValue(mixed $value): mixed
+    {
+        if (is_string($value)) {
+            return $this->stripControlBytes($value);
+        }
+
+        if (is_array($value)) {
+            $cleaned = [];
+
+            foreach ($value as $k => $v) {
+                $cleanKey = is_string($k) ? $this->stripControlBytes($k) : $k;
+                $cleaned[$cleanKey] = $this->sanitizeMetadataValue($v);
+            }
+
+            return $cleaned;
+        }
+
+        return $value;
     }
 
     private function stripControlBytes(string $value): string

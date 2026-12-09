@@ -100,11 +100,26 @@ final class TableAiService
             $normalizedIntent = 'auto';
         }
 
+        $explicitAnchorNow = null;
+
+        if (is_string($rawCurrentState['now'] ?? null) && trim($rawCurrentState['now']) !== '') {
+            try {
+                $explicitAnchorNow = CarbonImmutable::parse(trim($rawCurrentState['now']), 'UTC');
+            } catch (Throwable) {
+                $explicitAnchorNow = null;
+            }
+        }
+
         $schema = $this->sanitizer->buildSchema($table, $config, $aiConfig, $request, $normalizedIntent);
         $currentState = $this->normalizeContextState($table, $config, $rawCurrentState, $request);
         $driverName = $this->aiManager->resolveDriverName($config);
         $cacheTtl = $aiConfig->getCacheTtlSeconds();
         $cacheRepo = $cacheTtl > 0 ? $this->resolveCacheRepository($aiConfig) : null;
+        $anchorLocalDate = $schema->viewNavigationEnabled
+            ? ($explicitAnchorNow !== null
+                ? $explicitAnchorNow->setTimezone($schema->timezone)->toDateString()
+                : $schema->currentDate)
+            : null;
         $cacheKey = $cacheRepo !== null
             ? $this->buildQueryCacheKey(
                 table: $table,
@@ -117,6 +132,7 @@ final class TableAiService
                 timezone: $schema->timezone,
                 request: $request,
                 intent: $normalizedIntent,
+                currentDate: $anchorLocalDate,
             )
             : null;
 
@@ -193,6 +209,7 @@ final class TableAiService
                 request: $request,
                 cached: false,
                 intent: $normalizedIntent,
+                anchorNow: $explicitAnchorNow,
             );
         } catch (AiProposalException $e) {
             $status = $e->errorCode === 'ai_proposal_empty' ? 'empty' : 'error';
@@ -834,6 +851,7 @@ final class TableAiService
         string $timezone,
         Request $request,
         string $intent = 'auto',
+        ?string $currentDate = null,
     ): string {
         $stateForHash = $currentState;
         unset($stateForHash['now']);
@@ -856,6 +874,10 @@ final class TableAiService
 
         if ($intent !== 'auto') {
             $components['intent'] = $intent;
+        }
+
+        if ($currentDate !== null && $currentDate !== '') {
+            $components['current_date'] = $currentDate;
         }
 
         return 'tabula:ai:v1:'.sha1(json_encode($components, JSON_THROW_ON_ERROR));
@@ -951,6 +973,7 @@ final class TableAiService
             dateStart: is_string($rawState['date_start'] ?? null) ? $rawState['date_start'] : null,
             dateEnd: is_string($rawState['date_end'] ?? null) ? $rawState['date_end'] : null,
             datePeriod: is_string($rawState['date_period'] ?? null) ? $rawState['date_period'] : null,
+            viewOptions: is_array($rawState['view_options'] ?? null) ? $rawState['view_options'] : [],
         );
 
         /** @var array<string, mixed> $patch */

@@ -47,6 +47,11 @@ class SplitInboxView extends TableViewMode
         return $this->customIcon ?? 'columns';
     }
 
+    public function viewType(): string
+    {
+        return 'split_inbox';
+    }
+
     public function listWidth(string $width = '360px'): static
     {
         $this->listWidth = $width;

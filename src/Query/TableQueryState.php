@@ -15,6 +15,7 @@ final readonly class TableQueryState
      * @param  list<SortClause>  $sort
      * @param  array<string, mixed>  $filters
      * @param  list<string>  $filterPresets
+     * @param  array<string, mixed>  $viewOptions
      */
     public function __construct(
         public int $page = 1,
@@ -35,6 +36,7 @@ final readonly class TableQueryState
         public ?string $datePeriod = null,
         public ?int $rangeOffset = null,
         public ?int $rangeLimit = null,
+        public array $viewOptions = [],
     ) {}
 
     /**
@@ -55,11 +57,12 @@ final readonly class TableQueryState
      *     date_start: string|null,
      *     date_end: string|null,
      *     date_period: string|null,
+     *     view_options?: array<string, mixed>,
      * }
      */
     public function toArray(): array
     {
-        return [
+        $state = [
             'page' => $this->page,
             'cursor' => $this->cursor,
             'per_page' => $this->perPage,
@@ -80,5 +83,11 @@ final readonly class TableQueryState
             'date_end' => $this->dateEnd,
             'date_period' => $this->datePeriod,
         ];
+
+        if ($this->viewOptions !== []) {
+            $state['view_options'] = $this->viewOptions;
+        }
+
+        return $state;
     }
 }

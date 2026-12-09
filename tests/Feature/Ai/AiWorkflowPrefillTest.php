@@ -30,6 +30,9 @@ use Tabula\Tabula;
 use Tabula\Tests\Fixtures\Models\Order;
 use Tabula\Tests\Fixtures\TestSchema;
 use Tabula\Tests\TestCase;
+use Tabula\Views\Modes\CalendarView;
+use Tabula\Views\Modes\KanbanView;
+use Tabula\Views\Modes\TableView;
 
 final class AiWorkflowPrefillTest extends TestCase
 {
@@ -492,6 +495,171 @@ final class AiWorkflowPrefillTest extends TestCase
 
         $this->assertContains('filters.status', $closureDenied->json('dropped_fields'));
         $this->assertNotSame($closureAdmin->json('schema_hash'), $closureDenied->json('schema_hash'));
+    }
+
+    public function test_combined_view_navigation_and_workflow_prefill_on_same_table(): void
+    {
+        Route::table('/orders-nav-and-prefill', CombinedNavAndPrefillTable::class)->name('orders.nav_and_prefill');
+
+        $admin = new GenericUser(['id' => 201, 'role' => 'admin']);
+        $exportOnly = new GenericUser(['id' => 202, 'role' => 'export_only']);
+
+        // 1. Capabilities + schema.ai expose both flags for admin, and query-denied actor gets ai_view_navigation=false.
+        $this->actingAs($admin)->getJson('/orders-nav-and-prefill')->assertOk()
+            ->assertJsonPath('schema.capabilities.ai_query', true)
+            ->assertJsonPath('schema.capabilities.ai_view_navigation', true)
+            ->assertJsonPath('schema.capabilities.ai_export_prefill', true)
+            ->assertJsonPath('schema.ai.view_navigation', true)
+            ->assertJsonPath('schema.ai.export_prefill', true);
+
+        $this->actingAs($exportOnly)->getJson('/orders-nav-and-prefill')->assertOk()
+            ->assertJsonPath('schema.capabilities.ai_query', false)
+            ->assertJsonPath('schema.capabilities.ai_view_navigation', false)
+            ->assertJsonPath('schema.capabilities.ai_export_prefill', true)
+            ->assertJsonPath('schema.ai.view_navigation', false)
+            ->assertJsonPath('schema.ai.export_prefill', true);
+
+        // Public embed strips both capabilities and schema.ai.
+        $signedUrl = CombinedNavAndPrefillTable::signedEmbedUrl();
+        $this->actingAs($admin)->getJson($signedUrl)->assertOk()
+            ->assertJsonPath('schema.ai', null)
+            ->assertJsonPath('schema.capabilities.ai_view_navigation', false)
+            ->assertJsonPath('schema.capabilities.ai_export_prefill', false);
+
+        // 2. GeminiAiDriver emits rule 5 (view navigation) AND rule 6 (prefill) plus combined JSON schema.
+        config()->set('tabula.ai.driver', 'gemini');
+        config()->set('tabula.ai.drivers.gemini.api_key', 'test-combined-key');
+
+        Http::fake([
+            'https://generativelanguage.googleapis.com/*' => Http::response([
+                'candidates' => [[
+                    'finishReason' => 'STOP',
+                    'content' => ['parts' => [[
+                        'text' => json_encode([
+                            'explanation' => 'Switch to calendar for next month and prepare CSV export.',
+                            'proposed_state' => [
+                                'mode' => 'calendar',
+                                'date_window_expression' => 'next month',
+                                'filters' => ['status' => 'completed'],
+                            ],
+                            'confidence' => 0.95,
+                            'ambiguities' => [],
+                            'prefill' => ['kind' => 'export', 'format' => 'csv', 'scope' => 'filtered'],
+                        ], JSON_THROW_ON_ERROR),
+                    ]]],
+                ]],
+            ], 200),
+        ]);
+
+        $geminiRes = $this->actingAs($admin)->postJson('/orders-nav-and-prefill/ai/query', [
+            'prompt' => 'Show completed orders next month on calendar and export CSV',
+            'state' => ['mode' => 'table', 'now' => '2026-10-15T12:00:00Z'],
+            'intent' => 'auto',
+        ])->assertOk()
+            ->assertJsonPath('patch.mode', 'calendar')
+            ->assertJsonPath('patch.date_start', '2026-11-01')
+            ->assertJsonPath('patch.date_end', '2026-11-30')
+            ->assertJsonPath('patch.date_period', 'month')
+            ->assertJsonPath('patch.filters.status', 'completed')
+            ->assertJsonPath('prefill.kind', 'export')
+            ->assertJsonPath('prefill.export.format', 'csv');
+
+        $this->assertSame([], $geminiRes->json('dropped_fields'));
+
+        Http::assertSent(function ($sent): bool {
+            $data = $sent->data();
+            $system = (string) ($data['systemInstruction']['parts'][0]['text'] ?? '');
+            $rootProps = $data['generationConfig']['responseJsonSchema']['properties'] ?? [];
+            $stateProps = $rootProps['proposed_state']['properties'] ?? [];
+
+            return str_contains($system, '5. View mode & date-window navigation:')
+                && str_contains($system, '6. When the user explicitly asks to export data')
+                && array_key_exists('date_window_expression', $stateProps)
+                && array_key_exists('view_options', $stateProps)
+                && array_key_exists('prefill', $rootProps);
+        });
+
+        // 3. Query-denied actor with viewNavigation + exportPrefill drops view navigation & query patch while preserving prefill.
+        config()->set('tabula.ai.driver', 'null');
+        $fake = Tabula::fakeAi();
+        $fake->respondWithQuery([
+            'proposed_state' => [
+                'mode' => 'kanban',
+                'view_options' => ['group_by' => 'currency'],
+                'date_window_expression' => 'next month',
+                'filters' => ['status' => 'completed'],
+            ],
+            'explanation' => 'Kanban export.',
+            'prefill' => ['kind' => 'export', 'format' => 'xlsx'],
+        ]);
+
+        $deniedRes = $this->actingAs($exportOnly)->postJson('/orders-nav-and-prefill/ai/query', [
+            'prompt' => 'Kanban export',
+            'intent' => 'auto',
+        ])->assertOk()
+            ->assertJsonPath('patch', [])
+            ->assertJsonPath('applied_chips', [])
+            ->assertJsonPath('prefill.kind', 'export')
+            ->assertJsonPath('prefill.export.format', 'xlsx');
+
+        $this->assertContains('mode', $deniedRes->json('dropped_fields'));
+        $this->assertContains('view_options', $deniedRes->json('dropped_fields'));
+        $this->assertContains('date_window_expression', $deniedRes->json('dropped_fields'));
+        $this->assertContains('filters.status', $deniedRes->json('dropped_fields'));
+    }
+}
+
+final class CombinedNavAndPrefillTable extends AbstractTable
+{
+    public function query(): Builder
+    {
+        return Order::query();
+    }
+
+    public function configure(TableConfig $config): void
+    {
+        $config
+            ->timezone('UTC')
+            ->publicEmbed(true)
+            ->ai(
+                AiConfig::make()
+                    ->query(true)
+                    ->viewNavigation(true)
+                    ->exportPrefill(true)
+                    ->authorizeQuery(static fn (Request $r): bool => ($r->user()?->role ?? null) === 'admin')
+                    ->authorizeExportPrefill(true)
+                    ->cacheTtlSeconds(0),
+            );
+    }
+
+    public function columns(): array
+    {
+        return [
+            TextColumn::make('order_number'),
+            TextColumn::make('status'),
+            TextColumn::make('currency'),
+        ];
+    }
+
+    public function filters(): array
+    {
+        return [
+            SelectFilter::make('status')->options(['completed' => 'Completed', 'pending' => 'Pending']),
+        ];
+    }
+
+    public function viewModes(): array
+    {
+        return [
+            TableView::make()->default(),
+            KanbanView::make()->groupBy('status', ['completed' => 'Completed', 'pending' => 'Pending'])->allowDynamicGroupBy(['status', 'currency']),
+            CalendarView::make()->dateColumn('ordered_at'),
+        ];
+    }
+
+    public function export(): ?ExportConfig
+    {
+        return ExportConfig::make()->formats(['csv', 'xlsx']);
     }
 }
 

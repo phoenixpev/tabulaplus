@@ -74,11 +74,16 @@ final readonly class GeminiAiDriver implements TableAiDriver
             '4. Resolve relative dates using schema.current_date and schema.timezone. Never invent unknown keys or values; if the prompt is ambiguous, explain what was unclear in ambiguities.',
         ];
 
+        if ($request->schema->viewNavigationEnabled) {
+            $rules[] = '5. View mode & date-window navigation: inspect schema.view_modes (type, date_paginated, supported_granularities, lanes, group_by_column, resource_column). Set proposed_state.mode ONLY when the user asks to switch views. For relative or named calendar ranges on date_paginated views ("next month", "Q4 2026", "this week", "next 2 weeks"), populate proposed_state.date_window_expression instead of doing date arithmetic yourself; PHP resolves exact timezone- and DST-safe bounds. Use proposed_state.view_options ONLY for keys declared in schema.view_option_schemas for the target mode.';
+        }
+
         if ($request->schema->exportPrefillSchema !== null
             || $request->schema->schedulePrefillSchema !== null
             || $request->schema->alertPrefillSchema !== null
         ) {
-            $rules[] = '5. When the user explicitly asks to export data, schedule a recurring report, or create a threshold alert, populate prefill using ONLY allowed formats, columns, xlsx_layout, presets, metrics, operators, channels, and recipients from schema.export_prefill / schema.schedule_prefill / schema.alert_prefill (scaling numeric alert thresholds by metric.format.divisor when provided). Set prefill to null for ordinary table queries.';
+            $prefillRuleNumber = count($rules) + 1;
+            $rules[] = "{$prefillRuleNumber}. When the user explicitly asks to export data, schedule a recurring report, or create a threshold alert, populate prefill using ONLY allowed formats, columns, xlsx_layout, presets, metrics, operators, channels, and recipients from schema.export_prefill / schema.schedule_prefill / schema.alert_prefill (scaling numeric alert thresholds by metric.format.divisor when provided). Set prefill to null for ordinary table queries.";
         }
 
         $systemText = implode("\n\n", [
@@ -894,6 +899,10 @@ final readonly class GeminiAiDriver implements TableAiDriver
 
         if (array_key_exists('filters', $currentState) && $currentState['filters'] === []) {
             $currentState['filters'] = new stdClass;
+        }
+
+        if (array_key_exists('view_options', $currentState) && $currentState['view_options'] === []) {
+            $currentState['view_options'] = new stdClass;
         }
 
         return $currentState;

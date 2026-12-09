@@ -33,4 +33,9 @@ class TableView extends TableViewMode
     {
         return $this->customIcon ?? 'table';
     }
+
+    public function viewType(): string
+    {
+        return 'table';
+    }
 }
