@@ -6,6 +6,8 @@ namespace Tabula;
 
 use Closure;
 use Illuminate\Support\Facades\Facade;
+use Tabula\Alerts\TableAlert;
+use Tabula\Exports\ScheduledExport;
 
 /**
  * @method static TabulaManager extendPreferenceDriver(string $driver, Closure $callback)
@@ -16,6 +18,18 @@ use Illuminate\Support\Facades\Facade;
  * @method static array<string, Closure> exportDriverExtensions()
  * @method static TabulaManager extendRowKeyEncoder(string $driver, Closure $callback)
  * @method static array<string, Closure> rowKeyEncoderExtensions()
+ * @method static TabulaManager scheduleExport(ScheduledExport $schedule)
+ * @method static array<string, ScheduledExport> scheduledExports()
+ * @method static TabulaManager clearScheduledExports()
+ * @method static TabulaManager extendScheduledExportDriver(string $driver, Closure $callback)
+ * @method static array<string, Closure> scheduledExportDriverExtensions()
+ * @method static TabulaManager extendAlertDriver(string $driver, Closure $callback)
+ * @method static array<string, Closure> alertDriverExtensions()
+ * @method static TabulaManager extendDeliveryChannel(string $channel, Closure $callback)
+ * @method static array<string, Closure> deliveryChannelExtensions()
+ * @method static TabulaManager registerAlert(TableAlert $alert)
+ * @method static array<string, TableAlert> registeredAlerts()
+ * @method static TabulaManager clearRegisteredAlerts()
  * @method static int contractVersion()
  * @method static mixed config(?string $key = null, mixed $default = null)
  *

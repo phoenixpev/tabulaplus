@@ -1,4 +1,9 @@
 import type {
+    AlertConditionInput,
+    ScheduleCadenceConfig,
+    TestAlertConditionInput,
+} from './automations'
+import type {
     ActionResultStatus,
     ActionSchema,
     DatePeriod,
@@ -462,6 +467,90 @@ export type SetOperationPayload =
     | {
           operation: 'create_row'
           values: Record<string, unknown>
+      }
+    | {
+          operation: 'list_schedules'
+      }
+    | {
+          operation: 'create_schedule'
+          name: string
+          saved_view_id?: string | null | undefined
+          state: SavedViewStateSchema
+          format: string
+          columns?: string[] | undefined
+          cadence: ScheduleCadenceConfig
+          timezone: string
+          channel: string
+          recipients?: string[] | undefined
+      }
+    | {
+          operation: 'update_schedule'
+          schedule_id: string
+          name?: string | undefined
+          saved_view_id?: string | null | undefined
+          detached_from_view?: boolean | undefined
+          state?: SavedViewStateSchema | undefined
+          format?: string | undefined
+          columns?: string[] | undefined
+          cadence?: ScheduleCadenceConfig | undefined
+          timezone?: string | undefined
+          channel?: string | undefined
+          recipients?: string[] | undefined
+      }
+    | {
+          operation: 'delete_schedule'
+          schedule_id: string
+      }
+    | {
+          operation: 'toggle_schedule'
+          schedule_id: string
+          is_enabled: boolean
+      }
+    | {
+          operation: 'run_schedule_now'
+          schedule_id: string
+      }
+    | {
+          operation: 'list_alerts'
+      }
+    | {
+          operation: 'create_alert'
+          name: string
+          saved_view_id?: string | null | undefined
+          state: SavedViewStateSchema
+          condition: AlertConditionInput
+          cadence: ScheduleCadenceConfig
+          timezone: string
+          channel: string
+          recipients?: string[] | undefined
+      }
+    | {
+          operation: 'update_alert'
+          alert_id: string
+          name?: string | undefined
+          saved_view_id?: string | null | undefined
+          detached_from_view?: boolean | undefined
+          state?: SavedViewStateSchema | undefined
+          condition?: AlertConditionInput | undefined
+          cadence?: ScheduleCadenceConfig | undefined
+          timezone?: string | undefined
+          channel?: string | undefined
+          recipients?: string[] | undefined
+      }
+    | {
+          operation: 'delete_alert'
+          alert_id: string
+      }
+    | {
+          operation: 'toggle_alert'
+          alert_id: string
+          is_enabled: boolean
+      }
+    | {
+          operation: 'test_alert'
+          saved_view_id?: string | null | undefined
+          state: SavedViewStateSchema
+          condition: TestAlertConditionInput
       }
 
 export interface UndoTokenSchema {

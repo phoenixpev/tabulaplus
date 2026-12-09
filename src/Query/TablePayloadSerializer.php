@@ -15,6 +15,8 @@ use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
 use Tabula\Actions\SelectionConfig;
+use Tabula\Alerts\AlertManager;
+use Tabula\Automations\DeliveryChannelManager;
 use Tabula\Broadcasting\TableBroadcastHelper;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
@@ -36,6 +38,7 @@ use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Exports\ExportConfig;
 use Tabula\Exports\Governance\ExportGovernanceEvaluator;
 use Tabula\Exports\Governance\ExportQuotaManager;
+use Tabula\Exports\ScheduledExportManager;
 use Tabula\Filters\Filter;
 use Tabula\Filters\FilterPreset;
 use Tabula\Filters\QueryBuilderFilter;
@@ -75,6 +78,9 @@ final class TablePayloadSerializer
         private readonly ?ExportGovernanceEvaluator $governanceEvaluator = null,
         private readonly ?ExportQuotaManager $quotaManager = null,
         private readonly ?ActorResolver $actorResolver = null,
+        private readonly ?ScheduledExportManager $scheduledExportManager = null,
+        private readonly ?AlertManager $alertManager = null,
+        private readonly ?DeliveryChannelManager $deliveryChannelManager = null,
     ) {}
 
     public static function flushRequestCache(?Request $request = null): void
@@ -481,6 +487,8 @@ final class TablePayloadSerializer
             $schema['quick_create'] = null;
             $schema['exports'] = null;
             $schema['imports'] = null;
+            $schema['scheduled_reports'] = null;
+            $schema['alerts'] = null;
             $schema['locking'] = null;
             $schema['broadcast'] = null;
             $schema['command_palette'] = false;
@@ -532,6 +540,8 @@ final class TablePayloadSerializer
                     'command_palette' => false,
                     'exports' => false,
                     'imports' => false,
+                    'scheduled_reports' => false,
+                    'table_alerts' => false,
                     'reorderable' => false,
                     'shareable_snapshots' => false,
                     'embed_read_only' => true,
@@ -922,8 +932,26 @@ final class TablePayloadSerializer
         $exportConfig = $table->export();
         $exportsEnabled = $exportConfig !== null && PolicyResolver::authorizeExport($exportConfig, $table, $config, $request);
 
+        $isAuthenticated = $request->user() !== null;
+        $isScopedSubTable = ($table->context()->scopeToken() !== null && $table->context()->scopeToken() !== '')
+            || $table->context()->scopeChain() !== [];
+        $scheduleConfig = $exportConfig?->getScheduledReportConfig();
+        $scheduledReportsEnabled = $exportsEnabled
+            && $isAuthenticated
+            && ! $isScopedSubTable
+            && $scheduleConfig !== null
+            && $this->resolveScheduledExportManager()->driver()->isServerBacked()
+            && PolicyResolver::authorizeScheduledReports($scheduleConfig, $table, $config, $request);
+
         $importConfig = $table->import();
         $importsEnabled = $importConfig !== null && PolicyResolver::authorizeImport($importConfig, $table, $config, $request);
+
+        $alertConfig = $table->alerts();
+        $alertsEnabled = $isAuthenticated
+            && ! $isScopedSubTable
+            && $alertConfig !== null
+            && $this->resolveAlertManager()->driver()->isServerBacked()
+            && PolicyResolver::authorizeAlerts($alertConfig, $table, $config, $request);
 
         $quickCreateConfig = $table->quickCreate();
         $quickCreateSchema = ($quickCreateConfig !== null && PolicyResolver::authorizeQuickCreate($quickCreateConfig, $table, $config, $request))
@@ -1037,6 +1065,8 @@ final class TablePayloadSerializer
                 'public_embed' => $config->allowsPublicEmbed(),
                 'exports' => $exportsEnabled,
                 'imports' => $importsEnabled,
+                'scheduled_reports' => $scheduledReportsEnabled,
+                'table_alerts' => $alertsEnabled,
                 'printable' => $config->isPrintable(),
                 'reorderable' => $config->isReorderable() && PolicyResolver::authorizeReorder($table, $config, $request),
                 'shareable_snapshots' => $config->allowsShareableSnapshots(),
@@ -1091,6 +1121,12 @@ final class TablePayloadSerializer
             'bulk_actions' => $this->serializeActionsSchema($bulkActionItems, $table, $config, $request, forBulk: true),
             'exports' => $this->serializeExportsSchema($exportConfig, $exportsEnabled, $table, $visibleColumns, $request),
             'imports' => $importsEnabled ? $importConfig->toSchema() : null,
+            'scheduled_reports' => $scheduledReportsEnabled
+                ? $scheduleConfig->toSchema($exportConfig, $config, $request, $this->resolveDeliveryChannelManager())
+                : null,
+            'alerts' => $alertsEnabled
+                ? $alertConfig->toSchema($table, $config, $request, $this->resolveDeliveryChannelManager())
+                : null,
             'preference_driver' => $effectivePreferenceDriver,
             'state_driver' => $config->getStateDriver(),
             'command_palette' => $config->allowsCommandPalette(),
@@ -2733,5 +2769,44 @@ final class TablePayloadSerializer
         $table->beforeQuery($query, $context);
 
         return $query->where($query->getModel()->qualifyColumn($config->getRowKey()), $decodedId)->first();
+    }
+
+    private function resolveScheduledExportManager(): ScheduledExportManager
+    {
+        if ($this->scheduledExportManager !== null) {
+            return $this->scheduledExportManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(ScheduledExportManager::class)
+            ? $container->make(ScheduledExportManager::class)
+            : new ScheduledExportManager;
+    }
+
+    private function resolveAlertManager(): AlertManager
+    {
+        if ($this->alertManager !== null) {
+            return $this->alertManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(AlertManager::class)
+            ? $container->make(AlertManager::class)
+            : new AlertManager;
+    }
+
+    private function resolveDeliveryChannelManager(): DeliveryChannelManager
+    {
+        if ($this->deliveryChannelManager !== null) {
+            return $this->deliveryChannelManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(DeliveryChannelManager::class)
+            ? $container->make(DeliveryChannelManager::class)
+            : new DeliveryChannelManager;
     }
 }

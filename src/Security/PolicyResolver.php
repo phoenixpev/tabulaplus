@@ -19,10 +19,12 @@ use ReflectionUnionType;
 use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\QuickCreateConfig;
+use Tabula\Alerts\AlertConfig;
 use Tabula\Columns\Column;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ExpandableRow;
 use Tabula\Exports\ExportConfig;
+use Tabula\Exports\ScheduledReportConfig;
 use Tabula\Imports\ImportConfig;
 use Tabula\TableConfig;
 use Tabula\Views\Modes\CalendarView;
@@ -412,6 +414,46 @@ final class PolicyResolver
         return $importConfig->isAuthorized($request);
     }
 
+    public static function authorizeScheduledReports(
+        ScheduledReportConfig $scheduleConfig,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        $exportConfig = $table->export();
+
+        if ($exportConfig === null || ! self::authorizeExport($exportConfig, $table, $config, $request)) {
+            return false;
+        }
+
+        if ($scheduleConfig->hasExplicitAuthorize()) {
+            return $scheduleConfig->isAuthorized($request);
+        }
+
+        if ($config->usesPolicy()) {
+            return self::allows($request, $config, $table, 'scheduleExport');
+        }
+
+        return $scheduleConfig->isAuthorized($request);
+    }
+
+    public static function authorizeAlerts(
+        AlertConfig $alertConfig,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if ($alertConfig->hasExplicitAuthorize()) {
+            return $alertConfig->isAuthorized($request);
+        }
+
+        if ($config->usesPolicy()) {
+            return self::allows($request, $config, $table, 'manageAlerts');
+        }
+
+        return $alertConfig->isAuthorized($request);
+    }
+
     public static function authorizeReorder(
         AbstractTable $table,
         TableConfig $config,
@@ -693,7 +735,7 @@ final class PolicyResolver
         }
 
         if (! self::resolvePolicyMethodMeta($policy::class, $ability)['exists']) {
-            if (in_array($ability, ['export', 'import'], true)) {
+            if (in_array($ability, ['export', 'import', 'scheduleExport', 'manageAlerts'], true)) {
                 return Gate::has($ability)
                     ? Gate::forUser($user)->allows($ability, $target)
                     : true;

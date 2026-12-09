@@ -60,6 +60,8 @@ class ExportConfig
 
     protected bool $governanceDisabled = false;
 
+    protected ?ScheduledReportConfig $scheduledReportConfig = null;
+
     final protected function __construct()
     {
         $repo = ContainerConfig::config();
@@ -305,6 +307,24 @@ class ExportConfig
     public function isGovernanceDisabled(): bool
     {
         return $this->governanceDisabled;
+    }
+
+    public function selfServiceSchedules(ScheduledReportConfig|bool $config = true): static
+    {
+        if ($config === false) {
+            $this->scheduledReportConfig = null;
+        } elseif ($config === true) {
+            $this->scheduledReportConfig = ScheduledReportConfig::make();
+        } else {
+            $this->scheduledReportConfig = $config;
+        }
+
+        return $this;
+    }
+
+    public function getScheduledReportConfig(): ?ScheduledReportConfig
+    {
+        return $this->scheduledReportConfig;
     }
 
     /**

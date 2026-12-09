@@ -125,4 +125,24 @@ export {
 } from './utils/clipboard'
 export { isSameOriginSafeUrl, sanitizeSafeUrl } from './utils/url'
 export type { SanitizeSafeUrlOptions } from './utils/url'
+export {
+    WEEKDAY_OPTIONS,
+    applyCadencePresetChange,
+    buildAutomationViewState,
+    buildDefaultCadence,
+    collectRemainingFieldErrors,
+    formatAlertConditionSummary,
+    formatCadenceSummary,
+    getAutomationStatusTone,
+    getAvailableTimezones,
+    normalizeCadenceForSubmit,
+    parseRecipientDraftTokens,
+    resolveEffectiveTargetMode,
+    useTableAutomations,
+    validateRecipientsLocally,
+} from './composables/useTableAutomations'
+export type {
+    UseTableAutomationsOptions,
+    UseTableAutomationsReturn,
+} from './composables/useTableAutomations'
 export type * from './types/index'

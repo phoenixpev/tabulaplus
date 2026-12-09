@@ -1,4 +1,5 @@
 import type { FilterValue, SortClause } from './state'
+import type { ScheduledReportsSchema, TableAlertsSchema } from './automations'
 
 export type PaginationMode = 'offset' | 'simple' | 'cursor' | 'load_more' | 'none'
 
@@ -68,6 +69,8 @@ export interface TableCapabilities {
     reorderable: boolean
     shareable_snapshots: boolean
     clipboard_copy?: boolean | undefined
+    scheduled_reports?: boolean | undefined
+    table_alerts?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -563,4 +566,6 @@ export interface TableSchema {
     command_palette?: boolean | undefined
     lock_config?: RowLockConfigSchema | null | undefined
     reorder_config?: ReorderConfigSchema | null | undefined
+    scheduled_reports?: ScheduledReportsSchema | null | undefined
+    alerts?: TableAlertsSchema | null | undefined
 }
