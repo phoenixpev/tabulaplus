@@ -258,7 +258,44 @@ $config->ai(static function (AiConfig $ai): void {
 - **Aggregate executive summary (`POST {uri}/ai/summarize`):** Runs `TableQueryEngine` for counts, summaries, grouped subtotals, charts, and tab counts into `AiAggregateSnapshot` (sending zero raw rows unless `allowRowSample(true, maxRows: 5)` and optional `redactSampleRow()` are opted in). `<TableAiSummaryDrawer>` renders the headline, bullets, privacy badge, severity-tagged anomalies (`info` | `warning` | `critical`), and clickable `suggested_follow_ups` that pre-fill `<TableAiAssistantBar>`.
 - **Smart import mapping (`POST {uri}/ai/import-assist`):** Analyzes uploaded CSV/XLSX headers against `ImportColumn` definitions (without sending cell values unless `allowImportSampleValues(true)` is opted in). Inside `<TableImportModal>`, `<TableAiImportSuggestions>` displays confidence-scored header mappings, normalization hints (`trim`, `lowercase`, `uppercase`, `date_format`, `currency_strip`, `boolean_map`, `enum_map`, `custom`), and one-click application to the column mapping state.
 
-> **Security, Events & Testing:** See [AI Assistant Privacy & Proposal Validation](09-security-datasources-cli-and-testing.md#ai-assistant-privacy--proposal-validation) and [Testing AI Tables (`Tabula::fakeAi()`)](09-security-datasources-cli-and-testing.md#testing-ai-tables-tabulafakeai).
+### Opt-In Token Budgets & Usage Metering (`AiTokenBudgetConfig`)
+
+AI token budgets are **strictly opt-in** (`tabula.ai.token_budgets.enabled` defaults to `false`). When disabled, Tabula performs zero budget store reads/writes and adds zero UI chrome on `200 OK` responses. Enable budgets globally via `.env` (`TABULA_AI_TOKEN_BUDGETS_ENABLED=true`) or per table via `$ai->tokenBudget(...)` across four calendar-aligned windows (`user_daily`, `user_monthly`, `tenant_daily`, `tenant_monthly`):
+
+```php
+use Illuminate\Http\Request;
+use Tabula\Ai\AiConfig;
+use Tabula\Ai\AiTokenBudgetConfig;
+use Tabula\Tabula;
+
+// Optional global tenant resolver (e.g., in AppServiceProvider::boot):
+Tabula::resolveTenantUsing(fn (Request $request): ?string => $request->user()?->current_team_id);
+
+// Inside AbstractTable::configure(TableConfig $config):
+$config->ai(static function (AiConfig $ai): void {
+    $ai->tokenBudget(
+        AiTokenBudgetConfig::make()
+            ->userDaily(50_000)
+            ->userMonthly(500_000)
+            ->tenantDaily(250_000)
+            ->tenantMonthly(2_500_000)
+            ->warningThreshold(80)
+            ->weighted(input: 1.0, output: 1.0, thought: 1.0, cached: 0.25)
+            ->store('cache') // 'cache' (default, zero migrations), 'database', 'array', 'null', or custom
+            ->timezone('UTC')
+            ->reserveEstimatedTokens(enabled: true, minReserveTokens: 256, reservationTtlSeconds: 120)
+            ->charsPerToken(4)
+            ->missingTenantBehavior('reject')
+    );
+});
+```
+
+- Pass `->tokenBudget(false)` (or a `Closure(Request): (AiTokenBudgetConfig|bool|null)`) to exempt a table or assign plan-specific caps per user/request.
+- **Tenant resolution precedence:** `AiConfig::tenantResolver()` → `Tabula::resolveTenantUsing()` → `config('tabula.ai.token_budgets.tenant_resolver')` → `PreferenceManager::resolveTenantScope()` (`tabula.preferences.drivers.database.scope_resolver`).
+- **Atomic reserve & reconcile lifecycle:** Before calling the `TableAiDriver`, `AiTokenBudgetEnforcer` estimates input tokens (`AiTokenEstimator`), runs an all-or-nothing pre-flight `reserve()` across applicable windows (`AiTokenBudgetStore` using atomic cache locks in `'cache'` or `SELECT ... FOR UPDATE` row locks in `'database'`), and reconciles actual driver `AiTokenUsage` (or byte-length fallback estimates with `estimated: true` when a driver omits usage) in `reconcile()`. Failed upstream calls release the reservation without billing, and response-cache hits bypass driver calls and token charges.
+- **Custom stores & `429` UX:** Register custom backends via `Tabula::extendAiTokenBudgetStore('redis', fn ($app, array $cfg) => ...)` implementing `Tabula\Contracts\AiTokenBudgetStore`. Breached limits throw `AiTokenBudgetExceededException` (HTTP `429`, `code: 'ai_token_budget_exceeded'`, `Retry-After` header, `scope`, `reset_at`, `retry_after`), rendered by `<TableAiAssistantBar>`, `<TableAiSummaryDrawer>`, and `<TableAiImportSuggestions>` as localized budget-reset alerts with `data-tabula-ai-budget-exceeded="<scope>"`.
+
+> **Security, Events & Testing:** See [AI Assistant Privacy & Proposal Validation](09-security-datasources-cli-and-testing.md#ai-assistant-privacy--proposal-validation), [Observability & Laravel Pulse](09-security-datasources-cli-and-testing.md#observability--laravel-pulse), and [Testing AI Tables (`Tabula::fakeAi()`)](09-security-datasources-cli-and-testing.md#testing-ai-tables-tabulafakeai).
 
 ---
 

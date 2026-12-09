@@ -847,6 +847,12 @@ export interface AiImportAssistResponse {
     cached: boolean
 }
 
+export type AiTokenBudgetScope =
+    | 'user_daily'
+    | 'user_monthly'
+    | 'tenant_daily'
+    | 'tenant_monthly'
+
 export interface TabulaErrorPayload {
     message?: string | undefined
     error?: string | undefined
@@ -856,6 +862,8 @@ export interface TabulaErrorPayload {
     reason?: string | null | undefined
     detail?: string | null | undefined
     retry_after?: number | undefined
+    scope?: AiTokenBudgetScope | null | undefined
+    reset_at?: string | null | undefined
     errors?: Record<string, string[]> | undefined
     row?: TableRow | undefined
     conflicts?: BatchVersionConflictItem[] | undefined

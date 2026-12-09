@@ -37,6 +37,7 @@ Publish the config file via `php artisan vendor:publish --tag=tabula-config`:
 | `tabula.debug` | `false` (`TABULA_DEBUG`) | Emits `TableDebugFooter` query/timing telemetry |
 | `tabula.security.*` | `row_key_encoder: 'encrypted'`, `bind_row_keys_to_table: true`, `bind_row_keys_to_route_scope: true`, `bind_row_keys_to_user: false`, `encrypt_inertia_history: 'auto'` | HMAC-SIV row key scoping and Inertia history encryption |
 | `tabula.ai.*` | `driver: 'null'` (`TABULA_AI_DRIVER`), `max_prompt_length: 500`, `max_output_tokens: 1024`, `cache_store: null`, `cache_ttl_seconds: 300`, `summary_cache_ttl_seconds: 120`, `daily_limit: null`, `drivers.null`, `drivers.array`, `drivers.gemini` (`GEMINI_API_KEY`, `GEMINI_MODEL: 'gemini-3.5-flash-lite'`, `GEMINI_BASE_URL`, `GEMINI_NAME`, `GEMINI_PROJECT_NAME`, `GEMINI_PROJECT_NUMBER`, `TABULA_AI_GEMINI_TIMEOUT: 20`, `TABULA_AI_GEMINI_CONNECT_TIMEOUT: 5`, `TABULA_AI_GEMINI_TEMPERATURE: 0.1`, `TABULA_AI_GEMINI_MAX_OUTPUT_TOKENS: 2048`) | Opt-in schema-constrained AI assistant adapter defaults (`'null'`, `'array'`, `'gemini'`, or custom via `Tabula::extendAiDriver()`) |
+| `tabula.ai.token_budgets.*` | `enabled: false` (`TABULA_AI_TOKEN_BUDGETS_ENABLED`), `store: 'cache'` (`TABULA_AI_TOKEN_BUDGET_STORE`), `timezone: 'UTC'` (`TABULA_AI_TOKEN_BUDGET_TIMEZONE`), `limits` (`TABULA_AI_USER_DAILY_TOKENS`, `TABULA_AI_USER_MONTHLY_TOKENS`, `TABULA_AI_TENANT_DAILY_TOKENS`, `TABULA_AI_TENANT_MONTHLY_TOKENS` — all `null`), `warning_threshold_percent: 80`, `reserve_estimated_tokens: true`, `min_reserve_tokens: 256`, `reservation_ttl_seconds: 120`, `chars_per_token: 4`, `weighting` (`mode: 'total'`, `input_weight: 1.0`, `output_weight: 1.0`, `thought_weight: 1.0`, `cached_weight: 0.25`), `missing_tenant_behavior: 'reject'`, `tenant_resolver: null`, `stores.cache` (`prefix: 'tabula:ai:budget'`, `lock_seconds: 10`, `lock_wait_seconds: 3`), `stores.database` (`table: 'tabula_ai_token_usage'`, `retention_days: 90`) | Opt-in per-user & per-tenant AI token budget caps, pre-flight reservations, weighting, and usage metering stores (`'cache'`, `'database'`, `'array'`, `'null'`, or custom via `Tabula::extendAiTokenBudgetStore()`) |
 | `tabula.routing.*` | `middleware: ['web']`, `export_throttle: '10,1'`, `filter_options_throttle: '60,1'`, `ai_throttle: '20,1'` | Base route middleware and built-in rate limits |
 
 </details>
@@ -117,9 +118,10 @@ Run `php artisan vendor:publish --tag=tabula-migrations` to publish these 4 migr
 | `tabula_shareable_snapshots` | `ulid('id')`, `table_name`, `owner_type`, `owner_id`, `tenant_scope`, `json('state')`, `timestamp('expires_at')` |
 
 <details>
-<summary>Optional database table for queued export tracking</summary>
+<summary>Optional database tables for queued export tracking & durable AI token budgets</summary>
 
-When setting `config('tabula.exports.queue.status_store')` to `'database'` (default is `'cache'`), `DatabaseExportStatusStore` reads/writes `tabula_exports` (`id`, `table_name`, `owner_id`, `status`, `format`, `disk`, `path`, `filename`, `processed_rows`, `total_rows`, `download_url`, `error`, `expires_at`, timestamps). Create this table in your app migration if you choose database status tracking instead of cache.
+- **Queued export status (`tabula_exports`):** When setting `config('tabula.exports.queue.status_store')` to `'database'` (default is `'cache'`), `DatabaseExportStatusStore` reads/writes `tabula_exports` (`id`, `table_name`, `owner_id`, `status`, `format`, `disk`, `path`, `filename`, `processed_rows`, `total_rows`, `download_url`, `error`, `expires_at`, timestamps). Create this table in your app migration if you choose database status tracking instead of cache.
+- **AI token usage & budgets (`tabula_ai_token_usage`):** The default `'cache'` store requires zero migrations. If you choose `'database'` (`TABULA_AI_TOKEN_BUDGET_STORE=database` or `$budget->store('database')`), publish the optional migration separately with `php artisan vendor:publish --tag=tabula-ai-token-budgets-migration` and migrate `tabula_ai_token_usage` (`ulid('id')`, `scope_type`, `subject_key`, `tenant_id`, `actor_id`, `window_type`, `window_key`, `window_resets_at`, `billable_tokens`, `reserved_tokens`, `prompt_tokens`, `completion_tokens`, `total_tokens`, `thought_tokens`, `cached_tokens`, `request_count`, `json('active_reservations')`, `threshold_notified_percent`, `threshold_notified_at`; unique index on `(scope_type, subject_key, window_type, window_key)`).
 
 </details>
 
@@ -214,7 +216,7 @@ public function import(): ?ImportConfig
 
 ## Pruning Temporary Artifacts (`tabula:prune`)
 
-Schedule daily cleanup of expired snapshots, temporary import previews/error CSVs, queued export files, and completed bulk batch status records:
+Schedule daily cleanup of expired snapshots, temporary import previews/error CSVs, queued export files, completed bulk batch status records, and expired `tabula_ai_token_usage` rows (older than `tabula.ai.token_budgets.stores.database.retention_days`, default `90`, when using the `'database'` store):
 
 ```bash
 php artisan tabula:prune

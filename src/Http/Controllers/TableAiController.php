@@ -19,6 +19,7 @@ use Tabula\Ai\TableAiService;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
 use Tabula\Exceptions\AiRateLimitException;
+use Tabula\Exceptions\AiTokenBudgetExceededException;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Imports\ImportConfig;
 use Tabula\Routing\TableRouteRegistry;
@@ -204,9 +205,13 @@ final class TableAiController
      */
     private function executeAiAction(Request $request, Closure $callback): JsonResponse
     {
+        if ($this->isEmbedRequest($request)) {
+            return $this->aiNotFoundResponse();
+        }
+
         try {
             return $callback();
-        } catch (AiDriverUnavailableException|AiRateLimitException|AiProposalException $e) {
+        } catch (AiDriverUnavailableException|AiRateLimitException|AiTokenBudgetExceededException|AiProposalException $e) {
             return $e->render($request);
         } catch (ValidationException $e) {
             return response()->json([
@@ -219,6 +224,17 @@ final class TableAiController
         } catch (AuthorizationException) {
             return $this->aiUnauthorizedResponse();
         }
+    }
+
+    private function isEmbedRequest(Request $request): bool
+    {
+        if ($request->attributes->get('tabula.embed') === true) {
+            return true;
+        }
+
+        $routeName = $request->route()?->getName();
+
+        return is_string($routeName) && ($routeName === 'embed' || str_ends_with($routeName, '.embed'));
     }
 
     private function aiNotFoundResponse(): JsonResponse
