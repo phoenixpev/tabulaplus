@@ -37,6 +37,8 @@ use Tabula\Columns\ColumnGroup;
 use Tabula\Columns\ColumnSet;
 use Tabula\Columns\ComputedColumn;
 use Tabula\Columns\FormulaColumn;
+use Tabula\Comments\CommentService;
+use Tabula\Comments\DTO\RowCommentsSummary;
 use Tabula\Components\CellComponent;
 use Tabula\Components\Cells\ApprovalStatusCell;
 use Tabula\Components\Cells\MaskedTextCell;
@@ -57,6 +59,7 @@ use Tabula\Exports\ExportConfig;
 use Tabula\Exports\Governance\ExportGovernanceEvaluator;
 use Tabula\Exports\Governance\ExportQuotaManager;
 use Tabula\Exports\ScheduledExportManager;
+use Tabula\Filters\CommentsFilter;
 use Tabula\Filters\Filter;
 use Tabula\Filters\FilterPreset;
 use Tabula\Filters\QueryBuilderFilter;
@@ -119,6 +122,7 @@ final class TablePayloadSerializer
         private readonly ?AiPromptLibraryManager $promptLibraryManager = null,
         private readonly ?ChangeHistorySerializer $changeHistorySerializer = null,
         private readonly ?FrozenSnapshotManager $frozenSnapshotManager = null,
+        private readonly ?CommentService $commentService = null,
     ) {}
 
     public static function flushRequestCache(?Request $request = null): void
@@ -336,6 +340,14 @@ final class TablePayloadSerializer
             }
         }
 
+        $commentService = $this->resolveCommentService();
+        $commentsSig = $commentService->isActiveForTable($table, $config, $request, $endpoint)
+            ? hash('sha256', json_encode(
+                $commentService->buildCommentsSchema($table, $config, $builder, $request, $endpoint),
+                JSON_THROW_ON_ERROR,
+            ))
+            : 'cm-';
+
         $cacheKey = implode("\0", [
             spl_object_id($this),
             spl_object_id($table),
@@ -358,6 +370,7 @@ final class TablePayloadSerializer
                 : 'cf-',
             $historySig,
             $frozenCacheSegment,
+            $commentsSig,
         ]);
 
         $bucket = self::$schemaCache[$request] ?? [];
@@ -551,7 +564,7 @@ final class TablePayloadSerializer
                 ));
             }
 
-            if ($sensitiveAttributes !== [] && is_array($schema['filters'] ?? null)) {
+            if (is_array($schema['filters'] ?? null)) {
                 $filtersByKey = [];
 
                 foreach ($builder->filters() as $filterObj) {
@@ -567,6 +580,16 @@ final class TablePayloadSerializer
 
                     $fKey = (string) ($filterSchema['key'] ?? '');
                     $filterObj = $filtersByKey[$fKey] ?? null;
+
+                    if ($filterObj instanceof CommentsFilter) {
+                        continue;
+                    }
+
+                    if ($sensitiveAttributes === []) {
+                        $cleanedFilters[] = $filterSchema;
+
+                        continue;
+                    }
 
                     if ($filterObj instanceof QueryBuilderFilter) {
                         $allowedFieldKeys = [];
@@ -638,6 +661,7 @@ final class TablePayloadSerializer
             $schema['broadcast'] = null;
             $schema['command_palette'] = false;
             $schema['conditional_formatting'] = null;
+            $schema['comments'] = null;
             $schema['ai'] = null;
             $schema['change_history'] = null;
             $schema['frozen_snapshots'] = null;
@@ -704,6 +728,7 @@ final class TablePayloadSerializer
                     'context_menu' => false,
                     'command_palette' => false,
                     'conditional_formatting' => false,
+                    'comments' => false,
                     'exports' => false,
                     'imports' => false,
                     'scheduled_reports' => false,
@@ -804,6 +829,7 @@ final class TablePayloadSerializer
                 $row['_locked_by'] = null;
                 $row['_ref'] = null;
                 $row['_version'] = null;
+                unset($row['_comments']);
 
                 if (is_array($row['_tree'] ?? null)) {
                     $row['_tree']['can_reparent'] = false;
@@ -964,6 +990,8 @@ final class TablePayloadSerializer
             'import' => null,
             'filter_options' => null,
             'row_details' => null,
+            'comments' => null,
+            'comment_mentions' => null,
             'tree_children' => null,
             'reveal' => null,
             'reveal_copy' => null,
@@ -1030,6 +1058,12 @@ final class TablePayloadSerializer
             endpoint: 'set',
         );
 
+        $commentService = $this->resolveCommentService();
+        $commentsActive = $commentService->isActiveForTable($table, $config, $request, $queryContext->endpoint);
+        $commentSummaries = $commentsActive
+            ? $commentService->summarizeForPage($table, $config, $builder, [$row], $request, $queryContext->endpoint)
+            : [];
+
         $rowActions = $this->flattenAuthorizedActions($builder->rowActions(), $request);
         $bulkActions = $this->flattenAuthorizedActions($builder->bulkActions(), $request);
         $rowCtx = $this->buildRowContext(
@@ -1044,6 +1078,7 @@ final class TablePayloadSerializer
             interactionAuthManyMaps: [],
             rowComponent: $table->rowComponent(),
             treeState: $treeState,
+            commentSummaries: $commentSummaries,
         );
 
         return $this->serializeSingleRow(
@@ -1181,9 +1216,23 @@ final class TablePayloadSerializer
         }
 
         $filterSchemas = [];
+        $commentService = $this->resolveCommentService();
+        $commentsActive = $commentService->isActiveForTable($table, $config, $request, $endpoint);
 
         foreach ($visibleFilters as $filter) {
-            $filterSchema = $filter->toSchema($request);
+            if ($filter instanceof CommentsFilter) {
+                if (! $commentsActive) {
+                    continue;
+                }
+
+                if ($filter->getBooleanTarget() === 'mentioned_me' && $request->user() === null) {
+                    continue;
+                }
+
+                $filterSchema = $filter->toSchemaForTable($config, $request);
+            } else {
+                $filterSchema = $filter->toSchema($request);
+            }
 
             if ($filter instanceof SelectFilter && $filter->isAsync()) {
                 $submittedVal = $state->filters[$filter->getKey()] ?? null;
@@ -1341,6 +1390,7 @@ final class TablePayloadSerializer
         $aiTransientHighlightsEnabled = false;
         $aiSchema = null;
 
+        $commentsSchema = $commentService->buildCommentsSchema($table, $config, $builder, $request, $endpoint);
         $formattingBridge = $this->formattingBridge ?? new ConditionalFormattingBridge;
         $conditionalFormattingEnabled = $formattingBridge->isFeaturePresent()
             && $formattingBridge->allowsConditionalFormatting($config);
@@ -1764,6 +1814,7 @@ final class TablePayloadSerializer
             'shareable_snapshots' => $shareableSnapshotsEnabled,
             'frozen_snapshots' => $frozenSnapshotsEnabled,
             'conditional_formatting' => $config->allowsConditionalFormatting(),
+            'comments' => $commentsSchema !== null,
             'ai_query' => $aiQueryEnabled,
             'ai_summarize' => $aiSummarizeEnabled,
             'ai_import_assist' => $aiImportAssistEnabled,
@@ -1909,6 +1960,7 @@ final class TablePayloadSerializer
                     ),
                 )
                 : null,
+            'comments' => $commentsSchema,
             'ai' => $aiSchema,
             'change_history' => $changeHistorySchema,
         ];
@@ -2663,6 +2715,10 @@ final class TablePayloadSerializer
             $rowLockMap = $this->resolveRowLockManager()->locksForRows($table->name(), $rawIds, $request);
         }
 
+        $commentSummaries = $context->endpoint !== 'embed'
+            ? $this->resolveCommentService()->summarizeForPage($table, $config, $builder, $pageModels, $request, $context->endpoint)
+            : [];
+
         $rowCtx = $this->buildRowContext(
             table: $table,
             config: $config,
@@ -2679,6 +2735,7 @@ final class TablePayloadSerializer
             broadcastEnabled: $broadcastEnabled,
             treeState: $treeState,
             includeEagerDetails: $includeEagerDetails,
+            commentSummaries: $commentSummaries,
         );
 
         $rows = [];
@@ -2705,6 +2762,7 @@ final class TablePayloadSerializer
      * @param  array<string, array<string|int, bool>>  $breakGlassAuthManyMaps
      * @param  RowComponent<mixed>|null  $rowComponent
      * @param  array<string, array{user_id: string|int, name: string, expires_at: string}|null>|null  $rowLockMap
+     * @param  array<string, RowCommentsSummary>  $commentSummaries
      * @return array{
      *     builder: TableBuilder,
      *     endpoint: string,
@@ -2742,6 +2800,7 @@ final class TablePayloadSerializer
      *     treeState: TreeExecutionState|null,
      *     ganttView: GanttView|null,
      *     ganttResourceLabels: array<string, string>,
+     *     commentSummaries: array<string, RowCommentsSummary>,
      * }
      */
     private function buildRowContext(
@@ -2760,6 +2819,7 @@ final class TablePayloadSerializer
         ?TreeExecutionState $treeState = null,
         bool $includeEagerDetails = true,
         array $breakGlassAuthManyMaps = [],
+        array $commentSummaries = [],
     ): array {
         $columns = [];
 
@@ -2871,6 +2931,7 @@ final class TablePayloadSerializer
             'treeState' => $treeState,
             'ganttView' => $ganttView,
             'ganttResourceLabels' => $ganttResourceLabels,
+            'commentSummaries' => $commentSummaries,
         ];
     }
 
@@ -2912,6 +2973,7 @@ final class TablePayloadSerializer
      *     treeState: TreeExecutionState|null,
      *     ganttView: GanttView|null,
      *     ganttResourceLabels: array<string, string>,
+     *     commentSummaries: array<string, RowCommentsSummary>,
      * }  $rowCtx
      * @return array<string, mixed>
      */
@@ -3123,6 +3185,12 @@ final class TablePayloadSerializer
             'cells' => $cells,
             'meta' => [],
         ];
+
+        $commentSummary = $rowCtx['commentSummaries'][(string) $rawKey] ?? null;
+
+        if ($commentSummary instanceof RowCommentsSummary && $commentSummary->total > 0) {
+            $serializedRow['_comments'] = $commentSummary->toArray();
+        }
 
         $treeState = $rowCtx['treeState'];
 
@@ -3620,6 +3688,11 @@ final class TablePayloadSerializer
         return $container->bound(RowLockManager::class)
             ? $container->make(RowLockManager::class)
             : new RowLockManager;
+    }
+
+    private function resolveCommentService(): CommentService
+    {
+        return $this->commentService ?? CommentService::resolveInstance();
     }
 
     private function resolveSnapshotManager(): SnapshotManager

@@ -4,12 +4,20 @@ declare(strict_types=1);
 
 namespace Tabula\Http\Concerns;
 
+use Carbon\CarbonImmutable;
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
 use Symfony\Component\HttpFoundation\Response;
 use Tabula\AbstractTable;
+use Tabula\Columns\Column;
 use Tabula\DataSources\EloquentDataSource;
+use Tabula\Query\TableQueryContext;
+use Tabula\Query\TableQueryEngine;
+use Tabula\Query\TableQueryState;
+use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Throwable;
 
@@ -97,6 +105,69 @@ trait InteractsWithTableRequests
         if ($container->bound('events')) {
             $container->make('events')->dispatch($event);
         }
+    }
+
+    protected function findAuthorizedTableRow(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        string|int $decodedId,
+        string $endpoint = 'get',
+    ): mixed {
+        $dataSource = $table->dataSource();
+
+        if ($dataSource !== null) {
+            $builder = TableBuilder::resolve($table, $config, $request);
+            $visibleColumns = array_values(array_filter(
+                $builder->columns(),
+                static fn (Column $col): bool => $col->isVisible($request),
+            ));
+            $context = new TableQueryContext(
+                table: $table,
+                config: $config,
+                state: new TableQueryState(
+                    now: CarbonImmutable::now('UTC')->toIso8601ZuluString(),
+                    timezone: $config->resolveTimezone($request),
+                ),
+                request: $request,
+                visibleColumns: $visibleColumns,
+                visibleFilters: [],
+                endpoint: $endpoint,
+            );
+
+            $row = $dataSource->findRow((string) $decodedId, $context);
+        } else {
+            $query = $table->query();
+            TableQueryEngine::applyReadConnectionToBuilder($query, $config, $request, $table);
+            $context = new TableQueryContext(
+                table: $table,
+                config: $config,
+                state: new TableQueryState(
+                    now: CarbonImmutable::now('UTC')->toIso8601ZuluString(),
+                    timezone: $config->resolveTimezone($request),
+                ),
+                request: $request,
+                visibleColumns: [],
+                visibleFilters: [],
+                endpoint: $endpoint,
+            );
+            $table->beforeQuery($query, $context);
+            $qualifiedKey = $query->getModel()->qualifyColumn($config->getRowKey());
+
+            $row = $query->where($qualifiedKey, $decodedId)->first();
+        }
+
+        if ($row === null) {
+            return null;
+        }
+
+        try {
+            $table->authorizeMany(new Collection([$row]), $request);
+        } catch (AuthorizationException) {
+            return null;
+        }
+
+        return $row;
     }
 
     protected function resolveTransactionConnectionName(AbstractTable $table): ?string

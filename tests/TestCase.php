@@ -8,6 +8,8 @@ use Orchestra\Testbench\TestCase as Orchestra;
 use Tabula\Ai\AiFormattingSchemaBuilder;
 use Tabula\Ai\AiSchemaSanitizer;
 use Tabula\Ai\TableAiIntentRouter;
+use Tabula\Comments\CommentService;
+use Tabula\Comments\Stores\DatabaseCommentStore;
 use Tabula\Drivers\Preferences\DatabasePreferenceStore;
 use Tabula\FrozenSnapshots\FrozenSnapshotSigner;
 use Tabula\History\ChangeHistoryContext;
@@ -29,6 +31,8 @@ abstract class TestCase extends Orchestra
         DatabasePreferenceStore::flushRequestCache();
         ChangeHistoryContext::flush();
         FrozenSnapshotSigner::flushRequestCache();
+        CommentService::flushRequestCache();
+        DatabaseCommentStore::clearTableExistsCache();
         SchemaColumnCache::clear();
 
         parent::tearDown();

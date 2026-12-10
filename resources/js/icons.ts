@@ -92,7 +92,9 @@ export const defaultIcons: Record<
     | 'microphone'
     | 'stop'
     | 'archive'
-    | 'shieldCheck',
+    | 'shieldCheck'
+    | 'messageSquare'
+    | 'checkCircle',
     Component
 > = {
     sortAsc: /*#__PURE__*/ createSvgIcon('SortAsc', [{ tag: 'path', attrs: { d: 'M10 15V5m0 0l-4 4m4-4l4 4' } }]),
@@ -301,6 +303,18 @@ export const defaultIcons: Record<
             attrs: { d: 'M10 3l6 2.5V10c0 3.7-2.6 6.5-6 7.5-3.4-1-6-3.8-6-7.5V5.5L10 3z' },
         },
         { tag: 'path', attrs: { d: 'M7.5 10.2l1.8 1.8 3.5-3.8' } },
+    ]),
+    messageSquare: /*#__PURE__*/ createSvgIcon('MessageSquare', [
+        {
+            tag: 'path',
+            attrs: {
+                d: 'M16.5 12.5a1.5 1.5 0 01-1.5 1.5H7l-3.5 3V5A1.5 1.5 0 015 3.5h10A1.5 1.5 0 0116.5 5v7.5z',
+            },
+        },
+    ]),
+    checkCircle: /*#__PURE__*/ createSvgIcon('CheckCircle', [
+        { tag: 'circle', attrs: { cx: '10', cy: '10', r: '7.5' } },
+        { tag: 'path', attrs: { d: 'M7 10.25l2 2 4-4.25' } },
     ]),
 }
 

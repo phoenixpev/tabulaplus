@@ -10,6 +10,8 @@ use Tabula\Ai\TokenBudgets\AiTokenBudgetManager;
 use Tabula\Alerts\AlertManager;
 use Tabula\Approvals\ApprovalManager;
 use Tabula\Approvals\Stores\DatabaseApprovalStore;
+use Tabula\Comments\CommentManager;
+use Tabula\Comments\Stores\DatabaseCommentStore;
 use Tabula\Exports\ExportStatusManager;
 use Tabula\Exports\Governance\ExportApprovalManager;
 use Tabula\Exports\Governance\ExportAuditLogger;
@@ -45,6 +47,7 @@ final class PruneCommand extends Command
         ?ChangeHistoryManager $changeHistory = null,
         ?FrozenSnapshotManager $frozenSnapshots = null,
         ?PiiRevealAuditManager $piiRevealAudits = null,
+        ?CommentManager $comments = null,
     ): int {
         $prunedExportApprovals = $exportApprovals->pruneExpired();
         $prunedExports = $exports->pruneExpired();
@@ -56,6 +59,7 @@ final class PruneCommand extends Command
         $prunedBreakGlassAudits = $piiRevealAudits?->pruneConfiguredRetention() ?? 0;
         $prunedAlertRuns = $alerts?->pruneRuns() ?? 0;
         $prunedWorkflowApprovals = $this->pruneApprovals($approvalManager);
+        $prunedComments = $this->pruneComments($comments);
         $prunedTokenUsage = 0;
         $prunedChangeHistory = $changeHistory?->pruneConfiguredRetention() ?? 0;
 
@@ -96,6 +100,10 @@ final class PruneCommand extends Command
 
         if ($prunedBreakGlassAudits > 0) {
             $message .= sprintf(' Break-glass: %d audit record(s).', $prunedBreakGlassAudits);
+        }
+
+        if ($prunedComments > 0) {
+            $message .= sprintf(' Comments: %d soft-deleted comment(s).', $prunedComments);
         }
 
         $this->info($message);
@@ -164,5 +172,34 @@ final class PruneCommand extends Command
         }
 
         return count($prunedRecords);
+    }
+
+    private function pruneComments(?CommentManager $comments): int
+    {
+        if ($comments === null) {
+            return 0;
+        }
+
+        $retentionDays = ContainerConfig::get('tabula.comments.prune_deleted_after_days');
+
+        if ($retentionDays === null || ! is_numeric($retentionDays) || (int) $retentionDays < 1) {
+            return 0;
+        }
+
+        $cutoff = CarbonImmutable::now('UTC')->subDays((int) $retentionDays);
+        $store = $comments->driver();
+
+        if ($store instanceof DatabaseCommentStore) {
+            return $store->commentsTableExists() ? $store->pruneDeletedBefore($cutoff) : 0;
+        }
+
+        $pruned = $store->pruneDeletedBefore($cutoff);
+        $databaseStore = $comments->driver('database');
+
+        if ($databaseStore instanceof DatabaseCommentStore && $databaseStore->commentsTableExists()) {
+            $pruned += $databaseStore->pruneDeletedBefore($cutoff);
+        }
+
+        return $pruned;
     }
 }

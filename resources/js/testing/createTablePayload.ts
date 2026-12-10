@@ -11,6 +11,7 @@ import type {
     TableAiSchema,
     TableCapabilities,
     TableChangeHistorySchema,
+    TableCommentsSchema,
     TableSchema,
     VirtualizationSchema,
 } from '../types/schema'
@@ -56,6 +57,7 @@ export type TableSchemaOverrides = Partial<
         | 'conditional_formatting'
         | 'ai'
         | 'change_history'
+        | 'comments'
     >
 > & {
     capabilities?: Partial<TableCapabilities> | undefined
@@ -69,6 +71,7 @@ export type TableSchemaOverrides = Partial<
     conditional_formatting?: Partial<ConditionalFormattingConfigSchema> | null | undefined
     ai?: Partial<TableAiSchema> | null | undefined
     change_history?: Partial<TableChangeHistorySchema> | null | undefined
+    comments?: Partial<TableCommentsSchema> | null | undefined
 }
 
 export type TableDynamicOverrides = Partial<Omit<TableDynamicPayload, 'preferences'>> & {
@@ -184,6 +187,7 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_column_resize: false,
         change_history: false,
         break_glass_reveal: false,
+        comments: false,
     }
 }
 
@@ -221,6 +225,27 @@ function createDefaultConditionalFormattingSchema(): ConditionalFormattingConfig
         allow_curated_palette: true,
         allow_export_styling: false,
         fields: [],
+    }
+}
+
+function createDefaultCommentsSchema(): TableCommentsSchema {
+    return {
+        enabled: true,
+        allow_cell_comments: true,
+        allow_replies: true,
+        allow_resolve: true,
+        track_unread: true,
+        mentions_enabled: false,
+        show_row_indicator: true,
+        show_cell_indicators: true,
+        can_create: true,
+        can_resolve: true,
+        can_moderate: false,
+        max_body_length: 2000,
+        max_mentions: 10,
+        edit_window_minutes: 15,
+        drawer_width: 'lg',
+        commentable_columns: [],
     }
 }
 
@@ -680,6 +705,18 @@ export function createTablePayload(
                     ...schemaOverride.change_history,
                     enabled: true,
                 }
+    const resolvedComments: TableCommentsSchema | null =
+        schemaOverride?.comments === undefined
+            ? schemaOverride?.capabilities?.comments === true
+                ? createDefaultCommentsSchema()
+                : null
+            : schemaOverride.comments === null
+              ? null
+              : {
+                    ...createDefaultCommentsSchema(),
+                    ...schemaOverride.comments,
+                    enabled: true,
+                }
 
     const resolvedPaginationMode: PaginationMode =
         overrides.meta?.mode ??
@@ -716,6 +753,7 @@ export function createTablePayload(
         capabilities: {
             ...createDefaultCapabilities(),
             ...(resolvedChangeHistory !== null ? { change_history: true } : {}),
+            ...(resolvedComments !== null ? { comments: true } : {}),
             ...(schemaOverride?.capabilities ?? {}),
         },
         locale: schemaOverride?.locale ?? 'en',
@@ -792,6 +830,7 @@ export function createTablePayload(
         ...(schemaOverride?.formulas !== undefined ? { formulas: schemaOverride.formulas } : {}),
         ai: resolvedAi,
         change_history: resolvedChangeHistory,
+        comments: resolvedComments,
     }
 
     const data = overrides.data ?? overrides.rows ?? createDefaultRows()
@@ -913,6 +952,8 @@ export function createTablePayload(
         ai_compound: schemaOverride?.capabilities?.ai_compound_proposals
             ? '/tabula/test-table/ai/compound'
             : null,
+        comments: null,
+        comment_mentions: null,
         ...(overrides.endpoints ?? {}),
     }
 

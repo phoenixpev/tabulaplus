@@ -24,6 +24,7 @@ use Tabula\Ai\AiChartCapabilityGate;
 use Tabula\Ai\AiConfig;
 use Tabula\Ai\AiSchemaSanitizer;
 use Tabula\Ai\ConditionalFormattingBridge;
+use Tabula\Comments\CommentService;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\ExpandableRow;
 use Tabula\Exceptions\AmbiguousTableRouteException;
@@ -59,6 +60,7 @@ final class TableRouteRegistry
         private readonly ?AiActionCatalogBuilder $actionCatalogBuilder = null,
         private readonly ?ConditionalFormattingBridge $formattingBridge = null,
         private readonly ?FrozenSnapshotManager $frozenSnapshotManager = null,
+        private readonly ?CommentService $commentService = null,
     ) {}
 
     public function register(TableRouteDefinition $definition): void
@@ -215,6 +217,8 @@ final class TableRouteRegistry
                 'row.history' => 'row_history',
                 'row.history.snapshot' => 'row_history_snapshot',
                 'row.history.revert' => 'row_history_revert',
+                'comments.index' => 'comments',
+                'comments.mentions' => 'comment_mentions',
                 'tree.children' => 'tree_children',
                 'reveal.copy' => 'reveal_copy',
                 'ai.route' => 'ai_route',
@@ -248,6 +252,7 @@ final class TableRouteRegistry
 
         $hasTreeView = $this->hasAuthorizedTreeView($table, $config, $request);
         $breakGlassCaps = $this->resolveBreakGlassEndpointCapabilities($table, $config, $request);
+        $commentUrls = $this->resolveCommentEndpointUrls($table, $config, $request, $urls);
         $aiUrls = $this->resolveAiEndpointUrls($table, $config, $request, $urls);
         $historyUrls = $this->resolveChangeHistoryEndpointUrls($table, $config, $request, $urls);
 
@@ -265,6 +270,8 @@ final class TableRouteRegistry
             'import' => $urls['import'] ?? null,
             'filter_options' => $urls['filter_options'] ?? null,
             'row_details' => $urls['row_details'] ?? null,
+            'comments' => $commentUrls['comments'],
+            'comment_mentions' => $commentUrls['comment_mentions'],
             'tree_children' => $hasTreeView ? ($urls['tree_children'] ?? null) : null,
             'reveal' => $breakGlassCaps['has_reveal'] ? ($urls['reveal'] ?? null) : null,
             'reveal_copy' => ($breakGlassCaps['has_reveal'] && $breakGlassCaps['has_copy_audit']) ? ($urls['reveal_copy'] ?? null) : null,
@@ -355,6 +362,8 @@ final class TableRouteRegistry
                 'row.history' => 'row_history',
                 'row.history.snapshot' => 'row_history_snapshot',
                 'row.history.revert' => 'row_history_revert',
+                'comments.index' => 'comments',
+                'comments.mentions' => 'comment_mentions',
                 'tree.children' => 'tree_children',
                 'reveal.copy' => 'reveal_copy',
                 'ai.route' => 'ai_route',
@@ -390,6 +399,7 @@ final class TableRouteRegistry
             : null;
         $hasTreeView = $this->hasAuthorizedTreeView($table, $config, $request);
         $breakGlassCaps = $this->resolveBreakGlassEndpointCapabilities($table, $config, $request);
+        $commentUrls = $this->resolveCommentEndpointUrls($table, $config, $request, $urls);
         $aiUrls = $this->resolveAiEndpointUrls($table, $config, $request, $urls);
         $historyUrls = $this->resolveChangeHistoryEndpointUrls($table, $config, $request, $urls);
 
@@ -407,6 +417,8 @@ final class TableRouteRegistry
             'import' => $urls['import'] ?? null,
             'filter_options' => $urls['filter_options'] ?? null,
             'row_details' => $urls['row_details'] ?? null,
+            'comments' => $commentUrls['comments'],
+            'comment_mentions' => $commentUrls['comment_mentions'],
             'tree_children' => $hasTreeView ? ($urls['tree_children'] ?? null) : null,
             'reveal' => $breakGlassCaps['has_reveal'] ? ($urls['reveal'] ?? null) : null,
             'reveal_copy' => ($breakGlassCaps['has_reveal'] && $breakGlassCaps['has_copy_audit']) ? ($urls['reveal_copy'] ?? null) : null,
@@ -492,6 +504,37 @@ final class TableRouteRegistry
         return [
             'has_reveal' => $hasReveal,
             'has_copy_audit' => $hasCopyAudit,
+        ];
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, string>  $urls
+     * @return array{comments: string|null, comment_mentions: string|null}
+     */
+    private function resolveCommentEndpointUrls(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        array $urls,
+    ): array {
+        if (! $config->hasComments()) {
+            return ['comments' => null, 'comment_mentions' => null];
+        }
+
+        $service = $this->commentService ?? CommentService::resolveInstance();
+
+        if (! $service->isActiveForTable($table, $config, $request)) {
+            return ['comments' => null, 'comment_mentions' => null];
+        }
+
+        $canMentions = isset($urls['comment_mentions'])
+            && $service->canCreateComments($table, $config, $request)
+            && $service->isMentionsConfiguredForTable($config);
+
+        return [
+            'comments' => $urls['comments'] ?? null,
+            'comment_mentions' => $canMentions ? $urls['comment_mentions'] : null,
         ];
     }
 
@@ -1189,6 +1232,8 @@ final class TableRouteRegistry
             $definition->endpoints['scoped.row.history'] ?? null,
             $definition->endpoints['scoped.row.history.snapshot'] ?? null,
             $definition->endpoints['scoped.row.history.revert'] ?? null,
+            $definition->endpoints['comments.index'] ?? null,
+            $definition->endpoints['scoped.comments.index'] ?? null,
             $definition->endpoints['tree.children'] ?? null,
             $definition->endpoints['scoped.tree.children'] ?? null,
         ], true)) {

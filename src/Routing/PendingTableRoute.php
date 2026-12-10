@@ -15,6 +15,7 @@ use Tabula\Http\Controllers\TableActionController;
 use Tabula\Http\Controllers\TableAiCompoundController;
 use Tabula\Http\Controllers\TableAiController;
 use Tabula\Http\Controllers\TableChangeHistoryController;
+use Tabula\Http\Controllers\TableCommentsController;
 use Tabula\Http\Controllers\TableEmbedController;
 use Tabula\Http\Controllers\TableExportController;
 use Tabula\Http\Controllers\TableFilterOptionsController;
@@ -237,6 +238,11 @@ final class PendingTableRoute
         return $this->except(['reveal']);
     }
 
+    public function withoutComments(): self
+    {
+        return $this->except(['comments']);
+    }
+
     public function register(): void
     {
         if ($this->registered) {
@@ -279,6 +285,8 @@ final class PendingTableRoute
         $rowHistoryUri = $baseUri === '' ? 'row/{rowKey}/history' : "{$baseUri}/row/{rowKey}/history";
         $rowHistorySnapshotUri = "{$rowHistoryUri}/snapshot";
         $rowHistoryRevertUri = "{$rowHistoryUri}/revert";
+        $commentsIndexUri = $baseUri === '' ? 'row/{rowKey}/comments' : "{$baseUri}/row/{rowKey}/comments";
+        $commentsMentionsUri = $baseUri === '' ? 'comments/mentions' : "{$baseUri}/comments/mentions";
         $treeChildrenUri = $baseUri === '' ? 'tree/{rowKey}/children' : "{$baseUri}/tree/{rowKey}/children";
         $revealUri = $baseUri === '' ? 'reveal' : "{$baseUri}/reveal";
         $revealCopyUri = "{$revealUri}/copy";
@@ -346,6 +354,8 @@ final class PendingTableRoute
             $rowHistoryUri,
             $rowHistorySnapshotUri,
             $rowHistoryRevertUri,
+            $commentsIndexUri,
+            $commentsMentionsUri,
             $treeChildrenUri,
             $revealUri,
             $revealCopyUri,
@@ -526,6 +536,18 @@ final class PendingTableRoute
                 $rowHistoryRevertRoute = $this->router->post($rowHistoryRevertUri, [TableChangeHistoryController::class, 'revert'])->name('row.history.revert');
                 $this->applyRouteOptions($rowHistoryRevertRoute, 'row.history.revert', $getThrottle);
                 $endpoints['row.history.revert'] = (string) $rowHistoryRevertRoute->getName();
+            }
+
+            if ($enabled['comments.index']) {
+                $commentsIndexRoute = $this->router->get($commentsIndexUri, [TableCommentsController::class, 'index'])->name('comments.index');
+                $this->applyRouteOptions($commentsIndexRoute, 'comments.index', $getThrottle);
+                $endpoints['comments.index'] = (string) $commentsIndexRoute->getName();
+            }
+
+            if ($enabled['comments.mentions']) {
+                $commentsMentionsRoute = $this->router->get($commentsMentionsUri, [TableCommentsController::class, 'mentions'])->name('comments.mentions');
+                $this->applyRouteOptions($commentsMentionsRoute, 'comments.mentions', $getThrottle);
+                $endpoints['comments.mentions'] = (string) $commentsMentionsRoute->getName();
             }
 
             if ($enabled['tree.children']) {
@@ -790,6 +812,8 @@ final class PendingTableRoute
             'scoped.row.history' => ['get', "{$scopedUri}/row/{rowKey}/history", 'rowHistory'],
             'scoped.row.history.snapshot' => ['get', "{$scopedUri}/row/{rowKey}/history/snapshot", 'rowHistorySnapshot'],
             'scoped.row.history.revert' => ['post', "{$scopedUri}/row/{rowKey}/history/revert", 'rowHistoryRevert'],
+            'scoped.comments.index' => ['get', "{$scopedUri}/row/{rowKey}/comments", 'commentsIndex'],
+            'scoped.comments.mentions' => ['get', "{$scopedUri}/comments/mentions", 'commentsMentions'],
             'scoped.tree.children' => ['get', "{$scopedUri}/tree/{rowKey}/children", 'treeChildren'],
             'scoped.reveal' => ['post', "{$scopedUri}/reveal", 'reveal'],
             'scoped.reveal.copy' => ['post', "{$scopedUri}/reveal/copy", 'revealCopy'],
@@ -846,6 +870,7 @@ final class PendingTableRoute
     private function resolveEnabledEndpoints(TableConfig $tableConfig): array
     {
         $historyDefault = $tableConfig->hasChangeHistory();
+        $commentsConfigured = $tableConfig->hasComments();
 
         $enabled = [
             'page' => $this->hasPage,
@@ -872,6 +897,8 @@ final class PendingTableRoute
             'row.history' => $historyDefault,
             'row.history.snapshot' => $historyDefault,
             'row.history.revert' => $historyDefault,
+            'comments.index' => $commentsConfigured,
+            'comments.mentions' => $commentsConfigured,
             'tree.children' => true,
             'reveal' => true,
             'reveal.copy' => true,
@@ -928,6 +955,8 @@ final class PendingTableRoute
             'scoped.row.history' => $historyDefault,
             'scoped.row.history.snapshot' => $historyDefault,
             'scoped.row.history.revert' => $historyDefault,
+            'scoped.comments.index' => $commentsConfigured,
+            'scoped.comments.mentions' => $commentsConfigured,
             'scoped.tree.children' => true,
             'scoped.reveal' => true,
             'scoped.reveal.copy' => true,
@@ -976,6 +1005,9 @@ final class PendingTableRoute
             $enabled['row.history'] = $historyGroupEnabled;
             $enabled['row.history.snapshot'] = $historyGroupEnabled || in_array('row.history.snapshot', $this->only, true);
             $enabled['row.history.revert'] = $historyGroupEnabled || in_array('row.history.revert', $this->only, true);
+            $commentsGroupEnabled = in_array('comments', $this->only, true);
+            $enabled['comments.index'] = $commentsConfigured && ($commentsGroupEnabled || in_array('comments.index', $this->only, true));
+            $enabled['comments.mentions'] = $commentsConfigured && ($commentsGroupEnabled || in_array('comments.mentions', $this->only, true));
             $enabled['tree.children'] = in_array('tree.children', $this->only, true);
 
             $revealGroupEnabled = in_array('reveal', $this->only, true);
@@ -1050,9 +1082,13 @@ final class PendingTableRoute
                 }
 
                 if (str_starts_with($ep, 'scoped.')) {
-                    $enabled[$ep] = $scopedEnabled
+                    $isCommentEndpoint = $ep === 'scoped.comments.index' || $ep === 'scoped.comments.mentions';
+                    $enabled[$ep] = (! $isCommentEndpoint || $commentsConfigured) && (
+                        $scopedEnabled
                         || ($scopedAiWildcard && str_starts_with($ep, 'scoped.ai.'))
-                        || in_array($ep, $this->only, true);
+                        || ($isCommentEndpoint && $commentsGroupEnabled)
+                        || in_array($ep, $this->only, true)
+                    );
                 }
             }
         }
@@ -1157,6 +1193,13 @@ final class PendingTableRoute
             $enabled['scoped.import.status'] = false;
         }
 
+        if (in_array('comments', $this->except, true)) {
+            $enabled['comments.index'] = false;
+            $enabled['comments.mentions'] = false;
+            $enabled['scoped.comments.index'] = false;
+            $enabled['scoped.comments.mentions'] = false;
+        }
+
         foreach ([
             'import.template',
             'import.preview',
@@ -1167,6 +1210,8 @@ final class PendingTableRoute
             'row.history',
             'row.history.snapshot',
             'row.history.revert',
+            'comments.index',
+            'comments.mentions',
             'tree.children',
             'ai.route',
             'ai.query',
@@ -1333,6 +1378,13 @@ final class PendingTableRoute
             }
         }
 
+        if (! $commentsConfigured) {
+            $enabled['comments.index'] = false;
+            $enabled['comments.mentions'] = false;
+            $enabled['scoped.comments.index'] = false;
+            $enabled['scoped.comments.mentions'] = false;
+        }
+
         return $enabled;
     }
 
@@ -1385,7 +1437,7 @@ final class PendingTableRoute
             $route->scopeBindings();
         }
 
-        if (in_array($endpoint, ['get', 'scoped.get', 'tree.children', 'scoped.tree.children'], true) && $getThrottle !== null) {
+        if (in_array($endpoint, ['get', 'scoped.get', 'tree.children', 'scoped.tree.children', 'comments.index', 'scoped.comments.index'], true) && $getThrottle !== null) {
             $route->middleware("throttle:{$getThrottle}");
         }
 
@@ -1399,6 +1451,14 @@ final class PendingTableRoute
 
         if (in_array($endpoint, ['row.history.revert', 'scoped.row.history.revert'], true)) {
             $throttle = $this->resolveConfiguredThrottle('tabula.routing.history_revert_throttle', '30,1');
+
+            if ($throttle !== null) {
+                $route->middleware("throttle:{$throttle}");
+            }
+        }
+
+        if (in_array($endpoint, ['comments.mentions', 'scoped.comments.mentions'], true)) {
+            $throttle = $this->resolveConfiguredThrottle('tabula.routing.comments_mentions_throttle', '60,1');
 
             if ($throttle !== null) {
                 $route->middleware("throttle:{$throttle}");
