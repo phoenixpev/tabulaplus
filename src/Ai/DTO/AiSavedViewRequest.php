@@ -21,6 +21,7 @@ final readonly class AiSavedViewRequest
         public array $currentUiState,
         public AiSavedViewContext $viewContext,
         public int $maxOutputTokens,
+        public ?AiFormattingSchema $formattingSchema = null,
     ) {}
 
     /**
@@ -28,7 +29,7 @@ final readonly class AiSavedViewRequest
      */
     public function toArray(): array
     {
-        return [
+        $payload = [
             'table_name' => $this->tableName,
             'prompt' => $this->prompt,
             'schema' => $this->schema->toArray(),
@@ -37,5 +38,11 @@ final readonly class AiSavedViewRequest
             'view_context' => $this->viewContext->toArray(),
             'max_output_tokens' => $this->maxOutputTokens,
         ];
+
+        if ($this->formattingSchema !== null) {
+            $payload['formatting_schema'] = $this->formattingSchema->toArray();
+        }
+
+        return $payload;
     }
 }

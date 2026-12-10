@@ -16,6 +16,7 @@ final readonly class AiSavedViewUiPatch
      * @param  list<string>|null  $pinnedRight
      * @param  array<string, int|float>|null  $columnWidths
      * @param  'merge'|'only'|string  $columnsMode
+     * @param  list<array<string, mixed>>|null  $formattingRules
      */
     public function __construct(
         public ?array $visibleColumns = null,
@@ -24,6 +25,7 @@ final readonly class AiSavedViewUiPatch
         public ?array $pinnedRight = null,
         public ?array $columnWidths = null,
         public string $columnsMode = 'merge',
+        public ?array $formattingRules = null,
     ) {}
 
     public function isEmpty(): bool
@@ -32,7 +34,8 @@ final readonly class AiSavedViewUiPatch
             && $this->columnOrder === null
             && $this->pinnedLeft === null
             && $this->pinnedRight === null
-            && ($this->columnWidths === null || $this->columnWidths === []);
+            && ($this->columnWidths === null || $this->columnWidths === [])
+            && $this->formattingRules === null;
     }
 
     /**
@@ -61,12 +64,12 @@ final readonly class AiSavedViewUiPatch
             $columns['widths'] = $this->columnWidths;
         }
 
-        if ($columns === []) {
-            return [];
+        $payload = $columns === [] ? [] : ['columns' => $columns];
+
+        if ($this->formattingRules !== null) {
+            $payload['formatting_rules'] = $this->formattingRules;
         }
 
-        return [
-            'columns' => $columns,
-        ];
+        return $payload;
     }
 }

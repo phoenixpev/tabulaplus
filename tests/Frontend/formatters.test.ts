@@ -345,7 +345,7 @@ describe('formatters', () => {
         }
 
         const exactValueKeyPattern =
-            /^(ask_placeholder_charts|chip_chart|chart_|drill_down_|triage_|diagnose_|diagnostics_|loading_diagnostics|token_budget_exceeded|brief_|voice_|prompts_)/
+            /^(ask_placeholder_charts|chip_chart|chip_column_widths|chart_|compound\.|transient\.|saved_view_formatting\.|drill_down_|triage_|diagnose_|diagnostics_|loading_diagnostics|token_budget_exceeded|brief_|voice_|prompts_)/
 
         const synchronizedKeys = phpKeys.filter((key) => exactValueKeyPattern.test(key))
         expect(synchronizedKeys.length).toBeGreaterThanOrEqual(130)

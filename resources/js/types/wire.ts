@@ -215,6 +215,14 @@ export interface ConditionalFormattingRule {
     style: ConditionalFormattingStyle
 }
 
+/**
+ * Session-only rule. Never persisted; `transient` is stripped before any save call.
+ * Declared separately so the persisted ConditionalFormattingRule stays unchanged.
+ */
+export type TransientConditionalFormattingRule = ConditionalFormattingRule & {
+    readonly transient: true
+}
+
 export interface SavedViewStateSchema {
     filters?: Record<string, FilterValue> | undefined
     search?: string | undefined
@@ -321,6 +329,7 @@ export interface TableEndpoints {
     ai_prompt_item?: string | null | undefined
     ai_feedback?: string | null | undefined
     ai_route?: string | null | undefined
+    ai_compound?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -1389,6 +1398,7 @@ export interface AiQueryUiStatePayload {
     density?: TableDensity | undefined
     wrap?: WrapMode | undefined
     column_wrap?: Record<string, WrapMode> | undefined
+    column_widths?: Record<string, number> | undefined
 }
 
 export interface AiPinnedRowsInput {
@@ -1437,6 +1447,7 @@ export interface AiUiPatch {
     density?: TableDensity | null | undefined
     wrap?: WrapMode | null | undefined
     column_wrap?: Record<string, WrapMode> | null | undefined
+    column_widths?: Record<string, number> | undefined
     reset_layout?: boolean | undefined
 }
 
@@ -1476,6 +1487,8 @@ export type AiProposedChipType =
     | 'wrap'
     | 'column_wrap'
     | 'chart'
+    | 'formatting_rules'
+    | 'formatting_rule'
 
 export interface AiProposedChipMeta {
     view_type?: string | undefined
@@ -2269,6 +2282,7 @@ export interface AiSavedViewUiPatch {
         } | undefined
         widths?: Record<string, number> | undefined
     } | undefined
+    formatting_rules?: ConditionalFormattingRule[] | undefined
 }
 
 export interface AiSavedViewBlockedTarget {
@@ -2327,6 +2341,10 @@ export interface AiSavedViewProposalResponse {
     dropped_fields: string[]
     warnings: string[]
     cached: boolean
+    formatting_rules?: ConditionalFormattingRule[] | undefined
+    formatting_merge_mode?: 'merge' | 'replace' | undefined
+    formatting_chips?: AiProposedChip[] | undefined
+    formatting_dropped_rules?: AiFormattingDroppedRule[] | undefined
 }
 
 export type AiQuickCreateMergeMode = 'fill_empty' | 'overwrite'
@@ -2602,6 +2620,8 @@ export interface AiFormattingProposalResponse {
     dropped_rules: AiFormattingDroppedRule[]
     cached: boolean
     impact_preview?: AiProposalImpactPreview | null | undefined
+    transient?: boolean | undefined
+    max_transient_rules?: number | undefined
 }
 
 export type AiImpactPreviewKind =
@@ -2656,6 +2676,49 @@ export interface AiImpactPreviewRequestPayload {
 
 export interface AiImpactPreviewResponse {
     impact_preview: AiProposalImpactPreview
+}
+
+export type AiCompoundSectionKey = 'query' | 'formatting' | 'saved_view'
+
+export type AiCompoundAvailableSectionKey = AiCompoundSectionKey | 'chart'
+
+export type AiCompoundSkipReason =
+    | 'not_enabled'
+    | 'not_authorized'
+    | 'empty'
+    | 'driver_unavailable'
+    | 'validation_failed'
+    | 'capacity_exceeded'
+
+export interface AiCompoundRequestPayload extends Omit<AiQueryRequestPayload, 'ui_state'> {
+    ui_state?:
+        | (AiQueryUiStatePayload & {
+              columns?: SavedViewStateSchema['columns'] | undefined
+          })
+        | undefined
+    sections?: AiCompoundSectionKey[] | undefined
+    formatting_merge_mode?: 'merge' | 'replace' | undefined
+    active_view_id?: string | null | undefined
+    client_views?: AiSavedViewClientViewSummary[] | undefined
+}
+
+export interface AiCompoundProposalResponse<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    proposal_id: string
+    schema_hash: string
+    available_sections: AiCompoundAvailableSectionKey[]
+    skipped_sections: { key: AiCompoundSectionKey; reason: AiCompoundSkipReason }[]
+    sections: {
+        query: AiQueryProposalResponse<TCells> | null
+        formatting: AiFormattingProposalResponse | null
+        saved_view: AiSavedViewProposalResponse | null
+    }
+    explanation: string
+    confidence: number
+    warnings: string[]
+    dropped_fields: string[]
+    cached: boolean
 }
 
 export interface AiFormulaExistingDraft {

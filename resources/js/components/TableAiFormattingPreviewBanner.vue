@@ -3,6 +3,7 @@ import { computed, shallowRef, watch } from 'vue'
 import { formatNumber, translateWithFallback } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
+import { mergeFormattingRulesForDraft } from '../utils/formattingRules'
 import { resolveFormattingBadgeClasses, resolveFormattingDotClasses } from '../utils/styles'
 import TableAiImpactSummary from './TableAiImpactSummary.vue'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
@@ -44,6 +45,7 @@ const lastSavedCount = shallowRef(0)
 
 const status = computed(() => props.table.ai.formattingStatus.value)
 const activeProposal = computed(() => props.table.ai.formattingProposal.value)
+const ephemeralRules = computed(() => props.table.ephemeralFormattingRules.value)
 const isSaving = computed<boolean>(() => status.value === 'saving')
 
 watch(
@@ -83,12 +85,34 @@ const isPreviewMode = computed<boolean>(
         activeProposal.value !== null,
 )
 
+const isEphemeralOnlyMode = computed<boolean>(
+    () => !isPreviewMode.value && ephemeralRules.value.length > 0,
+)
+
+const isRulesPreviewMode = computed<boolean>(
+    () => isPreviewMode.value || isEphemeralOnlyMode.value,
+)
+
+const isTransientBanner = computed<boolean>(
+    () =>
+        isEphemeralOnlyMode.value ||
+        (isPreviewMode.value && activeProposal.value?.transient === true),
+)
+
+const displayRules = computed<readonly ConditionalFormattingRule[]>(() =>
+    isPreviewMode.value && activeProposal.value !== null
+        ? activeProposal.value.proposed_rules
+        : ephemeralRules.value,
+)
+
 const isSavedMode = computed<boolean>(
-    () => status.value === 'saved' && !isSavedDismissed.value,
+    () => !isEphemeralOnlyMode.value && status.value === 'saved' && !isSavedDismissed.value,
 )
 
 const isVisible = computed<boolean>(
-    () => props.table.ai.canFormatRules.value && (isPreviewMode.value || isSavedMode.value),
+    () =>
+        props.table.ai.canFormatRules.value &&
+        (isPreviewMode.value || isEphemeralOnlyMode.value || isSavedMode.value),
 )
 
 const allProposedExcluded = computed<boolean>(() => {
@@ -117,6 +141,9 @@ const liveAnnouncement = computed<string>(() => {
                 explanation: activeProposal.value.explanation,
             },
         )
+    }
+    if (isEphemeralOnlyMode.value) {
+        return tf('ai.transient.preview_label', 'Preview highlights (not saved)')
     }
     if (isSavedMode.value) {
         return tf('ai.formatting.saved_notice', 'Saved :count AI formatting rules.', {
@@ -185,6 +212,10 @@ function onEscape(): void {
         onDiscardFormatting()
         return
     }
+    if (isEphemeralOnlyMode.value) {
+        props.table.clearEphemeralFormattingRules()
+        return
+    }
     if (isSavedMode.value) {
         isSavedDismissed.value = true
     }
@@ -235,6 +266,60 @@ function onRecount(): void {
     }
     void props.table.ai.recountFormattingImpact(rules)
 }
+
+function onEditInModal(): void {
+    if (isSaving.value) {
+        return
+    }
+    const maxRules = props.table.schema.value.conditional_formatting?.max_rules ?? 20
+    if (isPreviewMode.value && activeProposal.value !== null) {
+        if (activeProposal.value.transient === true) {
+            const excluded = props.table.ai.excludedFormattingRuleIds.value
+            const included = activeProposal.value.proposed_rules.filter(
+                (rule) => !excluded.has(rule.id),
+            )
+            const mergeMode =
+                activeProposal.value.merge_mode ??
+                props.table.schema.value.ai?.formatting_merge_mode ??
+                'merge'
+            props.table.setDraftFormattingRules(
+                mergeFormattingRulesForDraft({
+                    existingRules: props.table.formattingRules.value,
+                    incomingRules: included,
+                    mergeMode,
+                    maxRules,
+                }),
+            )
+        }
+    } else if (isEphemeralOnlyMode.value) {
+        const mergeMode = props.table.schema.value.ai?.formatting_merge_mode ?? 'merge'
+        props.table.setDraftFormattingRules(
+            mergeFormattingRulesForDraft({
+                existingRules: props.table.formattingRules.value,
+                incomingRules: ephemeralRules.value,
+                mergeMode,
+                maxRules,
+            }),
+        )
+    }
+    emit('edit-in-modal')
+}
+
+function onSaveAction(): void {
+    if (isPreviewMode.value) {
+        void onSaveFormatting()
+        return
+    }
+    void props.table.ai.promoteTransientFormattingRules()
+}
+
+function onDiscardAction(): void {
+    if (isPreviewMode.value) {
+        onDiscardFormatting()
+        return
+    }
+    props.table.clearEphemeralFormattingRules()
+}
 </script>
 
 <template>
@@ -252,7 +337,7 @@ function onRecount(): void {
             {{ liveAnnouncement }}
         </p>
 
-        <div v-if="isPreviewMode && activeProposal !== null" class="space-y-2.5">
+        <div v-if="isRulesPreviewMode" class="space-y-2.5">
             <div class="flex flex-wrap items-start justify-between gap-2">
                 <div class="flex min-w-0 items-start gap-2">
                     <component
@@ -261,15 +346,31 @@ function onRecount(): void {
                         class="mt-0.5 h-4 w-4 shrink-0 text-tabula-accent"
                     />
                     <div class="min-w-0">
-                        <p class="text-xs font-semibold text-tabula-text">
-                            {{ tf('ai.formatting.preview_title', 'Previewing AI formatting rules (unsaved)') }}
+                        <p
+                            class="text-xs font-semibold text-tabula-text"
+                            :data-tabula-ai-formatting-transient="
+                                isTransientBanner ? 'true' : undefined
+                            "
+                        >
+                            {{
+                                isTransientBanner
+                                    ? tf('ai.transient.preview_label', 'Preview highlights (not saved)')
+                                    : tf(
+                                          'ai.formatting.preview_title',
+                                          'Previewing AI formatting rules (unsaved)',
+                                      )
+                            }}
                         </p>
-                        <p class="mt-0.5 text-xs text-tabula-muted">
+                        <p
+                            v-if="isPreviewMode && activeProposal !== null"
+                            class="mt-0.5 text-xs text-tabula-muted"
+                        >
                             {{ activeProposal.explanation }}
                         </p>
                     </div>
                 </div>
                 <span
+                    v-if="isPreviewMode && activeProposal !== null"
                     class="inline-flex shrink-0 items-center rounded-full bg-tabula-accent/15 px-2 py-0.5 text-[11px] font-medium text-tabula-accent"
                 >
                     {{
@@ -300,10 +401,12 @@ function onRecount(): void {
 
             <div
                 v-if="
-                    recountStatus === 'loading' ||
-                    recountStatus === 'error' ||
-                    effectivePreview !== null ||
-                    (canRecountAllRows && activeProposal.proposed_rules.length > 0)
+                    isPreviewMode &&
+                    activeProposal !== null &&
+                    (recountStatus === 'loading' ||
+                        recountStatus === 'error' ||
+                        effectivePreview !== null ||
+                        (canRecountAllRows && activeProposal.proposed_rules.length > 0))
                 "
                 class="flex flex-wrap items-center gap-2"
             >
@@ -344,22 +447,26 @@ function onRecount(): void {
             </div>
 
             <div
-                v-if="activeProposal.proposed_rules.length > 0"
+                v-if="displayRules.length > 0"
                 class="flex flex-wrap items-center gap-1.5"
             >
-                <button
-                    v-for="rule in activeProposal.proposed_rules"
+                <component
+                    :is="isPreviewMode ? 'button' : 'span'"
+                    v-for="rule in displayRules"
                     :key="rule.id"
-                    type="button"
+                    :type="isPreviewMode ? 'button' : undefined"
                     :data-tabula-ai-formatting-rule-chip="rule.id"
-                    :aria-pressed="!isRuleExcluded(rule.id)"
-                    class="inline-flex min-h-7 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs ring-1 ring-inset transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                    :class="
-                        isRuleExcluded(rule.id)
+                    :aria-pressed="isPreviewMode ? !isRuleExcluded(rule.id) : undefined"
+                    class="inline-flex min-h-7 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs ring-1 ring-inset"
+                    :class="[
+                        isPreviewMode
+                            ? 'transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent'
+                            : '',
+                        isPreviewMode && isRuleExcluded(rule.id)
                             ? 'border-tabula-border bg-tabula-surface text-tabula-muted line-through opacity-65 ring-transparent'
-                            : [resolveFormattingBadgeClasses(rule.style), 'border-transparent']
-                    "
-                    @click="props.table.ai.toggleProposedFormattingRule(rule.id)"
+                            : [resolveFormattingBadgeClasses(rule.style), 'border-transparent'],
+                    ]"
+                    @click="isPreviewMode ? props.table.ai.toggleProposedFormattingRule(rule.id) : undefined"
                 >
                     <span
                         aria-hidden="true"
@@ -387,13 +494,15 @@ function onRecount(): void {
                             })
                         }}
                     </span>
-                </button>
+                </component>
             </div>
 
             <div
                 v-if="
-                    activeProposal.dropped_rules.length > 0 ||
-                    activeProposal.ambiguities.length > 0
+                    isPreviewMode &&
+                    activeProposal !== null &&
+                    (activeProposal.dropped_rules.length > 0 ||
+                        activeProposal.ambiguities.length > 0)
                 "
                 data-tabula-ai-formatting-dropped-warning
                 class="space-y-1 rounded-md border border-amber-300 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-200"
@@ -436,9 +545,9 @@ function onRecount(): void {
                 <button
                     type="button"
                     data-tabula-ai-formatting-save
-                    :disabled="isSaving || allProposedExcluded"
+                    :disabled="isSaving || (isPreviewMode && allProposedExcluded)"
                     class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                    @click="void onSaveFormatting()"
+                    @click="onSaveAction"
                 >
                     <component :is="checkIcon" aria-hidden="true" class="h-3.5 w-3.5" />
                     <span>{{ tf('ai.formatting.save_rules', 'Save Rules') }}</span>
@@ -448,7 +557,7 @@ function onRecount(): void {
                     data-tabula-ai-formatting-edit
                     :disabled="isSaving"
                     class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                    @click="emit('edit-in-modal')"
+                    @click="onEditInModal"
                 >
                     <component :is="slidersIcon" aria-hidden="true" class="h-3.5 w-3.5 text-tabula-muted" />
                     <span>{{ tf('ai.formatting.edit_in_builder', 'Edit in Rule Builder') }}</span>
@@ -458,7 +567,7 @@ function onRecount(): void {
                     data-tabula-ai-formatting-discard
                     :disabled="isSaving"
                     class="inline-flex min-h-9 items-center rounded-md px-2.5 py-1.5 text-xs font-medium text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                    @click="onDiscardFormatting()"
+                    @click="onDiscardAction"
                 >
                     {{ tf('ai.formatting.discard', 'Discard') }}
                 </button>

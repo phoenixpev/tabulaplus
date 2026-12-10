@@ -585,12 +585,16 @@ final class ServiceProviderTest extends TestCase
             'clarification_group_label',
             'clarification_ready',
             'impact',
+            'chip_column_widths',
+            'compound',
+            'transient',
+            'saved_view_formatting',
         ];
 
         $actualKeys = array_keys($ai);
         $this->assertSame([], array_values(array_diff($expectedKeys, $actualKeys)), 'Missing ai translation keys');
         $this->assertSame([], array_values(array_diff($actualKeys, $expectedKeys)), 'Unexpected extra ai translation keys');
-        $this->assertCount(409, $ai);
+        $this->assertCount(413, $ai);
         $this->assertSame([
             'loading',
             'matches_same',
@@ -632,6 +636,23 @@ final class ServiceProviderTest extends TestCase
             'Why is Refund disabled?',
             trans('tabula::tabula.ai.diagnose_action_label', ['action' => 'Refund']),
         );
+
+        foreach ([
+            'explanation_fallback',
+            'proposal_empty',
+            'skipped_section_notice',
+            'section_query',
+            'section_formatting',
+            'section_saved_view',
+            'review_and_save',
+            'apply_selected',
+            'discard',
+            'changes_single',
+            'changes_plural',
+        ] as $compoundKey) {
+            $this->assertArrayHasKey($compoundKey, $ai['compound']);
+        }
+        $this->assertArrayHasKey('save_rule', $ai['formatting']);
     }
 
     public function test_registers_all_five_vendor_publish_groups(): void
