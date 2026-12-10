@@ -9,6 +9,7 @@ import type { ActionSchema } from '../types/schema'
 import type { TableRow } from '../types/wire'
 import {
     getVisibleRowActionEntries,
+    isRowHistoryActionVisible,
     openRowDetail,
     resolveRowActionDisabledReason,
 } from './rowHelpers'
@@ -28,6 +29,7 @@ const emit = defineEmits<{
 const plugin = useTabulaContext()
 const pinIcon = computed(() => resolveIcon('pin', plugin.icons))
 const eyeIcon = computed(() => resolveIcon('eye', plugin.icons))
+const clockIcon = computed(() => resolveIcon('clock', plugin.icons))
 
 const authorizedActions = computed(() => {
     const row = props.row
@@ -44,6 +46,15 @@ const canOpenDetails = computed<boolean>(() => {
     const schema = props.table.schema.value
     return schema.capabilities.row_expanding || schema.row_component !== null
 })
+
+const canViewHistory = computed<boolean>(() =>
+    Boolean(props.row) &&
+    isRowHistoryActionVisible(
+        props.table.schema.value,
+        props.table.endpoints.value,
+        'context_menu',
+    ),
+)
 
 const canPinRows = computed<boolean>(
     () => props.table.schema.value.capabilities.row_pinning,
@@ -70,6 +81,14 @@ async function handleOpenDetails(): Promise<void> {
     emit('close')
     if (row) {
         await openRowDetail(props.table, props.table.schema.value, row)
+    }
+}
+
+function handleOpenHistory(): void {
+    const row = props.row
+    emit('close')
+    if (row) {
+        void props.table.changeHistory.openDrawer(row._key)
     }
 }
 
@@ -119,6 +138,18 @@ useOutsideDismiss(
         >
             <component :is="eyeIcon" class="h-3.5 w-3.5 shrink-0 text-tabula-muted" />
             <span>Open details</span>
+        </button>
+
+        <button
+            v-if="canViewHistory"
+            type="button"
+            role="menuitem"
+            data-tabula-context-item="change_history"
+            class="flex w-full items-center gap-2 px-3 py-1.5 text-start hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+            @click="handleOpenHistory"
+        >
+            <component :is="clockIcon" class="h-3.5 w-3.5 shrink-0 text-tabula-muted" />
+            <span>{{ translate(props.table.schema.value, plugin.t, 'history.view_history') }}</span>
         </button>
 
         <button

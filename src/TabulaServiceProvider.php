@@ -100,6 +100,11 @@ use Tabula\Console\RunScheduledExportsCommand;
 use Tabula\Console\TableDiscoverer;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Drivers\State\StateManager;
+use Tabula\Events\ApprovalBreakGlassUsed;
+use Tabula\Events\ApprovalChainCompleted;
+use Tabula\Events\ApprovalStageApproved;
+use Tabula\Events\ApprovalStageRejected;
+use Tabula\Events\ApprovalStageReturned;
 use Tabula\Events\TableQueryExecuted;
 use Tabula\Exports\ExportManager;
 use Tabula\Exports\ExportStatusManager;
@@ -111,6 +116,14 @@ use Tabula\Exports\ScheduledExportManager;
 use Tabula\Formulas\FormulaEvaluator;
 use Tabula\Formulas\FormulaParser;
 use Tabula\Formulas\FormulaSqlCompiler;
+use Tabula\History\ApplyApprovedRevertListener;
+use Tabula\History\ApprovalLifecycleHistoryListener;
+use Tabula\History\ChangeHistoryContext;
+use Tabula\History\ChangeHistoryManager;
+use Tabula\History\ChangeHistoryRecorder;
+use Tabula\History\ChangeHistoryRevertService;
+use Tabula\History\ChangeHistorySerializer;
+use Tabula\History\PointInTimeSnapshotReconstructor;
 use Tabula\Imports\ImportExecutor;
 use Tabula\Imports\ImportPreviewService;
 use Tabula\Observability\Pulse\TablePerformanceRecorder;
@@ -321,7 +334,56 @@ final class TabulaServiceProvider extends ServiceProvider
             ),
         );
 
-        $this->app->singleton(AiCompareRowsSettingsResolver::class);
+        $this->app->singleton(
+            ChangeHistoryManager::class,
+            static fn (Container $app): ChangeHistoryManager => new ChangeHistoryManager($app->make(TabulaManager::class)),
+        );
+
+        $this->app->singleton(
+            ChangeHistoryRecorder::class,
+            static fn (Container $app): ChangeHistoryRecorder => new ChangeHistoryRecorder($app->make(ChangeHistoryManager::class)),
+        );
+
+        $this->app->singleton(ChangeHistorySerializer::class);
+
+        $this->app->singleton(
+            PointInTimeSnapshotReconstructor::class,
+            static fn (Container $app): PointInTimeSnapshotReconstructor => new PointInTimeSnapshotReconstructor(
+                $app->make(ChangeHistoryManager::class),
+                $app->make(ChangeHistoryRecorder::class),
+                $app->make(ChangeHistorySerializer::class),
+            ),
+        );
+
+        $this->app->singleton(
+            ChangeHistoryRevertService::class,
+            static fn (Container $app): ChangeHistoryRevertService => new ChangeHistoryRevertService(
+                $app->make(ChangeHistoryManager::class),
+                $app->make(ChangeHistoryRecorder::class),
+                $app->make(ChangeHistorySerializer::class),
+                $app->make(PointInTimeSnapshotReconstructor::class),
+                $app->make(RowKeyEncoderManager::class),
+                $app->make(TablePayloadSerializer::class),
+                $app->make(RowLockManager::class),
+            ),
+        );
+
+        $this->app->singleton(
+            ApprovalLifecycleHistoryListener::class,
+            static fn (Container $app): ApprovalLifecycleHistoryListener => new ApprovalLifecycleHistoryListener(
+                $app->make(ChangeHistoryRecorder::class),
+            ),
+        );
+
+        $this->app->singleton(
+            ApplyApprovedRevertListener::class,
+            static fn (Container $app): ApplyApprovedRevertListener => new ApplyApprovedRevertListener(
+                $app->make(ChangeHistoryRevertService::class),
+            ),
+        );
+
+        $this->app->singleton(
+            AiCompareRowsSettingsResolver::class);
 
         $this->app->singleton(
             AiCompareRowsProposalValidator::class,
@@ -348,6 +410,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 actionCatalogBuilder: $app->make(AiActionCatalogBuilder::class),
                 formattingBridge: $app->make(ConditionalFormattingBridge::class),
                 snapshotManager: $app->make(SnapshotManager::class),
+                changeHistorySerializer: $app->make(ChangeHistorySerializer::class),
             ),
         );
 
@@ -529,6 +592,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(AiActionResolver::class),
                 $app->make(RowLockManager::class),
                 $app->make(PreferenceManager::class),
+                $app->make(ChangeHistoryRecorder::class),
             ),
         );
 
@@ -858,6 +922,23 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(TablePerformanceRecorder::class)->handle($event);
             });
 
+            $events->listen(ApprovalChainCompleted::class, static function (ApprovalChainCompleted $event) use ($app): void {
+                $app->make(ApplyApprovedRevertListener::class)->handle($event);
+                $app->make(ApprovalLifecycleHistoryListener::class)->onChainCompleted($event);
+            });
+            $events->listen(ApprovalStageApproved::class, static function (ApprovalStageApproved $event) use ($app): void {
+                $app->make(ApprovalLifecycleHistoryListener::class)->onStageApproved($event);
+            });
+            $events->listen(ApprovalStageRejected::class, static function (ApprovalStageRejected $event) use ($app): void {
+                $app->make(ApprovalLifecycleHistoryListener::class)->onStageRejected($event);
+            });
+            $events->listen(ApprovalStageReturned::class, static function (ApprovalStageReturned $event) use ($app): void {
+                $app->make(ApprovalLifecycleHistoryListener::class)->onStageReturned($event);
+            });
+            $events->listen(ApprovalBreakGlassUsed::class, static function (ApprovalBreakGlassUsed $event) use ($app): void {
+                $app->make(ApprovalLifecycleHistoryListener::class)->onBreakGlassUsed($event);
+            });
+
             if (class_exists('Laravel\\Octane\\Events\\RequestTerminated')) {
                 $events->listen('Laravel\\Octane\\Events\\RequestTerminated', static function (object $event): void {
                     $request = property_exists($event, 'request') && $event->request instanceof Request
@@ -866,6 +947,7 @@ final class TabulaServiceProvider extends ServiceProvider
                     AiFormattingSchemaBuilder::flushRequestCache($request);
                     AiSchemaSanitizer::flushRequestCache($request);
                     TableAiIntentRouter::flushRequestCache($request);
+                    ChangeHistoryContext::flush($request);
                 });
             }
         }
@@ -1050,6 +1132,18 @@ final class TabulaServiceProvider extends ServiceProvider
         self::$publishGroups['tabula-ai-token-budgets-migration'] = $aiBudgetPublishes;
 
         foreach ($aiBudgetPublishes as $from => $to) {
+            self::$publishes[self::class][$from] = $to;
+        }
+
+        $changeHistoryStub = 'create_tabula_change_history_table.php.stub';
+        $changeHistoryTimestamp = date('Y_m_d_His', $baseTimestamp + $offset + 2);
+        $changeHistoryTarget = str_replace('.php.stub', '.php', $changeHistoryStub);
+        $changeHistoryPublishes = [
+            __DIR__."/../database/migrations/{$changeHistoryStub}" => $this->app->databasePath("migrations/{$changeHistoryTimestamp}_{$changeHistoryTarget}"),
+        ];
+        self::$publishGroups['tabula-change-history-migrations'] = $changeHistoryPublishes;
+
+        foreach ($changeHistoryPublishes as $from => $to) {
             self::$publishes[self::class][$from] = $to;
         }
 

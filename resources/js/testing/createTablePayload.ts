@@ -10,6 +10,7 @@ import type {
     SelectionConfigSchema,
     TableAiSchema,
     TableCapabilities,
+    TableChangeHistorySchema,
     TableSchema,
     VirtualizationSchema,
 } from '../types/schema'
@@ -54,6 +55,7 @@ export type TableSchemaOverrides = Partial<
         | 'filters'
         | 'conditional_formatting'
         | 'ai'
+        | 'change_history'
     >
 > & {
     capabilities?: Partial<TableCapabilities> | undefined
@@ -66,6 +68,7 @@ export type TableSchemaOverrides = Partial<
     filters?: FilterSchema[] | undefined
     conditional_formatting?: Partial<ConditionalFormattingConfigSchema> | null | undefined
     ai?: Partial<TableAiSchema> | null | undefined
+    change_history?: Partial<TableChangeHistorySchema> | null | undefined
 }
 
 export type TableDynamicOverrides = Partial<Omit<TableDynamicPayload, 'preferences'>> & {
@@ -179,6 +182,26 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_compound_proposals: false,
         ai_transient_highlights: false,
         ai_column_resize: false,
+        change_history: false,
+    }
+}
+
+function createDefaultChangeHistorySchema(): TableChangeHistorySchema {
+    return {
+        enabled: true,
+        per_page: 20,
+        drawer_width: 'xl',
+        point_in_time_diff: true,
+        show_ip: false,
+        show_user_agent: false,
+        show_in_row_actions_menu: true,
+        show_in_context_menu: true,
+        can_revert_field: false,
+        can_restore_version: false,
+        require_revert_reason: false,
+        revert_reason_min_length: 5,
+        revert_uses_approval: false,
+        tracked_columns: [],
     }
 }
 
@@ -644,6 +667,18 @@ export function createTablePayload(
                   ...createDefaultAiSchema(),
                   ...schemaOverride.ai,
               }
+    const resolvedChangeHistory: TableChangeHistorySchema | null =
+        schemaOverride?.change_history === undefined
+            ? schemaOverride?.capabilities?.change_history === true
+                ? createDefaultChangeHistorySchema()
+                : null
+            : schemaOverride.change_history === null
+              ? null
+              : {
+                    ...createDefaultChangeHistorySchema(),
+                    ...schemaOverride.change_history,
+                    enabled: true,
+                }
 
     const resolvedPaginationMode: PaginationMode =
         overrides.meta?.mode ??
@@ -679,6 +714,7 @@ export function createTablePayload(
             : [],
         capabilities: {
             ...createDefaultCapabilities(),
+            ...(resolvedChangeHistory !== null ? { change_history: true } : {}),
             ...(schemaOverride?.capabilities ?? {}),
         },
         locale: schemaOverride?.locale ?? 'en',
@@ -754,6 +790,7 @@ export function createTablePayload(
         conditional_formatting: resolvedConditionalFormatting,
         ...(schemaOverride?.formulas !== undefined ? { formulas: schemaOverride.formulas } : {}),
         ai: resolvedAi,
+        change_history: resolvedChangeHistory,
     }
 
     const data = overrides.data ?? overrides.rows ?? createDefaultRows()
@@ -846,6 +883,9 @@ export function createTablePayload(
         import: '/tabula/test-table/import',
         filter_options: '/tabula/test-table/filters/{filter}/options',
         row_details: '/tabula/test-table/row/{rowKey}/details',
+        row_history: null,
+        row_history_snapshot: null,
+        row_history_revert: null,
         scoped: null,
         ai_query: '/tabula/test-table/ai/query',
         ai_summarize: '/tabula/test-table/ai/summarize',

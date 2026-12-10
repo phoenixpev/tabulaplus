@@ -86,6 +86,9 @@ use Tabula\Formulas\FormulaParser;
 use Tabula\Formulas\FormulaReferenceContext;
 use Tabula\Formulas\FormulaReferenceResolver;
 use Tabula\Formulas\FormulaSqlCompiler;
+use Tabula\History\ChangeHistoryConfig;
+use Tabula\History\ChangeHistoryContext;
+use Tabula\History\ChangeHistoryRecorder;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Jobs\GenerateTableExportJob;
 use Tabula\Query\SqlSummaryCompiler;
@@ -144,6 +147,7 @@ final class TableSetController
         private readonly ?ExportGovernanceEvaluator $governance = null,
         private readonly ?ExportQuotaManager $quotaManager = null,
         private readonly ?ExportAuditLogger $auditLogger = null,
+        private readonly ?ChangeHistoryRecorder $changeHistoryRecorder = null,
     ) {}
 
     public function __invoke(Request $request): Response|Responsable
@@ -364,10 +368,16 @@ final class TableSetController
         // Step 8: Execute handler inside DB::transaction() when transactional
         $request->attributes->set('tabula.table', $table);
         $request->attributes->set('tabula.config', $config);
+        $historyPrep = $interaction->getName() !== 'reveal'
+            ? $this->prepareInlineHistorySnapshot($table, $config, $builder, $model, $request)
+            : null;
         $execute = static fn (): ComponentInteractionResult => $interaction->execute($model, $validatedPayload, $request, $column);
 
         try {
-            $result = $interaction->isTransactional() ? DB::transaction($execute) : $execute();
+            $result = ChangeHistoryContext::suppressingObserver(
+                $request,
+                static fn (): ComponentInteractionResult => $interaction->isTransactional() ? DB::transaction($execute) : $execute(),
+            );
         } catch (AuthorizationException) {
             return $this->unauthorizedResponse();
         }
@@ -451,6 +461,27 @@ final class TableSetController
                 $treeView,
                 [$seedModel],
                 $request,
+            );
+        }
+
+        if ($historyPrep !== null) {
+            $candidate = $result->getRow() instanceof Model ? $result->getRow() : $model;
+            $historyAfterModel = $reloadedModel ?? $this->reloadModelForHistory($table, $config, $builder, $candidate, $request);
+            [$historyReason, $historyTicketId] = $this->extractHistoryAuditInputs($validatedPayload, $payload, $request);
+            $historyPrep['recorder']->recordDiff(
+                table: $table,
+                config: $config,
+                event: 'inline_edit',
+                beforeSnapshot: $historyPrep['snapshot'],
+                afterModel: $historyAfterModel,
+                request: $request,
+                meta: array_filter([
+                    'column' => $column?->getKey(),
+                    'interaction' => $interaction->getName(),
+                ], static fn (mixed $v): bool => $v !== null),
+                reason: $historyReason,
+                ticketId: $historyTicketId,
+                builder: $builder,
             );
         }
 
@@ -674,27 +705,38 @@ final class TableSetController
         // 7. Execute atomically in a single DB transaction
         $request->attributes->set('tabula.table', $table);
         $request->attributes->set('tabula.config', $config);
+        $historyPrep = $this->prepareBatchHistorySnapshots($table, $config, $builder, $modelsById, $request);
         $touchedIds = [];
 
         try {
-            DB::transaction(static function () use (&$resolvedItems, &$modelsById, $request, &$touchedIds): void {
-                foreach ($resolvedItems as $item) {
-                    $idKey = (string) $item['decoded_id'];
-                    $model = $modelsById[$idKey];
-                    $res = $item['interaction']->execute($model, $item['validated'], $request, $item['column']);
+            ChangeHistoryContext::suppressingObserver($request, static function () use (&$resolvedItems, &$modelsById, $request, &$touchedIds): void {
+                DB::transaction(static function () use (&$resolvedItems, &$modelsById, $request, &$touchedIds): void {
+                    foreach ($resolvedItems as $item) {
+                        $idKey = (string) $item['decoded_id'];
+                        $model = $modelsById[$idKey];
+                        $res = $item['interaction']->execute($model, $item['validated'], $request, $item['column']);
 
-                    if ($res->getRow() instanceof Model) {
-                        $modelsById[$idKey] = $res->getRow();
+                        if ($res->getRow() instanceof Model) {
+                            $modelsById[$idKey] = $res->getRow();
+                        }
+
+                        $touchedIds[$idKey] = $item['decoded_id'];
                     }
-
-                    $touchedIds[$idKey] = $item['decoded_id'];
-                }
+                });
             });
         } catch (AuthorizationException) {
             return $this->unauthorizedResponse();
         }
 
         TableQueryEngine::markFreshWriteSession($request, $table, $config);
+
+        $freshModelsById = $touchedIds !== []
+            ? $this->loadScopedModelsById($table, $config, array_values($touchedIds), $request, $builder)
+            : [];
+
+        if ($historyPrep !== null && $touchedIds !== []) {
+            $this->recordBatchInteractionHistory($table, $config, $builder, $historyPrep, $touchedIds, $modelsById, $freshModelsById, $request);
+        }
 
         foreach ($resolvedItems as $item) {
             $this->dispatchEvent(new TableComponentInteracted(
@@ -708,7 +750,7 @@ final class TableSetController
             ));
         }
 
-        $updatedRows = $this->serializeTouchedRows($table, $config, $touchedIds, $request, $builder, $locks);
+        $updatedRows = $this->serializeTouchedRows($table, $config, $touchedIds, $request, $builder, $locks, $freshModelsById);
         $response = [
             'ok' => true,
             'updated_rows' => $updatedRows,
@@ -717,20 +759,16 @@ final class TableSetController
 
         $treeView = TreeReparentService::resolveAuthorizedTreeView($builder, $request);
 
-        if ($treeView !== null && $treeView->hasRollups() && $touchedIds !== []) {
-            $touchedModels = $this->loadScopedModelsById($table, $config, array_values($touchedIds), $request, $builder);
-
-            if ($touchedModels !== []) {
-                $response['affected_rows'] = $this->resolveTreeReparentService()->resolveAffectedAncestorRows(
-                    $table,
-                    $config,
-                    $builder,
-                    $treeView,
-                    array_values($touchedModels),
-                    $request,
-                    array_values($touchedIds),
-                );
-            }
+        if ($treeView !== null && $treeView->hasRollups() && $freshModelsById !== []) {
+            $response['affected_rows'] = $this->resolveTreeReparentService()->resolveAffectedAncestorRows(
+                $table,
+                $config,
+                $builder,
+                $treeView,
+                array_values($freshModelsById),
+                $request,
+                array_values($touchedIds),
+            );
         }
 
         return response()->json($response);
@@ -851,6 +889,17 @@ final class TableSetController
 
         $request->attributes->set('tabula.table', $table);
         $request->attributes->set('tabula.config', $config);
+        $validTargetModels = [];
+
+        foreach ($validItems as $item) {
+            $idKey = (string) $item['decoded_id'];
+
+            if (isset($modelsById[$idKey])) {
+                $validTargetModels[$idKey] = $modelsById[$idKey];
+            }
+        }
+
+        $historyPrep = $this->prepareBatchHistorySnapshots($table, $config, $builder, $validTargetModels, $request);
         $touchedIds = [];
 
         foreach ($validItems as $item) {
@@ -858,12 +907,14 @@ final class TableSetController
             $model = $modelsById[$idKey];
 
             try {
-                DB::transaction(static function () use ($item, $model, $idKey, &$modelsById, $request): void {
-                    $res = $item['interaction']->execute($model, $item['validated'], $request, $item['column']);
+                ChangeHistoryContext::suppressingObserver($request, static function () use ($item, $model, $idKey, &$modelsById, $request): void {
+                    DB::transaction(static function () use ($item, $model, $idKey, &$modelsById, $request): void {
+                        $res = $item['interaction']->execute($model, $item['validated'], $request, $item['column']);
 
-                    if ($res->getRow() instanceof Model) {
-                        $modelsById[$idKey] = $res->getRow();
-                    }
+                        if ($res->getRow() instanceof Model) {
+                            $modelsById[$idKey] = $res->getRow();
+                        }
+                    });
                 });
             } catch (AuthorizationException) {
                 return $this->unauthorizedResponse();
@@ -881,11 +932,18 @@ final class TableSetController
             ));
         }
 
+        $freshModelsById = [];
+
         if ($touchedIds !== []) {
             TableQueryEngine::markFreshWriteSession($request, $table, $config);
+            $freshModelsById = $this->loadScopedModelsById($table, $config, array_values($touchedIds), $request, $builder);
+
+            if ($historyPrep !== null) {
+                $this->recordBatchInteractionHistory($table, $config, $builder, $historyPrep, $touchedIds, $modelsById, $freshModelsById, $request);
+            }
         }
 
-        $updatedRows = $this->serializeTouchedRows($table, $config, $touchedIds, $request, $builder, $locks);
+        $updatedRows = $this->serializeTouchedRows($table, $config, $touchedIds, $request, $builder, $locks, $freshModelsById);
 
         if ($updatedRows === [] && $conflicts !== [] && $validationErrors === []) {
             return response()->json([
@@ -923,20 +981,16 @@ final class TableSetController
 
         $treeView = TreeReparentService::resolveAuthorizedTreeView($builder, $request);
 
-        if ($treeView !== null && $treeView->hasRollups() && $touchedIds !== []) {
-            $touchedModels = $this->loadScopedModelsById($table, $config, array_values($touchedIds), $request, $builder);
-
-            if ($touchedModels !== []) {
-                $response['affected_rows'] = $this->resolveTreeReparentService()->resolveAffectedAncestorRows(
-                    $table,
-                    $config,
-                    $builder,
-                    $treeView,
-                    array_values($touchedModels),
-                    $request,
-                    array_values($touchedIds),
-                );
-            }
+        if ($treeView !== null && $treeView->hasRollups() && $freshModelsById !== []) {
+            $response['affected_rows'] = $this->resolveTreeReparentService()->resolveAffectedAncestorRows(
+                $table,
+                $config,
+                $builder,
+                $treeView,
+                array_values($freshModelsById),
+                $request,
+                array_values($touchedIds),
+            );
         }
 
         return response()->json($response);
@@ -945,6 +999,7 @@ final class TableSetController
     /**
      * @param  array<string, string|int>  $touchedIds
      * @param  array<string, array{user_id: string|int, name: string, expires_at: string}|null>|null  $rowLockMap
+     * @param  array<string, Model>|null  $preloadedModels
      * @return list<array<string, mixed>>
      */
     private function serializeTouchedRows(
@@ -954,12 +1009,13 @@ final class TableSetController
         Request $request,
         ?TableBuilder $builder = null,
         ?array $rowLockMap = null,
+        ?array $preloadedModels = null,
     ): array {
         if ($touchedIds === []) {
             return [];
         }
 
-        $freshModels = $this->loadScopedModelsById($table, $config, array_values($touchedIds), $request, $builder);
+        $freshModels = $preloadedModels ?? $this->loadScopedModelsById($table, $config, array_values($touchedIds), $request, $builder);
         $orderedModels = [];
 
         foreach ($touchedIds as $idKey => $_) {
@@ -1159,17 +1215,19 @@ final class TableSetController
 
         $createUsing = $quickCreate->getCreateUsing();
 
-        $created = DB::transaction(static function () use ($createUsing, $table, $validated, $request): mixed {
-            if ($createUsing !== null) {
-                return $createUsing($validated, $request);
-            }
+        $created = ChangeHistoryContext::suppressingObserver($request, static function () use ($createUsing, $table, $validated, $request): mixed {
+            return DB::transaction(static function () use ($createUsing, $table, $validated, $request): mixed {
+                if ($createUsing !== null) {
+                    return $createUsing($validated, $request);
+                }
 
-            $modelClass = $table->query()->getModel()::class;
-            /** @var Model $model */
-            $model = new $modelClass;
-            $model->forceFill($validated)->save();
+                $modelClass = $table->query()->getModel()::class;
+                /** @var Model $model */
+                $model = new $modelClass;
+                $model->forceFill($validated)->save();
 
-            return $model->fresh() ?? $model;
+                return $model->fresh() ?? $model;
+            });
         });
 
         TableQueryEngine::markFreshWriteSession($request, $table, $config);
@@ -1177,6 +1235,23 @@ final class TableSetController
         if ($created instanceof Model) {
             $reloaded = $this->loadScopedModel($table, $config, $created->getAttribute($config->getRowKey()), $request);
             $created = $reloaded ?? $created;
+
+            if (($historyConfig = $config->getChangeHistoryConfig()) !== null && $historyConfig->shouldRecordTabulaWrites()) {
+                $recorder = $this->resolveChangeHistoryRecorder();
+
+                if ($recorder->shouldRecord($table, $config)) {
+                    [$historyReason, $historyTicketId] = $this->extractHistoryAuditInputs($validated, $values, $request);
+                    $recorder->recordCreated(
+                        table: $table,
+                        config: $config,
+                        createdModel: $created,
+                        request: $request,
+                        meta: ['source' => 'quick_create'],
+                        reason: $historyReason,
+                        ticketId: $historyTicketId,
+                    );
+                }
+            }
         }
 
         $serializedRow = $this->serializer->serializeRow($table, $config, $created, $request);
@@ -1289,8 +1364,13 @@ final class TableSetController
         $builder ??= TableBuilder::resolve($table, $config, $request);
         $query = $table->query();
         $visibleColumns = [];
+        $allColumns = [];
 
         foreach ($builder->columns() as $column) {
+            if ($column instanceof Column) {
+                $allColumns[] = $column;
+            }
+
             if (! $column->isVisible($request)) {
                 continue;
             }
@@ -1302,7 +1382,11 @@ final class TableSetController
             }
         }
 
-        ExportValueExtractor::applyColumnEagerLoads($query, $visibleColumns, autoLoadDotRelations: true);
+        ExportValueExtractor::applyColumnEagerLoads(
+            $query,
+            $config->getChangeHistoryConfig() !== null ? $allColumns : $visibleColumns,
+            autoLoadDotRelations: true,
+        );
 
         if ($activeViewMode instanceof GanttView) {
             $activeViewMode->applyEagerLoads($query, $config->getRowKey());
@@ -1481,6 +1565,9 @@ final class TableSetController
 
         $request->attributes->set('tabula.table', $table);
         $request->attributes->set('tabula.config', $config);
+        $historyPrep = ! $this->isPrecognition($request)
+            ? $this->prepareInlineHistorySnapshot($table, $config, $builder, $model, $request)
+            : null;
 
         try {
             if ($targetMode instanceof KanbanView) {
@@ -1517,7 +1604,10 @@ final class TableSetController
 
                 $targetValue = (string) $validated['value'];
                 $execute = static fn (): ComponentInteractionResult => $targetMode->executeMove($model, $targetValue, $request);
-                $result = $targetMode->isTransactionalMove() ? DB::transaction($execute) : $execute();
+                $result = ChangeHistoryContext::suppressingObserver(
+                    $request,
+                    static fn (): ComponentInteractionResult => $targetMode->isTransactionalMove() ? DB::transaction($execute) : $execute(),
+                );
             } elseif ($targetMode instanceof CalendarView) {
                 $startCandidate = $rawPayload['date']
                     ?? $rawPayload['start']
@@ -1548,7 +1638,10 @@ final class TableSetController
                 $endDate = isset($validated['end_date']) && $validated['end_date'] !== '' ? (string) $validated['end_date'] : null;
 
                 $execute = static fn (): ComponentInteractionResult => $targetMode->executeReschedule($model, $startDate, $endDate, $request);
-                $result = $targetMode->isTransactionalReschedule() ? DB::transaction($execute) : $execute();
+                $result = ChangeHistoryContext::suppressingObserver(
+                    $request,
+                    static fn (): ComponentInteractionResult => $targetMode->isTransactionalReschedule() ? DB::transaction($execute) : $execute(),
+                );
             } else {
                 /** @var GanttView $targetMode */
                 $result = $this->executeGanttViewModeAction(
@@ -1652,6 +1745,27 @@ final class TableSetController
             );
         }
 
+        if ($historyPrep !== null) {
+            $candidate = $result->getRow() instanceof Model ? $result->getRow() : $model;
+            $historyAfterModel = $reloadedModel ?? $this->reloadModelForHistory($table, $config, $builder, $candidate, $request, $targetMode);
+            [$historyReason, $historyTicketId] = $this->extractHistoryAuditInputs($rawPayload, [], $request);
+            $historyPrep['recorder']->recordDiff(
+                table: $table,
+                config: $config,
+                event: 'inline_edit',
+                beforeSnapshot: $historyPrep['snapshot'],
+                afterModel: $historyAfterModel,
+                request: $request,
+                meta: [
+                    'view_mode' => $targetMode->key(),
+                    'action' => $normalizedAction,
+                ],
+                reason: $historyReason,
+                ticketId: $historyTicketId,
+                builder: $builder,
+            );
+        }
+
         return response()->json($responsePayload);
     }
 
@@ -1735,7 +1849,7 @@ final class TableSetController
 
             $transactional = $mode->isTransactionalReschedule() || ($resourceChanged && ! $mode->rescheduleAcceptsResource() && $mode->isTransactionalReassign());
 
-            return $this->runTableTransaction($table, $transactional, $execute);
+            return $this->runTableTransaction($table, $transactional, $execute, $request);
         }
 
         if ($action === 'resize') {
@@ -1764,7 +1878,7 @@ final class TableSetController
 
             $execute = static fn (): ComponentInteractionResult => $mode->executeResize($model, $startDate, $endDate, $edge, $request);
 
-            return $this->runTableTransaction($table, $mode->isTransactionalResize(), $execute);
+            return $this->runTableTransaction($table, $mode->isTransactionalResize(), $execute, $request);
         }
 
         $hasResourceKey = array_key_exists('resource', $rawPayload);
@@ -1809,23 +1923,28 @@ final class TableSetController
 
         $execute = static fn (): ComponentInteractionResult => $mode->executeReassign($model, $targetResource, $startDate, $endDate, $request);
 
-        return $this->runTableTransaction($table, $mode->isTransactionalReassign(), $execute);
+        return $this->runTableTransaction($table, $mode->isTransactionalReassign(), $execute, $request);
     }
 
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  \Closure(): ComponentInteractionResult  $execute
      */
-    private function runTableTransaction(AbstractTable $table, bool $transactional, \Closure $execute): ComponentInteractionResult
+    private function runTableTransaction(AbstractTable $table, bool $transactional, \Closure $execute, ?Request $request = null): ComponentInteractionResult
     {
+        $resolvedRequest = $request ?? ChangeHistoryContext::activeRequest();
+
         if (! $transactional) {
-            return $execute();
+            return ChangeHistoryContext::suppressingObserver($resolvedRequest, $execute);
         }
 
         $connectionName = $this->resolveTransactionConnectionName($table);
         $connection = $connectionName !== null ? DB::connection($connectionName) : DB::connection();
 
-        return $connection->transaction($execute);
+        return ChangeHistoryContext::suppressingObserver(
+            $resolvedRequest,
+            static fn (): ComponentInteractionResult => $connection->transaction($execute),
+        );
     }
 
     /**
@@ -5613,6 +5732,227 @@ final class TableSetController
         return $container->bound(FormulaEvaluator::class)
             ? $container->make(FormulaEvaluator::class)
             : new FormulaEvaluator;
+    }
+
+    private function resolveChangeHistoryRecorder(): ChangeHistoryRecorder
+    {
+        return $this->changeHistoryRecorder ?? ChangeHistoryRecorder::resolveInstance();
+    }
+
+    /**
+     * @return array{recorder: ChangeHistoryRecorder, snapshot: array<string, mixed>}|null
+     */
+    private function prepareInlineHistorySnapshot(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Model $model,
+        Request $request,
+    ): ?array {
+        $historyConfig = $config->getChangeHistoryConfig();
+
+        if (! $historyConfig instanceof ChangeHistoryConfig || ! $historyConfig->shouldRecordTabulaWrites()) {
+            return null;
+        }
+
+        $recorder = $this->resolveChangeHistoryRecorder();
+
+        if (! $recorder->shouldRecord($table, $config)) {
+            return null;
+        }
+
+        return [
+            'recorder' => $recorder,
+            'snapshot' => $recorder->snapshotModel($table, $config, $historyConfig, $model, $request, $builder),
+        ];
+    }
+
+    /**
+     * @param  array{recorder: ChangeHistoryRecorder, snapshots: array<string, array<string, mixed>>}  $historyPrep
+     * @param  array<string, string|int>  $touchedIds
+     * @param  array<string, Model>  $modelsById
+     * @param  array<string, Model>  $freshModelsById
+     */
+    private function recordBatchInteractionHistory(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        array $historyPrep,
+        array $touchedIds,
+        array $modelsById,
+        array $freshModelsById,
+        Request $request,
+    ): void {
+        $batchId = (string) Str::ulid();
+        [$historyReason, $historyTicketId] = $this->extractHistoryAuditInputs($request->all(), [], $request);
+
+        /** @var array<string, string|int> $missingIds */
+        $missingIds = [];
+        $firstFallbackModel = null;
+
+        foreach ($touchedIds as $idKey => $decodedId) {
+            $baseModel = $modelsById[$idKey] ?? null;
+
+            if (! $baseModel instanceof Model || ! isset($historyPrep['snapshots'][$idKey])) {
+                continue;
+            }
+
+            if (! ($freshModelsById[$idKey] ?? null) instanceof Model) {
+                $firstFallbackModel ??= $baseModel;
+                $missingIds[$idKey] = $decodedId;
+            }
+        }
+
+        $fallbackById = [];
+
+        if ($missingIds !== [] && $firstFallbackModel instanceof Model) {
+            // Rows fell out of table query scope after edit; batch-reload in chunks while preserving eager loads.
+            $eagerLoads = $this->resolveHistoryFallbackEagerLoads($table, $builder);
+            $rowKey = $config->getRowKey();
+            $qualifiedKey = $firstFallbackModel->qualifyColumn($rowKey);
+
+            foreach (array_chunk(array_values($missingIds), 500) as $idChunk) {
+                $query = $firstFallbackModel->newQueryWithoutScopes()->useWritePdo();
+
+                if ($eagerLoads !== []) {
+                    $query->with($eagerLoads);
+                }
+
+                $rows = $query->whereIn($qualifiedKey, $idChunk)->get();
+
+                foreach ($rows as $row) {
+                    $fallbackById[(string) $row->getAttribute($rowKey)] = $row;
+                }
+            }
+        }
+
+        foreach ($touchedIds as $idKey => $_) {
+            $baseModel = $modelsById[$idKey] ?? null;
+
+            if (! $baseModel instanceof Model || ! isset($historyPrep['snapshots'][$idKey])) {
+                continue;
+            }
+
+            $afterModel = $freshModelsById[$idKey] ?? $fallbackById[$idKey] ?? $baseModel;
+
+            $historyPrep['recorder']->recordDiff(
+                table: $table,
+                config: $config,
+                event: 'batch_edit',
+                beforeSnapshot: $historyPrep['snapshots'][$idKey],
+                afterModel: $afterModel,
+                request: $request,
+                reason: $historyReason,
+                ticketId: $historyTicketId,
+                batchId: $batchId,
+                builder: $builder,
+            );
+        }
+    }
+
+    private function reloadModelForHistory(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Model $candidate,
+        Request $request,
+        ?TableViewMode $activeViewMode = null,
+    ): Model {
+        $key = $candidate->getAttribute($config->getRowKey());
+
+        if ($key !== null && (is_string($key) || is_int($key))) {
+            $scoped = $this->loadScopedModel($table, $config, $key, $request, $builder, $activeViewMode);
+
+            if ($scoped instanceof Model) {
+                return $scoped;
+            }
+        }
+
+        $eagerLoads = $this->resolveHistoryFallbackEagerLoads($table, $builder);
+
+        return ($eagerLoads !== [] ? $candidate->fresh($eagerLoads) : $candidate->fresh()) ?? $candidate;
+    }
+
+    /**
+     * @return array<int|string, mixed>
+     */
+    private function resolveHistoryFallbackEagerLoads(AbstractTable $table, TableBuilder $builder): array
+    {
+        $query = $table->query();
+        $columns = array_values(array_filter(
+            $builder->columns(),
+            static fn (mixed $col): bool => $col instanceof Column,
+        ));
+        ExportValueExtractor::applyColumnEagerLoads($query, $columns, autoLoadDotRelations: true);
+
+        return $query->getEagerLoads();
+    }
+
+    /**
+     * Capture pre-mutation history snapshots for every model in a batch interaction.
+     *
+     * @param  array<string, Model>  $modelsById
+     * @return array{recorder: ChangeHistoryRecorder, snapshots: array<string, array<string, mixed>>}|null
+     */
+    private function prepareBatchHistorySnapshots(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        array $modelsById,
+        Request $request,
+    ): ?array {
+        $historyConfig = $config->getChangeHistoryConfig();
+
+        if (! $historyConfig instanceof ChangeHistoryConfig || ! $historyConfig->shouldRecordTabulaWrites()) {
+            return null;
+        }
+
+        $recorder = $this->resolveChangeHistoryRecorder();
+
+        if (! $recorder->shouldRecord($table, $config)) {
+            return null;
+        }
+
+        $snapshots = [];
+
+        foreach ($modelsById as $idKey => $model) {
+            $snapshots[(string) $idKey] = $recorder->snapshotModel($table, $config, $historyConfig, $model, $request, $builder);
+        }
+
+        return [
+            'recorder' => $recorder,
+            'snapshots' => $snapshots,
+        ];
+    }
+
+    /**
+     * @param  array<string, mixed>  $primary
+     * @param  array<string, mixed>  $secondary
+     * @return array{0: ?string, 1: ?string}
+     */
+    private function extractHistoryAuditInputs(array $primary, array $secondary, Request $request): array
+    {
+        $reason = null;
+
+        foreach ([$primary['reason'] ?? null, $secondary['reason'] ?? null, $request->input('reason')] as $candidate) {
+            if (is_string($candidate) && trim($candidate) !== '') {
+                $reason = trim($candidate);
+
+                break;
+            }
+        }
+
+        $ticketId = null;
+
+        foreach ([$primary['ticket_id'] ?? null, $secondary['ticket_id'] ?? null, $request->input('ticket_id')] as $candidate) {
+            if (is_string($candidate) && trim($candidate) !== '') {
+                $ticketId = trim($candidate);
+
+                break;
+            }
+        }
+
+        return [$reason, $ticketId];
     }
 
     private function resolveFormulaSqlCompiler(): FormulaSqlCompiler

@@ -71,6 +71,7 @@ export {
     buildFilterOptionsUrl,
     buildFlatQueryParams,
     buildRowDetailsUrl,
+    buildRowHistoryUrl,
     buildTableGetUrl,
     createBaseTransportWriteMethods,
     createPayloadBindings,
@@ -121,6 +122,8 @@ export type {
     UseRowLockingOptions,
     UseRowLockingReturn,
 } from './composables/useRowLocking'
+export { useChangeHistory } from './composables/useChangeHistory'
+export type { UseChangeHistoryOptions } from './composables/useChangeHistory'
 export { useEchoBroadcast } from './composables/useEchoBroadcast'
 export type {
     UseEchoBroadcastOptions,

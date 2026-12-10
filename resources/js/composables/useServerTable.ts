@@ -171,6 +171,7 @@ import { useComponentInteractions } from './useComponentInteractions'
 import { useEchoBroadcast } from './useEchoBroadcast'
 import { tableSearchCoordinator } from './useFederatedTableSearch'
 import { useRowLocking } from './useRowLocking'
+import { useChangeHistory } from './useChangeHistory'
 import { useTableActions } from './useTableActions'
 import { useTableExport } from './useTableExport'
 import { useTableImport } from './useTableImport'
@@ -332,6 +333,7 @@ export function useServerTable<
     const formattingModule = shallowRef<typeof import('../utils/conditionalFormatting') | null>(null)
     let formattingLoadPromise: Promise<void> | null = null
     let resetAiFormattingState: (() => void) | null = null
+    let closeChangeHistoryDrawer: (() => void) | null = null
 
     function cloneFormattingRule(rule: ConditionalFormattingRule): ConditionalFormattingRule {
         return JSON.parse(JSON.stringify(rule)) as ConditionalFormattingRule
@@ -1298,6 +1300,7 @@ export function useServerTable<
                 pinnedRowCache.value = extractInitialPinnedRowCache(nextInitial.data)
                 composedCharts.value = []
                 chartRefreshEpoch++
+                closeChangeHistoryDrawer?.()
             }
             prevRowSnapshots =
                 options.flashUpdatedRows === false
@@ -1762,6 +1765,17 @@ export function useServerTable<
         findExternalRow,
         transport: resolvedTransport,
     })
+
+    const changeHistory = useChangeHistory<TCells>({
+        schema,
+        endpoints,
+        httpClient,
+        rows,
+        patchRows,
+        translator: pluginContext.t,
+        onError: options.onError,
+    })
+    closeChangeHistoryDrawer = changeHistory.closeDrawer
 
     const visibleExportColumnKeys = computed<string[]>(() =>
         liveSchema.value.columns
@@ -4243,6 +4257,7 @@ export function useServerTable<
             ai.actionProposal.value !== null ||
             tableActions.managedModal.value !== null ||
             activeDrawerRowKey.value !== null ||
+            changeHistory.activeRowKey.value !== null ||
             activeOverlays.value.size > 0,
     )
 
@@ -4399,6 +4414,7 @@ export function useServerTable<
             tableActions.managedModal.value !== null ||
             interactions.pendingInteractionConfirm.value !== null ||
             activeDrawerRowKey.value !== null ||
+            changeHistory.activeRowKey.value !== null ||
             activeOverlays.value.size > 0
         ) {
             return
@@ -5553,6 +5569,7 @@ export function useServerTable<
         remeasure,
         virtualChunkStats,
         ai,
+        changeHistory,
     }
 
     registerVirtualGridBridge<TCells>(result, {

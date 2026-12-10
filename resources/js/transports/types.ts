@@ -175,7 +175,7 @@ export class TableHttpError extends Error {
     }
 
     get isRowLocked(): boolean {
-        return this.status === 409 && this.code === 'row_locked'
+        return (this.status === 409 || this.status === 423) && this.code === 'row_locked'
     }
 
     get isTokenBudgetExceeded(): boolean {
@@ -398,6 +398,29 @@ export function buildRowDetailsUrl(template: string, rowKey: string): string {
         /\{rowKey\}|\{row_key\}|%7BrowKey%7D|%7Brow_key%7D/gi,
         encodeURIComponent(rowKey),
     )
+}
+
+export function buildRowHistoryUrl(
+    template: string,
+    rowKey: string,
+    query?: Record<string, string | number | null | undefined> | undefined,
+): string {
+    const base = buildRowDetailsUrl(template, rowKey)
+    if (!query) {
+        return base
+    }
+    const params = new URLSearchParams()
+    for (const [key, value] of Object.entries(query)) {
+        if (value !== undefined && value !== null && value !== '') {
+            params.set(key, String(value))
+        }
+    }
+    const qs = params.toString()
+    if (qs === '') {
+        return base
+    }
+    const separator = base.includes('?') ? '&' : '?'
+    return `${base}${separator}${qs}`
 }
 
 export interface BuildTreeChildrenUrlOptions {

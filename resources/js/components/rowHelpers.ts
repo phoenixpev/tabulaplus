@@ -5,7 +5,7 @@ import type {
     UseServerTableReturn,
 } from '../types/components'
 import type { ActionSchema, ColumnSchema, TableSchema, TransportMode } from '../types/schema'
-import type { TableRow } from '../types/wire'
+import type { TableEndpoints, TableRow } from '../types/wire'
 import { ACTION_VARIANT_CLASSES, ROW_TONE_CLASSES } from '../utils/styles'
 import { sanitizeSafeUrl } from '../utils/url'
 
@@ -234,6 +234,24 @@ export function resolveRowActionDisabledReason(
 ): string | null {
     const reason = row?._action_meta?.[action.key]?.disabled_reason
     return typeof reason === 'string' && reason.trim() !== '' ? reason : null
+}
+
+/** Returns true when the row change history trigger should be shown on the requested UI surface. */
+export function isRowHistoryActionVisible(
+    schema: Pick<TableSchema, 'capabilities' | 'change_history'>,
+    endpoints: Pick<TableEndpoints, 'row_history'>,
+    surface: 'row_actions' | 'context_menu',
+): boolean {
+    if (
+        schema.capabilities.change_history !== true ||
+        schema.change_history?.enabled !== true ||
+        !endpoints.row_history
+    ) {
+        return false
+    }
+    return surface === 'row_actions'
+        ? schema.change_history.show_in_row_actions_menu
+        : schema.change_history.show_in_context_menu
 }
 
 /** Navigates to a sanitized row `_url` via Inertia visit (when internal & inertia transport) or full location assign. */

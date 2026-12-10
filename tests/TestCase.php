@@ -9,6 +9,7 @@ use Tabula\Ai\AiFormattingSchemaBuilder;
 use Tabula\Ai\AiSchemaSanitizer;
 use Tabula\Ai\TableAiIntentRouter;
 use Tabula\Drivers\Preferences\DatabasePreferenceStore;
+use Tabula\History\ChangeHistoryContext;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Support\SchemaColumnCache;
 use Tabula\TableBuilder;
@@ -25,6 +26,7 @@ abstract class TestCase extends Orchestra
         AiFormattingSchemaBuilder::flushRequestCache();
         TableAiIntentRouter::flushRequestCache();
         DatabasePreferenceStore::flushRequestCache();
+        ChangeHistoryContext::flush();
         SchemaColumnCache::clear();
 
         parent::tearDown();
