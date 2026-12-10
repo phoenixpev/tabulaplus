@@ -105,6 +105,9 @@ export { default as TableGrid } from '@tabula/components/TableGrid.vue'
 export const TableImportModal = defineAsyncComponent(
     () => import('@tabula/components/TableImportModal.vue'),
 )
+export const TableImportTransformEditor = defineAsyncComponent(
+    () => import('@tabula/components/TableImportTransformEditor.vue'),
+)
 export const TableManagedModal = defineAsyncComponent(
     () => import('@tabula/components/TableManagedModal.vue'),
 )

@@ -56,6 +56,114 @@ final class ImportChildSheetResolver
     }
 
     /**
+     * Remap extracted companion sheets using profile sheet_mappings (sheet_name => childOrMatrixKey).
+     *
+     * @param  array<string, mixed>  $companionSheets
+     * @param  array<string, string>  $sheetMappings
+     * @return array<string, mixed>
+     */
+    public function remapCompanionSheets(
+        ImportConfig $importConfig,
+        array $companionSheets,
+        array $sheetMappings,
+        Request $request,
+    ): array {
+        if ($sheetMappings === [] || $companionSheets === []) {
+            return $companionSheets;
+        }
+
+        $childKeys = [];
+
+        foreach ($importConfig->resolveChildSheets($request) as $cs) {
+            $childKeys[$cs->getKey()] = true;
+        }
+
+        $matrixKeys = [];
+
+        foreach ($importConfig->getMatrixConfigs() as $mc) {
+            $matrixKeys[$mc->columnKey] = true;
+        }
+
+        /** @var array<string, array{sheet_name: string, headers: list<string>, rows: list<array<string, mixed>>}> $sheetsByName */
+        $sheetsByName = [];
+
+        foreach ((array) ($companionSheets['child'] ?? []) as $payload) {
+            if (is_array($payload) && is_string($payload['sheet_name'] ?? null)) {
+                $sheetsByName[mb_strtolower($payload['sheet_name'], 'UTF-8')] = $payload;
+            }
+        }
+
+        foreach ((array) ($companionSheets['matrix'] ?? []) as $payload) {
+            if (is_array($payload) && is_string($payload['sheet_name'] ?? null)) {
+                $sheetsByName[mb_strtolower($payload['sheet_name'], 'UTF-8')] = $payload;
+            }
+        }
+
+        foreach ((array) ($companionSheets['unmapped'] ?? []) as $payload) {
+            if (is_array($payload) && is_string($payload['sheet_name'] ?? null)) {
+                $sheetsByName[mb_strtolower($payload['sheet_name'], 'UTF-8')] = $payload;
+            }
+        }
+
+        $childData = is_array($companionSheets['child'] ?? null) ? $companionSheets['child'] : [];
+        $matrixData = is_array($companionSheets['matrix'] ?? null) ? $companionSheets['matrix'] : [];
+        $remappedRoleBySheet = [];
+
+        foreach ($sheetMappings as $sheetName => $targetKey) {
+            $normName = mb_strtolower(trim((string) $sheetName), 'UTF-8');
+
+            if ($normName === '' || ! isset($sheetsByName[$normName])) {
+                continue;
+            }
+
+            $sourcePayload = $sheetsByName[$normName];
+
+            if (isset($childKeys[$targetKey])) {
+                $childData[$targetKey] = [
+                    'sheet_name' => (string) $sourcePayload['sheet_name'],
+                    'key' => $targetKey,
+                    'headers' => array_values((array) ($sourcePayload['headers'] ?? [])),
+                    'rows' => array_values((array) ($sourcePayload['rows'] ?? [])),
+                ];
+                $remappedRoleBySheet[$normName] = ['role' => 'child', 'target_key' => $targetKey, 'total_rows' => count((array) ($sourcePayload['rows'] ?? []))];
+            } elseif (isset($matrixKeys[$targetKey])) {
+                $matrixData[$targetKey] = [
+                    'sheet_name' => (string) $sourcePayload['sheet_name'],
+                    'column_key' => $targetKey,
+                    'headers' => array_values((array) ($sourcePayload['headers'] ?? [])),
+                    'rows' => array_values((array) ($sourcePayload['rows'] ?? [])),
+                ];
+                $remappedRoleBySheet[$normName] = ['role' => 'matrix', 'target_key' => $targetKey, 'total_rows' => count((array) ($sourcePayload['rows'] ?? []))];
+            }
+        }
+
+        $detectedSheets = is_array($companionSheets['detected_sheets'] ?? null) ? $companionSheets['detected_sheets'] : [];
+
+        foreach ($detectedSheets as $idx => $meta) {
+            if (! is_array($meta) || ! is_string($meta['name'] ?? null)) {
+                continue;
+            }
+
+            $normMeta = mb_strtolower($meta['name'], 'UTF-8');
+
+            if (isset($remappedRoleBySheet[$normMeta])) {
+                $info = $remappedRoleBySheet[$normMeta];
+                $detectedSheets[$idx]['role'] = $info['role'];
+                $detectedSheets[$idx]['target_key'] = $info['target_key'];
+                $detectedSheets[$idx]['total_rows'] = $info['total_rows'];
+                $detectedSheets[$idx]['valid_rows'] = $info['total_rows'];
+                $detectedSheets[$idx]['invalid_rows'] = 0;
+            }
+        }
+
+        $companionSheets['child'] = $childData;
+        $companionSheets['matrix'] = $matrixData;
+        $companionSheets['detected_sheets'] = $detectedSheets;
+
+        return $companionSheets;
+    }
+
+    /**
      * Validate and resolve Matrix_* companion worksheets so authoritative selections override Sheet 1 before primary validation.
      *
      * @param  list<array<string, mixed>>  $rawRows

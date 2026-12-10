@@ -42,6 +42,7 @@ import type {
     ImportCommitPayload,
     ImportCommitResponse,
     ImportPreviewResponse,
+    ImportRepreviewPayload,
     ImportStatusResponse,
     IncludeSection,
     RowDetailPayload,
@@ -124,7 +125,8 @@ export interface MockRowDetailsCall {
 
 export interface MockImportPreviewCall {
     endpoint: string
-    formData: FormData
+    formData?: FormData | undefined
+    payload?: ImportRepreviewPayload | undefined
     options?: WriteRequestOptions | undefined
 }
 
@@ -1645,12 +1647,12 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
 
         async importPreview(
             endpoint: string,
-            formData: FormData,
+            payload: FormData | ImportRepreviewPayload,
             writeOptions?: WriteRequestOptions,
         ): Promise<ImportPreviewResponse> {
             const call: MockImportPreviewCall = {
                 endpoint,
-                formData,
+                ...(payload instanceof FormData ? { formData: payload } : { payload }),
                 ...(writeOptions !== undefined ? { options: writeOptions } : {}),
             }
             importPreviewCalls.push(call)

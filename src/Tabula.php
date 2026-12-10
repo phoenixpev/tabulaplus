@@ -17,6 +17,8 @@ use Tabula\Exports\ScheduledExport;
 use Tabula\FrozenSnapshots\Storage\ArrayFrozenSnapshotBlobStorage;
 use Tabula\FrozenSnapshots\Stores\ArrayFrozenSnapshotStore;
 use Tabula\History\Drivers\ArrayChangeHistoryDriver;
+use Tabula\Imports\Ingestion\ImportIngestionPipeline;
+use Tabula\Imports\Profiles\Stores\ArrayImportMappingProfileStore;
 
 /**
  * @method static TabulaManager extendPreferenceDriver(string $driver, Closure $callback)
@@ -66,6 +68,16 @@ use Tabula\History\Drivers\ArrayChangeHistoryDriver;
  * @method static ArrayAiPromptLibraryStore fakeAiPromptLibrary(?ArrayAiPromptLibraryStore $fake = null)
  * @method static TabulaManager extendAiTokenBudgetStore(string $driver, Closure $callback)
  * @method static array<string, Closure> aiTokenBudgetStoreExtensions()
+ * @method static TabulaManager extendImportProfileStore(string $driver, Closure $callback)
+ * @method static array<string, Closure> importProfileStoreExtensions()
+ * @method static ArrayImportMappingProfileStore fakeImportProfiles(array $profiles = [])
+ * @method static ?ArrayImportMappingProfileStore fakeImportProfileStore()
+ * @method static TabulaManager clearFakeImportProfiles()
+ * @method static TabulaManager extendImportIngestionSource(string $driver, Closure $callback)
+ * @method static array<string, Closure> importIngestionSourceExtensions()
+ * @method static TabulaManager registerImportIngestion(ImportIngestionPipeline $pipeline)
+ * @method static array<string, ImportIngestionPipeline> registeredImportIngestions()
+ * @method static TabulaManager clearRegisteredImportIngestions()
  * @method static TabulaManager resolveTenantUsing(Closure|string|null $resolver)
  * @method static Closure|string|null tenantResolver()
  * @method static TabulaManager clearTenantResolver()

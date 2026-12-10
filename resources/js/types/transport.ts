@@ -22,6 +22,7 @@ import type {
     ImportCommitPayload,
     ImportCommitResponse,
     ImportPreviewResponse,
+    ImportRepreviewPayload,
     ImportStatusResponse,
     IncludeSection,
     PaginationMeta,
@@ -191,7 +192,7 @@ export interface TableTransport<TRow extends TableRow = TableRow> {
 
     importPreview(
         endpoint: string,
-        formData: FormData,
+        payload: FormData | ImportRepreviewPayload,
         options?: WriteRequestOptions,
     ): Promise<ImportPreviewResponse>
 

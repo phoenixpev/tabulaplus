@@ -65,6 +65,7 @@ export interface TableCapabilities {
     context_menu: boolean
     exports: boolean
     imports: boolean
+    import_mapping_profiles: boolean
     printable: boolean
     reorderable: boolean
     shareable_snapshots: boolean
@@ -690,6 +691,70 @@ export interface ImportCompanionSheetSchema {
     sync_mode?: 'replace' | 'append' | 'upsert' | undefined
 }
 
+export type ImportTransformType =
+    | 'trim'
+    | 'lowercase'
+    | 'uppercase'
+    | 'titlecase'
+    | 'regex_replace'
+    | 'default_if_empty'
+    | 'parse_number'
+    | 'parse_boolean'
+    | 'format_date'
+    | 'map_values'
+    | 'split_delimiter'
+
+export type ImportMatchMode = 'insert_only' | 'upsert' | 'update_only' | 'skip_duplicates'
+
+export type ImportProfileVisibility = 'personal' | 'team' | 'preset'
+
+export interface ImportTransformRule {
+    type: ImportTransformType
+    params?: Record<string, unknown> | undefined
+}
+
+export interface ImportMappingProfile {
+    id: string
+    table_name?: string | undefined
+    name: string
+    description: string | null
+    visibility: ImportProfileVisibility
+    is_preset?: boolean | undefined
+    is_default: boolean
+    header_signature?: string | null | undefined
+    mapping: Record<string, string>
+    header_aliases: Record<string, string>
+    slot_mappings: Record<string, string[]>
+    sheet_mappings: Record<string, string>
+    transforms: Record<string, ImportTransformRule[]>
+    column_defaults: Record<string, string | number | boolean | null>
+    match_mode: ImportMatchMode
+    can_edit?: boolean | undefined
+    can_delete?: boolean | undefined
+    owner_id?: string | null | undefined
+    tenant_scope?: string | null | undefined
+    created_at?: string | null | undefined
+    updated_at?: string | null | undefined
+}
+
+export interface ImportMappingProfileSchemaConfig {
+    enabled: boolean
+    can_manage: boolean
+    can_share: boolean
+    store_server_backed: boolean
+    auto_apply_threshold: number | null
+    max_profiles_per_table: number
+    allow_custom_transforms: boolean
+    allow_default_values: boolean
+    allow_match_mode_override: boolean
+    default_match_mode: ImportMatchMode
+    available_transforms: ImportTransformType[]
+    available_match_modes: ImportMatchMode[]
+    upsert_by: string[]
+    preset_profiles: ImportMappingProfile[]
+    max_transforms_per_column?: number | undefined
+}
+
 export interface ImportSchema {
     formats: string[]
     max_rows: number
@@ -697,6 +762,7 @@ export interface ImportSchema {
     columns: ImportColumnSchema[]
     default_xlsx_layout?: XlsxMultiSelectMode | undefined
     companion_sheets?: ImportCompanionSheetSchema[] | undefined
+    mapping_profiles?: ImportMappingProfileSchemaConfig | null | undefined
 }
 
 export interface LinkedFromSchema {

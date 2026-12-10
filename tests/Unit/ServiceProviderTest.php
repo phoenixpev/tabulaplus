@@ -37,6 +37,10 @@ use Tabula\Enums\TransportMode;
 use Tabula\Enums\WrapMode;
 use Tabula\Exceptions\AmbiguousTableRouteException;
 use Tabula\FrozenSnapshots\Stores\ArrayFrozenSnapshotStore;
+use Tabula\Imports\Ingestion\ImportIngestionConfig;
+use Tabula\Imports\Ingestion\ImportIngestionPipeline;
+use Tabula\Imports\Profiles\ImportMappingProfileData;
+use Tabula\Imports\Profiles\Stores\ArrayImportMappingProfileStore;
 use Tabula\TableConfig;
 use Tabula\TableContext;
 use Tabula\Tabula;
@@ -128,6 +132,14 @@ final class ServiceProviderTest extends TestCase
         $this->assertFalse(Tabula::config('attachments.enabled'));
         $this->assertSame('json_column', Tabula::config('attachments.default_provider'));
         $this->assertSame('null', Tabula::config('attachments.scan.driver'));
+        $this->assertSame('null', Tabula::config('imports.profiles.driver'));
+        $this->assertFalse(Tabula::config('imports.profiles.allow_team_sharing'));
+        $this->assertSame(0.85, Tabula::config('imports.profiles.auto_apply_threshold'));
+        $this->assertSame(25, Tabula::config('imports.profiles.max_per_user_per_table'));
+        $this->assertSame('null', Tabula::config('imports.ingestion.driver'));
+        $this->assertSame(60, Tabula::config('imports.ingestion.stale_processing_minutes'));
+        $this->assertSame(168, Tabula::config('imports.ingestion.dedup_window_hours'));
+        $this->assertNull(Tabula::config('imports.ingestion.retention_days'));
     }
 
     public function test_registers_generate_table_command_without_eager_generator_bindings(): void
@@ -139,12 +151,13 @@ final class ServiceProviderTest extends TestCase
         $this->assertArrayHasKey('tabula:generate', $commands);
         $this->assertArrayHasKey('tabula:ai-eval', $commands);
         $this->assertArrayHasKey('make:table', $commands);
+        $this->assertArrayHasKey('tabula:run-import-ingestion', $commands);
 
         $tabulaCommands = array_filter(
             array_keys($commands),
             static fn (string $name): bool => str_starts_with($name, 'tabula:') || str_starts_with($name, 'make:table'),
         );
-        $this->assertCount(16, $tabulaCommands);
+        $this->assertCount(17, $tabulaCommands);
     }
 
     public function test_registers_driver_extensions_on_tabula_manager(): void
@@ -161,6 +174,8 @@ final class ServiceProviderTest extends TestCase
         $frozenBlobCallback = static fn (): string => 'frozen_blob';
         $attProviderCallback = static fn (): string => 'att_provider';
         $attScannerCallback = static fn (): string => 'att_scanner';
+        $profileStoreCallback = static fn (): string => 'profile_store';
+        $ingestionSourceCallback = static fn (): string => 'ingestion_source';
 
         Tabula::extendPreferenceDriver('redis', $prefCallback);
         Tabula::extendStateDriver('cookie', $stateCallback);
@@ -174,6 +189,8 @@ final class ServiceProviderTest extends TestCase
         Tabula::extendFrozenSnapshotBlobStorage('custom_fs_blob', $frozenBlobCallback);
         Tabula::extendAttachmentProvider('custom_att_provider', $attProviderCallback);
         Tabula::extendAttachmentScanner('custom_att_scanner', $attScannerCallback);
+        Tabula::extendImportProfileStore('custom_profiles', $profileStoreCallback);
+        Tabula::extendImportIngestionSource('custom_sftp', $ingestionSourceCallback);
 
         $this->assertSame(['redis' => $prefCallback], Tabula::preferenceDriverExtensions());
         $this->assertSame(['cookie' => $stateCallback], Tabula::stateDriverExtensions());
@@ -187,6 +204,33 @@ final class ServiceProviderTest extends TestCase
         $this->assertSame(['custom_fs_blob' => $frozenBlobCallback], Tabula::frozenSnapshotBlobStorageExtensions());
         $this->assertSame(['custom_att_provider' => $attProviderCallback], Tabula::attachmentProviderExtensions());
         $this->assertSame(['custom_att_scanner' => $attScannerCallback], Tabula::attachmentScannerExtensions());
+        $this->assertSame(['custom_profiles' => $profileStoreCallback], Tabula::importProfileStoreExtensions());
+        $this->assertSame(['custom_sftp' => $ingestionSourceCallback], Tabula::importIngestionSourceExtensions());
+
+        $fakeStore = Tabula::fakeImportProfiles([
+            new ImportMappingProfileData(id: 'p1', tableName: 'orders', name: 'Seed', mapping: ['order_number' => 'Order']),
+        ]);
+        $this->assertInstanceOf(ArrayImportMappingProfileStore::class, $fakeStore);
+        $this->assertSame($fakeStore, Tabula::fakeImportProfileStore());
+        Tabula::clearFakeImportProfiles();
+        $this->assertNull(Tabula::fakeImportProfileStore());
+
+        $dummyTableClass = (new class extends AbstractTable
+        {
+            public function columns(): array
+            {
+                return [];
+            }
+        })::class;
+        $pipeline = ImportIngestionPipeline::make(
+            'orders_drop',
+            $dummyTableClass,
+            ImportIngestionConfig::make('orders_drop')->disk('local'),
+        );
+        Tabula::registerImportIngestion($pipeline);
+        $this->assertArrayHasKey('orders_drop', Tabula::registeredImportIngestions());
+        Tabula::clearRegisteredImportIngestions();
+        $this->assertSame([], Tabula::registeredImportIngestions());
     }
 
     public function test_loads_english_translations_under_tabula_namespace(): void
@@ -712,6 +756,7 @@ final class ServiceProviderTest extends TestCase
             'tabula-frozen-snapshots-migrations',
             'tabula-break-glass-migrations',
             'tabula-comments-migrations',
+            'tabula-import-profiles-migrations',
             'tabula-stubs',
         ];
 
@@ -821,6 +866,17 @@ final class ServiceProviderTest extends TestCase
         $this->assertStringEndsWith('_create_tabula_comment_mentions_table.php', $commentDestinations[1]);
         $this->assertStringEndsWith('_create_tabula_comment_reads_table.php', $commentDestinations[2]);
 
+        $importProfileMigrations = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, 'tabula-import-profiles-migrations');
+        $this->assertCount(1, $importProfileMigrations);
+        $importProfileDest = array_values($importProfileMigrations)[0];
+        $this->assertStringEndsWith('_create_tabula_import_mapping_profiles_table.php', $importProfileDest);
+        $this->assertNotSame(basename($destination), basename($importProfileDest));
+
+        foreach ($baseMigrations as $from => $to) {
+            $this->assertStringNotContainsString('create_tabula_import_mapping_profiles_table', $from);
+            $this->assertStringNotContainsString('create_tabula_import_mapping_profiles_table', $to);
+        }
+
         $allMigrationPrefixes = [
             substr(basename($destination), 0, 17),
             substr(basename($historyDestination), 0, 17),
@@ -829,8 +885,9 @@ final class ServiceProviderTest extends TestCase
             substr(basename($commentDestinations[0]), 0, 17),
             substr(basename($commentDestinations[1]), 0, 17),
             substr(basename($commentDestinations[2]), 0, 17),
+            substr(basename($importProfileDest), 0, 17),
         ];
-        $this->assertCount(7, array_unique($allMigrationPrefixes));
+        $this->assertCount(8, array_unique($allMigrationPrefixes));
     }
 
     public function test_fake_frozen_snapshots_configures_array_store_and_blob_drivers(): void

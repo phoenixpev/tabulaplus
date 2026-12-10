@@ -21,6 +21,12 @@ final class ActorResolver
             return 'user:'.(is_scalar($identifier) ? (string) $identifier : '');
         }
 
+        $attributeActor = $request->attributes->get('tabula.actor_id');
+
+        if (is_string($attributeActor) && trim($attributeActor) !== '') {
+            return trim($attributeActor);
+        }
+
         if ($request->hasSession()) {
             return 'session:'.$request->session()->getId();
         }
