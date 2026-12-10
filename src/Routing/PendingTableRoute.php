@@ -13,6 +13,7 @@ use Illuminate\Support\Str;
 use Tabula\AbstractTable;
 use Tabula\Http\Controllers\TableActionController;
 use Tabula\Http\Controllers\TableAiController;
+use Tabula\Http\Controllers\TableCommentsController;
 use Tabula\Http\Controllers\TableEmbedController;
 use Tabula\Http\Controllers\TableExportController;
 use Tabula\Http\Controllers\TableFilterOptionsController;
@@ -217,6 +218,11 @@ final class PendingTableRoute
         return $this->except(['ai']);
     }
 
+    public function withoutComments(): self
+    {
+        return $this->except(['comments']);
+    }
+
     public function register(): void
     {
         if ($this->registered) {
@@ -255,6 +261,8 @@ final class PendingTableRoute
         $importStatusUri = "{$importUri}/{importId}";
         $filterOptionsUri = $baseUri === '' ? 'filters/{filter}/options' : "{$baseUri}/filters/{filter}/options";
         $rowDetailsUri = $baseUri === '' ? 'row/{rowKey}/details' : "{$baseUri}/row/{rowKey}/details";
+        $commentsIndexUri = $baseUri === '' ? 'row/{rowKey}/comments' : "{$baseUri}/row/{rowKey}/comments";
+        $commentsMentionsUri = $baseUri === '' ? 'comments/mentions' : "{$baseUri}/comments/mentions";
         $treeChildrenUri = $baseUri === '' ? 'tree/{rowKey}/children' : "{$baseUri}/tree/{rowKey}/children";
         $aiQueryUri = $baseUri === '' ? 'ai/query' : "{$baseUri}/ai/query";
         $aiChartResolveUri = $baseUri === '' ? 'ai/chart-resolve' : "{$baseUri}/ai/chart-resolve";
@@ -275,7 +283,7 @@ final class PendingTableRoute
         $aiPromptItemUri = "{$aiPromptsUri}/{promptId}";
         $scopedUri = $baseUri === '' ? 'scoped/{scope}' : "{$baseUri}/scoped/{scope}";
 
-        $enabled = $this->resolveEnabledEndpoints();
+        $enabled = $this->resolveEnabledEndpoints($tableConfig->hasComments());
         $ownAttributes = $this->buildOwnGroupAttributes($localName);
 
         $groupAttributes = $this->router->getGroupStack() === $this->capturedGroupStack || $this->capturedLastGroup === []
@@ -307,6 +315,8 @@ final class PendingTableRoute
             $importStatusUri,
             $filterOptionsUri,
             $rowDetailsUri,
+            $commentsIndexUri,
+            $commentsMentionsUri,
             $treeChildrenUri,
             $aiQueryUri,
             $aiChartResolveUri,
@@ -456,6 +466,18 @@ final class PendingTableRoute
                 $rowDetailsRoute = $this->router->get($rowDetailsUri, TableRowDetailController::class)->name('row.details');
                 $this->applyRouteOptions($rowDetailsRoute, 'row.details', $getThrottle);
                 $endpoints['row.details'] = (string) $rowDetailsRoute->getName();
+            }
+
+            if ($enabled['comments.index']) {
+                $commentsIndexRoute = $this->router->get($commentsIndexUri, [TableCommentsController::class, 'index'])->name('comments.index');
+                $this->applyRouteOptions($commentsIndexRoute, 'comments.index', $getThrottle);
+                $endpoints['comments.index'] = (string) $commentsIndexRoute->getName();
+            }
+
+            if ($enabled['comments.mentions']) {
+                $commentsMentionsRoute = $this->router->get($commentsMentionsUri, [TableCommentsController::class, 'mentions'])->name('comments.mentions');
+                $this->applyRouteOptions($commentsMentionsRoute, 'comments.mentions', $getThrottle);
+                $endpoints['comments.mentions'] = (string) $commentsMentionsRoute->getName();
             }
 
             if ($enabled['tree.children']) {
@@ -633,6 +655,8 @@ final class PendingTableRoute
             'scoped.import.status' => ['get', "{$scopedUri}/import/{importId}", 'importStatus'],
             'scoped.filter.options' => ['get', "{$scopedUri}/filters/{filter}/options", 'filterOptions'],
             'scoped.row.details' => ['get', "{$scopedUri}/row/{rowKey}/details", 'rowDetails'],
+            'scoped.comments.index' => ['get', "{$scopedUri}/row/{rowKey}/comments", 'commentsIndex'],
+            'scoped.comments.mentions' => ['get', "{$scopedUri}/comments/mentions", 'commentsMentions'],
             'scoped.tree.children' => ['get', "{$scopedUri}/tree/{rowKey}/children", 'treeChildren'],
             'scoped.ai.query' => ['post', "{$scopedUri}/ai/query", 'aiQuery'],
             'scoped.ai.chart_resolve' => ['post', "{$scopedUri}/ai/chart-resolve", 'aiChartResolve'],
@@ -672,7 +696,7 @@ final class PendingTableRoute
     /**
      * @return array<string, bool>
      */
-    private function resolveEnabledEndpoints(): array
+    private function resolveEnabledEndpoints(bool $commentsConfigured = false): array
     {
         $enabled = [
             'page' => $this->hasPage,
@@ -696,6 +720,8 @@ final class PendingTableRoute
             'import.status' => true,
             'filter.options' => true,
             'row.details' => true,
+            'comments.index' => $commentsConfigured,
+            'comments.mentions' => $commentsConfigured,
             'tree.children' => true,
             'ai.query' => true,
             'ai.chart_resolve' => true,
@@ -735,6 +761,8 @@ final class PendingTableRoute
             'scoped.import.status' => true,
             'scoped.filter.options' => true,
             'scoped.row.details' => true,
+            'scoped.comments.index' => $commentsConfigured,
+            'scoped.comments.mentions' => $commentsConfigured,
             'scoped.tree.children' => true,
             'scoped.ai.query' => true,
             'scoped.ai.chart_resolve' => true,
@@ -765,6 +793,9 @@ final class PendingTableRoute
             $enabled['lock.release'] = $enabled['set'] || in_array('lock.release', $this->only, true);
             $enabled['filter.options'] = in_array('filter.options', $this->only, true);
             $enabled['row.details'] = in_array('row.details', $this->only, true);
+            $commentsGroupEnabled = in_array('comments', $this->only, true);
+            $enabled['comments.index'] = $commentsConfigured && ($commentsGroupEnabled || in_array('comments.index', $this->only, true));
+            $enabled['comments.mentions'] = $commentsConfigured && ($commentsGroupEnabled || in_array('comments.mentions', $this->only, true));
             $enabled['tree.children'] = in_array('tree.children', $this->only, true);
 
             $actionGroupEnabled = in_array('action', $this->only, true);
@@ -814,9 +845,13 @@ final class PendingTableRoute
 
             foreach (array_keys($enabled) as $ep) {
                 if (str_starts_with($ep, 'scoped.')) {
-                    $enabled[$ep] = $scopedEnabled
+                    $isCommentEndpoint = $ep === 'scoped.comments.index' || $ep === 'scoped.comments.mentions';
+                    $enabled[$ep] = (! $isCommentEndpoint || $commentsConfigured) && (
+                        $scopedEnabled
                         || ($scopedAiWildcard && str_starts_with($ep, 'scoped.ai.'))
-                        || in_array($ep, $this->only, true);
+                        || ($isCommentEndpoint && $commentsGroupEnabled)
+                        || in_array($ep, $this->only, true)
+                    );
                 }
             }
         }
@@ -909,6 +944,13 @@ final class PendingTableRoute
             $enabled['scoped.import.status'] = false;
         }
 
+        if (in_array('comments', $this->except, true)) {
+            $enabled['comments.index'] = false;
+            $enabled['comments.mentions'] = false;
+            $enabled['scoped.comments.index'] = false;
+            $enabled['scoped.comments.mentions'] = false;
+        }
+
         foreach ([
             'import.template',
             'import.preview',
@@ -916,6 +958,8 @@ final class PendingTableRoute
             'import.status',
             'filter.options',
             'row.details',
+            'comments.index',
+            'comments.mentions',
             'tree.children',
             'ai.query',
             'ai.chart_resolve',
@@ -1030,6 +1074,13 @@ final class PendingTableRoute
             }
         }
 
+        if (! $commentsConfigured) {
+            $enabled['comments.index'] = false;
+            $enabled['comments.mentions'] = false;
+            $enabled['scoped.comments.index'] = false;
+            $enabled['scoped.comments.mentions'] = false;
+        }
+
         return $enabled;
     }
 
@@ -1082,8 +1133,16 @@ final class PendingTableRoute
             $route->scopeBindings();
         }
 
-        if (in_array($endpoint, ['get', 'scoped.get', 'tree.children', 'scoped.tree.children'], true) && $getThrottle !== null) {
+        if (in_array($endpoint, ['get', 'scoped.get', 'tree.children', 'scoped.tree.children', 'comments.index', 'scoped.comments.index'], true) && $getThrottle !== null) {
             $route->middleware("throttle:{$getThrottle}");
+        }
+
+        if (in_array($endpoint, ['comments.mentions', 'scoped.comments.mentions'], true)) {
+            $throttle = $this->resolveConfiguredThrottle('tabula.routing.comments_mentions_throttle', '60,1');
+
+            if ($throttle !== null) {
+                $route->middleware("throttle:{$throttle}");
+            }
         }
 
         if (in_array($endpoint, ['action.preview', 'scoped.action.preview'], true)) {

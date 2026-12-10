@@ -38,6 +38,7 @@ import type {
     ModalActionSchema,
     PinPosition,
     QuickCreateSchema,
+    TableCommentsSchema,
     TableDensity,
     TableFormulasSchema,
     TableSchema,
@@ -109,6 +110,7 @@ import type {
     BatchComponentInteractionResponse,
     BulkActionBatchStatus,
     BulkActionDryRunResponse,
+    CommentItem,
     ComponentInteractionError,
     ComponentInteractionResponse,
     ConditionalFormattingRule,
@@ -120,6 +122,7 @@ import type {
     FormulaDiagnosticSchema,
     FormulaSaveSetPayload,
     ImportPreviewResponse,
+    MentionCandidateItem,
     PaginationMeta,
     RowDetailPayload,
     RowLockInfo,
@@ -215,6 +218,8 @@ export type TableIconName =
     | 'scale'
     | 'microphone'
     | 'stop'
+    | 'messageSquare'
+    | 'checkCircle'
     | (string & {})
 
 export type TabulaIconEntry = Component
@@ -307,6 +312,8 @@ export interface DataTableUiClasses {
     quickCreateAiBanner?: string | undefined
     aiOutlierCards?: string | undefined
     aiWhatIfDrawer?: string | undefined
+    commentsDrawer?: string | undefined
+    commentsPopover?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -1280,6 +1287,75 @@ export interface UseTableAiReturn<
     cancelAiRequests: () => void
 }
 
+export type CommentsStatusFilter = 'all' | 'unresolved' | 'resolved'
+
+export interface CommentPopoverAnchorRect {
+    top: number
+    left: number
+    width: number
+    height: number
+}
+
+export interface ActiveCommentPopoverState {
+    rowKey: string
+    columnKey: string
+    anchorRect: CommentPopoverAnchorRect
+}
+
+export interface CreateCommentInput {
+    rowKey: string
+    columnKey?: string | null | undefined
+    parentId?: string | null | undefined
+    body: string
+    mentionIds?: readonly string[] | undefined
+}
+
+export interface UseTableCommentsReturn {
+    isEnabled: ComputedRef<boolean>
+    config: ComputedRef<TableCommentsSchema | null>
+    activeDrawerRowKey: Readonly<Ref<string | null>>
+    activeColumnFilter: Readonly<Ref<string | null>>
+    activeStatusFilter: Readonly<Ref<CommentsStatusFilter>>
+    activePopover: Readonly<Ref<ActiveCommentPopoverState | null>>
+    threads: Readonly<Ref<readonly CommentItem[]>>
+    nextCursor: Readonly<Ref<string | null>>
+    hasMore: Readonly<Ref<boolean>>
+    isLoading: Readonly<Ref<boolean>>
+    isLoadingMore: Readonly<Ref<boolean>>
+    isSubmitting: Readonly<Ref<boolean>>
+    error: Readonly<Ref<string | null>>
+    fieldErrors: Readonly<Ref<Record<string, string[]>>>
+    openRowComments: (rowKey: string, columnKey?: string | null) => Promise<void>
+    openCellPopover: (
+        rowKey: string,
+        columnKey: string,
+        anchorEl: HTMLElement | CommentPopoverAnchorRect,
+    ) => Promise<void>
+    promotePopoverToDrawer: (columnKey?: string | null) => Promise<void>
+    setColumnFilter: (columnKey: string | null) => Promise<void>
+    setStatusFilter: (status: CommentsStatusFilter) => Promise<void>
+    loadMore: () => Promise<void>
+    refresh: () => Promise<void>
+    closeComments: () => void
+    createComment: (input: CreateCommentInput) => Promise<CommentItem | null>
+    updateComment: (
+        rowKey: string,
+        commentId: string,
+        body: string,
+        mentionIds?: readonly string[],
+    ) => Promise<CommentItem | null>
+    deleteComment: (rowKey: string, commentId: string) => Promise<boolean>
+    resolveThread: (rowKey: string, commentId: string) => Promise<CommentItem | null>
+    reopenThread: (rowKey: string, commentId: string) => Promise<CommentItem | null>
+    markRowRead: (rowKey: string) => Promise<void>
+    searchMentionCandidates: (
+        rowKey: string,
+        query: string,
+        signal?: AbortSignal,
+    ) => Promise<readonly MentionCandidateItem[]>
+    clearError: () => void
+}
+
 export interface UseServerTableReturn<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 > {
@@ -1590,6 +1666,7 @@ export interface UseServerTableReturn<
     remeasure: () => void
     virtualChunkStats: ComputedRef<VirtualChunkStats>
     ai: UseTableAiReturn<TCells>
+    comments: UseTableCommentsReturn
 }
 
 export interface FormulaInputPayload {

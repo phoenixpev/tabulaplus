@@ -4,7 +4,7 @@ Large operational tables fail either by starving the database with unbounded `CO
 
 ---
 
-## Built-In Filter Types (10 Classes)
+## Built-In Filter Types (11 Classes)
 
 All filters extend `Tabula\Filters\Filter` and inherit `column()`, `jsonPath()`, `dependsOn()`, `clearOnParentChange()`, `disabledWhenParentEmpty()`, `query()`, `default()`, `placeholder()`, `visible()`, and `meta()`:
 
@@ -20,6 +20,7 @@ All filters extend `Tabula\Filters\Filter` and inherit `column()`, `jsonPath()`,
 | `CallbackFilter` | Custom input (`inputType('text'\|'number'\|'date'\|'select')`, `rules()`, `options()`, `query()`) |
 | `QueryBuilderFilter` | Nested AND/OR boolean rule builder (`fields(list<RuleField>)`, `maxDepth(2)`, `maxRules(15)`) |
 | `ApprovalFilter` | Multi-stage approval filter (`ApprovalFilter::make('approval_status', $chain)` for `pending_my_approval`, `pending_any`, `overdue`, `approved`, `rejected`, `stage:{key}`; or `ApprovalFilter::pendingMyApproval($chain)` boolean toggle) |
+| `CommentsFilter` | Contextual comments filter with SQL `EXISTS` pushdown (`CommentsFilter::make('comments')` select with `unresolved`, `resolved`, `any`, `none`, `mentioned_me`, `unread` — customizable via `modes([...])`; or boolean toggles `CommentsFilter::hasUnresolved()` / `CommentsFilter::mentionedMe()`). Automatically omits `mentioned_me`/`unread` for guests, omits `unread` when `trackUnread(false)`, and skips execution on `embed` endpoints |
 
 ### Rolling `DatePreset`s & `DateRangeFilter`
 

@@ -31,6 +31,8 @@ use Tabula\Ai\Prompts\AiPromptLibraryManager;
 use Tabula\Ai\Prompts\AiPromptTemplateData;
 use Tabula\Alerts\AlertConfig;
 use Tabula\Columns\Column;
+use Tabula\Comments\CommentsConfig;
+use Tabula\Comments\DTO\CommentData;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ExpandableRow;
 use Tabula\Exports\ExportConfig;
@@ -934,6 +936,242 @@ final class PolicyResolver
         return $aiConfig->isAuthorized($request);
     }
 
+    public static function authorizeViewComments(
+        CommentsConfig $commentsConfig,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $row = null,
+    ): bool {
+        return self::evaluateCommentAbility(
+            ability: 'viewComments',
+            override: $commentsConfig->getAuthorizeView(),
+            commentsConfig: $commentsConfig,
+            table: $table,
+            config: $config,
+            request: $request,
+            row: $row,
+            comment: null,
+        );
+    }
+
+    public static function authorizeCreateComment(
+        CommentsConfig $commentsConfig,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $row = null,
+    ): bool {
+        return self::evaluateCommentAbility(
+            ability: 'createComment',
+            override: $commentsConfig->getAuthorizeCreate(),
+            commentsConfig: $commentsConfig,
+            table: $table,
+            config: $config,
+            request: $request,
+            row: $row,
+            comment: null,
+        );
+    }
+
+    public static function authorizeModerateComment(
+        CommentsConfig $commentsConfig,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $row = null,
+    ): bool {
+        return self::evaluateCommentAbility(
+            ability: 'moderateComment',
+            override: $commentsConfig->getAuthorizeModerate(),
+            commentsConfig: $commentsConfig,
+            table: $table,
+            config: $config,
+            request: $request,
+            row: $row,
+            comment: null,
+        );
+    }
+
+    public static function authorizeResolveComment(
+        CommentsConfig $commentsConfig,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $row = null,
+        ?CommentData $comment = null,
+    ): bool {
+        if (! $commentsConfig->allowsResolve()) {
+            return false;
+        }
+
+        if ($comment !== null && $comment->parentId !== null) {
+            return false;
+        }
+
+        return self::evaluateCommentAbility(
+            ability: 'resolveComment',
+            override: $commentsConfig->getAuthorizeResolve(),
+            commentsConfig: $commentsConfig,
+            table: $table,
+            config: $config,
+            request: $request,
+            row: $row,
+            comment: $comment,
+        );
+    }
+
+    private static function evaluateCommentAbility(
+        string $ability,
+        Closure|string|bool|null $override,
+        CommentsConfig $commentsConfig,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $row,
+        ?CommentData $comment,
+    ): bool {
+        if (is_bool($override)) {
+            return $override;
+        }
+
+        $user = $request->user();
+        $userId = $user !== null && method_exists($user, 'getAuthIdentifier')
+            ? (string) $user->getAuthIdentifier()
+            : 'guest';
+        $rowCacheId = match (true) {
+            $row instanceof Model => $row::class.':'.(string) ($row->getKey() ?? spl_object_id($row)),
+            is_object($row) => $row::class.':'.spl_object_id($row),
+            $row !== null => 'val:'.hash('sha256', (string) json_encode($row, JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR)),
+            default => '',
+        };
+        $commentKey = $comment !== null ? $comment->id : '';
+        $cacheKey = 'comment|'.spl_object_id($commentsConfig).'|'.spl_object_id($table)."|{$userId}|{$ability}|{$rowCacheId}|{$commentKey}";
+
+        self::$memo ??= new WeakMap;
+        $bucket = self::$memo[$request] ?? [];
+
+        if (array_key_exists($cacheKey, $bucket)) {
+            return $bucket[$cacheKey];
+        }
+
+        $allowed = self::resolveCommentAbilityUncached(
+            ability: $ability,
+            override: $override,
+            commentsConfig: $commentsConfig,
+            table: $table,
+            config: $config,
+            request: $request,
+            row: $row,
+            comment: $comment,
+            userId: $userId,
+        );
+
+        $bucket = self::$memo[$request] ?? [];
+        $bucket[$cacheKey] = $allowed;
+        self::$memo[$request] = $bucket;
+
+        return $allowed;
+    }
+
+    private static function resolveCommentAbilityUncached(
+        string $ability,
+        Closure|string|bool|null $override,
+        CommentsConfig $commentsConfig,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $row,
+        ?CommentData $comment,
+        string $userId,
+    ): bool {
+        $user = $request->user();
+
+        if ($override instanceof Closure) {
+            return (bool) ($ability === 'resolveComment'
+                ? $override($request, $row, $comment)
+                : $override($request, $row));
+        }
+
+        if (is_string($override) && $override !== '') {
+            if ($config->usesPolicy()) {
+                return $row === null
+                    ? self::allowsSchemaLevel($request, $config, $table, $override)
+                    : self::allows($request, $config, $table, $override, $row);
+            }
+
+            [$modelClass] = self::resolveModelClass($table);
+
+            return Gate::forUser($user)->allows($override, $row ?? $modelClass);
+        }
+
+        if ($config->usesPolicy()) {
+            [$modelClass, $failed] = self::resolveModelClass($table);
+
+            if (! $failed) {
+                $policy = self::resolvePolicyInstance($request, $config, $modelClass);
+
+                if ($policy !== null) {
+                    if (self::resolvePolicyBeforeMeta($policy::class)['exists']) {
+                        $before = self::invokePolicyBefore($policy, $user, $ability);
+
+                        if (is_bool($before)) {
+                            return $before;
+                        }
+
+                        if ($before instanceof AccessResponse) {
+                            return $before->allowed();
+                        }
+                    }
+
+                    $meta = self::resolvePolicyMethodMeta($policy::class, $ability);
+
+                    if ($meta['exists']) {
+                        if ($user === null && ! $meta['firstAllowsNull']) {
+                            return false;
+                        }
+
+                        if (
+                            $row === null
+                            && ($meta['requiredParams'] >= 2 || ($meta['secondIsClassParam'] && ! $meta['secondAllowsNull']))
+                        ) {
+                            return true;
+                        }
+
+                        $raw = self::invokePolicyMethodRaw(
+                            $policy,
+                            $ability,
+                            $user,
+                            $row,
+                            $modelClass,
+                            $comment,
+                        );
+
+                        return $raw instanceof AccessResponse ? $raw->allowed() : (bool) $raw;
+                    }
+                }
+
+                if (Gate::has($ability)) {
+                    $target = $row ?? $modelClass ?? $config->getPolicyClass();
+
+                    return Gate::forUser($user)->allows($ability, $target);
+                }
+            }
+        }
+
+        return match ($ability) {
+            'viewComments' => true,
+            'createComment' => $user !== null,
+            'moderateComment' => false,
+            'resolveComment' => $user !== null && (
+                self::authorizeModerateComment($commentsConfig, $table, $config, $request, $row)
+                || ($comment !== null && $comment->authorId === $userId)
+                || self::authorizeCreateComment($commentsConfig, $table, $config, $request, $row)
+            ),
+            default => false,
+        };
+    }
+
     public static function authorizeReorder(
         AbstractTable $table,
         TableConfig $config,
@@ -1305,7 +1543,7 @@ final class PolicyResolver
         if ($policy !== null) {
             $meta = self::resolvePolicyMethodMeta($policy::class, $ability);
 
-            if ($meta['exists'] && $meta['requiredParams'] >= 2) {
+            if ($meta['exists'] && ($meta['requiredParams'] >= 2 || ($meta['secondIsClassParam'] && ! $meta['secondAllowsNull']))) {
                 if (self::resolvePolicyBeforeMeta($policy::class)['exists']) {
                     $before = self::invokePolicyBefore($policy, $request->user(), $ability);
 
@@ -1316,6 +1554,10 @@ final class PolicyResolver
                     if ($before instanceof AccessResponse) {
                         return $before->allowed();
                     }
+                }
+
+                if ($request->user() === null && ! $meta['firstAllowsNull']) {
+                    return false;
                 }
 
                 return true;
@@ -1787,6 +2029,7 @@ final class PolicyResolver
         mixed $user,
         mixed $model,
         ?string $modelClass,
+        mixed $extraArg = null,
     ): mixed {
         $meta = self::resolvePolicyMethodMeta($policy::class, $ability);
 
@@ -1795,6 +2038,26 @@ final class PolicyResolver
         }
 
         if ($user === null && ! $meta['firstAllowsNull']) {
+            return false;
+        }
+
+        if ($meta['paramCount'] >= 3 && $extraArg !== null) {
+            if ($model === null && $meta['secondIsClassParam'] && ! $meta['secondAllowsNull']) {
+                return false;
+            }
+
+            $arg2 = ($model === null && $meta['secondIsClassParam'] && $meta['secondAllowsNull'])
+                ? null
+                : ($model ?? $modelClass);
+
+            if ($arg2 !== null || $meta['secondAllowsNull']) {
+                return $policy->{$ability}($user, $arg2, $extraArg);
+            }
+
+            return false;
+        }
+
+        if ($extraArg === null && $meta['requiredParams'] >= 3) {
             return false;
         }
 

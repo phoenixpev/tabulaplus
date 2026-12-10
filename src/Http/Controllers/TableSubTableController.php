@@ -31,6 +31,7 @@ final class TableSubTableController
         private readonly ?TableLockController $lockController = null,
         private readonly ?TableTreeChildrenController $treeChildrenController = null,
         private readonly ?TableAiController $aiController = null,
+        private readonly ?TableCommentsController $commentsController = null,
     ) {}
 
     public function get(Request $request): Response
@@ -133,6 +134,22 @@ final class TableSubTableController
     public function rowDetails(Request $request): Response
     {
         return $this->dispatch($request, fn (AbstractTable $table): JsonResponse => $this->rowDetailController->handleForTable($table, $request));
+    }
+
+    public function commentsIndex(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveCommentsController()->handleIndexForTable($table, $request),
+        );
+    }
+
+    public function commentsMentions(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveCommentsController()->handleMentionsForTable($table, $request),
+        );
     }
 
     public function treeChildren(Request $request): Response
@@ -315,6 +332,11 @@ final class TableSubTableController
     private function resolveAiController(): TableAiController
     {
         return $this->aiController ?? Container::getInstance()->make(TableAiController::class);
+    }
+
+    private function resolveCommentsController(): TableCommentsController
+    {
+        return $this->commentsController ?? Container::getInstance()->make(TableCommentsController::class);
     }
 
     /**

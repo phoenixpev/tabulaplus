@@ -13,6 +13,9 @@ use Tabula\Ai\Prompts\AiPromptLibraryManager;
 use Tabula\Ai\Prompts\Stores\ArrayAiPromptLibraryStore;
 use Tabula\Ai\TokenBudgets\ArrayAiTokenBudgetStore;
 use Tabula\Alerts\TableAlert;
+use Tabula\Comments\CommentManager;
+use Tabula\Comments\CommentService;
+use Tabula\Comments\Stores\ArrayCommentStore;
 use Tabula\Contracts\AiPromptLibraryStore;
 use Tabula\Contracts\AiTokenBudgetStore;
 use Tabula\Contracts\TableAiDriver;
@@ -74,6 +77,11 @@ class TabulaManager
 
     /** @var array<string, Closure> */
     private array $deliveryChannelExtensions = [];
+
+    /** @var array<string, Closure> */
+    private array $commentStoreExtensions = [];
+
+    private ?ArrayCommentStore $fakeCommentStore = null;
 
     /** @var array<string, TableAlert> */
     private array $registeredAlerts = [];
@@ -418,6 +426,48 @@ class TabulaManager
     public function clearRegisteredAlerts(): static
     {
         $this->registeredAlerts = [];
+
+        return $this;
+    }
+
+    public function extendCommentStore(string $driver, Closure $callback): static
+    {
+        $this->commentStoreExtensions[$driver] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function commentStoreExtensions(): array
+    {
+        return $this->commentStoreExtensions;
+    }
+
+    public function fakeComments(?ArrayCommentStore $store = null): ArrayCommentStore
+    {
+        $this->fakeCommentStore = $store ?? new ArrayCommentStore;
+        CommentService::flushRequestCache();
+
+        return $this->fakeCommentStore;
+    }
+
+    public function fakeCommentStore(): ?ArrayCommentStore
+    {
+        return $this->fakeCommentStore;
+    }
+
+    public function clearFakeComments(): static
+    {
+        $this->fakeCommentStore?->reset();
+        $this->fakeCommentStore = null;
+
+        if ($this->app->bound(CommentManager::class)) {
+            $this->app->make(CommentManager::class)->resetArrayStore();
+        }
+
+        CommentService::flushRequestCache();
 
         return $this;
     }

@@ -93,6 +93,10 @@ const TableAiSavedViewPreview = defineAsyncComponent(
     () => import('@tabula/components/TableAiSavedViewPreview.vue'),
 )
 const TableAiWhatIfDrawer = defineAsyncComponent(() => import('@tabula/components/TableAiWhatIfDrawer.vue'))
+const TableCommentsDrawer = defineAsyncComponent(() => import('@tabula/components/TableCommentsDrawer.vue'))
+const TableCellCommentPopover = defineAsyncComponent(
+    () => import('@tabula/components/TableCellCommentPopover.vue'),
+)
 
 const props = withDefaults(
     defineProps<{
@@ -201,11 +205,15 @@ const alertsModalPrefill = shallowRef<{
 } | null>(null)
 const hasOpenedCommandPalette = shallowRef(false)
 const hasOpenedCompareModal = shallowRef(false)
+const hasOpenedCommentsDrawer = shallowRef(false)
+const hasOpenedCommentsPopover = shallowRef(false)
 const hasOpenedContextMenu = shallowRef(false)
 const contextMenuState = shallowRef<{
     row: TableRow<TCells>
     x: number
     y: number
+    columnKey: string | null
+    anchorEl: HTMLElement | null
 } | null>(null)
 const isSidebarOpen = shallowRef(tableState.schema.value.filter_layout === 'sidebar')
 const isMobileViewport = shallowRef(false)
@@ -272,15 +280,45 @@ watch(
     { flush: 'sync' },
 )
 
+watch(
+    () =>
+        tableState.comments.isEnabled.value &&
+        tableState.comments.activeDrawerRowKey.value !== null,
+    (isOpen) => {
+        if (isOpen) {
+            hasOpenedCommentsDrawer.value = true
+        }
+    },
+    { immediate: true, flush: 'sync' },
+)
+
+watch(
+    () =>
+        tableState.comments.isEnabled.value &&
+        tableState.comments.activePopover.value !== null,
+    (isOpen) => {
+        if (isOpen) {
+            hasOpenedCommentsPopover.value = true
+        }
+    },
+    { immediate: true, flush: 'sync' },
+)
+
 function onRowContextMenu(row: TableRow<TCells>, event?: MouseEvent): void {
     if (!event || typeof row !== 'object' || row === null || !('_key' in row)) {
         return
     }
+    const cellEl =
+        event.target instanceof Element
+            ? event.target.closest<HTMLElement>('[data-tabula-cell]')
+            : null
     hasOpenedContextMenu.value = true
     contextMenuState.value = {
         row,
         x: event.clientX,
         y: event.clientY,
+        columnKey: cellEl?.getAttribute('data-tabula-cell') ?? null,
+        anchorEl: cellEl,
     }
 }
 
@@ -1631,6 +1669,16 @@ function onRootKeydown(event: KeyboardEvent): void {
                 <slot name="row-detail" v-bind="slotProps" />
             </template>
         </TableSlideOverDrawer>
+        <TableCommentsDrawer
+            v-if="tableState.comments.isEnabled.value && hasOpenedCommentsDrawer"
+            :table="tableState"
+            :ui="effectiveUi"
+        />
+        <TableCellCommentPopover
+            v-if="tableState.comments.isEnabled.value && hasOpenedCommentsPopover"
+            :table="tableState"
+            :ui="effectiveUi"
+        />
         <TableExportModal
             v-if="hasOpenedExport"
             :table="tableState"
@@ -1793,6 +1841,8 @@ function onRootKeydown(event: KeyboardEvent): void {
             :row="contextMenuState?.row ?? null"
             :x="contextMenuState?.x ?? 0"
             :y="contextMenuState?.y ?? 0"
+            :column-key="contextMenuState?.columnKey ?? null"
+            :anchor-el="contextMenuState?.anchorEl ?? null"
             :ui="effectiveUi"
             @close="contextMenuState = null"
         />

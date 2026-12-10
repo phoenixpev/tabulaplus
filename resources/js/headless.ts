@@ -32,6 +32,8 @@ export type {
     UseComponentInteractionsReturn,
 } from './composables/useComponentInteractions'
 export { useTableActions } from './composables/useTableActions'
+export { useTableComments } from './composables/useTableComments'
+export type { UseTableCommentsOptions } from './composables/useTableComments'
 export {
     evaluateActionFieldCondition,
     isActionFieldRequired,

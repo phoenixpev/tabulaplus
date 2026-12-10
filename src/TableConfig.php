@@ -17,6 +17,7 @@ use ReflectionNamedType;
 use Tabula\Actions\SelectionConfig;
 use Tabula\Ai\AiConfig;
 use Tabula\Columns\ColumnSet;
+use Tabula\Comments\CommentsConfig;
 use Tabula\Contracts\CustomFieldProvider;
 use Tabula\Contracts\TablePlugin;
 use Tabula\CustomFields\CustomFieldsConfig;
@@ -315,6 +316,8 @@ class TableConfig
     private ?array $compareColumns = null;
 
     private bool $compareHighlightDifferencesOnly = false;
+
+    private ?CommentsConfig $commentsConfig = null;
 
     public function __construct()
     {
@@ -1917,6 +1920,29 @@ class TableConfig
     public function compareHighlightsDifferencesOnly(): bool
     {
         return $this->compareHighlightDifferencesOnly;
+    }
+
+    public function comments(CommentsConfig|bool $config = true): static
+    {
+        if ($config === false) {
+            $this->commentsConfig = null;
+
+            return $this;
+        }
+
+        $this->commentsConfig = $config instanceof CommentsConfig ? $config : CommentsConfig::make();
+
+        return $this;
+    }
+
+    public function hasComments(): bool
+    {
+        return $this->commentsConfig !== null;
+    }
+
+    public function getCommentsConfig(): ?CommentsConfig
+    {
+        return $this->commentsConfig;
     }
 
     private function configString(?ConfigRepository $config, string $key, string $default): string
