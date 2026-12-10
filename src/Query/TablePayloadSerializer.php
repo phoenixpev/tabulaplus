@@ -675,6 +675,9 @@ final class TablePayloadSerializer
                     'ai_copyable_brief' => false,
                     'ai_voice_input' => false,
                     'ai_prompt_library' => false,
+                    'ai_compound_proposals' => false,
+                    'ai_transient_highlights' => false,
+                    'ai_column_resize' => false,
                 ];
 
                 if (array_key_exists('formula_columns_manage', $schema['capabilities'])) {
@@ -887,6 +890,7 @@ final class TablePayloadSerializer
             'tree_children' => null,
             'scoped' => null,
             'ai_query' => null,
+            'ai_compound' => null,
             'ai_chart_resolve' => null,
             'ai_summarize' => null,
             'ai_import_assist' => null,
@@ -1177,6 +1181,7 @@ final class TablePayloadSerializer
         $aiImportAssistEnabled = false;
         $aiColumnVisibilityEnabled = false;
         $aiColumnLayoutEnabled = false;
+        $aiColumnResizeEnabled = false;
         $aiPinRowsEnabled = false;
         $aiCompareRowsEnabled = false;
         $compareSettings = null;
@@ -1202,6 +1207,8 @@ final class TablePayloadSerializer
         $aiCopyableBriefEnabled = false;
         $aiVoiceInputEnabled = false;
         $aiPromptLibraryEnabled = false;
+        $aiCompoundProposalsEnabled = false;
+        $aiTransientHighlightsEnabled = false;
         $aiSchema = null;
 
         $formattingBridge = $this->formattingBridge ?? new ConditionalFormattingBridge;
@@ -1233,7 +1240,8 @@ final class TablePayloadSerializer
             $aiColumnVisibilityEnabled = $aiQueryEnabled && $aiConfig->allowsColumnVisibility() && $config->allowsColumnVisibility();
             $aiColumnLayoutEnabled = $aiQueryEnabled
                 && $aiConfig->allowsColumnLayout()
-                && ($config->allowsColumnOrdering() || $config->allowsColumnPinning() || $config->allowsDensityToggle() || $config->allowsWrapToggle());
+                && ($config->allowsColumnOrdering() || $config->allowsColumnPinning() || $config->allowsDensityToggle() || $config->allowsWrapToggle() || $config->allowsColumnResizing());
+            $aiColumnResizeEnabled = $aiColumnLayoutEnabled && $config->allowsColumnResizing();
             $aiPinRowsEnabled = $config->allowsRowPinning() && $aiConfig->allowsPinRows() && PolicyResolver::authorizeAi($aiConfig, 'pin_rows', $table, $config, $request);
 
             if ($aiConfig->allowsCompareRows()) {
@@ -1293,6 +1301,10 @@ final class TablePayloadSerializer
             $aiChartComposerEnabled = AiChartCapabilityGate::isEnabled($table, $config, $aiConfig, $request, $builder);
             $aiCopyableBriefEnabled = $aiSummarizeEnabled && $aiConfig->allowsCopyableBrief();
             $aiVoiceInputEnabled = $aiQueryEnabled && $aiConfig->allowsVoiceInput();
+            $aiCompoundProposalsEnabled = $aiConfig->allowsCompoundProposals()
+                && PolicyResolver::authorizeAi($aiConfig, 'compound_proposals', $table, $config, $request)
+                && ($aiQueryEnabled || $aiConditionalFormattingEnabled || $aiSavedViewsEnabled);
+            $aiTransientHighlightsEnabled = $aiConditionalFormattingEnabled && $aiConfig->allowsTransientHighlights();
 
             $hasExpandableRow = $rowComponent instanceof ExpandableRow;
             $linkBusMode = $aiConfig->getRowDrillDownLinkBusMode();
@@ -1401,6 +1413,8 @@ final class TablePayloadSerializer
                     'multi_turn' => $aiMultiTurnEnabled,
                     'max_turns' => $aiMultiTurnEnabled ? $aiConfig->getMaxTurns() : 0,
                     'row_drill_down' => $rowDrillDownSchema,
+                    'compound_proposals' => $aiCompoundProposalsEnabled,
+                    'transient_highlights' => $aiTransientHighlightsEnabled,
                 ];
 
                 if ($aiBatchEditsEnabled) {
@@ -1585,6 +1599,9 @@ final class TablePayloadSerializer
             'ai_copyable_brief' => $aiCopyableBriefEnabled,
             'ai_voice_input' => $aiVoiceInputEnabled,
             'ai_prompt_library' => $aiPromptLibraryEnabled,
+            'ai_compound_proposals' => $aiCompoundProposalsEnabled,
+            'ai_transient_highlights' => $aiTransientHighlightsEnabled,
+            'ai_column_resize' => $aiColumnResizeEnabled,
         ];
 
         $formulasSchema = null;

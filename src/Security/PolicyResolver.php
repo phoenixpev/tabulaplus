@@ -772,6 +772,7 @@ final class PolicyResolver
                 'approval_triage' => 'aiApprovalTriage',
                 'diagnostics' => 'aiDiagnostics',
                 'chart_composer' => 'aiChartComposer',
+                'compound_proposals' => 'aiCompoundProposals',
                 default => null,
             };
 

@@ -24,6 +24,7 @@ use Tabula\Ai\AiChartProposalValidator;
 use Tabula\Ai\AiCompareRowsProposalValidator;
 use Tabula\Ai\AiCompareRowsResolver;
 use Tabula\Ai\AiCompareRowsSettingsResolver;
+use Tabula\Ai\AiCompoundProposalComposer;
 use Tabula\Ai\AiDiagnosticValueRedactor;
 use Tabula\Ai\AiFormattingProposalValidator;
 use Tabula\Ai\AiFormattingSchemaBuilder;
@@ -436,6 +437,7 @@ final class TabulaServiceProvider extends ServiceProvider
             static fn (Container $app): AiSchemaSanitizer => new AiSchemaSanitizer(
                 compareSettingsResolver: $app->make(AiCompareRowsSettingsResolver::class),
                 prefillSchemaBuilder: $app->make(AiPrefillSchemaBuilder::class),
+                formattingBridge: $app->make(ConditionalFormattingBridge::class),
             ),
         );
 
@@ -625,6 +627,8 @@ final class TabulaServiceProvider extends ServiceProvider
             static fn (Container $app): AiSavedViewProposalValidator => new AiSavedViewProposalValidator(
                 $app->make(AiQueryProposalValidator::class),
                 $app->make(PreferenceManager::class),
+                $app->make(ConditionalFormattingBridge::class),
+                $app->make(AiFormattingProposalValidator::class),
             ),
         );
 
@@ -761,6 +765,16 @@ final class TabulaServiceProvider extends ServiceProvider
                 chartProposalValidator: $app->make(AiChartProposalValidator::class),
                 chartComposer: $app->make(AiChartComposerService::class),
                 budgetEnforcer: $app->make(AiTokenBudgetEnforcer::class),
+            ),
+        );
+
+        $this->app->singleton(
+            AiCompoundProposalComposer::class,
+            static fn (Container $app): AiCompoundProposalComposer => new AiCompoundProposalComposer(
+                ai: $app->make(TableAiService::class),
+                formattingBridge: $app->make(ConditionalFormattingBridge::class),
+                formattingSchemaBuilder: $app->make(AiFormattingSchemaBuilder::class),
+                aiManager: $app->make(AiManager::class),
             ),
         );
     }

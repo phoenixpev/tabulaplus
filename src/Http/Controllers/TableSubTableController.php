@@ -31,6 +31,7 @@ final class TableSubTableController
         private readonly ?TableLockController $lockController = null,
         private readonly ?TableTreeChildrenController $treeChildrenController = null,
         private readonly ?TableAiController $aiController = null,
+        private readonly ?TableAiCompoundController $aiCompoundController = null,
     ) {}
 
     public function get(Request $request): Response
@@ -165,6 +166,14 @@ final class TableSubTableController
         return $this->dispatch(
             $request,
             fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleQueryForTable($table, $request),
+        );
+    }
+
+    public function aiCompound(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiCompoundController()->handleComposeForTable($table, $request),
         );
     }
 
@@ -315,6 +324,11 @@ final class TableSubTableController
     private function resolveAiController(): TableAiController
     {
         return $this->aiController ?? Container::getInstance()->make(TableAiController::class);
+    }
+
+    private function resolveAiCompoundController(): TableAiCompoundController
+    {
+        return $this->aiCompoundController ?? Container::getInstance()->make(TableAiCompoundController::class);
     }
 
     /**

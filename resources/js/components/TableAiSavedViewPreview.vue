@@ -139,7 +139,8 @@ const hasWarningsBanner = computed<boolean>(() => {
     return (
         current.warnings.length > 0 ||
         current.dropped_fields.length > 0 ||
-        current.ambiguities.length > 0
+        current.ambiguities.length > 0 ||
+        (current.formatting_dropped_rules?.length ?? 0) > 0
     )
 })
 
@@ -484,6 +485,21 @@ function onClose(): void {
                                 }}
                             </span>
                         </p>
+                        <p
+                            v-if="(proposal.formatting_dropped_rules?.length ?? 0) > 0"
+                            class="flex items-start gap-1.5 font-medium"
+                        >
+                            <component :is="alertIcon" class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                            <span>
+                                {{
+                                    translate(
+                                        props.table.schema.value,
+                                        plugin.t,
+                                        'ai.saved_view_formatting.invalid_subset_warning',
+                                    )
+                                }}
+                            </span>
+                        </p>
                         <ul v-if="proposal.warnings.length > 0" class="list-disc space-y-0.5 ps-5">
                             <li v-for="(warning, idx) in proposal.warnings" :key="`w-${idx}`">
                                 {{ warning }}
@@ -661,6 +677,41 @@ function onClose(): void {
                             <div class="flex flex-wrap items-center gap-1.5">
                                 <button
                                     v-for="chip in proposal.column_chips"
+                                    :key="buildProposalChipKey(chip)"
+                                    type="button"
+                                    :data-tabula-ai-saved-view-chip="buildProposalChipKey(chip)"
+                                    :aria-pressed="!isChipExcluded(chip)"
+                                    class="inline-flex min-h-7 items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                    :class="
+                                        isChipExcluded(chip)
+                                            ? 'border-tabula-border bg-tabula-surface-subtle text-tabula-muted line-through opacity-65'
+                                            : 'border-tabula-accent bg-tabula-accent/10 text-tabula-text'
+                                    "
+                                    @click="onToggleChip(chip)"
+                                >
+                                    <span class="font-medium text-tabula-muted">{{ chip.label }}:</span>
+                                    <span>{{ chip.value_label }}</span>
+                                </button>
+                            </div>
+                        </div>
+
+                        <div
+                            v-if="(proposal.formatting_chips?.length ?? 0) > 0"
+                            data-tabula-ai-saved-view-formatting-chips
+                            class="space-y-1.5"
+                        >
+                            <p class="text-[11px] font-semibold uppercase tracking-wide text-tabula-muted">
+                                {{
+                                    translate(
+                                        props.table.schema.value,
+                                        plugin.t,
+                                        'ai.saved_view_formatting.chip_label',
+                                    )
+                                }}
+                            </p>
+                            <div class="flex flex-wrap items-center gap-1.5">
+                                <button
+                                    v-for="chip in proposal.formatting_chips ?? []"
                                     :key="buildProposalChipKey(chip)"
                                     type="button"
                                     :data-tabula-ai-saved-view-chip="buildProposalChipKey(chip)"

@@ -76,6 +76,8 @@ import type {
     AiChartResolveRequestPayload,
     AiChartResolveResponse,
     AiChartType,
+    AiCompoundProposalResponse,
+    AiCompoundSectionKey,
     AiDiagnosticActionScope,
     AiDiagnosticLookupClause,
     AiDiagnosticRemediation,
@@ -140,6 +142,7 @@ import type {
     TableRow,
     TableSummaries,
     TableSummaryItem,
+    TransientConditionalFormattingRule,
     ValidateFormulaResponse,
 } from './wire'
 
@@ -307,6 +310,7 @@ export interface DataTableUiClasses {
     quickCreateAiBanner?: string | undefined
     aiOutlierCards?: string | undefined
     aiWhatIfDrawer?: string | undefined
+    aiCompoundCard?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -682,9 +686,19 @@ export interface AiUiSnapshot {
     columnVisibility?: ColumnVisibilityState | undefined
     columnOrder?: ColumnOrderState | undefined
     columnPinning?: ColumnPinningState | undefined
+    columnWidths?: ColumnSizingState | undefined
     density?: TableDensity | undefined
     wrapMode?: WrapMode | undefined
     columnWrapModes?: Record<string, WrapMode> | undefined
+}
+
+export type AiCompoundStatus = 'idle' | 'loading' | 'proposal' | 'applied' | 'error'
+
+export interface LastAppliedAiCompound {
+    proposalId: string
+    included: Record<AiCompoundSectionKey, boolean>
+    transientApplied: boolean
+    stagedSavedView: boolean
 }
 
 export interface RowPinningUndoSnapshot<
@@ -931,6 +945,11 @@ export interface UseTableAiOptions<
         | undefined
     toggleBatchEditMode?: ((enabled?: boolean) => void) | undefined
     getFormattingRules?: (() => readonly ConditionalFormattingRule[]) | undefined
+    getEphemeralFormattingRules?: (() => readonly TransientConditionalFormattingRule[]) | undefined
+    setEphemeralFormattingRules?:
+        | ((rules: readonly ConditionalFormattingRule[] | null) => void)
+        | undefined
+    clearEphemeralFormattingRules?: (() => void) | undefined
     setDraftFormattingRules?:
         | ((rules: readonly ConditionalFormattingRule[] | null) => void)
         | undefined
@@ -1015,6 +1034,13 @@ export interface UseTableAiReturn<
     canPromptLibrary: ComputedRef<boolean>
     canSavePrompts: ComputedRef<boolean>
     canSharePrompts: ComputedRef<boolean>
+    canCompoundProposals: ComputedRef<boolean>
+    compoundProposal: Readonly<Ref<AiCompoundProposalResponse<TCells> | null>>
+    compoundStatus: Readonly<Ref<AiCompoundStatus>>
+    compoundError: Readonly<Ref<string | null>>
+    compoundSectionIncluded: Readonly<Ref<Record<AiCompoundSectionKey, boolean>>>
+    lastAppliedCompound: Readonly<Ref<LastAppliedAiCompound | null>>
+    canUndoLastAiQuery: ComputedRef<boolean>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
     proposal: Readonly<Ref<AiQueryProposalResponse<TCells> | null>>
@@ -1277,6 +1303,23 @@ export interface UseTableAiReturn<
         payload: Partial<AiPromptSavePayload>,
     ) => Promise<AiPromptTemplateSchema | null>
     deletePromptTemplate: (templateId: string) => Promise<boolean>
+    submitAiCompound: (
+        rawPrompt: string,
+        requestOptions?: {
+            mergeMode?: 'merge' | 'replace' | undefined
+            formattingMergeMode?: 'merge' | 'replace' | undefined
+            sections?: AiCompoundSectionKey[] | undefined
+            responseLocale?: string | null | undefined
+        },
+    ) => Promise<AiCompoundProposalResponse<TCells> | null>
+    toggleCompoundSection: (section: AiCompoundSectionKey) => void
+    applyAiCompoundProposal: () => Promise<void>
+    discardAiCompoundProposal: () => void
+    saveCompoundFormattingSection: () => Promise<boolean>
+    stageCompoundSavedViewSection: (section: AiSavedViewProposalResponse) => boolean
+    promoteTransientFormattingRules: (
+        rulesToPromote?: readonly ConditionalFormattingRule[],
+    ) => Promise<boolean>
     cancelAiRequests: () => void
 }
 
@@ -1343,12 +1386,15 @@ export interface UseServerTableReturn<
     resetPreferences: () => Promise<void>
     formattingRules: ComputedRef<readonly ConditionalFormattingRule[]>
     draftFormattingRules: Readonly<Ref<readonly ConditionalFormattingRule[] | null>>
+    ephemeralFormattingRules: Readonly<Ref<readonly TransientConditionalFormattingRule[]>>
     effectiveFormattingRules: ComputedRef<readonly ConditionalFormattingRule[]>
     evaluatedFormatting: ComputedRef<ReadonlyMap<string, EvaluatedRowFormatting>>
     canEditFormattingRules: ComputedRef<boolean>
     isSavingFormatting: Readonly<Ref<boolean>>
     formattingError: Readonly<Ref<string | null>>
     setDraftFormattingRules: (rules: readonly ConditionalFormattingRule[] | null) => void
+    setEphemeralFormattingRules: (rules: readonly ConditionalFormattingRule[] | null) => void
+    clearEphemeralFormattingRules: () => void
     saveFormattingRules: (rules: readonly ConditionalFormattingRule[]) => Promise<boolean>
     preloadFormattingEvaluator: () => Promise<void>
     countFormattingRuleMatches: (rule: ConditionalFormattingRule) => number | null

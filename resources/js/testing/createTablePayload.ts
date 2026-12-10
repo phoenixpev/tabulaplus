@@ -170,6 +170,9 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_copyable_brief: false,
         ai_voice_input: false,
         ai_prompt_library: false,
+        ai_compound_proposals: false,
+        ai_transient_highlights: false,
+        ai_column_resize: false,
     }
 }
 
@@ -237,6 +240,8 @@ function createDefaultAiSchema(): TableAiSchema {
         multi_turn: false,
         max_turns: 0,
         row_drill_down: null,
+        compound_proposals: false,
+        transient_highlights: false,
     }
 }
 
@@ -846,6 +851,9 @@ export function createTablePayload(
         ai_chart_resolve: '/tabula/test-table/ai/chart-resolve',
         ai_prompts: '/tabula/test-table/ai/prompts',
         ai_prompt_item: '/tabula/test-table/ai/prompts/{promptId}',
+        ai_compound: schemaOverride?.capabilities?.ai_compound_proposals
+            ? '/tabula/test-table/ai/compound'
+            : null,
         ...(overrides.endpoints ?? {}),
     }
 

@@ -92,6 +92,9 @@ const TableAiFormulaModal = defineAsyncComponent(() => import('@tabula/component
 const TableAiSavedViewPreview = defineAsyncComponent(
     () => import('@tabula/components/TableAiSavedViewPreview.vue'),
 )
+const TableAiCompoundCard = defineAsyncComponent(
+    () => import('@tabula/components/TableAiCompoundCard.vue'),
+)
 const TableAiWhatIfDrawer = defineAsyncComponent(() => import('@tabula/components/TableAiWhatIfDrawer.vue'))
 
 const props = withDefaults(
@@ -178,6 +181,7 @@ const hasOpenedAiFormulaModal = shallowRef(false)
 const activeFormulaProposal = shallowRef<AiFormulaProposalResponse | null>(null)
 const isAiSavedViewOpen = shallowRef(false)
 const hasOpenedAiSavedView = shallowRef(false)
+const hasOpenedAiCompound = shallowRef(false)
 const isAiWhatIfOpen = shallowRef(false)
 const hasOpenedAiWhatIf = shallowRef(false)
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
@@ -237,6 +241,30 @@ watch(
     (isOpen) => {
         if (isOpen) {
             hasOpenedAiActionConfirm.value = true
+        }
+    },
+    { flush: 'sync' },
+)
+
+watch(
+    () =>
+        tableState.schema.value.capabilities.ai_compound_proposals === true &&
+        (tableState.ai.compoundProposal.value !== null ||
+            tableState.ai.compoundStatus.value === 'loading' ||
+            tableState.ai.compoundStatus.value === 'error'),
+    (isOpen) => {
+        if (isOpen) {
+            hasOpenedAiCompound.value = true
+        }
+    },
+    { flush: 'sync' },
+)
+
+watch(
+    () => tableState.ai.savedViewStatus.value,
+    (nextStatus, prevStatus) => {
+        if (prevStatus === 'proposal' && nextStatus === 'idle') {
+            isAiSavedViewOpen.value = false
         }
     },
     { flush: 'sync' },
@@ -1212,6 +1240,17 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-ai-summary="openAiSummaryDrawer(false)"
         />
 
+        <TableAiCompoundCard
+            v-if="
+                hasOpenedAiCompound &&
+                tableState.schema.value.capabilities.ai_compound_proposals
+            "
+            :table="tableState"
+            :ui="effectiveUi"
+            @open-saved-view="openAiSavedViewPreview()"
+            @edit-formatting-in-modal="openFormattingModal()"
+        />
+
         <slot
             v-if="slots['ai-formatting-prompt']"
             name="ai-formatting-prompt"
@@ -1246,7 +1285,8 @@ function onRootKeydown(event: KeyboardEvent): void {
                 tableState.ai.canFormatRules.value &&
                 (tableState.ai.formattingStatus.value === 'preview' ||
                     tableState.ai.formattingStatus.value === 'saving' ||
-                    tableState.ai.formattingStatus.value === 'saved')
+                    tableState.ai.formattingStatus.value === 'saved' ||
+                    tableState.ephemeralFormattingRules.value.length > 0)
             "
             :table="tableState"
             :ui="effectiveUi"

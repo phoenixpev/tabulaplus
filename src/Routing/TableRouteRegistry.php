@@ -190,6 +190,7 @@ final class TableRouteRegistry
                 'row.details' => 'row_details',
                 'tree.children' => 'tree_children',
                 'ai.query' => 'ai_query',
+                'ai.compound' => 'ai_compound',
                 'ai.chart_resolve' => 'ai_chart_resolve',
                 'ai.summarize' => 'ai_summarize',
                 'ai.import_assist' => 'ai_import_assist',
@@ -233,6 +234,7 @@ final class TableRouteRegistry
             'tree_children' => $hasTreeView ? ($urls['tree_children'] ?? null) : null,
             'scoped' => $urls['scoped'] ?? null,
             'ai_query' => $aiUrls['ai_query'],
+            'ai_compound' => $aiUrls['ai_compound'],
             'ai_chart_resolve' => $aiUrls['ai_chart_resolve'],
             'ai_summarize' => $aiUrls['ai_summarize'],
             'ai_import_assist' => $aiUrls['ai_import_assist'],
@@ -292,6 +294,7 @@ final class TableRouteRegistry
                 'row.details' => 'row_details',
                 'tree.children' => 'tree_children',
                 'ai.query' => 'ai_query',
+                'ai.compound' => 'ai_compound',
                 'ai.chart_resolve' => 'ai_chart_resolve',
                 'ai.summarize' => 'ai_summarize',
                 'ai.import_assist' => 'ai_import_assist',
@@ -337,6 +340,7 @@ final class TableRouteRegistry
             'tree_children' => $hasTreeView ? ($urls['tree_children'] ?? null) : null,
             'scoped' => $scopedTemplate,
             'ai_query' => $aiUrls['ai_query'],
+            'ai_compound' => $aiUrls['ai_compound'],
             'ai_chart_resolve' => $aiUrls['ai_chart_resolve'],
             'ai_summarize' => $aiUrls['ai_summarize'],
             'ai_import_assist' => $aiUrls['ai_import_assist'],
@@ -372,7 +376,7 @@ final class TableRouteRegistry
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, string>  $urls
-     * @return array{ai_query: string|null, ai_chart_resolve: string|null, ai_summarize: string|null, ai_import_assist: string|null, ai_action_propose: string|null, ai_action_items: string|null, ai_batch_edits: string|null, ai_conditional_formatting: string|null, ai_formula: string|null, ai_saved_views: string|null, ai_quick_create: string|null, ai_investigate: string|null, ai_what_if: string|null, ai_approval_triage: string|null, ai_diagnose: string|null, ai_prompts: string|null, ai_prompt_item: string|null}
+     * @return array{ai_query: string|null, ai_compound: string|null, ai_chart_resolve: string|null, ai_summarize: string|null, ai_import_assist: string|null, ai_action_propose: string|null, ai_action_items: string|null, ai_batch_edits: string|null, ai_conditional_formatting: string|null, ai_formula: string|null, ai_saved_views: string|null, ai_quick_create: string|null, ai_investigate: string|null, ai_what_if: string|null, ai_approval_triage: string|null, ai_diagnose: string|null, ai_prompts: string|null, ai_prompt_item: string|null}
      */
     private function resolveAiEndpointUrls(
         AbstractTable $table,
@@ -385,6 +389,7 @@ final class TableRouteRegistry
         if (! $aiConfig instanceof AiConfig) {
             return [
                 'ai_query' => null,
+                'ai_compound' => null,
                 'ai_chart_resolve' => null,
                 'ai_summarize' => null,
                 'ai_import_assist' => null,
@@ -516,8 +521,14 @@ final class TableRouteRegistry
             && $aiConfig->allowsPromptLibrary()
             && PolicyResolver::authorizeAiPromptLibrary($aiConfig, 'list', $table, $config, $request);
 
+        $canCompound = isset($urls['ai_compound'])
+            && $aiConfig->allowsCompoundProposals()
+            && PolicyResolver::authorizeAi($aiConfig, 'compound_proposals', $table, $config, $request)
+            && ($canQueryCap || $canConditionalFormatting || $canSavedViews);
+
         return [
             'ai_query' => ($canQuery || $canPinRows || $canRowDrillDown) ? $urls['ai_query'] : null,
+            'ai_compound' => $canCompound ? $urls['ai_compound'] : null,
             'ai_chart_resolve' => $canChartResolve ? $urls['ai_chart_resolve'] : null,
             'ai_summarize' => $canSummarize ? $urls['ai_summarize'] : null,
             'ai_import_assist' => $canImportAssist ? $urls['ai_import_assist'] : null,

@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Http\Controllers;
 
-use Closure;
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Http\JsonResponse;
@@ -15,7 +13,6 @@ use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use stdClass;
 use Symfony\Component\HttpFoundation\Response;
-use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Actions\QuickCreateConfig;
 use Tabula\Ai\AiChartCapabilityGate;
@@ -33,18 +30,13 @@ use Tabula\Ai\TableAiService;
 use Tabula\Components\ExpandableRow;
 use Tabula\Enums\TableDensity;
 use Tabula\Enums\WrapMode;
-use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
-use Tabula\Exceptions\AiRateLimitException;
-use Tabula\Exceptions\AiTokenBudgetExceededException;
-use Tabula\Exceptions\InvalidAiTriageHandoffTokenException;
-use Tabula\Exceptions\TableQueryTimeoutException;
 use Tabula\Exports\ExportConfig;
+use Tabula\Http\Concerns\HandlesAiControllerResponses;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Imports\ImportConfig;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\PolicyResolver;
-use Tabula\Support\Bcp47Locale;
 use Tabula\Support\ContainerConfig;
 use Tabula\TableConfig;
 
@@ -53,15 +45,8 @@ use Tabula\TableConfig;
  */
 final class TableAiController
 {
+    use HandlesAiControllerResponses;
     use InteractsWithTableRequests;
-
-    /** @var list<string> */
-    private const array RESPONSE_LOCALE_RULES = [
-        'nullable',
-        'string',
-        'max:35',
-        'regex:'.Bcp47Locale::BCP47_PATTERN,
-    ];
 
     public function __construct(
         private readonly TableRouteRegistry $registry,
@@ -126,13 +111,15 @@ final class TableAiController
                 'ui_state.wrap' => ['sometimes', 'nullable', 'string', Rule::in($wrapModes)],
                 'ui_state.column_wrap' => ['sometimes', 'array'],
                 'ui_state.column_wrap.*' => ['string', Rule::in($wrapModes)],
+                'ui_state.column_widths' => ['sometimes', 'array'],
+                'ui_state.column_widths.*' => ['numeric'],
                 'pinned_rows' => ['sometimes', 'array'],
                 'pinned_rows.top' => ['sometimes', 'array', 'max:50'],
                 'pinned_rows.top.*' => ['string', 'max:128'],
                 'pinned_rows.bottom' => ['sometimes', 'array', 'max:50'],
                 'pinned_rows.bottom.*' => ['string', 'max:128'],
                 'intent' => ['nullable', 'string', 'in:auto,query,export,schedule,alert'],
-                'response_locale' => self::RESPONSE_LOCALE_RULES,
+                'response_locale' => self::responseLocaleRules(),
                 'linked_tables' => ['sometimes', 'array', 'max:10'],
                 'linked_tables.*' => ['string', 'regex:/^[a-zA-Z0-9_-]{1,64}$/'],
             ]);
@@ -510,7 +497,7 @@ final class TableAiController
             $validator = Validator::make($request->all(), [
                 'state' => ['sometimes', 'array'],
                 'prompt' => ['nullable', 'string'],
-                'response_locale' => self::RESPONSE_LOCALE_RULES,
+                'response_locale' => self::responseLocaleRules(),
                 'template_id' => ['nullable', 'string', 'max:128'],
                 'template_params' => ['sometimes', 'array'],
             ]);
@@ -1622,73 +1609,5 @@ final class TableAiController
         }
 
         return Container::getInstance()->make(AiPromptLibraryService::class);
-    }
-
-    /**
-     * @param  Closure(): JsonResponse  $callback
-     */
-    private function executeAiAction(Request $request, Closure $callback): JsonResponse
-    {
-        if ($this->isEmbedRequest($request)) {
-            return $this->aiNotFoundResponse();
-        }
-
-        try {
-            return $callback();
-        } catch (AiDriverUnavailableException|AiRateLimitException|AiTokenBudgetExceededException|AiProposalException|InvalidAiTriageHandoffTokenException|TableQueryTimeoutException $e) {
-            return $e->render($request);
-        } catch (ValidationException $e) {
-            return response()->json([
-                'message' => $e->getMessage(),
-                'code' => 'validation_failed',
-                'errors' => $e->errors(),
-            ], 422);
-        } catch (NotFoundHttpException) {
-            return $this->aiNotFoundResponse();
-        } catch (AuthorizationException) {
-            return $this->aiUnauthorizedResponse();
-        }
-    }
-
-    private function resolveHistorySanitizer(): AiHistorySanitizer
-    {
-        if ($this->historySanitizer !== null) {
-            return $this->historySanitizer;
-        }
-
-        $container = Container::getInstance();
-
-        if ($container->bound(AiHistorySanitizer::class)) {
-            return $container->make(AiHistorySanitizer::class);
-        }
-
-        return new AiHistorySanitizer($container->make(AiQueryProposalValidator::class));
-    }
-
-    private function isEmbedRequest(Request $request): bool
-    {
-        if ($request->attributes->get('tabula.embed') === true) {
-            return true;
-        }
-
-        $routeName = $request->route()?->getName();
-
-        return is_string($routeName) && ($routeName === 'embed' || str_ends_with($routeName, '.embed'));
-    }
-
-    private function aiNotFoundResponse(): JsonResponse
-    {
-        return response()->json([
-            'message' => trans('tabula::tabula.errors.not_found'),
-            'code' => 'not_found',
-        ], 404);
-    }
-
-    private function aiUnauthorizedResponse(): JsonResponse
-    {
-        return response()->json([
-            'message' => trans('tabula::tabula.errors.unauthorized'),
-            'code' => 'unauthorized',
-        ], 403);
     }
 }
