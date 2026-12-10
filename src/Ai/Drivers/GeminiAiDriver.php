@@ -144,7 +144,10 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
 
         if ($request->schema->queryEnabled && $request->schema->columnLayoutEnabled) {
             $ruleNumber = count($rules) + 1;
-            $rules[] = "{$ruleNumber}. Column layout changes belong exclusively inside ui_patch using ONLY keys in schema.orderable_columns, schema.pinnable_columns, and schema.columns: prefer move_columns_first or move_columns_last over rewriting column_order when moving specific columns, use pin_left/pin_right/unpin_columns for pinning, density for row density, wrap for table-wide wrapping, column_wrap for column-specific wrapping (e.g. {\"notes\": \"wrap\"}), and reset_layout: true only when resetting defaults. Leave proposed_state empty ({}) for layout-only prompts.";
+            $widthGuidance = ($request->schema->columnLayoutCapabilities['resize'] ?? false)
+                ? ', column_widths for per-column pixel widths (e.g. {"order_number": 200})'
+                : '';
+            $rules[] = "{$ruleNumber}. Column layout changes belong exclusively inside ui_patch using ONLY keys in schema.orderable_columns, schema.pinnable_columns, and schema.columns: prefer move_columns_first or move_columns_last over rewriting column_order when moving specific columns, use pin_left/pin_right/unpin_columns for pinning, density for row density, wrap for table-wide wrapping, column_wrap for column-specific wrapping (e.g. {\"notes\": \"wrap\"}){$widthGuidance}, and reset_layout: true only when resetting defaults. Leave proposed_state empty ({}) for layout-only prompts.";
         }
 
         if ($request->schema->pinRowsEnabled) {
@@ -584,22 +587,31 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
             $viewContextArray['active_view_state'] = $this->normalizeCurrentStateForJson($viewContextArray['active_view_state']);
         }
 
+        $savedViewRules = [
+            '1. Never attempt to persist directly or invent unknown view IDs, columns, or filter keys.',
+            '2. Set operation to "update" with target_view_id from view_context.existing_views only when modifying an existing view; otherwise set operation to "create" and target_view_id to null.',
+            '3. Populate state_patch with ONLY the requested query state changes (filters, sort, search, tab, filter_presets, group_by, mode, per_page).',
+            '4. Populate ui_patch.columns with ONLY requested column visibility, order, pinning, or width changes permitted by view_context.allow_column_* flags; set ui_patch.columns_mode to "only" when the user asks to show ONLY specific columns, otherwise "merge".',
+            '5. Propose is_shared / is_locked only when view_context.can_share / view_context.can_lock permit them. Resolve relative dates using schema.current_date and schema.timezone.',
+        ];
+
+        $trustedContext = [
+            'table_name' => $request->tableName,
+            'schema' => $request->schema->toArray(),
+            'view_context' => $viewContextArray,
+        ];
+
+        if ($request->viewContext->allowFormattingRules && $request->formattingSchema !== null) {
+            $savedViewRules[] = '6. Populate formatting_rules ONLY when the user asks for visual highlighting; each rule must use the allowed formatting schema. Use formatting_merge_mode "replace" only when the user asks to clear existing highlights.';
+            $trustedContext['formatting_schema'] = $request->formattingSchema->toArray();
+        }
+
         $systemText = implode("\n\n", [
             'You are a schema-constrained Saved View composer for a Tabula data table.',
             'Propose a Saved View creation ("create") or modification ("update") using ONLY the allowed columns, sortable_columns, filters, filter options, tabs, filter_presets, group_by_options, view_modes, per_page_options, and view_context metadata.',
             'Rules:',
-            implode("\n", [
-                '1. Never attempt to persist directly or invent unknown view IDs, columns, or filter keys.',
-                '2. Set operation to "update" with target_view_id from view_context.existing_views only when modifying an existing view; otherwise set operation to "create" and target_view_id to null.',
-                '3. Populate state_patch with ONLY the requested query state changes (filters, sort, search, tab, filter_presets, group_by, mode, per_page).',
-                '4. Populate ui_patch.columns with ONLY requested column visibility, order, pinning, or width changes permitted by view_context.allow_column_* flags; set ui_patch.columns_mode to "only" when the user asks to show ONLY specific columns, otherwise "merge".',
-                '5. Propose is_shared / is_locked only when view_context.can_share / view_context.can_lock permit them. Resolve relative dates using schema.current_date and schema.timezone.',
-            ]),
-            'Trusted table context: '.$this->encodeJson([
-                'table_name' => $request->tableName,
-                'schema' => $request->schema->toArray(),
-                'view_context' => $viewContextArray,
-            ]),
+            implode("\n", $savedViewRules),
+            'Trusted table context: '.$this->encodeJson($trustedContext),
         ]);
 
         $userText = $this->encodeJson([
@@ -611,7 +623,7 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
         $result = $this->requestStructuredOutput(
             systemText: $systemText,
             userText: $userText,
-            responseJsonSchema: $request->schema->toSavedViewOutputJsonSchema($request->viewContext),
+            responseJsonSchema: $request->schema->toSavedViewOutputJsonSchema($request->viewContext, $request->formattingSchema),
             requestMaxOutputTokens: $request->maxOutputTokens,
         );
 
@@ -648,6 +660,14 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
             }
         }
 
+        /** @var list<array<string, mixed>> $formattingRules */
+        $formattingRules = isset($data['formatting_rules']) && is_array($data['formatting_rules']) && array_is_list($data['formatting_rules'])
+            ? array_values(array_filter($data['formatting_rules'], 'is_array'))
+            : [];
+        $formattingMergeMode = is_string($data['formatting_merge_mode'] ?? null)
+            ? $data['formatting_merge_mode']
+            : null;
+
         return new AiSavedViewDriverResponse(
             operation: $data['operation'],
             targetViewId: is_string($data['target_view_id'] ?? null) ? $data['target_view_id'] : null,
@@ -664,6 +684,8 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
             ambiguities: $ambiguities,
             usage: $result['usage'],
             model: $result['model'],
+            formattingRules: $formattingRules,
+            formattingMergeMode: $formattingMergeMode,
         );
     }
 
@@ -1794,6 +1816,13 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
                 ];
             }
 
+            if (array_key_exists('column_widths', $uiProps)) {
+                $uiProps['column_widths'] = [
+                    'type' => ['object', 'null'],
+                    'additionalProperties' => ['type' => 'number'],
+                ];
+            }
+
             $uiPatchSchema['properties'] = $uiProps;
             $properties['ui_patch'] = $uiPatchSchema;
         }
@@ -1842,11 +1871,28 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
     {
         $rootProps = $schema['properties'] ?? null;
         $proposedRules = is_array($rootProps) ? ($rootProps['proposed_rules'] ?? null) : null;
-        $ruleItems = is_array($proposedRules) ? ($proposedRules['items'] ?? null) : null;
+
+        if (! is_array($proposedRules)) {
+            return $schema;
+        }
+
+        $rootProps['proposed_rules'] = $this->simplifyFormattingRuleListSchema($proposedRules);
+        $schema['properties'] = $rootProps;
+
+        return $schema;
+    }
+
+    /**
+     * @param  array<string, mixed>  $listSchema
+     * @return array<string, mixed>
+     */
+    private function simplifyFormattingRuleListSchema(array $listSchema): array
+    {
+        $ruleItems = $listSchema['items'] ?? null;
         $ruleProps = is_array($ruleItems) ? ($ruleItems['properties'] ?? null) : null;
 
         if (! is_array($ruleProps)) {
-            return $schema;
+            return $listSchema;
         }
 
         $targetColumn = $ruleProps['target_column'] ?? null;
@@ -1920,11 +1966,9 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
         }
 
         $ruleItems['properties'] = $ruleProps;
-        $proposedRules['items'] = $ruleItems;
-        $rootProps['proposed_rules'] = $proposedRules;
-        $schema['properties'] = $rootProps;
+        $listSchema['items'] = $ruleItems;
 
-        return $schema;
+        return $listSchema;
     }
 
     /**
@@ -1958,7 +2002,17 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
     private function simplifySavedViewSchemaForGemini(array $schema): array
     {
         $rootProps = $schema['properties'] ?? null;
-        $uiPatch = is_array($rootProps) ? ($rootProps['ui_patch'] ?? null) : null;
+
+        if (! is_array($rootProps)) {
+            return $schema;
+        }
+
+        if (is_array($rootProps['formatting_rules'] ?? null)) {
+            $rootProps['formatting_rules'] = $this->simplifyFormattingRuleListSchema($rootProps['formatting_rules']);
+            $schema['properties'] = $rootProps;
+        }
+
+        $uiPatch = $rootProps['ui_patch'] ?? null;
         $uiPatchProps = is_array($uiPatch) ? ($uiPatch['properties'] ?? null) : null;
         $columns = is_array($uiPatchProps) ? ($uiPatchProps['columns'] ?? null) : null;
         $colProps = is_array($columns) ? ($columns['properties'] ?? null) : null;

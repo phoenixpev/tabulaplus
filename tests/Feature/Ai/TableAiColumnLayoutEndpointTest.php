@@ -399,6 +399,7 @@ final class LayoutAllCapsOffAiTable extends AbstractTable
             ->allowColumnPinning(false)
             ->allowDensityToggle(false)
             ->allowWrapToggle(false)
+            ->allowColumnResizing(false)
             ->ai(AiConfig::make()->query(true)->columnLayout(true));
     }
 

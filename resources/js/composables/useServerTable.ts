@@ -74,6 +74,7 @@ import {
 import { copyTextToClipboard, formatRowsForClipboard } from '../utils/clipboard'
 import { escapeSelectorAttr, isTypingTarget, readDocumentHidden } from '../utils/dom'
 import { formatFilterChipValue } from '../utils/filterChips'
+import { stripTransientFormattingRule } from '../utils/formattingRules'
 import { resolveModePerPageConfig } from '../utils/gridPagination'
 import { getColumnPinZone } from '../utils/gridPinning'
 import { isAbortError } from '../utils/http'
@@ -158,6 +159,7 @@ import type {
     TableInitialPayload,
     TableRefreshPayload,
     TableRow,
+    TransientConditionalFormattingRule,
 } from '../types/wire'
 import {
     buildSchemaDefaultColumnState,
@@ -324,6 +326,7 @@ export function useServerTable<
         ),
     )
     const draftFormattingRules = shallowRef<readonly ConditionalFormattingRule[] | null>(null)
+    const ephemeralFormattingRules = shallowRef<readonly TransientConditionalFormattingRule[]>([])
     const isSavingFormatting = shallowRef(false)
     const formattingError = shallowRef<string | null>(null)
     const formattingModule = shallowRef<typeof import('../utils/conditionalFormatting') | null>(null)
@@ -733,12 +736,27 @@ export function useServerTable<
         if (nextSchema.capabilities.conditional_formatting !== true) {
             personalFormattingRules.value = []
             draftFormattingRules.value = null
+            ephemeralFormattingRules.value = []
             formattingError.value = null
-        } else if (personalFormattingRules.value.length > 0) {
-            personalFormattingRules.value = reconcileFormattingRules(
-                personalFormattingRules.value,
-                nextSchema,
-            )
+        } else {
+            if (personalFormattingRules.value.length > 0) {
+                personalFormattingRules.value = reconcileFormattingRules(
+                    personalFormattingRules.value,
+                    nextSchema,
+                )
+            }
+            if (ephemeralFormattingRules.value.length > 0) {
+                ephemeralFormattingRules.value = reconcileFormattingRules(
+                    ephemeralFormattingRules.value,
+                    nextSchema,
+                ).map(
+                    (rule) =>
+                        ({
+                            ...rule,
+                            transient: true,
+                        }) as TransientConditionalFormattingRule,
+                )
+            }
         }
 
         const nextColumnWrapModes: Record<string, WrapMode> = {}
@@ -1800,6 +1818,13 @@ export function useServerTable<
     }
 
     function captureAiUiSnapshot(): AiUiSnapshot {
+        const schemaKeys = new Set(liveSchema.value.columns.map((c) => c.key))
+        const columnWidths: ColumnSizingState = {}
+        for (const [key, width] of Object.entries(columnSizing.value)) {
+            if (schemaKeys.has(key) && Number.isFinite(width) && width > 0) {
+                columnWidths[key] = width
+            }
+        }
         return {
             columnVisibility: { ...columnVisibility.value },
             columnOrder: [...columnOrder.value],
@@ -1807,6 +1832,7 @@ export function useServerTable<
                 start: [...columnPinning.value.start],
                 end: [...columnPinning.value.end],
             },
+            columnWidths,
             density: density.value,
             wrapMode: wrapMode.value,
             columnWrapModes: { ...columnWrapModes.value },
@@ -1829,6 +1855,10 @@ export function useServerTable<
                 start: [...snapshot.columnPinning.start],
                 end: [...snapshot.columnPinning.end],
             }
+            serverPersistNeeded = true
+        }
+        if (snapshot.columnWidths !== undefined) {
+            columnSizing.value = { ...snapshot.columnWidths }
             serverPersistNeeded = true
         }
         if (snapshot.density !== undefined) {
@@ -1951,7 +1981,12 @@ export function useServerTable<
         if (liveSchema.value.capabilities.conditional_formatting !== true) {
             return []
         }
-        return draftFormattingRules.value ?? formattingRules.value
+        const base = draftFormattingRules.value ?? formattingRules.value
+        if (ephemeralFormattingRules.value.length === 0) {
+            return base
+        }
+        // Transient highlights win first_match precedence and never persist.
+        return [...ephemeralFormattingRules.value, ...base]
     })
 
     const canEditFormattingRules = computed<boolean>(() =>
@@ -2018,6 +2053,34 @@ export function useServerTable<
         }
     }
 
+    function setEphemeralFormattingRules(rules: readonly ConditionalFormattingRule[] | null): void {
+        if (
+            liveSchema.value.capabilities.conditional_formatting !== true ||
+            rules === null ||
+            rules.length === 0
+        ) {
+            ephemeralFormattingRules.value = []
+            return
+        }
+        const maxTransient = Math.min(5, liveSchema.value.conditional_formatting?.max_rules ?? 5)
+        ephemeralFormattingRules.value = rules
+            .slice(0, maxTransient)
+            .map(
+                (rule) =>
+                    ({
+                        ...stripTransientFormattingRule(rule),
+                        transient: true,
+                    }) as TransientConditionalFormattingRule,
+            )
+        if (!options.formattingEvaluator) {
+            void preloadFormattingEvaluator()
+        }
+    }
+
+    function clearEphemeralFormattingRules(): void {
+        ephemeralFormattingRules.value = []
+    }
+
     function countFormattingRuleMatches(rule: ConditionalFormattingRule): number | null {
         const counter =
             options.formattingEvaluator?.countRuleMatches ??
@@ -2043,7 +2106,7 @@ export function useServerTable<
 
         formattingError.value = null
         isSavingFormatting.value = true
-        const nextRules = rules.map(cloneFormattingRule)
+        const nextRules = rules.map(stripTransientFormattingRule)
 
         try {
             const currentView = activeView.value
@@ -2150,6 +2213,9 @@ export function useServerTable<
         stageCellChange: batchEditing.stageCellChange,
         toggleBatchEditMode: batchEditing.toggleBatchEditMode,
         getFormattingRules: () => formattingRules.value,
+        getEphemeralFormattingRules: () => ephemeralFormattingRules.value,
+        setEphemeralFormattingRules,
+        clearEphemeralFormattingRules,
         setDraftFormattingRules,
         saveFormattingRules,
         canEditFormattingRules,
@@ -3194,7 +3260,7 @@ export function useServerTable<
             }
         }
 
-        const activeFormattingRules = effectiveFormattingRules.value
+        const activeFormattingRules = draftFormattingRules.value ?? formattingRules.value
 
         return {
             filters: cleanFilterMap(queryState.value.filters),
@@ -3216,7 +3282,7 @@ export function useServerTable<
             },
             ...(liveSchema.value.capabilities.conditional_formatting === true &&
             activeFormattingRules.length > 0
-                ? { formatting_rules: activeFormattingRules.map(cloneFormattingRule) }
+                ? { formatting_rules: activeFormattingRules.map(stripTransientFormattingRule) }
                 : {}),
         }
     }
@@ -3634,12 +3700,12 @@ export function useServerTable<
             viewError.value = null
         }
         try {
-            const activeFormattingRules = effectiveFormattingRules.value
+            const activeFormattingRules = draftFormattingRules.value ?? formattingRules.value
             const snapshotState = {
                 ...targetState,
                 ...(liveSchema.value.capabilities.conditional_formatting === true &&
                 activeFormattingRules.length > 0
-                    ? { formatting_rules: activeFormattingRules.map(cloneFormattingRule) }
+                    ? { formatting_rules: activeFormattingRules.map(stripTransientFormattingRule) }
                     : {}),
             }
             const response = await resolvedTransport.mutateSet<CreateSnapshotResponse>(
@@ -5275,6 +5341,7 @@ export function useServerTable<
             const defaults = buildSchemaDefaultColumnState(liveSchema.value)
             wrapMode.value = defaults.wrapMode
             draftFormattingRules.value = null
+            ephemeralFormattingRules.value = []
             formattingError.value = null
             if (Object.keys(columnWrapModes.value).length > 0) {
                 columnWrapModes.value = {}
@@ -5282,12 +5349,15 @@ export function useServerTable<
         },
         formattingRules,
         draftFormattingRules: draftFormattingRules as Readonly<typeof draftFormattingRules>,
+        ephemeralFormattingRules: ephemeralFormattingRules as Readonly<typeof ephemeralFormattingRules>,
         effectiveFormattingRules,
         evaluatedFormatting,
         canEditFormattingRules,
         isSavingFormatting: isSavingFormatting as Readonly<typeof isSavingFormatting>,
         formattingError: formattingError as Readonly<typeof formattingError>,
         setDraftFormattingRules,
+        setEphemeralFormattingRules,
+        clearEphemeralFormattingRules,
         saveFormattingRules,
         preloadFormattingEvaluator,
         countFormattingRuleMatches,

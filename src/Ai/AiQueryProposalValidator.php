@@ -82,6 +82,7 @@ final class AiQueryProposalValidator
         'density',
         'wrap',
         'column_wrap',
+        'column_widths',
     ];
 
     /** @var list<string> */
@@ -2226,11 +2227,13 @@ final class AiQueryProposalValidator
             'pinning' => $baseLayout && ($schema->columnLayoutCapabilities['pinning'] ?? false) && $config->allowsColumnPinning(),
             'density' => $baseLayout && ($schema->columnLayoutCapabilities['density'] ?? false) && $config->allowsDensityToggle(),
             'wrap' => $baseLayout && ($schema->columnLayoutCapabilities['wrap'] ?? false) && $config->allowsWrapToggle(),
+            'resize' => $baseLayout && ($schema->columnLayoutCapabilities['resize'] ?? false) && $config->allowsColumnResizing(),
         ];
         $anyLayoutCapability = $layoutCapabilities['ordering']
             || $layoutCapabilities['pinning']
             || $layoutCapabilities['density']
-            || $layoutCapabilities['wrap'];
+            || $layoutCapabilities['wrap']
+            || $layoutCapabilities['resize'];
 
         $hasOnlyVisibilityKeys = true;
         foreach (array_keys($rawUiPatch) as $rawKey) {
@@ -2250,10 +2253,12 @@ final class AiQueryProposalValidator
         }
 
         $exposedColumnsByKey = [];
+        $schemaColumnsByKey = [];
         foreach ($schema->columns as $col) {
             $colKey = is_string($col['key'] ?? null) ? $col['key'] : '';
             if ($colKey !== '' && ! self::isPrototypePollutionKey($colKey)) {
                 $exposedColumnsByKey[$colKey] = true;
+                $schemaColumnsByKey[$colKey] = $col;
             }
         }
 
@@ -2345,6 +2350,7 @@ final class AiQueryProposalValidator
         $density = null;
         $wrap = null;
         $columnWrap = null;
+        $columnWidths = null;
 
         foreach ($rawUiPatch as $rawKey => $value) {
             $key = (string) $rawKey;
@@ -2550,6 +2556,79 @@ final class AiQueryProposalValidator
 
                 if ($sanitizedWrapMap !== []) {
                     $columnWrap = $sanitizedWrapMap;
+                }
+
+                continue;
+            }
+
+            if ($key === 'column_widths') {
+                if (! $layoutCapabilities['resize']) {
+                    if ($value !== null && $value !== []) {
+                        $droppedFields[] = 'ui_patch.column_widths';
+                    }
+
+                    continue;
+                }
+
+                if ($value === null || $value === []) {
+                    continue;
+                }
+
+                if (! is_array($value) || array_is_list($value)) {
+                    $droppedFields[] = 'ui_patch.column_widths';
+
+                    continue;
+                }
+
+                $sanitizedWidths = [];
+
+                foreach ($value as $rawColKey => $rawWidth) {
+                    $colKey = (string) $rawColKey;
+
+                    if (! is_string($rawColKey)
+                        || self::isPrototypePollutionKey($rawColKey)
+                        || ! isset($exposedColumnsByKey[$colKey])
+                    ) {
+                        $droppedFields[] = "ui_patch.column_widths.{$colKey}";
+
+                        continue;
+                    }
+
+                    $colObj = $visibleByKey[$colKey] ?? null;
+                    $schemaCol = $schemaColumnsByKey[$colKey] ?? [];
+                    $isResizable = ($colObj === null || $colObj->isResizable())
+                        && (($schemaCol['resizable'] ?? true) !== false);
+
+                    if (! $isResizable) {
+                        $droppedFields[] = "ui_patch.column_widths.{$colKey}";
+
+                        continue;
+                    }
+
+                    if (! (is_int($rawWidth) || (is_float($rawWidth) && is_finite($rawWidth))) || $rawWidth <= 0) {
+                        $droppedFields[] = "ui_patch.column_widths.{$colKey}";
+
+                        continue;
+                    }
+
+                    if ($maxCols > 0 && count($sanitizedWidths) >= $maxCols) {
+                        $droppedFields[] = "ui_patch.column_widths.{$colKey}";
+
+                        continue;
+                    }
+
+                    $parsedMin = AiTableSchema::parseNumericPx($colObj?->getMinWidth() ?? ($schemaCol['min_width'] ?? null));
+                    $parsedMax = AiTableSchema::parseNumericPx($colObj?->getMaxWidth() ?? ($schemaCol['max_width'] ?? null));
+                    $minPx = max(40, $parsedMin ?? 40);
+                    $maxPx = min(1200, $parsedMax ?? 1200);
+                    $maxPx = max($minPx, $maxPx);
+
+                    $clamped = max((float) $minPx, min((float) $maxPx, (float) $rawWidth));
+                    $sanitizedWidths[$colKey] = floor($clamped) === $clamped ? (int) $clamped : $clamped;
+                }
+
+                if ($sanitizedWidths !== []) {
+                    $columnWidths = $sanitizedWidths;
                 }
             }
         }
@@ -2771,6 +2850,9 @@ final class AiQueryProposalValidator
         if ($columnWrap !== null) {
             $uiPatch['column_wrap'] = $columnWrap;
         }
+        if ($columnWidths !== null) {
+            $uiPatch['column_widths'] = $columnWidths;
+        }
 
         $hasPrefsBackedField = $resetLayout
             || $columnOrder !== null
@@ -2956,7 +3038,7 @@ final class AiQueryProposalValidator
      * @param  AbstractTable<mixed>  $table
      * @param  list<Column<mixed>>  $visibleColumns
      * @param  array<string, Column<mixed>>  $visibleByKey
-     * @param  array{ordering: bool, pinning: bool, density: bool, wrap: bool}  $layoutCapabilities
+     * @param  array{ordering: bool, pinning: bool, density: bool, wrap: bool, resize?: bool}  $layoutCapabilities
      * @param  array<string, list<string>>  $columnSetsByKey
      * @param  array<string, mixed>  $uiPatch
      * @param  array<string, mixed>  $currentUiState
@@ -3312,6 +3394,16 @@ final class AiQueryProposalValidator
                     'value_label' => $this->sanitizeText($colLabels[$strKey] ?? Str::headline($strKey), 200),
                 ];
             }
+        }
+
+        if (isset($uiPatch['column_widths']) && is_array($uiPatch['column_widths']) && $uiPatch['column_widths'] !== []) {
+            $count = count($uiPatch['column_widths']);
+            $chips[] = [
+                'type' => 'columns_widths',
+                'key' => 'columns.widths',
+                'label' => $this->sanitizeText((string) trans('tabula::tabula.ai.chip_column_widths'), 120),
+                'value_label' => $count === 1 ? '1 column resized' : "{$count} columns resized",
+            ];
         }
 
         return $chips;

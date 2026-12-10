@@ -24,6 +24,9 @@ final readonly class AiSavedViewProposal
      * @param  list<string>  $ambiguities
      * @param  list<string>  $droppedFields
      * @param  list<string>  $warnings
+     * @param  list<array<string, mixed>>  $formattingRules
+     * @param  list<array{type: string, key: string, label: string, value_label: string}>  $formattingChips
+     * @param  list<array{index: int, name: ?string, reason: string}>  $formattingDroppedRules
      */
     public function __construct(
         public string $proposalId,
@@ -53,6 +56,10 @@ final readonly class AiSavedViewProposal
         public array $warnings,
         public bool $cached,
         public ?AiTokenUsage $usage = null,
+        public array $formattingRules = [],
+        public string $formattingMergeMode = 'merge',
+        public array $formattingChips = [],
+        public array $formattingDroppedRules = [],
     ) {}
 
     public function withCached(bool $cached): self
@@ -85,6 +92,10 @@ final readonly class AiSavedViewProposal
             warnings: $this->warnings,
             cached: $cached,
             usage: $this->usage,
+            formattingRules: $this->formattingRules,
+            formattingMergeMode: $this->formattingMergeMode,
+            formattingChips: $this->formattingChips,
+            formattingDroppedRules: $this->formattingDroppedRules,
         );
     }
 
@@ -93,7 +104,7 @@ final readonly class AiSavedViewProposal
      */
     public function toArray(): array
     {
-        return [
+        $payload = [
             'proposal_id' => $this->proposalId,
             'schema_hash' => $this->schemaHash,
             'operation' => $this->operation,
@@ -121,6 +132,15 @@ final readonly class AiSavedViewProposal
             'warnings' => $this->warnings,
             'cached' => $this->cached,
         ];
+
+        if ($this->formattingRules !== [] || $this->formattingChips !== [] || $this->formattingDroppedRules !== []) {
+            $payload['formatting_rules'] = $this->formattingRules;
+            $payload['formatting_merge_mode'] = $this->formattingMergeMode;
+            $payload['formatting_chips'] = $this->formattingChips;
+            $payload['formatting_dropped_rules'] = $this->formattingDroppedRules;
+        }
+
+        return $payload;
     }
 
     /**

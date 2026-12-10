@@ -800,6 +800,7 @@ return [
             'merge_mode' => 'Merge (add)',
             'replace_mode' => 'Replace existing',
             'preview_title' => 'AI Formatting Preview',
+            'save_rule' => 'Save Rule',
             'save_rules' => 'Save Rules',
             'edit_in_builder' => 'Edit in Rule Builder',
             'discard' => 'Discard',
@@ -1103,6 +1104,29 @@ return [
         'prompts_share_with_team' => 'Share with team',
         'prompts_saved_notice' => 'Prompt saved to library.',
         'prompts_deleted_notice' => 'Prompt removed from library.',
+        'chip_column_widths' => 'Column widths',
+        'compound' => [
+            'explanation_fallback' => 'Prepared compound table changes.',
+            'proposal_empty' => 'No applicable changes were proposed.',
+            'skipped_section_notice' => 'Skipped :section (:reason).',
+            'section_query' => 'Apply filters & sorting',
+            'section_formatting' => 'Preview formatting rules',
+            'section_saved_view' => 'Prepare saved view',
+            'review_and_save' => 'Review & save',
+            'apply_selected' => 'Apply selected',
+            'discard' => 'Discard',
+            'changes_single' => '1 change',
+            'changes_plural' => ':count changes',
+        ],
+        'transient' => [
+            'preview_label' => 'Preview highlights (not saved)',
+        ],
+        'saved_view_formatting' => [
+            'chip_label' => 'Conditional formatting',
+            'rule_count_singular' => '1 rule',
+            'rule_count_plural' => ':count rules',
+            'invalid_subset_warning' => 'Some proposed formatting rules could not be applied to this view.',
+        ],
     ],
 
     'compare' => [

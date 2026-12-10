@@ -14,6 +14,7 @@ final readonly class AiSavedViewDriverResponse
      * @param  array<string, mixed>  $statePatch
      * @param  array<string, mixed>  $uiPatch
      * @param  list<string>  $ambiguities
+     * @param  list<array<string, mixed>>  $formattingRules
      */
     public function __construct(
         public string $operation = 'create',
@@ -31,6 +32,8 @@ final readonly class AiSavedViewDriverResponse
         public array $ambiguities = [],
         public ?AiTokenUsage $usage = null,
         public ?string $model = null,
+        public array $formattingRules = [],
+        public ?string $formattingMergeMode = null,
     ) {}
 
     /**
@@ -54,6 +57,8 @@ final readonly class AiSavedViewDriverResponse
             'ambiguities' => $this->ambiguities,
             'usage' => $this->usage?->toArray(),
             'model' => $this->model,
+            'formatting_rules' => $this->formattingRules,
+            'formatting_merge_mode' => $this->formattingMergeMode,
         ];
     }
 }
