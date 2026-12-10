@@ -25,6 +25,8 @@ import type {
     ImportRepreviewPayload,
     ImportStatusResponse,
     IncludeSection,
+    MergeRecordsPreviewPayload,
+    MergeRecordsPreviewResponse,
     PaginationMeta,
     RowDetailPayload,
     SetOperationPayload,
@@ -169,6 +171,11 @@ export interface TableTransport<TRow extends TableRow = TableRow> {
         payload: BulkActionDryRunPayload,
         options?: Pick<WriteRequestOptions, 'precognition' | 'signal'>,
     ): Promise<BulkActionDryRunResponse>
+    previewAction?(
+        endpoint: string,
+        payload: MergeRecordsPreviewPayload,
+        options?: Pick<WriteRequestOptions, 'precognition' | 'signal'>,
+    ): Promise<MergeRecordsPreviewResponse>
 
     fetchActionModalProps<TProps = Record<string, unknown>>(endpoint: string): Promise<TProps>
 

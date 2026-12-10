@@ -3,6 +3,7 @@ export {
     createAttachmentItem,
     createColumnSchema,
     createFilterSchema,
+    createMergeAction,
     createTablePayload,
     createTableRow,
 } from './testing/createTablePayload'
@@ -28,6 +29,8 @@ export type {
     MockAttachmentsListHandler,
     MockGetCall,
     MockGetHandler,
+    MockMergePreviewCall,
+    MockMergePreviewHandler,
     MockPrefetchCall,
     MockRefreshCall,
     MockSetCall,

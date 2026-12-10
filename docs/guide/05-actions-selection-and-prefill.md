@@ -29,7 +29,7 @@ Place actions in `headerActions()`, `rowActions()`, `bulkActions()`, or `RowDeta
 
 | Category | Classes |
 | --- | --- |
-| **Core CRUD & UI** | `CreateAction`, `EditAction` (`fillUsing()`, `saveUsing()`), `DeleteAction` (`undoable()`), `RestoreAction`, `ForceDeleteAction`, `DuplicateAction` (`except()`, `beforeSave()`), `ToggleAction` (`attribute()`, `asTimestamp()`), `BulkEditAction` (`BulkEditField`, `saveRowUsing()`), `OpenDetailAction`, `TableModalAction` (`table()`, `presentation()`, `drawerWidth()`), `ExportSelectedAction` (`format()`) |
+| **Core CRUD & UI** | `CreateAction`, `EditAction` (`fillUsing()`, `saveUsing()`), `DeleteAction` (`undoable()`), `RestoreAction`, `ForceDeleteAction`, `DuplicateAction` (`except()`, `beforeSave()`), `ToggleAction` (`attribute()`, `asTimestamp()`), `BulkEditAction` (`BulkEditField`, `saveRowUsing()`), `MergeRecordsAction` (`mergeableFields()`, `impactRelations()`, `validateMergeUsing()`, `duplicateDisposition()`, `mergeUsing()`, `dangerConfirm()`, `requireApproval()`), `OpenDetailAction`, `TableModalAction` (`table()`, `presentation()`, `drawerWidth()`), `ExportSelectedAction` (`format()`) |
 | **Workflow & Approvals** | `TransitionAction` (`column()`, `from()`, `to()`, `note()`, `makerChecker()`, `preventSelfApproval()`, `beforeSave()`, `afterTransition()`), `ApprovalAction` (`chain()`, `approveTo()`, `rejectTo()`, `reasonColumn()`, `reviewedByColumn()`, `reviewedAtColumn()`, `notify()`, `audit()`, `makerChecker()`, `preventSelfApproval()`), `SubmitForApprovalAction` (`driver()`, `chain()`, `from()`, `to()`, `submittedByColumn()`, `submittedAtColumn()`, `noteColumn()`, `requireNote()`, `allowResubmit()`, `externalReferenceColumns()`, `beforeSubmit()`, `afterSubmit()`, `notify()`), `WithdrawApprovalAction` (`driver()`, `chain()`, `withdrawTo()`, `submittedByColumn()`, `requireReason()`, `beforeWithdraw()`, `afterWithdraw()`) |
 | **Integrations & Background** | `RelationAction` (`relation()`, `attach()` \| `detach()` \| `sync()`, `options()`), `NotificationAction` (`notification()`, `to()`), `MailAction` (`mailable()`, `to()`, `queued()`), `WebhookAction` (`webhookUrl()`, `method()`, `secret()`, `payload()`, `timeout()`, `retry()`), `PipelineAction` (`steps()`, `continueOnError()`), `ArtisanAction` (`command()`, `allowlist()`, `commandFromInput()`), `JobAction` (`job()`, `arguments()`, `perRow()` \| `perBatch()`) |
 | **Row Utilities** | `ClipboardAction` (`copyColumn()`, `value()`, `text()`), `FilterByRowAction` (`filterBy()`, `filters()`), `PrintRowAction` (`printRoute()`, `printUrl()`, `printComponent()`), `CompareRowsAction` (`minRows()`, `maxRows()`, `columns()`, `highlightDifferencesOnly()`) |
@@ -235,6 +235,60 @@ BulkAction::make('refund', 'Issue Refunds')
 - **Fail-closed authorization & zero leakage:** Table-level authorization and Precognition field validation run before row queries. Per-row `authorize()`, `authorizeMany()`, and policy checks run before eligibility/impact/sampling; unauthorized rows are aggregated only as opaque `{ code: 'unauthorized', count }` entries in `skipped_reasons`, and `sample_rows` renders visible/authorized columns with encrypted `_key` row tokens.
 - **SQL fast path vs. bounded scan:** When `select_all_matching` has no per-row PHP predicates, `ActionDryRunExecutor` runs purely in SQL (`evaluation_mode: 'sql_exact'`); otherwise it scans chunks up to `maxEvaluatedRows` (`'row_scan_exact'` or `'row_scan_capped'` with `is_sampled: true`).
 - **TOCTOU `impact_token` continuity:** Previews issue a signed `tb_dr_...` HMAC-SIV token bound to `(actor, tenantScope, table, routeScope, actionKey)`, `eligible_count`, `selection_hash`, `input_hash`, and `state_hash`. On `POST {uri}/action`, missing required tokens return `422 preview_required`, blocked previews return `422 preview_blocked`, tampered/cross-actor tokens return `403 invalid_impact_token`, and expired tokens, changed inputs, or row/count/state drift return `409` (`preview_expired`, `preview_stale`, or `selection_drift`) so `<TableActionModal>` can prompt the operator to refresh the preview.
+
+---
+
+## Visual Record Merge & Deduplication (`MergeRecordsAction`)
+
+Opt into an interactive side-by-side record merge & deduplication wizard by registering `MergeRecordsAction::make()` inside `bulkActions()`. Tables without `MergeRecordsAction` incur zero extra routes, SQL queries, or frontend bundle weight (`<TableRecordMergeModal>` is lazy-loaded via `defineAsyncComponent()` and `capabilities.record_merge` is forced to `false` on `publicEmbed()`).
+
+```php
+use App\Models\Customer;
+use App\Models\SupportTicket;
+use Illuminate\Database\Eloquent\Collection;
+use Tabula\Actions\Merge\DuplicateDisposition;
+use Tabula\Actions\Merge\MergeConflict;
+use Tabula\Actions\Merge\MergeField;
+use Tabula\Actions\Merge\MergeFieldStrategy;
+use Tabula\Actions\Merge\MergeMasterStrategy;
+use Tabula\Actions\Merge\MergeRelationImpact;
+use Tabula\Actions\MergeRecordsAction;
+
+MergeRecordsAction::make('merge_records', 'Merge Customers')
+    ->minRows(2) // clamped 2..6
+    ->maxRows(4) // clamped minRows..6
+    ->defaultMasterStrategy(MergeMasterStrategy::Oldest) // Oldest | Newest | MostComplete | FirstSelected | Closure
+    ->displayLabelUsing(fn (Customer $row): string => "{$row->name} (#{$row->id})")
+    ->mergeableFields([
+        MergeField::make('name', 'Company Name')->strategy(MergeFieldStrategy::Pick)->rules(['required', 'string', 'max:255']),
+        MergeField::make('email', 'Primary Email')->allowCustomInput()->rules(['required', 'email', 'max:255']),
+        MergeField::make('credit_limit', 'Credit Limit')->strategy(MergeFieldStrategy::Max)->rules(['nullable', 'numeric', 'min:0']),
+        MergeField::make('notes', 'Notes')->strategy(MergeFieldStrategy::ConcatUnique)->separator("\n---\n")->allowCustomInput(),
+    ])
+    ->impactRelations([
+        MergeRelationImpact::make('orders', 'Orders'), // HasMany / MorphMany / BelongsToMany / HasOne
+        MergeRelationImpact::make('segments', 'Segments')->onPivotConflict('deduplicate'), // 'deduplicate' | 'keep_master' | 'fail'
+        MergeRelationImpact::make('tickets', 'Support Tickets')
+            ->countUsing(fn (Customer $master, Collection $dups): int => SupportTicket::whereIn('customer_id', $dups->modelKeys())->count())
+            ->reparentUsing(fn (Customer $master, Collection $dups): int => SupportTicket::whereIn('customer_id', $dups->modelKeys())->update(['customer_id' => $master->getKey()])),
+    ])
+    ->validateMergeUsing(fn (Customer $master, Collection $dups): array => $dups->push($master)->pluck('tax_jurisdiction')->filter()->unique()->count() > 1
+        ? [MergeConflict::blocker('tax_jurisdiction_mismatch', 'Cannot merge customers across tax jurisdictions.', field: 'tax_jurisdiction')]
+        : [])
+    ->duplicateDisposition(DuplicateDisposition::SoftDelete) // SoftDelete | Archive | Delete | Custom
+    ->dangerConfirm('MERGE')
+    ->requireApproval(
+        chain: $this->customerMergeApprovalChain(),
+        when: fn (Customer $master, Collection $dups, array $fields, array $impacts): bool => ($impacts['orders']['count'] ?? 0) >= 10,
+    );
+```
+
+### Merge Primitives, Strategies & Transactional Execution (`Tabula\Actions\Merge\...`)
+
+- **Allowlisted `MergeField`s & privacy defaults:** Only fields listed in `mergeableFields()` can be previewed or written to `$master` (explicit `$master->setAttribute(...)`; prototype-pollution keys and unallowlisted attributes fail with `422`). Hidden (`visible(false)`), sensitive, and `MaskedTextCell` columns are excluded unless both `->allowMasked(true)` and `->authorize(Closure)` pass for every participating row (and masked values are redacted to `'[REDACTED]'` in `TableRecordsMerged::$winningFields`). Supported `MergeFieldStrategy` modes: `Pick`, `ConcatUnique` (arrays or string segments joined by `separator()`), `Max`, `Min`, and `Custom` (`resolveUsing()`).
+- **Relation impact & re-parenting (`MergeRelationImpact` / `MergeRelationReparenter`):** Counts child records in a single grouped query (no N+1) and re-parents `HasMany`, `MorphMany`, `BelongsToMany` (with `'deduplicate'`, `'keep_master'`, or `'fail'` pivot conflict modes), and `HasOne` / `MorphOne` (blocking with `'has_one_conflict'` if both master and duplicate own a child without `reparentUsing()`), or custom `countUsing()` / `reparentUsing()` closures.
+- **Dispositions, `mergeUsing()`, and approvals:** Duplicate records are handled via `DuplicateDisposition::SoftDelete`, `Archive` (paired with `archiveAttributes()`), `Delete`, or `Custom` (`disposeDuplicateUsing()`). Supply `->mergeUsing(fn (MergeExecutionContext $ctx): ?ActionResult => ...)` to wrap `$ctx->applyResolvedFieldsToMaster()`, `$ctx->reparentDefaultRelations()`, and `$ctx->disposeDuplicates()` with domain hooks inside the transaction. When `requireApproval($chain, $when, $revalidateOnCommit)` matches, commit defers mutation to `ApprovalEngine` (`FEAT-03`), dispatches `TableRecordMergeApprovalRequested`, and executes the stored merge plan upon final approval (`executeApprovedMergeFromApproval()`).
+- **Two-phase `tb_mrg_` tokens, locking & TOCTOU safety:** Phase 1 hits `POST {uri}/action/preview` (read-only, checks `RowLockManager::locksForRows()`, issues an actor/tenant/table/route/action-bound HMAC-SIV `tb_mrg_...` token via `MergeTokenCodec` with `previewTtl(30..1800)`). Phase 2 hits `POST {uri}/action` with `Idempotency-Key`, verifies `tb_mrg_...` (`InvalidMergeTokenException`) and optional `dangerConfirm()` (`confirmation_phrase_mismatch`), acquires short-lived `RowLockManager` locks across all participating rows (`409 merge_row_locked` if locked by another editor), locks database rows in ascending primary-key order (`ORDER BY pk ASC FOR UPDATE` to prevent deadlocks), re-checks `_version` and `state_hash` (`MergeConflictException` `409` for `merge_version_conflict`, `merge_record_missing`, `merge_plan_mismatch`), re-validates fields and `validateMergeUsing()` blockers (`422 merge_blocked`), and dispatches `TableRecordsMerged` and `TableActionExecuted` on commit. See [Frontend Merge Wizard](08-frontend-transports-and-theming.md#pure-headless-mode-tabulaheadless--useservertable) and [Merge Security & Testing](09-security-datasources-cli-and-testing.md#policy-authorization--weakmap-memoization).
 
 ---
 

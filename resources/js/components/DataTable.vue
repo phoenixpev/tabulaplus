@@ -142,5 +142,8 @@ function getChartSlotNames(): Array<`chart-${string}`> {
         <template v-if="slots['action-dry-run-preview']" #action-dry-run-preview="slotProps">
             <slot name="action-dry-run-preview" v-bind="slotProps" />
         </template>
+        <template v-if="slots['record-merge-modal']" #record-merge-modal="slotProps">
+            <slot name="record-merge-modal" v-bind="slotProps" />
+        </template>
     </DataTableContent>
 </template>

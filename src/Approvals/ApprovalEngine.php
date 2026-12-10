@@ -14,6 +14,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use Tabula\Actions\Merge\MergeRecordsExecutor;
 use Tabula\Approvals\Stores\DatabaseApprovalStore;
 use Tabula\Approvals\Stores\JsonColumnApprovalStore;
 use Tabula\Contracts\ApprovalStore;
@@ -29,6 +30,7 @@ use Tabula\Events\ApprovalWithdrawn;
 use Tabula\Exceptions\ApprovalConflictException;
 use Tabula\Exceptions\ApprovalSubmissionException;
 use Tabula\Exceptions\MakerCheckerViolationException;
+use Tabula\Exceptions\MergeConflictException;
 use Tabula\Security\ActorResolver;
 use Tabula\Support\ContainerConfig;
 use Tabula\Support\ScalarNormalizer;
@@ -541,13 +543,31 @@ final class ApprovalEngine
         $model = $context->model;
         $request = $context->request;
         $connectionName = $model->getConnectionName();
+        $locksHeldByCaller = (bool) ($context->config['pending_merge_locks_held'] ?? false);
+        $metaConfig = is_array($context->config['meta'] ?? null) ? $context->config['meta'] : [];
+        $pendingSubmitMerge = ! $locksHeldByCaller ? $this->extractUnexecutedPendingMerge($metaConfig) : null;
+        $mergeExecutor = null;
+        $outerMergeLock = null;
+
+        if ($pendingSubmitMerge !== null && $request->user() !== null && class_exists(MergeRecordsExecutor::class)) {
+            $mergeExecutor = Container::getInstance()->make(MergeRecordsExecutor::class);
+            $outerMergeLock = $mergeExecutor->acquireOuterLocksForPendingMerge($pendingSubmitMerge, $request);
+        }
 
         try {
-            return DB::connection($connectionName)->transaction(function () use ($chain, $model, $request, $context): ApprovalSubmissionResult {
-                $lockedModel = $this->lockModelRow($model);
+            return DB::connection($connectionName)->transaction(function () use ($chain, $model, $request, $context, $locksHeldByCaller, $mergeExecutor, $outerMergeLock): ApprovalSubmissionResult {
+                if ($outerMergeLock !== null && $mergeExecutor !== null) {
+                    $lockedModel = $mergeExecutor->lockPendingMergeParticipantsAscending($outerMergeLock, $model, $request);
 
-                if ($lockedModel === null) {
-                    throw ApprovalConflictException::stateConflict(null);
+                    if ($lockedModel === null) {
+                        throw MergeConflictException::recordMissing([$outerMergeLock['master_row_key']]);
+                    }
+                } else {
+                    $lockedModel = $this->lockModelRow($model);
+
+                    if ($lockedModel === null) {
+                        throw ApprovalConflictException::stateConflict(null);
+                    }
                 }
 
                 $store = $this->resolveStore($chain);
@@ -646,6 +666,9 @@ final class ApprovalEngine
                     meta: is_array($context->config['meta'] ?? null) ? $context->config['meta'] : [],
                 );
 
+                $skipModelStatusUpdate = (bool) ($context->config['skip_model_status_update'] ?? false)
+                    || (bool) ($requestData->meta['pending_merge']['skip_model_status_update'] ?? false);
+
                 if ($existing === null) {
                     $requestData = $store->createRequest($chain, $lockedModel, $requestData, $tenantScope);
                     $requestData = $requestData->with(['version' => $requestData->version + 1]);
@@ -666,6 +689,22 @@ final class ApprovalEngine
                     ipAddress: $request->ip(),
                     decidedAt: $now,
                 );
+
+                if ($initialStage === null) {
+                    $mergeOutcome = $this->executePendingMergeIfPresent(
+                        $requestData,
+                        $request,
+                        $chain,
+                        $lockedModel,
+                        locksAlreadyHeld: $locksHeldByCaller || $outerMergeLock !== null,
+                    );
+
+                    if ($mergeOutcome !== null) {
+                        $requestData = $requestData->with([
+                            'meta' => $this->mergeExecutedMeta($requestData->meta, $mergeOutcome),
+                        ]);
+                    }
+                }
 
                 $requestData = $store->recordStepAndUpdateRequest($chain, $lockedModel, $requestData, $submitStep, $tenantScope);
 
@@ -688,22 +727,25 @@ final class ApprovalEngine
                     $skippedSteps[] = ['stage' => $skippedStage, 'step' => $skipStep];
                 }
 
-                $targetModelStatus = $initialStage !== null ? $chain->getPendingStatus() : $chain->getApprovedStatus();
-                $updates = self::collectSubmissionColumnUpdates(
-                    model: $lockedModel,
-                    config: $context->config,
-                    actorId: $actorId,
-                    now: $now,
-                    note: $note,
-                    externalDriver: $externalDriver,
-                    externalId: $externalId,
-                    externalUrl: $externalUrl,
-                    statusColumn: $chain->getStatusColumn(),
-                    targetStatus: $targetModelStatus,
-                );
+                if (! $skipModelStatusUpdate) {
+                    $targetModelStatus = $initialStage !== null ? $chain->getPendingStatus() : $chain->getApprovedStatus();
+                    $updates = self::collectSubmissionColumnUpdates(
+                        model: $lockedModel,
+                        config: $context->config,
+                        actorId: $actorId,
+                        now: $now,
+                        note: $note,
+                        externalDriver: $externalDriver,
+                        externalId: $externalId,
+                        externalUrl: $externalUrl,
+                        statusColumn: $chain->getStatusColumn(),
+                        targetStatus: $targetModelStatus,
+                    );
 
-                $lockedModel->forceFill($updates);
-                $lockedModel->save();
+                    $lockedModel->forceFill($updates);
+                    $lockedModel->save();
+                }
+
                 $model->setRawAttributes($lockedModel->getAttributes(), true);
                 $this->cacheRequest($chain, $lockedModel, $tenantScope, $request, $requestData);
 
@@ -770,6 +812,10 @@ final class ApprovalEngine
             $this->invalidateCache($chain, $model, $request);
 
             throw $e;
+        } finally {
+            if ($outerMergeLock !== null && $mergeExecutor !== null) {
+                $mergeExecutor->releaseOuterLocksForPendingMerge($outerMergeLock, $request);
+            }
         }
     }
 
@@ -838,12 +884,18 @@ final class ApprovalEngine
 
                 $updatedRequest = $store->recordStepAndUpdateRequest($chain, $lockedModel, $updatedRequest, $step, $tenantScope);
 
-                $withdrawTo = is_string($context->config['withdraw_to_status'] ?? null) && $context->config['withdraw_to_status'] !== ''
-                    ? $context->config['withdraw_to_status']
-                    : ContainerConfig::string('tabula.approvals.submission_drivers.chain.withdraw_to_status', 'draft');
+                $skipModelStatusUpdate = (bool) ($context->config['skip_model_status_update'] ?? false)
+                    || (bool) ($existing->meta['pending_merge']['skip_model_status_update'] ?? false);
 
-                $lockedModel->forceFill([$chain->getStatusColumn() => $withdrawTo]);
-                $lockedModel->save();
+                if (! $skipModelStatusUpdate) {
+                    $withdrawTo = is_string($context->config['withdraw_to_status'] ?? null) && $context->config['withdraw_to_status'] !== ''
+                        ? $context->config['withdraw_to_status']
+                        : ContainerConfig::string('tabula.approvals.submission_drivers.chain.withdraw_to_status', 'draft');
+
+                    $lockedModel->forceFill([$chain->getStatusColumn() => $withdrawTo]);
+                    $lockedModel->save();
+                }
+
                 $model->setRawAttributes($lockedModel->getAttributes(), true);
                 $this->cacheRequest($chain, $lockedModel, $tenantScope, $request, $updatedRequest);
 
@@ -888,10 +940,32 @@ final class ApprovalEngine
         ?MakerCheckerGuard $extraGuard = null,
     ): ApprovalActionOutcome {
         $connectionName = $model->getConnectionName();
+        $store = $this->resolveStore($chain);
+        $tenantScope = $this->resolveTenantScope($request, $chain);
+
+        $mergeExecutor = null;
+        $outerMergeLock = null;
+        $peekedPendingSig = null;
+
+        if ($decision === ApprovalDecision::Approve && $request->user() !== null && class_exists(MergeRecordsExecutor::class)) {
+            $peeked = $store->findForModel($chain, $model, $tenantScope, lockForUpdate: false);
+            $peekedPending = $peeked !== null ? $this->extractUnexecutedPendingMerge($peeked->meta) : null;
+
+            if ($peeked !== null && $peeked->status === ApprovalStatus::Pending && $peekedPending !== null) {
+                $mergeExecutor = Container::getInstance()->make(MergeRecordsExecutor::class);
+                $outerMergeLock = $mergeExecutor->acquireOuterLocksForPendingMerge($peekedPending, $request);
+
+                if ($outerMergeLock !== null) {
+                    $peekedPendingSig = $this->buildPendingMergeSignature($peeked->id, $peekedPending);
+                }
+            }
+        }
 
         try {
             return DB::connection($connectionName)->transaction(function () use (
                 $chain,
+                $store,
+                $tenantScope,
                 $model,
                 $decision,
                 $request,
@@ -899,15 +973,24 @@ final class ApprovalEngine
                 $actionColumns,
                 $actionKey,
                 $extraGuard,
+                $mergeExecutor,
+                $outerMergeLock,
+                $peekedPendingSig,
             ): ApprovalActionOutcome {
-                $lockedModel = $this->lockModelRow($model);
+                if ($outerMergeLock !== null && $mergeExecutor !== null) {
+                    $lockedModel = $mergeExecutor->lockPendingMergeParticipantsAscending($outerMergeLock, $model, $request);
 
-                if ($lockedModel === null) {
-                    throw ApprovalConflictException::stateConflict(null);
+                    if ($lockedModel === null) {
+                        throw MergeConflictException::recordMissing([$outerMergeLock['master_row_key']]);
+                    }
+                } else {
+                    $lockedModel = $this->lockModelRow($model);
+
+                    if ($lockedModel === null) {
+                        throw ApprovalConflictException::stateConflict(null);
+                    }
                 }
 
-                $store = $this->resolveStore($chain);
-                $tenantScope = $this->resolveTenantScope($request, $chain);
                 $existing = $store->findForModel($chain, $lockedModel, $tenantScope, lockForUpdate: true);
 
                 $now = CarbonImmutable::now('UTC');
@@ -928,6 +1011,18 @@ final class ApprovalEngine
 
                 if ($existing->status !== ApprovalStatus::Pending || $existing->currentStageKey === null) {
                     throw ApprovalConflictException::stateConflict($lockedModel);
+                }
+
+                if ($decision === ApprovalDecision::Approve) {
+                    $livePending = $this->extractUnexecutedPendingMerge($existing->meta);
+
+                    if ($livePending !== null) {
+                        $liveSig = $this->buildPendingMergeSignature($existing->id, $livePending);
+
+                        if ($outerMergeLock === null || $peekedPendingSig !== $liveSig) {
+                            throw ApprovalConflictException::stateConflict($lockedModel);
+                        }
+                    }
                 }
 
                 $stage = $chain->getStage($existing->currentStageKey);
@@ -1046,6 +1141,7 @@ final class ApprovalEngine
                         tenantScope: $tenantScope,
                         actionColumns: $actionColumns,
                         now: $now,
+                        mergeLocksAlreadyHeld: $outerMergeLock !== null,
                     );
                 }
 
@@ -1091,8 +1187,11 @@ final class ApprovalEngine
 
                     $updated = $store->recordStepAndUpdateRequest($chain, $lockedModel, $updated, $step, $tenantScope);
 
-                    $lockedModel->forceFill([$chain->getStatusColumn() => $chain->getPendingStatus()]);
-                    $lockedModel->save();
+                    if (! (bool) ($existing->meta['pending_merge']['skip_model_status_update'] ?? false)) {
+                        $lockedModel->forceFill([$chain->getStatusColumn() => $chain->getPendingStatus()]);
+                        $lockedModel->save();
+                    }
+
                     $model->setRawAttributes($lockedModel->getAttributes(), true);
                     $this->cacheRequest($chain, $lockedModel, $tenantScope, $request, $updated);
 
@@ -1127,10 +1226,13 @@ final class ApprovalEngine
 
                 $updated = $store->recordStepAndUpdateRequest($chain, $lockedModel, $updated, $step, $tenantScope);
 
-                $updates = [$chain->getStatusColumn() => $chain->getRejectedStatus()];
-                $this->applyReviewColumnUpdates($updates, $actionColumns, $actorId, $now, $comment, isRejected: true);
-                $lockedModel->forceFill($updates);
-                $lockedModel->save();
+                if (! (bool) ($existing->meta['pending_merge']['skip_model_status_update'] ?? false)) {
+                    $updates = [$chain->getStatusColumn() => $chain->getRejectedStatus()];
+                    $this->applyReviewColumnUpdates($updates, $actionColumns, $actorId, $now, $comment, isRejected: true);
+                    $lockedModel->forceFill($updates);
+                    $lockedModel->save();
+                }
+
                 $model->setRawAttributes($lockedModel->getAttributes(), true);
                 $this->cacheRequest($chain, $lockedModel, $tenantScope, $request, $updated);
 
@@ -1158,6 +1260,10 @@ final class ApprovalEngine
             $this->invalidateCache($chain, $model, $request);
 
             throw $e;
+        } finally {
+            if ($outerMergeLock !== null && $mergeExecutor !== null) {
+                $mergeExecutor->releaseOuterLocksForPendingMerge($outerMergeLock, $request);
+            }
         }
     }
 
@@ -1567,6 +1673,7 @@ final class ApprovalEngine
         ?string $tenantScope,
         array $actionColumns,
         CarbonImmutable $now,
+        bool $mergeLocksAlreadyHeld = false,
     ): ApprovalActionOutcome {
         $newQuorum = $existing->quorumCurrent + 1;
         $actorId = $stepCommon['actorId'];
@@ -1611,6 +1718,7 @@ final class ApprovalEngine
         $skippedStages = $nextResolution['skipped'];
 
         $step = $this->makeDecisionStep(ApprovalDecision::Approve, $stepCommon);
+        $skipModelStatusUpdate = (bool) ($existing->meta['pending_merge']['skip_model_status_update'] ?? false);
 
         if ($nextStage === null && $skippedStages === []) {
             $updated = $existing->with([
@@ -1622,12 +1730,23 @@ final class ApprovalEngine
                 'version' => $existing->version + 1,
             ]);
 
+            $mergeOutcome = $this->executePendingMergeIfPresent($updated, $request, $chain, $lockedModel, $mergeLocksAlreadyHeld);
+
+            if ($mergeOutcome !== null) {
+                $updated = $updated->with([
+                    'meta' => $this->mergeExecutedMeta($updated->meta, $mergeOutcome),
+                ]);
+            }
+
             $updated = $store->recordStepAndUpdateRequest($chain, $lockedModel, $updated, $step, $tenantScope);
 
-            $updates = [$chain->getStatusColumn() => $chain->getApprovedStatus()];
-            $this->applyReviewColumnUpdates($updates, $actionColumns, $actorId, $now, $comment, isRejected: false);
-            $lockedModel->forceFill($updates);
-            $lockedModel->save();
+            if (! $skipModelStatusUpdate) {
+                $updates = [$chain->getStatusColumn() => $chain->getApprovedStatus()];
+                $this->applyReviewColumnUpdates($updates, $actionColumns, $actorId, $now, $comment, isRejected: false);
+                $lockedModel->forceFill($updates);
+                $lockedModel->save();
+            }
+
             $originalModel->setRawAttributes($lockedModel->getAttributes(), true);
             $this->cacheRequest($chain, $lockedModel, $tenantScope, $request, $updated);
 
@@ -1726,6 +1845,16 @@ final class ApprovalEngine
             'version' => $existing->version + 1,
         ]);
 
+        if ($nextStage === null) {
+            $mergeOutcome = $this->executePendingMergeIfPresent($updated, $request, $chain, $lockedModel, $mergeLocksAlreadyHeld);
+
+            if ($mergeOutcome !== null) {
+                $updated = $updated->with([
+                    'meta' => $this->mergeExecutedMeta($updated->meta, $mergeOutcome),
+                ]);
+            }
+        }
+
         $updated = $store->recordStepAndUpdateRequest($chain, $lockedModel, $updated, $step, $tenantScope);
 
         $skippedEvents = [];
@@ -1749,10 +1878,13 @@ final class ApprovalEngine
         }
 
         if ($nextStage === null) {
-            $updates = [$chain->getStatusColumn() => $chain->getApprovedStatus()];
-            $this->applyReviewColumnUpdates($updates, $actionColumns, $actorId, $now, $comment, isRejected: false);
-            $lockedModel->forceFill($updates);
-            $lockedModel->save();
+            if (! $skipModelStatusUpdate) {
+                $updates = [$chain->getStatusColumn() => $chain->getApprovedStatus()];
+                $this->applyReviewColumnUpdates($updates, $actionColumns, $actorId, $now, $comment, isRejected: false);
+                $lockedModel->forceFill($updates);
+                $lockedModel->save();
+            }
+
             $originalModel->setRawAttributes($lockedModel->getAttributes(), true);
         }
 
@@ -2572,6 +2704,89 @@ final class ApprovalEngine
         return $container->bound(ApprovalManager::class)
             ? $container->make(ApprovalManager::class)
             : new ApprovalManager;
+    }
+
+    /**
+     * @param  array<string, mixed>  $meta
+     * @return array<string, mixed>|null
+     */
+    private function extractUnexecutedPendingMerge(array $meta): ?array
+    {
+        $pending = $meta['pending_merge'] ?? null;
+
+        if (! is_array($pending)) {
+            return null;
+        }
+
+        if (is_string($pending['executed_at'] ?? null) && $pending['executed_at'] !== '') {
+            return null;
+        }
+
+        return $pending;
+    }
+
+    /**
+     * @param  array<string, mixed>  $pending
+     */
+    private function buildPendingMergeSignature(string $requestId, array $pending): string
+    {
+        return hash('sha256', json_encode([
+            $requestId,
+            $pending['master_id'] ?? null,
+            $pending['duplicate_ids'] ?? null,
+            $pending['table_class'] ?? null,
+            $pending['action_key'] ?? null,
+        ], JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * Execute deferred FEAT-43 pending merge metadata inside the approval completion transaction.
+     *
+     * @return array{
+     *     master: Model,
+     *     reparented_counts: array<string, int>,
+     *     merge_meta: array<string, mixed>,
+     *     executed_at: string,
+     * }|null
+     */
+    private function executePendingMergeIfPresent(
+        ApprovalRequestData $approvalRequest,
+        Request $request,
+        ApprovalChain $chain,
+        Model $lockedModel,
+        bool $locksAlreadyHeld = false,
+    ): ?array {
+        if (! is_array($approvalRequest->meta['pending_merge'] ?? null)) {
+            return null;
+        }
+
+        if (! class_exists(MergeRecordsExecutor::class)) {
+            return null;
+        }
+
+        return Container::getInstance()
+            ->make(MergeRecordsExecutor::class)
+            ->executeApprovedMergeFromApproval($approvalRequest, $request, $chain, $lockedModel, $locksAlreadyHeld);
+    }
+
+    /**
+     * @param  array<string, mixed>  $meta
+     * @param  array{
+     *     master: Model,
+     *     reparented_counts: array<string, int>,
+     *     merge_meta: array<string, mixed>,
+     *     executed_at: string,
+     * }  $mergeOutcome
+     * @return array<string, mixed>
+     */
+    private function mergeExecutedMeta(array $meta, array $mergeOutcome): array
+    {
+        $pending = is_array($meta['pending_merge'] ?? null) ? $meta['pending_merge'] : [];
+        $pending['executed_at'] = $mergeOutcome['executed_at'];
+        $pending['reparented_counts'] = $mergeOutcome['reparented_counts'];
+        $meta['pending_merge'] = $pending;
+
+        return $meta;
     }
 
     /**

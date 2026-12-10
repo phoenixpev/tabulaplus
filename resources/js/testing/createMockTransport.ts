@@ -45,6 +45,8 @@ import type {
     ImportRepreviewPayload,
     ImportStatusResponse,
     IncludeSection,
+    MergeRecordsPreviewPayload,
+    MergeRecordsPreviewResponse,
     RowDetailPayload,
     SaveFormulaColumnResponse,
     SetOperationPayload,
@@ -79,6 +81,12 @@ export interface MockActionCall {
 export interface MockActionPreviewCall {
     endpoint: string
     payload: BulkActionDryRunPayload
+    options?: Pick<WriteRequestOptions, 'precognition' | 'signal'> | undefined
+}
+
+export interface MockMergePreviewCall {
+    endpoint: string
+    payload: MergeRecordsPreviewPayload
     options?: Pick<WriteRequestOptions, 'precognition' | 'signal'> | undefined
 }
 
@@ -182,6 +190,10 @@ export type MockActionPreviewHandler = (
     call: MockActionPreviewCall,
 ) => BulkActionDryRunResponse | Promise<BulkActionDryRunResponse>
 
+export type MockMergePreviewHandler = (
+    call: MockMergePreviewCall,
+) => MergeRecordsPreviewResponse | Promise<MergeRecordsPreviewResponse>
+
 export type MockActionModalHandler = (
     endpoint: string,
 ) =>
@@ -243,6 +255,7 @@ export interface CreateMockTransportOptions<TRow extends TableRow = TableRow> {
     setHandler?: MockSetHandler | undefined
     actionHandler?: MockActionHandler | undefined
     actionPreviewHandler?: MockActionPreviewHandler | undefined
+    mergePreviewHandler?: MockMergePreviewHandler | undefined
     actionModalHandler?: MockActionModalHandler | undefined
     actionStatusHandler?: MockActionStatusHandler | undefined
     exportHandler?: MockExportHandler | undefined
@@ -273,6 +286,7 @@ export interface MockTableTransport<TRow extends TableRow = TableRow> extends Ta
     readonly setCalls: readonly MockSetCall[]
     readonly actionCalls: readonly MockActionCall[]
     readonly actionPreviewCalls: readonly MockActionPreviewCall[]
+    readonly mergePreviewCalls: readonly MockMergePreviewCall[]
     readonly actionModalCalls: readonly MockActionModalCall[]
     readonly actionStatusCalls: readonly MockActionStatusCall[]
     readonly refreshCalls: readonly MockRefreshCall[]
@@ -295,6 +309,7 @@ export interface MockTableTransport<TRow extends TableRow = TableRow> extends Ta
     setSetHandler(handler: MockSetHandler | undefined): void
     setActionHandler(handler: MockActionHandler | undefined): void
     setActionPreviewHandler(handler: MockActionPreviewHandler | undefined): void
+    setMergePreviewHandler(handler: MockMergePreviewHandler | undefined): void
     setActionModalPropsHandler(handler: MockActionModalHandler | undefined): void
     setActionStatusHandler(handler: MockActionStatusHandler | undefined): void
     setExportHandler(handler: MockExportHandler | undefined): void
@@ -312,6 +327,7 @@ export interface MockTableTransport<TRow extends TableRow = TableRow> extends Ta
     enqueueSetResponse(response: unknown | Error): void
     enqueueActionResponse(response: ActionExecutionResponse | Error): void
     enqueueActionPreviewResponse(response: BulkActionDryRunResponse | Error): void
+    enqueueMergePreviewResponse(response: MergeRecordsPreviewResponse | Error): void
     enqueueActionModalPropsResponse(
         response: Record<string, unknown> | TableInitialPayload | Error,
     ): void
@@ -356,6 +372,156 @@ function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T
     })
 }
 
+function createMockPreviewAction(
+    actionPreviewCalls: MockActionPreviewCall[],
+    mergePreviewCalls: MockMergePreviewCall[],
+    actionPreviewQueue: Array<BulkActionDryRunResponse | Error>,
+    mergePreviewQueue: Array<MergeRecordsPreviewResponse | Error>,
+    getActionPreviewHandler: () => MockActionPreviewHandler | undefined,
+    getMergePreviewHandler: () => MockMergePreviewHandler | undefined,
+): NonNullable<TableTransport['previewAction']> {
+    function previewAction(
+        endpoint: string,
+        payload: BulkActionDryRunPayload,
+        writeOptions?: Pick<WriteRequestOptions, 'precognition' | 'signal'>,
+    ): Promise<BulkActionDryRunResponse>
+    function previewAction(
+        endpoint: string,
+        payload: MergeRecordsPreviewPayload,
+        writeOptions?: Pick<WriteRequestOptions, 'precognition' | 'signal'>,
+    ): Promise<MergeRecordsPreviewResponse>
+    async function previewAction(
+        endpoint: string,
+        payload: BulkActionDryRunPayload | MergeRecordsPreviewPayload,
+        writeOptions?: Pick<WriteRequestOptions, 'precognition' | 'signal'>,
+    ): Promise<BulkActionDryRunResponse | MergeRecordsPreviewResponse> {
+        if (!('select_all_matching' in payload)) {
+            const call: MockMergePreviewCall = {
+                endpoint,
+                payload,
+                ...(writeOptions !== undefined ? { options: writeOptions } : {}),
+            }
+            mergePreviewCalls.push(call)
+
+            if (writeOptions?.signal?.aborted) {
+                throw new DOMException('Aborted', 'AbortError')
+            }
+
+            if (mergePreviewQueue.length > 0) {
+                const queued = mergePreviewQueue.shift()
+                if (queued instanceof Error) {
+                    throw queued
+                }
+                if (queued === undefined) {
+                    throw new Error('Unexpected empty mock merge preview response.')
+                }
+                return await awaitWithAbort(Promise.resolve(queued), writeOptions?.signal)
+            }
+
+            const mergeHandler = getMergePreviewHandler()
+            if (mergeHandler !== undefined) {
+                return await awaitWithAbort(
+                    Promise.resolve(mergeHandler(call)),
+                    writeOptions?.signal,
+                )
+            }
+
+            const masterKey = payload.master_key ?? payload.keys[0] ?? ''
+            const duplicateKeys = payload.keys.filter((key) => key !== masterKey)
+            return await awaitWithAbort(
+                Promise.resolve({
+                    ok: true,
+                    kind: 'record_merge',
+                    action: payload.action,
+                    merge_token: `tb_mrg_mock_token_${mergePreviewCalls.length}`,
+                    expires_at: '2026-12-09T20:00:00+00:00',
+                    recommended_master_key: payload.keys[0] ?? '',
+                    master_key: masterKey,
+                    duplicate_keys: duplicateKeys,
+                    records: payload.keys.map((key, idx) => ({
+                        _key: key,
+                        _version: payload.row_versions?.[key] ?? null,
+                        display_label: key,
+                        is_master: key === masterKey,
+                        is_recommended_master: idx === 0,
+                        lock_holder: null,
+                    })),
+                    fields: [],
+                    relation_impacts: [],
+                    disposition: {
+                        mode: 'soft_delete',
+                        summary: `${duplicateKeys.length} duplicate record(s) will be soft-deleted.`,
+                    },
+                    conflicts: [],
+                    locks: [],
+                    requires_approval: false,
+                    approval_chain: null,
+                    danger_confirm: null,
+                    can_commit: payload.keys.length >= 2,
+                }),
+                writeOptions?.signal,
+            )
+        }
+
+        const call: MockActionPreviewCall = {
+            endpoint,
+            payload,
+            ...(writeOptions !== undefined ? { options: writeOptions } : {}),
+        }
+        actionPreviewCalls.push(call)
+
+        if (writeOptions?.signal?.aborted) {
+            throw new DOMException('Aborted', 'AbortError')
+        }
+
+        if (actionPreviewQueue.length > 0) {
+            const queued = actionPreviewQueue.shift()
+            if (queued instanceof Error) {
+                throw queued
+            }
+            if (queued === undefined) {
+                throw new Error('Unexpected empty mock action preview response.')
+            }
+            return queued
+        }
+
+        const actionHandler = getActionPreviewHandler()
+        if (actionHandler !== undefined) {
+            return await awaitWithAbort(
+                Promise.resolve(actionHandler(call)),
+                writeOptions?.signal,
+            )
+        }
+
+        return await awaitWithAbort(
+            Promise.resolve({
+                ok: true,
+                action: payload.action,
+                eligible_count: payload.keys.length,
+                skipped_count: 0,
+                total_matched_count: payload.keys.length,
+                evaluated_count: payload.keys.length,
+                is_sampled: false,
+                evaluation_mode: 'row_scan_exact',
+                will_queue: false,
+                can_execute: payload.keys.length > 0,
+                skipped_reasons: [],
+                impacts: [],
+                sample_columns: [],
+                sample_rows: [],
+                warnings: [],
+                blockers: [],
+                impact_token: 'tb_dr_mock_token',
+                expires_at: '2026-12-08T20:00:00+00:00',
+                state_hash: 'mock-state-hash',
+            }),
+            writeOptions?.signal,
+        )
+    }
+
+    return previewAction
+}
+
 export function createMockTransport<TRow extends TableRow = TableRow>(
     options: CreateMockTransportOptions<TRow> = {},
 ): MockTableTransport<TRow> {
@@ -363,6 +529,7 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
     const setCalls: MockSetCall[] = []
     const actionCalls: MockActionCall[] = []
     const actionPreviewCalls: MockActionPreviewCall[] = []
+    const mergePreviewCalls: MockMergePreviewCall[] = []
     const actionModalCalls: MockActionModalCall[] = []
     const actionStatusCalls: MockActionStatusCall[] = []
     const refreshCalls: MockRefreshCall[] = []
@@ -387,6 +554,7 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
     const setQueue: Array<unknown> = []
     const actionQueue: Array<ActionExecutionResponse | Error> = []
     const actionPreviewQueue: Array<BulkActionDryRunResponse | Error> = []
+    const mergePreviewQueue: Array<MergeRecordsPreviewResponse | Error> = []
     const actionModalQueue: Array<Record<string, unknown> | TableInitialPayload | Error> = []
     const actionStatusQueue: Array<BulkActionStatusResponse | Error> = []
     const exportQueue: Array<ExportInitResponse | Error> = []
@@ -407,6 +575,8 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
     let activeActionHandler: MockActionHandler | undefined = options.actionHandler
     let activeActionPreviewHandler: MockActionPreviewHandler | undefined =
         options.actionPreviewHandler
+    let activeMergePreviewHandler: MockMergePreviewHandler | undefined =
+        options.mergePreviewHandler
     let activeActionModalHandler: MockActionModalHandler | undefined = options.actionModalHandler
     let activeActionStatusHandler: MockActionStatusHandler | undefined = options.actionStatusHandler
     let activeExportHandler: MockExportHandler | undefined = options.exportHandler
@@ -474,6 +644,7 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
         setCalls,
         actionCalls,
         actionPreviewCalls,
+        mergePreviewCalls,
         actionModalCalls,
         actionStatusCalls,
         refreshCalls,
@@ -497,6 +668,7 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             setCalls.length = 0
             actionCalls.length = 0
             actionPreviewCalls.length = 0
+            mergePreviewCalls.length = 0
             actionModalCalls.length = 0
             actionStatusCalls.length = 0
             refreshCalls.length = 0
@@ -530,6 +702,10 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
 
         setActionPreviewHandler(handler: MockActionPreviewHandler | undefined): void {
             activeActionPreviewHandler = handler
+        },
+
+        setMergePreviewHandler(handler: MockMergePreviewHandler | undefined): void {
+            activeMergePreviewHandler = handler
         },
 
         setActionModalPropsHandler(handler: MockActionModalHandler | undefined): void {
@@ -598,6 +774,10 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
 
         enqueueActionPreviewResponse(response: BulkActionDryRunResponse | Error): void {
             actionPreviewQueue.push(response)
+        },
+
+        enqueueMergePreviewResponse(response: MergeRecordsPreviewResponse | Error): void {
+            mergePreviewQueue.push(response)
         },
 
         enqueueActionModalPropsResponse(
@@ -1445,65 +1625,14 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             }
         },
 
-        async previewAction(
-            endpoint: string,
-            payload: BulkActionDryRunPayload,
-            writeOptions?: Pick<WriteRequestOptions, 'precognition' | 'signal'>,
-        ): Promise<BulkActionDryRunResponse> {
-            const call: MockActionPreviewCall = {
-                endpoint,
-                payload,
-                ...(writeOptions !== undefined ? { options: writeOptions } : {}),
-            }
-            actionPreviewCalls.push(call)
-
-            if (writeOptions?.signal?.aborted) {
-                throw new DOMException('Aborted', 'AbortError')
-            }
-
-            if (actionPreviewQueue.length > 0) {
-                const queued = actionPreviewQueue.shift()
-                if (queued instanceof Error) {
-                    throw queued
-                }
-                if (queued === undefined) {
-                    throw new Error('Unexpected empty mock action preview response.')
-                }
-                return queued
-            }
-
-            if (activeActionPreviewHandler !== undefined) {
-                return await awaitWithAbort(
-                    Promise.resolve(activeActionPreviewHandler(call)),
-                    writeOptions?.signal,
-                )
-            }
-
-            return await awaitWithAbort(
-                Promise.resolve({
-                    ok: true,
-                    action: payload.action,
-                    eligible_count: payload.keys.length,
-                    skipped_count: 0,
-                    total_matched_count: payload.keys.length,
-                    evaluated_count: payload.keys.length,
-                    is_sampled: false,
-                    evaluation_mode: 'row_scan_exact',
-                    will_queue: false,
-                    can_execute: payload.keys.length > 0,
-                    skipped_reasons: [],
-                    impacts: [],
-                    sample_columns: [],
-                    sample_rows: [],
-                    warnings: [],
-                    blockers: [],
-                    impact_token: 'tb_dr_mock_token',
-                    expires_at: '2026-12-08T20:00:00+00:00',
-                    state_hash: 'mock-state-hash',
-                }),
-                writeOptions?.signal,
-            )
-        },
+        previewAction: createMockPreviewAction(
+            actionPreviewCalls,
+            mergePreviewCalls,
+            actionPreviewQueue,
+            mergePreviewQueue,
+            () => activeActionPreviewHandler,
+            () => activeMergePreviewHandler,
+        ),
 
         async fetchActionModalProps<TProps = Record<string, unknown>>(
             endpoint: string,
