@@ -34,6 +34,9 @@ import type {
     FilterOption,
     FilterSchema,
     FormulaOutputFormat,
+    ImportMappingProfile,
+    ImportMatchMode,
+    ImportTransformRule,
     IncludeSection,
     ModalActionSchema,
     PinPosition,
@@ -119,7 +122,11 @@ import type {
     FilterOptionsResponse,
     FormulaDiagnosticSchema,
     FormulaSaveSetPayload,
+    ImportDryRunBreakdown,
     ImportPreviewResponse,
+    ImportProfileSavePayload,
+    ImportRepreviewPayload,
+    ImportSuggestedProfile,
     PaginationMeta,
     RowDetailPayload,
     RowLockInfo,
@@ -271,6 +278,8 @@ export interface DataTableUiClasses {
     mobileCards?: string | undefined
     exportModal?: string | undefined
     importModal?: string | undefined
+    importProfiles?: string | undefined
+    importTransformEditor?: string | undefined
     tfoot?: string | undefined
     sidebar?: string | undefined
     charts?: string | undefined
@@ -603,7 +612,25 @@ export interface TableImportState {
     errorReportUrl: string | null
     error: string | null
     validationErrors: Record<string, string[]>
+    profiles: ImportMappingProfile[]
+    loadingProfiles: boolean
+    profilesLoaded: boolean
+    selectedProfileId: string | null
+    profileAutoMatched: boolean
+    profileMatchReason: 'explicit' | 'header_fingerprint' | 'default' | null
+    profileMatchScore: number | null
+    suggestedProfiles: ImportSuggestedProfile[]
+    transforms: Record<string, ImportTransformRule[]>
+    columnDefaults: Record<string, string | number | boolean | null>
+    sheetMappings: Record<string, string>
+    matchMode: ImportMatchMode
+    dryRun: ImportDryRunBreakdown | null
+    repreviewing: boolean
+    profileError: string | null
+    profileWarnings: string[]
 }
+
+export type UseTableImportState = TableImportState
 
 export interface PendingInteractionConfirm {
     rowKey: string
@@ -1379,9 +1406,38 @@ export interface UseServerTableReturn<
         file: File,
         mapping?: Record<string, string>,
         slotMappings?: Record<string, string[]>,
+        extra?: {
+            profile_id?: string | null | undefined
+            match_mode?: ImportMatchMode | undefined
+            transforms?: Record<string, ImportTransformRule[]> | undefined
+            column_defaults?: Record<string, string | number | boolean | null> | undefined
+            sheet_mappings?: Record<string, string> | undefined
+        },
     ) => Promise<ImportPreviewResponse | null>
+    repreviewImport: (
+        overrides?: Partial<Omit<ImportRepreviewPayload, 'import_token'>>,
+    ) => Promise<ImportPreviewResponse | null>
+    loadImportProfiles: (force?: boolean) => Promise<readonly ImportMappingProfile[]>
+    applyImportProfile: (profileId: string | null) => Promise<ImportPreviewResponse | null>
+    clearImportProfile: (options?: {
+        keepDraft?: boolean | undefined
+    }) => Promise<ImportPreviewResponse | null>
     setImportMapping: (mapping: Record<string, string>) => void
     setImportSlotMappings: (slotMappings: Record<string, string[]>) => void
+    setImportTransforms: (transforms: Record<string, ImportTransformRule[]>) => void
+    setImportColumnDefaults: (
+        columnDefaults: Record<string, string | number | boolean | null>,
+    ) => void
+    setImportSheetMappings: (sheetMappings: Record<string, string>) => void
+    setImportMatchMode: (matchMode: ImportMatchMode) => void
+    saveImportProfile: (
+        payload: ImportProfileSavePayload,
+    ) => Promise<ImportMappingProfile | null>
+    updateImportProfile: (
+        profileId: string,
+        payload: Partial<ImportProfileSavePayload>,
+    ) => Promise<ImportMappingProfile | null>
+    deleteImportProfile: (profileId: string) => Promise<boolean>
     downloadImportErrorReport: () => void
     commitImport: (skipInvalidRows?: boolean) => Promise<void>
     cancelImportPolling: () => void

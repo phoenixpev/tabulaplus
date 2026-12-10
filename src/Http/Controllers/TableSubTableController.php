@@ -31,6 +31,7 @@ final class TableSubTableController
         private readonly ?TableLockController $lockController = null,
         private readonly ?TableTreeChildrenController $treeChildrenController = null,
         private readonly ?TableAiController $aiController = null,
+        private readonly ?TableImportProfileController $importProfileController = null,
     ) {}
 
     public function get(Request $request): Response
@@ -123,6 +124,38 @@ final class TableSubTableController
     public function importStatus(Request $request): Response
     {
         return $this->dispatch($request, fn (AbstractTable $table): JsonResponse => $this->importController->handleStatusForTable($table, $request));
+    }
+
+    public function scopedImportProfilesIndex(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveImportProfileController()->handleIndexForTable($table, $request),
+        );
+    }
+
+    public function scopedImportProfilesStore(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): Response => $this->resolveImportProfileController()->handleStoreForTable($table, $request),
+        );
+    }
+
+    public function scopedImportProfilesUpdate(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): Response => $this->resolveImportProfileController()->handleUpdateForTable($table, $request),
+        );
+    }
+
+    public function scopedImportProfilesDestroy(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveImportProfileController()->handleDestroyForTable($table, $request),
+        );
     }
 
     public function filterOptions(Request $request): Response
@@ -315,6 +348,11 @@ final class TableSubTableController
     private function resolveAiController(): TableAiController
     {
         return $this->aiController ?? Container::getInstance()->make(TableAiController::class);
+    }
+
+    private function resolveImportProfileController(): TableImportProfileController
+    {
+        return $this->importProfileController ?? Container::getInstance()->make(TableImportProfileController::class);
     }
 
     /**

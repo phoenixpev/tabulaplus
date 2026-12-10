@@ -94,6 +94,41 @@ return [
             'max_matrix_cells' => 500000,
             'max_uncompressed_xml_bytes' => 52428800,
         ],
+        'profiles' => [
+            'driver' => env('TABULA_IMPORT_PROFILES_DRIVER', 'null'), // 'null' | 'array' | 'cache' | 'database' | custom
+            'allow_team_sharing' => false,
+            'auto_apply_threshold' => 0.85,
+            'max_profiles_per_table' => 50,
+            'max_per_user_per_table' => 25,
+            'max_team_per_table' => 50,
+            'max_default_value_length' => 255,
+            'table' => 'tabula_import_mapping_profiles',
+            'connection' => null,
+            'cache_store' => null,
+            'ttl_days' => 365,
+            'scope_resolver' => null,
+        ],
+        'transforms' => [
+            'max_transforms_per_column' => 5,
+            'max_total_transforms_per_profile' => 50,
+            'max_regex_pattern_length' => 512,
+            'max_value_map_entries' => 200,
+            'max_split_items' => 250,
+            'max_default_value_length' => 255,
+        ],
+        'ingestion' => [
+            'driver' => env('TABULA_IMPORT_INGESTION_DRIVER', 'null'), // 'null' | 'filesystem' | custom
+            'allowed_disks' => null, // null = allow configured Laravel disks, or list<string>
+            'stale_processing_minutes' => 60,
+            'dedup_cache_store' => null,
+            'dedup_window_hours' => 168,
+            'retention_days' => null,
+            'queue' => [
+                'connection' => null,
+                'queue' => 'default',
+            ],
+            'pipelines' => [],
+        ],
     ],
     'snapshots' => [
         'driver' => 'cache',

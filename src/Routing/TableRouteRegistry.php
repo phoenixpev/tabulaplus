@@ -26,6 +26,7 @@ use Tabula\Ai\AiSchemaSanitizer;
 use Tabula\Ai\ConditionalFormattingBridge;
 use Tabula\Components\ExpandableRow;
 use Tabula\Exceptions\AmbiguousTableRouteException;
+use Tabula\Imports\ImportConfig;
 use Tabula\Query\TablePrefill;
 use Tabula\Security\PolicyResolver;
 use Tabula\Support\ScalarNormalizer;
@@ -166,7 +167,7 @@ final class TableRouteRegistry
         $urls = [];
 
         foreach ($definition->endpoints as $capability => $routeName) {
-            if (in_array($capability, ['export.status', 'export.download', 'export.approve', 'export.reject', 'import.status', 'import.errors', 'lock.release', 'embed', 'ai.prompts.store', 'ai.prompts.destroy'], true)) {
+            if (in_array($capability, ['export.status', 'export.download', 'export.approve', 'export.reject', 'import.status', 'import.errors', 'import.profiles.store', 'import.profiles.update', 'import.profiles.destroy', 'lock.release', 'embed', 'ai.prompts.store', 'ai.prompts.destroy'], true)) {
                 continue;
             }
 
@@ -186,6 +187,7 @@ final class TableRouteRegistry
                 'action.status' => 'action_status',
                 'import.template' => 'import_template',
                 'import.preview' => 'import_preview',
+                'import.profiles.index' => 'import_profiles',
                 'filter.options' => 'filter_options',
                 'row.details' => 'row_details',
                 'tree.children' => 'tree_children',
@@ -214,6 +216,7 @@ final class TableRouteRegistry
         }
 
         $hasTreeView = $this->hasAuthorizedTreeView($table, $config, $request);
+        $importProfilesUrl = $this->resolveImportProfilesEndpointUrl($table, $config, $request, $urls['import_profiles'] ?? null);
         $aiUrls = $this->resolveAiEndpointUrls($table, $config, $request, $urls);
 
         return [
@@ -228,6 +231,7 @@ final class TableRouteRegistry
             'import_template' => $urls['import_template'] ?? null,
             'import_preview' => $urls['import_preview'] ?? null,
             'import' => $urls['import'] ?? null,
+            'import_profiles' => $importProfilesUrl,
             'filter_options' => $urls['filter_options'] ?? null,
             'row_details' => $urls['row_details'] ?? null,
             'tree_children' => $hasTreeView ? ($urls['tree_children'] ?? null) : null,
@@ -271,7 +275,7 @@ final class TableRouteRegistry
                 continue;
             }
 
-            if (in_array($capability, ['scoped.export.status', 'scoped.export.download', 'scoped.export.approve', 'scoped.export.reject', 'scoped.import.status', 'scoped.import.errors', 'scoped.lock.release', 'scoped.ai.prompts.store', 'scoped.ai.prompts.destroy'], true)) {
+            if (in_array($capability, ['scoped.export.status', 'scoped.export.download', 'scoped.export.approve', 'scoped.export.reject', 'scoped.import.status', 'scoped.import.errors', 'scoped.import.profiles.store', 'scoped.import.profiles.update', 'scoped.import.profiles.destroy', 'scoped.lock.release', 'scoped.ai.prompts.store', 'scoped.ai.prompts.destroy'], true)) {
                 continue;
             }
 
@@ -288,6 +292,7 @@ final class TableRouteRegistry
                 'action.status' => 'action_status',
                 'import.template' => 'import_template',
                 'import.preview' => 'import_preview',
+                'import.profiles.index' => 'import_profiles',
                 'filter.options' => 'filter_options',
                 'row.details' => 'row_details',
                 'tree.children' => 'tree_children',
@@ -318,6 +323,7 @@ final class TableRouteRegistry
             ? $this->generateEndpointUrl($definition->endpoints['scoped.get'], $normalizedParams)
             : null;
         $hasTreeView = $this->hasAuthorizedTreeView($table, $config, $request);
+        $importProfilesUrl = $this->resolveImportProfilesEndpointUrl($table, $config, $request, $urls['import_profiles'] ?? null);
         $aiUrls = $this->resolveAiEndpointUrls($table, $config, $request, $urls);
 
         return [
@@ -332,6 +338,7 @@ final class TableRouteRegistry
             'import_template' => $urls['import_template'] ?? null,
             'import_preview' => $urls['import_preview'] ?? null,
             'import' => $urls['import'] ?? null,
+            'import_profiles' => $importProfilesUrl,
             'filter_options' => $urls['filter_options'] ?? null,
             'row_details' => $urls['row_details'] ?? null,
             'tree_children' => $hasTreeView ? ($urls['tree_children'] ?? null) : null,
@@ -367,6 +374,27 @@ final class TableRouteRegistry
         }
 
         return false;
+    }
+
+    private function resolveImportProfilesEndpointUrl(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        ?string $rawUrl,
+    ): ?string {
+        if ($rawUrl === null || $rawUrl === '') {
+            return null;
+        }
+
+        $importConfig = TableBuilder::resolve($table, $config, $request)->resolveImportConfig();
+
+        if (! $importConfig instanceof ImportConfig) {
+            return null;
+        }
+
+        return PolicyResolver::authorizeViewImportProfiles($importConfig, $table, $config, $request)
+            ? $rawUrl
+            : null;
     }
 
     /**
@@ -905,6 +933,13 @@ final class TableRouteRegistry
             $definition->endpoints['scoped.import.errors'] ?? null,
         ], true)) {
             $stripParams[] = 'importId';
+        } elseif (in_array($routeName, [
+            $definition->endpoints['import.profiles.update'] ?? null,
+            $definition->endpoints['import.profiles.destroy'] ?? null,
+            $definition->endpoints['scoped.import.profiles.update'] ?? null,
+            $definition->endpoints['scoped.import.profiles.destroy'] ?? null,
+        ], true)) {
+            $stripParams[] = 'profileId';
         } elseif (in_array($routeName, [
             $definition->endpoints['filter.options'] ?? null,
             $definition->endpoints['scoped.filter.options'] ?? null,

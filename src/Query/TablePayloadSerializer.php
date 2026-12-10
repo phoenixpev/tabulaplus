@@ -50,6 +50,8 @@ use Tabula\Enums\ActionType;
 use Tabula\Enums\ActionVariant;
 use Tabula\Enums\ChartType;
 use Tabula\Enums\ExpandMode;
+use Tabula\Enums\ImportMatchMode;
+use Tabula\Enums\ImportTransformType;
 use Tabula\Enums\PaginationMode;
 use Tabula\Exceptions\FormulaSyntaxException;
 use Tabula\Exceptions\InvalidRowKeyException;
@@ -67,6 +69,9 @@ use Tabula\Formulas\FormulaColumnsConfig;
 use Tabula\Formulas\FormulaParser;
 use Tabula\Formulas\FormulaReferenceResolver;
 use Tabula\Grouping\RowGroup;
+use Tabula\Imports\ImportConfig;
+use Tabula\Imports\Profiles\ImportMappingProfileManager;
+use Tabula\Imports\Profiles\ImportProfileSanitizer;
 use Tabula\Routing\SubTableScopeToken;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
@@ -113,6 +118,8 @@ final class TablePayloadSerializer
         private readonly ?ConditionalFormattingBridge $formattingBridge = null,
         private readonly ?SnapshotManager $snapshotManager = null,
         private readonly ?AiPromptLibraryManager $promptLibraryManager = null,
+        private readonly ?ImportMappingProfileManager $importProfileManager = null,
+        private readonly ?ImportProfileSanitizer $importProfileSanitizer = null,
     ) {}
 
     public static function flushRequestCache(?Request $request = null): void
@@ -286,6 +293,24 @@ final class TablePayloadSerializer
             ? hash('sha256', json_encode($state->filters, JSON_THROW_ON_ERROR))
             : '';
 
+        $importConfigForHash = $builder->resolveImportConfig($table->import());
+        $importsEnabledForHash = $importConfigForHash !== null
+            && PolicyResolver::authorizeImport($importConfigForHash, $table, $config, $request);
+        $importProfileSig = 'imp-';
+
+        if ($importsEnabledForHash && $importConfigForHash->hasMappingProfiles()) {
+            $canViewImp = PolicyResolver::authorizeViewImportProfiles($importConfigForHash, $table, $config, $request);
+            $canManageImp = $canViewImp && PolicyResolver::authorizeManageImportProfiles($importConfigForHash, $table, $config, $request);
+            $canShareImp = $canManageImp && PolicyResolver::authorizeShareImportProfiles($importConfigForHash, $table, $config, $request);
+            $storeBackedImp = $importConfigForHash->getMappingProfileConfig() !== null
+                && $this->resolveImportProfileManager()->resolveForTable($importConfigForHash)->isServerBacked();
+            $importProfileSig = 'imp'
+                .($canViewImp ? '1' : '0')
+                .($canManageImp ? '1' : '0')
+                .($canShareImp ? '1' : '0')
+                .($storeBackedImp ? '1' : '0');
+        }
+
         $cacheKey = implode("\0", [
             spl_object_id($this),
             spl_object_id($table),
@@ -305,6 +330,7 @@ final class TablePayloadSerializer
             $config->allowsConditionalFormatting()
                 ? ($config->canManageConditionalFormatting($request) ? 'cf1' : 'cf0')
                 : 'cf-',
+            $importProfileSig,
         ]);
 
         $bucket = self::$schemaCache[$request] ?? [];
@@ -641,6 +667,7 @@ final class TablePayloadSerializer
                     'conditional_formatting' => false,
                     'exports' => false,
                     'imports' => false,
+                    'import_mapping_profiles' => false,
                     'scheduled_reports' => false,
                     'table_alerts' => false,
                     'reorderable' => false,
@@ -882,6 +909,7 @@ final class TablePayloadSerializer
             'import_template' => null,
             'import_preview' => null,
             'import' => null,
+            'import_profiles' => null,
             'filter_options' => null,
             'row_details' => null,
             'tree_children' => null,
@@ -1154,6 +1182,9 @@ final class TablePayloadSerializer
 
         $importConfig = $builder->resolveImportConfig($table->import());
         $importsEnabled = $importConfig !== null && PolicyResolver::authorizeImport($importConfig, $table, $config, $request);
+        $importMappingProfilesEnabled = $importsEnabled
+            && $importConfig->hasMappingProfiles()
+            && PolicyResolver::authorizeViewImportProfiles($importConfig, $table, $config, $request);
 
         $alertConfig = $table->alerts();
         $alertsEnabled = $isAuthenticated
@@ -1550,6 +1581,7 @@ final class TablePayloadSerializer
             'public_embed' => $config->allowsPublicEmbed(),
             'exports' => $exportsEnabled,
             'imports' => $importsEnabled,
+            'import_mapping_profiles' => $importMappingProfilesEnabled,
             'scheduled_reports' => $scheduledReportsEnabled,
             'table_alerts' => $alertsEnabled,
             'printable' => $config->isPrintable(),
@@ -1668,7 +1700,14 @@ final class TablePayloadSerializer
             ],
             'bulk_actions' => $this->serializeActionsSchema($bulkActionItems, $table, $config, $request, forBulk: true),
             'exports' => $this->serializeExportsSchema($exportConfig, $exportsEnabled, $table, $visibleColumns, $request, $builder->columns()),
-            'imports' => $importsEnabled ? $importConfig->toSchema() : null,
+            'imports' => $this->serializeImportsSchema(
+                $importConfig,
+                $importsEnabled,
+                $importMappingProfilesEnabled,
+                $table,
+                $config,
+                $request,
+            ),
             'scheduled_reports' => $scheduledReportsEnabled
                 ? $scheduleConfig->toSchema($exportConfig, $config, $request, $this->resolveDeliveryChannelManager())
                 : null,
@@ -3411,6 +3450,122 @@ final class TablePayloadSerializer
             : null;
 
         return $exportConfig->toSchema($request, $governanceSchema);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @return array<string, mixed>|null
+     */
+    private function serializeImportsSchema(
+        ?ImportConfig $importConfig,
+        bool $importsEnabled,
+        bool $mappingProfilesEnabled,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): ?array {
+        if (! $importsEnabled || $importConfig === null) {
+            return null;
+        }
+
+        $schema = $importConfig->toSchema();
+
+        if (! $mappingProfilesEnabled) {
+            return $schema;
+        }
+
+        $profileConfig = $importConfig->getMappingProfileConfig();
+        $upsertBy = $importConfig->getUpsertBy();
+        $storeServerBacked = $profileConfig !== null
+            && $this->resolveImportProfileManager()->resolveForTable($importConfig)->isServerBacked();
+        $canManage = PolicyResolver::authorizeManageImportProfiles($importConfig, $table, $config, $request);
+        $canShare = $canManage && PolicyResolver::authorizeShareImportProfiles($importConfig, $table, $config, $request);
+
+        $rawAutoThreshold = ContainerConfig::get('tabula.imports.profiles.auto_apply_threshold', 0.85);
+        $autoThreshold = $profileConfig !== null
+            ? $profileConfig->getAutoApplyThreshold()
+            : (is_numeric($rawAutoThreshold) ? max(0.0, min(1.0, (float) $rawAutoThreshold)) : 0.85);
+
+        $maxPerTable = $profileConfig !== null
+            ? $profileConfig->getMaxProfilesPerTable()
+            : max(1, ContainerConfig::int('tabula.imports.profiles.max_profiles_per_table', 50));
+
+        $maxTransformsPerColumn = $profileConfig !== null
+            ? $profileConfig->getMaxTransformsPerColumn()
+            : max(1, ContainerConfig::int('tabula.imports.transforms.max_transforms_per_column', 5));
+
+        $allowedTransforms = $profileConfig !== null
+            ? $profileConfig->getAllowedTransforms()
+            : ImportTransformType::cases();
+
+        $sanitizer = $this->resolveImportProfileSanitizer();
+        $presetProfiles = [];
+
+        foreach ($importConfig->getPresetMappingProfiles() as $preset) {
+            $sanitized = $sanitizer->sanitize(
+                $preset->toData($table->name()),
+                $importConfig,
+                $profileConfig,
+                $request,
+            );
+            $presetProfiles[] = $sanitized['profile']->toWireArray(
+                canEdit: false,
+                canDelete: false,
+                asJsonObjects: true,
+            );
+        }
+
+        $schema['mapping_profiles'] = [
+            'enabled' => true,
+            'can_manage' => $canManage,
+            'can_share' => $canShare,
+            'store_server_backed' => $storeServerBacked,
+            'auto_apply_threshold' => $autoThreshold,
+            'max_profiles_per_table' => $maxPerTable,
+            'allow_custom_transforms' => $profileConfig?->allowsCustomTransforms() ?? true,
+            'allow_default_values' => $profileConfig?->allowsDefaultValues() ?? true,
+            'allow_match_mode_override' => $profileConfig?->allowsMatchModeOverride() ?? true,
+            'default_match_mode' => ImportMatchMode::defaultForUpsertBy($upsertBy)->value,
+            'available_transforms' => array_map(
+                static fn (ImportTransformType $t): string => $t->value,
+                $allowedTransforms,
+            ),
+            'available_match_modes' => array_map(
+                static fn (ImportMatchMode $m): string => $m->value,
+                ImportMatchMode::availableForUpsertBy($upsertBy),
+            ),
+            'upsert_by' => $upsertBy,
+            'preset_profiles' => $presetProfiles,
+            'max_transforms_per_column' => $maxTransformsPerColumn,
+        ];
+
+        return $schema;
+    }
+
+    private function resolveImportProfileManager(): ImportMappingProfileManager
+    {
+        if ($this->importProfileManager !== null) {
+            return $this->importProfileManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(ImportMappingProfileManager::class)
+            ? $container->make(ImportMappingProfileManager::class)
+            : new ImportMappingProfileManager;
+    }
+
+    private function resolveImportProfileSanitizer(): ImportProfileSanitizer
+    {
+        if ($this->importProfileSanitizer !== null) {
+            return $this->importProfileSanitizer;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(ImportProfileSanitizer::class)
+            ? $container->make(ImportProfileSanitizer::class)
+            : new ImportProfileSanitizer;
     }
 
     private function resolveGovernanceEvaluator(): ExportGovernanceEvaluator

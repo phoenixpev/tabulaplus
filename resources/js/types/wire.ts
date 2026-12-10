@@ -19,6 +19,9 @@ import type {
     FormattingTextDecoration,
     FormulaColumnMetaSchema,
     FormulaOutputFormat,
+    ImportMappingProfile,
+    ImportMatchMode,
+    ImportTransformRule,
     SemanticTone,
     TableDensity,
     TableSchema,
@@ -297,6 +300,7 @@ export interface TableEndpoints {
     import_template: string | null
     import_preview: string | null
     import: string | null
+    import_profiles?: string | null | undefined
     filter_options: string | null
     row_details: string | null
     tree_children?: string | null | undefined
@@ -1290,6 +1294,65 @@ export interface ActionPartialFailureMeta {
     truncated_failure_count?: number | undefined
 }
 
+export interface ImportSuggestedProfile {
+    profile: ImportMappingProfile
+    score: number
+    matched_headers: string[]
+    missing_headers: string[]
+    reason: 'explicit' | 'header_fingerprint' | 'default'
+}
+
+export interface ImportDryRunBreakdown {
+    total: number
+    inserts: number
+    updates: number
+    skips: number
+    invalid: number
+    computed_at: string
+    approximate?: boolean | undefined
+}
+
+export interface ImportRepreviewPayload {
+    import_token: string
+    profile_id?: string | null | undefined
+    mapping?: Record<string, string> | undefined
+    slot_mappings?: Record<string, string[]> | undefined
+    sheet_mappings?: Record<string, string> | undefined
+    transforms?: Record<string, ImportTransformRule[]> | undefined
+    column_defaults?: Record<string, string | number | boolean | null> | undefined
+    match_mode?: ImportMatchMode | undefined
+}
+
+export interface ImportProfileSavePayload {
+    name: string
+    description?: string | null | undefined
+    visibility?: 'personal' | 'team' | undefined
+    is_default?: boolean | undefined
+    mapping: Record<string, string>
+    header_aliases?: Record<string, string> | undefined
+    slot_mappings?: Record<string, string[]> | undefined
+    sheet_mappings?: Record<string, string> | undefined
+    transforms?: Record<string, ImportTransformRule[]> | undefined
+    column_defaults?: Record<string, string | number | boolean | null> | undefined
+    match_mode?: ImportMatchMode | null | undefined
+}
+
+export interface ImportProfileListResponse {
+    profiles: ImportMappingProfile[]
+    can_manage: boolean
+    can_share: boolean
+}
+
+export interface ImportProfileMutationResponse {
+    profile: ImportMappingProfile
+    stripped_column_count: number
+}
+
+export interface ImportProfileDeleteResponse {
+    deleted: boolean
+    id: string
+}
+
 export interface ImportPreviewResponse {
     import_token: string
     headers: string[]
@@ -1305,6 +1368,17 @@ export interface ImportPreviewResponse {
     sample_rows: Array<Record<string, unknown>>
     errors: ImportPreviewError[]
     error_report_url?: string | null | undefined
+    active_profile_id?: string | null | undefined
+    profile_auto_matched?: boolean | undefined
+    profile_match_reason?: 'explicit' | 'header_fingerprint' | 'default' | null | undefined
+    profile_match_score?: number | null | undefined
+    active_match_mode?: ImportMatchMode | undefined
+    active_transforms?: Record<string, ImportTransformRule[]> | undefined
+    active_column_defaults?: Record<string, string | number | boolean | null> | undefined
+    active_sheet_mappings?: Record<string, string> | undefined
+    suggested_profiles?: ImportSuggestedProfile[] | undefined
+    dry_run?: ImportDryRunBreakdown | null | undefined
+    profile_warnings?: string[] | undefined
 }
 
 export interface ImportCommitPayload {
@@ -1312,6 +1386,11 @@ export interface ImportCommitPayload {
     mapping: Record<string, string>
     slot_mappings?: Record<string, string[]> | undefined
     skip_invalid_rows: boolean
+    profile_id?: string | null | undefined
+    match_mode?: ImportMatchMode | undefined
+    transforms?: Record<string, ImportTransformRule[]> | undefined
+    column_defaults?: Record<string, string | number | boolean | null> | undefined
+    sheet_mappings?: Record<string, string> | undefined
 }
 
 export type ImportCommitResponse =

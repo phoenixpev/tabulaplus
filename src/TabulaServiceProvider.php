@@ -86,6 +86,7 @@ use Tabula\Console\MakeTableComponentCommand;
 use Tabula\Console\MakeTableViewCommand;
 use Tabula\Console\PruneCommand;
 use Tabula\Console\RunAlertsCommand;
+use Tabula\Console\RunImportIngestionCommand;
 use Tabula\Console\RunScheduledExportsCommand;
 use Tabula\Console\TableDiscoverer;
 use Tabula\Drivers\Preferences\PreferenceManager;
@@ -101,8 +102,17 @@ use Tabula\Exports\ScheduledExportManager;
 use Tabula\Formulas\FormulaEvaluator;
 use Tabula\Formulas\FormulaParser;
 use Tabula\Formulas\FormulaSqlCompiler;
+use Tabula\Imports\DryRun\ImportDryRunAnalyzer;
 use Tabula\Imports\ImportExecutor;
 use Tabula\Imports\ImportPreviewService;
+use Tabula\Imports\Ingestion\ImportIngestionManager;
+use Tabula\Imports\Profiles\ImportMappingProfileManager;
+use Tabula\Imports\Profiles\ImportMappingProfileResolver;
+use Tabula\Imports\Profiles\ImportProfileMatcher;
+use Tabula\Imports\Profiles\ImportProfileSanitizer;
+use Tabula\Imports\Profiles\Stores\DatabaseImportMappingProfileStore;
+use Tabula\Imports\Transforms\ImportTransformPipeline;
+use Tabula\Imports\Transforms\ImportTransformValidator;
 use Tabula\Observability\Pulse\TablePerformanceRecorder;
 use Tabula\Observability\SlowTableLogger;
 use Tabula\Query\DebugTelemetryCollector;
@@ -269,20 +279,73 @@ final class TabulaServiceProvider extends ServiceProvider
             ),
         );
 
+        $this->app->singleton(ImportTransformValidator::class);
+        $this->app->singleton(ImportTransformPipeline::class);
+
+        $this->app->singleton(
+            ImportProfileSanitizer::class,
+            static fn (Container $app): ImportProfileSanitizer => new ImportProfileSanitizer(
+                $app->make(ImportTransformValidator::class),
+            ),
+        );
+
+        $this->app->singleton(
+            ImportProfileMatcher::class,
+            static fn (Container $app): ImportProfileMatcher => new ImportProfileMatcher(
+                $app->make(ImportProfileSanitizer::class),
+            ),
+        );
+
+        $this->app->singleton(ImportDryRunAnalyzer::class);
+
+        $this->app->singleton(
+            ImportMappingProfileManager::class,
+            static fn (Container $app): ImportMappingProfileManager => new ImportMappingProfileManager(
+                $app->make(TabulaManager::class),
+                $app->make(PreferenceManager::class),
+            ),
+        );
+
+        $this->app->singleton(
+            ImportMappingProfileResolver::class,
+            static fn (Container $app): ImportMappingProfileResolver => new ImportMappingProfileResolver(
+                $app->make(ImportMappingProfileManager::class),
+                $app->make(ImportProfileMatcher::class),
+                $app->make(ImportProfileSanitizer::class),
+            ),
+        );
+
+        $this->app->singleton(
+            ImportIngestionManager::class,
+            static fn (Container $app): ImportIngestionManager => new ImportIngestionManager(
+                $app->make(TabulaManager::class),
+            ),
+        );
+
         $this->app->singleton(
             ImportPreviewService::class,
             static fn (Container $app): ImportPreviewService => new ImportPreviewService(
-                $app->make(ActorResolver::class),
-                $app->make(TableRouteRegistry::class),
+                actorResolver: $app->make(ActorResolver::class),
+                routeRegistry: $app->make(TableRouteRegistry::class),
+                profileResolver: $app->make(ImportMappingProfileResolver::class),
+                transformPipeline: $app->make(ImportTransformPipeline::class),
+                dryRunAnalyzer: $app->make(ImportDryRunAnalyzer::class),
+                transformValidator: $app->make(ImportTransformValidator::class),
+                profileManager: $app->make(ImportMappingProfileManager::class),
+                profileSanitizer: $app->make(ImportProfileSanitizer::class),
             ),
         );
 
         $this->app->singleton(
             ImportExecutor::class,
             static fn (Container $app): ImportExecutor => new ImportExecutor(
-                $app->make(ImportPreviewService::class),
-                $app->make(ActorResolver::class),
-                $app->make(TableRouteRegistry::class),
+                previewService: $app->make(ImportPreviewService::class),
+                actorResolver: $app->make(ActorResolver::class),
+                routeRegistry: $app->make(TableRouteRegistry::class),
+                transformValidator: $app->make(ImportTransformValidator::class),
+                profileSanitizer: $app->make(ImportProfileSanitizer::class),
+                profileManager: $app->make(ImportMappingProfileManager::class),
+                profileResolver: $app->make(ImportMappingProfileResolver::class),
             ),
         );
 
@@ -338,6 +401,8 @@ final class TabulaServiceProvider extends ServiceProvider
                 actionCatalogBuilder: $app->make(AiActionCatalogBuilder::class),
                 formattingBridge: $app->make(ConditionalFormattingBridge::class),
                 snapshotManager: $app->make(SnapshotManager::class),
+                importProfileManager: $app->make(ImportMappingProfileManager::class),
+                importProfileSanitizer: $app->make(ImportProfileSanitizer::class),
             ),
         );
 
@@ -787,6 +852,8 @@ final class TabulaServiceProvider extends ServiceProvider
                         : null;
                     AiFormattingSchemaBuilder::flushRequestCache($request);
                     AiSchemaSanitizer::flushRequestCache($request);
+                    ImportMappingProfileResolver::flushRequestCache($request);
+                    DatabaseImportMappingProfileStore::flushRequestCache($request);
                 });
             }
         }
@@ -820,6 +887,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 RunScheduledExportsCommand::class,
                 RunAlertsCommand::class,
                 CheckApprovalSlaCommand::class,
+                RunImportIngestionCommand::class,
             ]);
             $this->registerPublishables();
         }
@@ -970,6 +1038,18 @@ final class TabulaServiceProvider extends ServiceProvider
         self::$publishGroups['tabula-ai-token-budgets-migration'] = $aiBudgetPublishes;
 
         foreach ($aiBudgetPublishes as $from => $to) {
+            self::$publishes[self::class][$from] = $to;
+        }
+
+        $importProfilesStub = 'create_tabula_import_mapping_profiles_table.php.stub';
+        $importProfilesTimestamp = date('Y_m_d_His', $baseTimestamp + $offset + 2);
+        $importProfilesTarget = str_replace('.php.stub', '.php', $importProfilesStub);
+        $importProfilesPublishes = [
+            __DIR__."/../database/migrations/{$importProfilesStub}" => $this->app->databasePath("migrations/{$importProfilesTimestamp}_{$importProfilesTarget}"),
+        ];
+        self::$publishGroups['tabula-import-profiles-migrations'] = $importProfilesPublishes;
+
+        foreach ($importProfilesPublishes as $from => $to) {
             self::$publishes[self::class][$from] = $to;
         }
 

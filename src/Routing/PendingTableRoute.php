@@ -18,6 +18,7 @@ use Tabula\Http\Controllers\TableExportController;
 use Tabula\Http\Controllers\TableFilterOptionsController;
 use Tabula\Http\Controllers\TableGetController;
 use Tabula\Http\Controllers\TableImportController;
+use Tabula\Http\Controllers\TableImportProfileController;
 use Tabula\Http\Controllers\TableLockController;
 use Tabula\Http\Controllers\TablePageController;
 use Tabula\Http\Controllers\TableRowDetailController;
@@ -251,6 +252,8 @@ final class PendingTableRoute
         $importUri = $baseUri === '' ? 'import' : "{$baseUri}/import";
         $importTemplateUri = "{$importUri}/template";
         $importPreviewUri = "{$importUri}/preview";
+        $importProfilesUri = "{$importUri}/profiles";
+        $importProfileItemUri = "{$importProfilesUri}/{profileId}";
         $importErrorsUri = "{$importUri}/{importId}/errors";
         $importStatusUri = "{$importUri}/{importId}";
         $filterOptionsUri = $baseUri === '' ? 'filters/{filter}/options' : "{$baseUri}/filters/{filter}/options";
@@ -303,6 +306,8 @@ final class PendingTableRoute
             $importUri,
             $importTemplateUri,
             $importPreviewUri,
+            $importProfilesUri,
+            $importProfileItemUri,
             $importErrorsUri,
             $importStatusUri,
             $filterOptionsUri,
@@ -426,6 +431,34 @@ final class PendingTableRoute
                 $importPreviewRoute = $this->router->post($importPreviewUri, [TableImportController::class, 'preview'])->name('import.preview');
                 $this->applyRouteOptions($importPreviewRoute, 'import.preview', $getThrottle);
                 $endpoints['import.preview'] = (string) $importPreviewRoute->getName();
+            }
+
+            if ($enabled['import.profiles.index']) {
+                $importProfilesIndexRoute = $this->router->get($importProfilesUri, [TableImportProfileController::class, 'index'])->name('import.profiles.index');
+                $this->applyRouteOptions($importProfilesIndexRoute, 'import.profiles.index', $getThrottle);
+                $endpoints['import.profiles.index'] = (string) $importProfilesIndexRoute->getName();
+            }
+
+            if ($enabled['import.profiles.store']) {
+                $importProfilesStoreRoute = $this->router->post($importProfilesUri, [TableImportProfileController::class, 'store'])->name('import.profiles.store');
+                $this->applyRouteOptions($importProfilesStoreRoute, 'import.profiles.store', $getThrottle);
+                $endpoints['import.profiles.store'] = (string) $importProfilesStoreRoute->getName();
+            }
+
+            if ($enabled['import.profiles.update']) {
+                $importProfilesUpdateRoute = $this->router->patch($importProfileItemUri, [TableImportProfileController::class, 'update'])
+                    ->where('profileId', '[A-Za-z0-9_-]{1,64}')
+                    ->name('import.profiles.update');
+                $this->applyRouteOptions($importProfilesUpdateRoute, 'import.profiles.update', $getThrottle);
+                $endpoints['import.profiles.update'] = (string) $importProfilesUpdateRoute->getName();
+            }
+
+            if ($enabled['import.profiles.destroy']) {
+                $importProfilesDestroyRoute = $this->router->delete($importProfileItemUri, [TableImportProfileController::class, 'destroy'])
+                    ->where('profileId', '[A-Za-z0-9_-]{1,64}')
+                    ->name('import.profiles.destroy');
+                $this->applyRouteOptions($importProfilesDestroyRoute, 'import.profiles.destroy', $getThrottle);
+                $endpoints['import.profiles.destroy'] = (string) $importProfilesDestroyRoute->getName();
             }
 
             if ($enabled['import.errors']) {
@@ -628,6 +661,10 @@ final class PendingTableRoute
             'scoped.export.reject' => ['post', "{$scopedUri}/export/{exportId}/reject", 'exportReject'],
             'scoped.import.template' => ['get', "{$scopedUri}/import/template", 'importTemplate'],
             'scoped.import.preview' => ['post', "{$scopedUri}/import/preview", 'importPreview'],
+            'scoped.import.profiles.index' => ['get', "{$scopedUri}/import/profiles", 'scopedImportProfilesIndex'],
+            'scoped.import.profiles.store' => ['post', "{$scopedUri}/import/profiles", 'scopedImportProfilesStore'],
+            'scoped.import.profiles.update' => ['patch', "{$scopedUri}/import/profiles/{profileId}", 'scopedImportProfilesUpdate'],
+            'scoped.import.profiles.destroy' => ['delete', "{$scopedUri}/import/profiles/{profileId}", 'scopedImportProfilesDestroy'],
             'scoped.import.errors' => ['get', "{$scopedUri}/import/{importId}/errors", 'importErrors'],
             'scoped.import' => ['post', "{$scopedUri}/import", 'import'],
             'scoped.import.status' => ['get', "{$scopedUri}/import/{importId}", 'importStatus'],
@@ -664,6 +701,9 @@ final class PendingTableRoute
             if ($key === 'scoped.lock.release') {
                 $this->withoutCsrfMiddleware($route);
             }
+            if ($key === 'scoped.import.profiles.update' || $key === 'scoped.import.profiles.destroy') {
+                $route->where('profileId', '[A-Za-z0-9_-]{1,64}');
+            }
             $this->applyRouteOptions($route, $key, $getThrottle, $aiThrottle);
             $endpoints[$key] = (string) $route->getName();
         }
@@ -691,6 +731,10 @@ final class PendingTableRoute
             'export.reject' => true,
             'import.template' => true,
             'import.preview' => true,
+            'import.profiles.index' => true,
+            'import.profiles.store' => true,
+            'import.profiles.update' => true,
+            'import.profiles.destroy' => true,
             'import.errors' => true,
             'import' => true,
             'import.status' => true,
@@ -730,6 +774,10 @@ final class PendingTableRoute
             'scoped.export.reject' => true,
             'scoped.import.template' => true,
             'scoped.import.preview' => true,
+            'scoped.import.profiles.index' => true,
+            'scoped.import.profiles.store' => true,
+            'scoped.import.profiles.update' => true,
+            'scoped.import.profiles.destroy' => true,
             'scoped.import.errors' => true,
             'scoped.import' => true,
             'scoped.import.status' => true,
@@ -781,9 +829,14 @@ final class PendingTableRoute
             $enabled['export.reject'] = $exportGroupEnabled || in_array('export.reject', $this->only, true);
 
             $importGroupEnabled = in_array('import', $this->only, true);
+            $importProfilesGroupEnabled = $importGroupEnabled || in_array('import.profiles', $this->only, true);
             $enabled['import'] = $importGroupEnabled;
             $enabled['import.template'] = $importGroupEnabled || in_array('import.template', $this->only, true);
             $enabled['import.preview'] = $importGroupEnabled || in_array('import.preview', $this->only, true);
+            $enabled['import.profiles.index'] = $importProfilesGroupEnabled || in_array('import.profiles.index', $this->only, true);
+            $enabled['import.profiles.store'] = $importProfilesGroupEnabled || in_array('import.profiles.store', $this->only, true);
+            $enabled['import.profiles.update'] = $importProfilesGroupEnabled || in_array('import.profiles.update', $this->only, true);
+            $enabled['import.profiles.destroy'] = $importProfilesGroupEnabled || in_array('import.profiles.destroy', $this->only, true);
             $enabled['import.errors'] = $importGroupEnabled || in_array('import.errors', $this->only, true);
             $enabled['import.status'] = $importGroupEnabled || in_array('import.status', $this->only, true);
 
@@ -900,18 +953,41 @@ final class PendingTableRoute
             $enabled['import'] = false;
             $enabled['import.template'] = false;
             $enabled['import.preview'] = false;
+            $enabled['import.profiles.index'] = false;
+            $enabled['import.profiles.store'] = false;
+            $enabled['import.profiles.update'] = false;
+            $enabled['import.profiles.destroy'] = false;
             $enabled['import.errors'] = false;
             $enabled['import.status'] = false;
             $enabled['scoped.import'] = false;
             $enabled['scoped.import.template'] = false;
             $enabled['scoped.import.preview'] = false;
+            $enabled['scoped.import.profiles.index'] = false;
+            $enabled['scoped.import.profiles.store'] = false;
+            $enabled['scoped.import.profiles.update'] = false;
+            $enabled['scoped.import.profiles.destroy'] = false;
             $enabled['scoped.import.errors'] = false;
             $enabled['scoped.import.status'] = false;
+        }
+
+        if (in_array('import.profiles', $this->except, true)) {
+            $enabled['import.profiles.index'] = false;
+            $enabled['import.profiles.store'] = false;
+            $enabled['import.profiles.update'] = false;
+            $enabled['import.profiles.destroy'] = false;
+            $enabled['scoped.import.profiles.index'] = false;
+            $enabled['scoped.import.profiles.store'] = false;
+            $enabled['scoped.import.profiles.update'] = false;
+            $enabled['scoped.import.profiles.destroy'] = false;
         }
 
         foreach ([
             'import.template',
             'import.preview',
+            'import.profiles.index',
+            'import.profiles.store',
+            'import.profiles.update',
+            'import.profiles.destroy',
             'import.errors',
             'import.status',
             'filter.options',
