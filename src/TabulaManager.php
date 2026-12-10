@@ -15,8 +15,12 @@ use Tabula\Ai\TokenBudgets\ArrayAiTokenBudgetStore;
 use Tabula\Alerts\TableAlert;
 use Tabula\Contracts\AiPromptLibraryStore;
 use Tabula\Contracts\AiTokenBudgetStore;
+use Tabula\Contracts\FrozenSnapshotBlobStorage;
+use Tabula\Contracts\FrozenSnapshotStore;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Exports\ScheduledExport;
+use Tabula\FrozenSnapshots\Storage\ArrayFrozenSnapshotBlobStorage;
+use Tabula\FrozenSnapshots\Stores\ArrayFrozenSnapshotStore;
 
 /**
  * Central package manager for contract versioning, configuration lookup, and custom driver extensions.
@@ -74,6 +78,12 @@ class TabulaManager
 
     /** @var array<string, Closure> */
     private array $deliveryChannelExtensions = [];
+
+    /** @var array<string, Closure> */
+    private array $frozenSnapshotStoreExtensions = [];
+
+    /** @var array<string, Closure> */
+    private array $frozenSnapshotBlobStorageExtensions = [];
 
     /** @var array<string, TableAlert> */
     private array $registeredAlerts = [];
@@ -420,6 +430,56 @@ class TabulaManager
         $this->registeredAlerts = [];
 
         return $this;
+    }
+
+    public function extendFrozenSnapshotStore(string $driver, Closure $callback): static
+    {
+        $this->frozenSnapshotStoreExtensions[strtolower(trim($driver))] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function frozenSnapshotStoreExtensions(): array
+    {
+        return $this->frozenSnapshotStoreExtensions;
+    }
+
+    public function extendFrozenSnapshotBlobStorage(string $driver, Closure $callback): static
+    {
+        $this->frozenSnapshotBlobStorageExtensions[strtolower(trim($driver))] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function frozenSnapshotBlobStorageExtensions(): array
+    {
+        return $this->frozenSnapshotBlobStorageExtensions;
+    }
+
+    public function fakeFrozenSnapshots(
+        ?ArrayFrozenSnapshotStore $store = null,
+        ?ArrayFrozenSnapshotBlobStorage $blobs = null,
+    ): ArrayFrozenSnapshotStore {
+        $storeInstance = $store ?? new ArrayFrozenSnapshotStore;
+        $blobInstance = $blobs ?? new ArrayFrozenSnapshotBlobStorage;
+
+        $this->extendFrozenSnapshotStore('array', static fn (): FrozenSnapshotStore => $storeInstance);
+        $this->extendFrozenSnapshotBlobStorage('array', static fn (): FrozenSnapshotBlobStorage => $blobInstance);
+
+        if ($this->app->bound('config')) {
+            /** @var ConfigRepository $repository */
+            $repository = $this->app->make('config');
+            $repository->set('tabula.frozen_snapshots.driver', 'array');
+            $repository->set('tabula.frozen_snapshots.blob.driver', 'array');
+        }
+
+        return $storeInstance;
     }
 
     public function contractVersion(): int

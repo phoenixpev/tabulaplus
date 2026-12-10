@@ -36,6 +36,7 @@ use Tabula\Enums\TableDensity;
 use Tabula\Enums\TransportMode;
 use Tabula\Enums\WrapMode;
 use Tabula\Exceptions\AmbiguousTableRouteException;
+use Tabula\FrozenSnapshots\Stores\ArrayFrozenSnapshotStore;
 use Tabula\TableConfig;
 use Tabula\TableContext;
 use Tabula\Tabula;
@@ -89,6 +90,7 @@ final class ServiceProviderTest extends TestCase
             'automations',
             'scheduled_reports',
             'alerts',
+            'frozen_snapshots',
         ] as $topLevelKey) {
             $this->assertArrayHasKey($topLevelKey, $config);
         }
@@ -103,6 +105,10 @@ final class ServiceProviderTest extends TestCase
         $this->assertSame('null', Tabula::config('alerts.driver'));
         $this->assertSame(5, Tabula::config('automations.max_consecutive_failures'));
         $this->assertSame(5, Tabula::config('automations.test_throttle_per_minute'));
+        $this->assertSame('null', Tabula::config('frozen_snapshots.driver'));
+        $this->assertSame('filesystem', Tabula::config('frozen_snapshots.blob.driver'));
+        $this->assertSame(2000, Tabula::config('frozen_snapshots.sync_row_threshold'));
+        $this->assertSame(50000, Tabula::config('frozen_snapshots.max_rows'));
     }
 
     public function test_registers_generate_table_command_without_eager_generator_bindings(): void
@@ -130,6 +136,8 @@ final class ServiceProviderTest extends TestCase
         $schedCallback = static fn (): string => 'sched';
         $alertCallback = static fn (): string => 'alert';
         $channelCallback = static fn (): string => 'channel';
+        $frozenStoreCallback = static fn (): string => 'frozen_store';
+        $frozenBlobCallback = static fn (): string => 'frozen_blob';
 
         Tabula::extendPreferenceDriver('redis', $prefCallback);
         Tabula::extendStateDriver('cookie', $stateCallback);
@@ -138,6 +146,8 @@ final class ServiceProviderTest extends TestCase
         Tabula::extendScheduledExportDriver('custom_sched', $schedCallback);
         Tabula::extendAlertDriver('custom_alert', $alertCallback);
         Tabula::extendDeliveryChannel('slack', $channelCallback);
+        Tabula::extendFrozenSnapshotStore('custom_fs_store', $frozenStoreCallback);
+        Tabula::extendFrozenSnapshotBlobStorage('custom_fs_blob', $frozenBlobCallback);
 
         $this->assertSame(['redis' => $prefCallback], Tabula::preferenceDriverExtensions());
         $this->assertSame(['cookie' => $stateCallback], Tabula::stateDriverExtensions());
@@ -146,6 +156,8 @@ final class ServiceProviderTest extends TestCase
         $this->assertSame(['custom_sched' => $schedCallback], Tabula::scheduledExportDriverExtensions());
         $this->assertSame(['custom_alert' => $alertCallback], Tabula::alertDriverExtensions());
         $this->assertSame(['slack' => $channelCallback], Tabula::deliveryChannelExtensions());
+        $this->assertSame(['custom_fs_store' => $frozenStoreCallback], Tabula::frozenSnapshotStoreExtensions());
+        $this->assertSame(['custom_fs_blob' => $frozenBlobCallback], Tabula::frozenSnapshotBlobStorageExtensions());
     }
 
     public function test_loads_english_translations_under_tabula_namespace(): void
@@ -629,6 +641,7 @@ final class ServiceProviderTest extends TestCase
             'tabula-approvals-migrations',
             'tabula-ai-prompt-library-migrations',
             'tabula-ai-token-budgets-migration',
+            'tabula-frozen-snapshots-migrations',
             'tabula-stubs',
         ];
 
@@ -669,6 +682,8 @@ final class ServiceProviderTest extends TestCase
             $this->assertStringNotContainsString('create_tabula_ai_prompt_templates_table', $to);
             $this->assertStringNotContainsString('create_tabula_ai_token_usage_table', $from);
             $this->assertStringNotContainsString('create_tabula_ai_token_usage_table', $to);
+            $this->assertStringNotContainsString('create_tabula_frozen_snapshots_table', $from);
+            $this->assertStringNotContainsString('create_tabula_frozen_snapshots_table', $to);
         }
 
         $aiPromptMigrations = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, 'tabula-ai-prompt-library-migrations');
@@ -685,6 +700,23 @@ final class ServiceProviderTest extends TestCase
             substr(basename($promptDestination), 0, 17),
             substr(basename($destination), 0, 17),
         );
+
+        $frozenMigrations = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, 'tabula-frozen-snapshots-migrations');
+        $this->assertCount(1, $frozenMigrations);
+        $frozenDestination = array_values($frozenMigrations)[0];
+        $this->assertStringEndsWith('_create_tabula_frozen_snapshots_table.php', $frozenDestination);
+        $this->assertNotSame(
+            substr(basename($frozenDestination), 0, 17),
+            substr(basename($destination), 0, 17),
+        );
+    }
+
+    public function test_fake_frozen_snapshots_configures_array_store_and_blob_drivers(): void
+    {
+        $fakeStore = Tabula::fakeFrozenSnapshots();
+        $this->assertInstanceOf(ArrayFrozenSnapshotStore::class, $fakeStore);
+        $this->assertSame('array', config('tabula.frozen_snapshots.driver'));
+        $this->assertSame('array', config('tabula.frozen_snapshots.blob.driver'));
     }
 
     public function test_registers_ai_token_budget_store_extensions_and_tenant_resolvers(): void

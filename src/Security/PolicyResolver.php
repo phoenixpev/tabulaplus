@@ -35,6 +35,8 @@ use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ExpandableRow;
 use Tabula\Exports\ExportConfig;
 use Tabula\Exports\ScheduledReportConfig;
+use Tabula\FrozenSnapshots\DTO\FrozenSnapshotRecord;
+use Tabula\FrozenSnapshots\FrozenSnapshotConfig;
 use Tabula\Imports\ImportConfig;
 use Tabula\Support\ContainerConfig;
 use Tabula\TableConfig;
@@ -974,6 +976,77 @@ final class PolicyResolver
         return true;
     }
 
+    public static function authorizeCreateFrozenSnapshot(
+        FrozenSnapshotConfig $frozenConfig,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if ($frozenConfig->hasExplicitAuthorizeCreate()) {
+            return $frozenConfig->isCreateAuthorized($request);
+        }
+
+        if ($config->usesPolicy()) {
+            return self::allows($request, $config, $table, 'createFrozenSnapshot');
+        }
+
+        return $frozenConfig->isCreateAuthorized($request);
+    }
+
+    public static function authorizeViewFrozenSnapshot(
+        FrozenSnapshotConfig $frozenConfig,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        ?FrozenSnapshotRecord $snapshot = null,
+    ): bool {
+        if ($frozenConfig->hasExplicitAuthorizeView()) {
+            return $frozenConfig->isViewAuthorized($request, $snapshot);
+        }
+
+        if ($config->usesPolicy()) {
+            return self::allows($request, $config, $table, 'viewFrozenSnapshot', $snapshot);
+        }
+
+        return $frozenConfig->isViewAuthorized($request, $snapshot);
+    }
+
+    public static function authorizeSignOffFrozenSnapshot(
+        FrozenSnapshotConfig $frozenConfig,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        ?FrozenSnapshotRecord $snapshot = null,
+    ): bool {
+        if ($frozenConfig->hasExplicitAuthorizeSignOff()) {
+            return $frozenConfig->isSignOffAuthorized($request, $snapshot);
+        }
+
+        if ($config->usesPolicy()) {
+            return self::allows($request, $config, $table, 'signOffFrozenSnapshot', $snapshot);
+        }
+
+        return $frozenConfig->isSignOffAuthorized($request, $snapshot);
+    }
+
+    public static function authorizeDeleteFrozenSnapshot(
+        FrozenSnapshotConfig $frozenConfig,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        ?FrozenSnapshotRecord $snapshot = null,
+    ): bool {
+        if ($frozenConfig->hasExplicitAuthorizeDelete()) {
+            return $frozenConfig->isDeleteAuthorized($request, $snapshot);
+        }
+
+        if ($config->usesPolicy()) {
+            return self::allows($request, $config, $table, 'deleteFrozenSnapshot', $snapshot);
+        }
+
+        return $frozenConfig->isDeleteAuthorized($request, $snapshot);
+    }
+
     public static function authorizeKanbanMoveForSchema(
         KanbanView $view,
         AbstractTable $table,
@@ -1513,6 +1586,10 @@ final class PolicyResolver
                 'scheduleExport',
                 'manageAlerts',
                 'createSnapshot',
+                'createFrozenSnapshot',
+                'viewFrozenSnapshot',
+                'signOffFrozenSnapshot',
+                'deleteFrozenSnapshot',
                 'aiQuery',
                 'aiSummarize',
                 'aiImportAssist',

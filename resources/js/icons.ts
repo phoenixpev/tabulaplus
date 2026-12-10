@@ -90,7 +90,9 @@ export const defaultIcons: Record<
     | 'bell'
     | 'scale'
     | 'microphone'
-    | 'stop',
+    | 'stop'
+    | 'archive'
+    | 'shieldCheck',
     Component
 > = {
     sortAsc: /*#__PURE__*/ createSvgIcon('SortAsc', [{ tag: 'path', attrs: { d: 'M10 15V5m0 0l-4 4m4-4l4 4' } }]),
@@ -287,6 +289,18 @@ export const defaultIcons: Record<
     ]),
     stop: /*#__PURE__*/ createSvgIcon('Stop', [
         { tag: 'rect', attrs: { x: '5.5', y: '5.5', width: '9', height: '9', rx: '1.5' } },
+    ]),
+    archive: /*#__PURE__*/ createSvgIcon('Archive', [
+        { tag: 'rect', attrs: { x: '3', y: '4', width: '14', height: '3.5', rx: '1' } },
+        { tag: 'path', attrs: { d: 'M4.5 7.5v8A1.5 1.5 0 006 17h8a1.5 1.5 0 001.5-1.5v-8' } },
+        { tag: 'path', attrs: { d: 'M8 11h4' } },
+    ]),
+    shieldCheck: /*#__PURE__*/ createSvgIcon('ShieldCheck', [
+        {
+            tag: 'path',
+            attrs: { d: 'M10 3l6 2.5V10c0 3.7-2.6 6.5-6 7.5-3.4-1-6-3.8-6-7.5V5.5L10 3z' },
+        },
+        { tag: 'path', attrs: { d: 'M7.5 10.2l1.8 1.8 3.5-3.8' } },
     ]),
 }
 
