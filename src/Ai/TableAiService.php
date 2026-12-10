@@ -31,6 +31,7 @@ use Tabula\Ai\DTO\AiApprovalTriageSnapshot;
 use Tabula\Ai\DTO\AiBatchEditRequest;
 use Tabula\Ai\DTO\AiBatchEditStagingResult;
 use Tabula\Ai\DTO\AiChartProposal;
+use Tabula\Ai\DTO\AiClarificationPrompt;
 use Tabula\Ai\DTO\AiCompareRowsRule;
 use Tabula\Ai\DTO\AiCompareRowsSettings;
 use Tabula\Ai\DTO\AiConversationTurn;
@@ -179,6 +180,7 @@ final class TableAiService
         private readonly AiChartProposalValidator $chartProposalValidator = new AiChartProposalValidator,
         private readonly AiChartComposerService $chartComposer = new AiChartComposerService,
         private readonly ?AiTokenBudgetEnforcer $budgetEnforcer = null,
+        private readonly ?AiClarificationResolver $clarificationResolver = null,
     ) {
         $this->outlierProfiler = $outlierProfiler ?? new AiOutlierProfiler($this->engine, $this->sanitizer);
         $this->outlierValidator = $outlierValidator ?? new AiOutlierInvestigationValidator($this->proposalValidator, $this->engine);
@@ -394,6 +396,8 @@ final class TableAiService
                         startHrTime: $start,
                         historyTurnCount: $historyTurnCount,
                         promptTemplateId: $promptTemplateId,
+                        currentState: $currentState,
+                        prompt: $prompt,
                     );
                 }
             }
@@ -478,13 +482,9 @@ final class TableAiService
             );
         }
 
-        if ($cacheRepo !== null && $cacheKey !== null && $cacheTtl > 0) {
-            $cacheRepo->put($cacheKey, $proposal->toCacheArray(), now()->addSeconds($cacheTtl));
-        }
-
         $resolvedModel = $driverResponse->model ?? $this->resolveDriverModel($driverName);
 
-        return $this->finalizeQueryProposal(
+        $finalized = $this->finalizeQueryProposal(
             table: $table,
             config: $config,
             aiConfig: $aiConfig,
@@ -505,7 +505,16 @@ final class TableAiService
             startHrTime: $start,
             historyTurnCount: $historyTurnCount,
             promptTemplateId: $promptTemplateId,
+            rawClarifications: $driverResponse->proposedClarifications,
+            currentState: $currentState,
+            prompt: $prompt,
         );
+
+        if ($cacheRepo !== null && $cacheKey !== null && $cacheTtl > 0) {
+            $cacheRepo->put($cacheKey, $finalized->toCacheArray(), now()->addSeconds($cacheTtl));
+        }
+
+        return $finalized;
     }
 
     /**
@@ -757,6 +766,8 @@ final class TableAiService
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array{top: list<string>, bottom: list<string>}  $normalizedPinnedRows
+     * @param  list<array<string, mixed>>|null  $rawClarifications
+     * @param  array<string, mixed>  $currentState
      */
     private function finalizeQueryProposal(
         AbstractTable $table,
@@ -779,6 +790,9 @@ final class TableAiService
         int $startHrTime,
         int $historyTurnCount = 0,
         ?string $promptTemplateId = null,
+        ?array $rawClarifications = null,
+        array $currentState = [],
+        ?string $prompt = null,
     ): AiQueryProposal {
         $capability = $this->resolveQueryCapability($proposal, $canQuery, $initialCapability);
 
@@ -830,6 +844,29 @@ final class TableAiService
                 request: $request,
             );
             $proposal = $proposal->withChartPreview($chartPreview);
+        }
+
+        if ($cacheHit) {
+            if (! $schema->clarificationChipsEnabled || ! $aiConfig->allowsClarificationChips()) {
+                $proposal = $proposal->withClarifications([]);
+            }
+        } else {
+            $dropped = $proposal->droppedFields;
+            $ambiguities = $proposal->ambiguities;
+            $clarifications = $this->clarificationResolver()->resolve(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                schema: $schema,
+                proposal: $proposal,
+                rawClarifications: $rawClarifications,
+                request: $request,
+                droppedFields: $dropped,
+                currentState: $currentState,
+                prompt: $prompt,
+                ambiguities: $ambiguities,
+            );
+            $proposal = $proposal->withClarifications($clarifications, $dropped, $ambiguities);
         }
 
         $this->dispatchEvent(
@@ -5003,6 +5040,23 @@ final class TableAiService
             ? (($cachedPayload['response_dir'] ?? null) === 'rtl' ? 'rtl' : (($cachedPayload['response_dir'] ?? null) === 'ltr' ? 'ltr' : Bcp47Locale::direction($cachedResponseLocale)))
             : null;
 
+        /** @var list<AiClarificationPrompt> $clarifications */
+        $clarifications = [];
+
+        if (is_array($cachedPayload['clarifications'] ?? null)) {
+            foreach ($cachedPayload['clarifications'] as $rawPrompt) {
+                if (! is_array($rawPrompt)) {
+                    continue;
+                }
+
+                $clarification = AiClarificationPrompt::fromArray($rawPrompt);
+
+                if ($clarification !== null) {
+                    $clarifications[] = $clarification;
+                }
+            }
+        }
+
         return new AiQueryProposal(
             proposalId: (string) Str::ulid(),
             validatedState: $validatedState,
@@ -5024,6 +5078,7 @@ final class TableAiService
             prefill: $prefill,
             rowDrillDownRule: $rowDrillDownRule,
             chartProposal: $chartProposal,
+            clarifications: $clarifications,
         );
     }
 
@@ -5350,6 +5405,19 @@ final class TableAiService
         $resolver = $this->rowDrillDownResolver ?? Container::getInstance()->make(AiRowDrillDownResolver::class);
 
         return $resolver->resolve($table, $config, $aiConfig, $schema, $rule, $request);
+    }
+
+    private function clarificationResolver(): AiClarificationResolver
+    {
+        if ($this->clarificationResolver !== null) {
+            return $this->clarificationResolver;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(AiClarificationResolver::class)
+            ? $container->make(AiClarificationResolver::class)
+            : new AiClarificationResolver;
     }
 
     /**

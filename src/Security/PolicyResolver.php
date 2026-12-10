@@ -772,6 +772,9 @@ final class PolicyResolver
                 'approval_triage' => 'aiApprovalTriage',
                 'diagnostics' => 'aiDiagnostics',
                 'chart_composer' => 'aiChartComposer',
+                'unit_grounding' => 'aiUnitGrounding',
+                'value_hints' => 'aiValueHints',
+                'clarification_chips' => 'aiClarificationChips',
                 default => null,
             };
 
@@ -1534,6 +1537,9 @@ final class PolicyResolver
                 'aiApprovalTriage',
                 'aiDiagnostics',
                 'aiChartComposer',
+                'aiUnitGrounding',
+                'aiValueHints',
+                'aiClarificationChips',
                 'aiPromptLibraryView',
                 'aiPromptLibraryManage',
                 'aiPromptLibraryShare',

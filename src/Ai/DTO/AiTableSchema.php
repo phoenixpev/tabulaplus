@@ -144,6 +144,11 @@ final readonly class AiTableSchema
         public array $allowedChartTypes = [],
         public int $maxChartBuckets = 25,
         public bool $allowSeriesBreakdown = true,
+        public bool $unitGroundingEnabled = false,
+        public bool $valueHintsEnabled = false,
+        public bool $clarificationChipsEnabled = false,
+        public int $maxClarifications = 3,
+        public float $clarificationConfidenceThreshold = 0.6,
     ) {}
 
     public function withQueryEnabled(bool $enabled = true): self
@@ -207,6 +212,11 @@ final readonly class AiTableSchema
             allowedChartTypes: $this->allowedChartTypes,
             maxChartBuckets: $this->maxChartBuckets,
             allowSeriesBreakdown: $this->allowSeriesBreakdown,
+            unitGroundingEnabled: $this->unitGroundingEnabled,
+            valueHintsEnabled: $this->valueHintsEnabled,
+            clarificationChipsEnabled: $this->clarificationChipsEnabled,
+            maxClarifications: $this->maxClarifications,
+            clarificationConfidenceThreshold: $this->clarificationConfidenceThreshold,
         );
     }
 
@@ -319,6 +329,19 @@ final readonly class AiTableSchema
             $data['allowed_chart_types'] = $this->allowedChartTypes;
             $data['max_chart_buckets'] = $this->maxChartBuckets;
             $data['allow_series_breakdown'] = $this->allowSeriesBreakdown;
+        }
+
+        if ($this->unitGroundingEnabled) {
+            $data['unit_grounding_enabled'] = true;
+        }
+
+        if ($this->valueHintsEnabled) {
+            $data['value_hints_enabled'] = true;
+        }
+
+        if ($this->clarificationChipsEnabled) {
+            $data['clarification_chips_enabled'] = true;
+            $data['max_clarifications'] = $this->maxClarifications;
         }
 
         return $data;
@@ -517,6 +540,46 @@ final readonly class AiTableSchema
                 'maxLength' => 240,
             ],
         ];
+
+        if ($this->clarificationChipsEnabled) {
+            $maxClarifications = max(1, min(3, $this->maxClarifications));
+            $rootProperties['clarifications'] = [
+                'type' => 'array',
+                'description' => 'Optional clarification chips. Emit ONLY when the prompt is genuinely ambiguous '
+                    .'(e.g. whether a money value is in minor or major units, which of two similar columns, or the unit of a bare number). '
+                    ."Ask at most {$maxClarifications} short questions, each with 2..4 mutually exclusive options. "
+                    .'Use state_patch with schema-allowed keys for a concrete interpretation and/or prompt_patch (<=120 chars) to add resolution detail. '
+                    .'Leave [] when the request is unambiguous, and NEVER ask for data already present in the schema.',
+                'items' => [
+                    'type' => 'object',
+                    'additionalProperties' => false,
+                    'required' => ['question', 'options'],
+                    'properties' => [
+                        'question' => ['type' => 'string', 'maxLength' => 160],
+                        'options' => [
+                            'type' => 'array',
+                            'minItems' => 2,
+                            'maxItems' => 4,
+                            'items' => [
+                                'type' => 'object',
+                                'additionalProperties' => false,
+                                'required' => ['label'],
+                                'properties' => [
+                                    'label' => ['type' => 'string', 'maxLength' => 60],
+                                    'prompt_patch' => ['type' => ['string', 'null'], 'maxLength' => 120],
+                                    'state_patch' => [
+                                        'type' => ['object', 'null'],
+                                        'description' => 'Optional concrete query-state delta using the same keys as proposed_state.',
+                                        'additionalProperties' => false,
+                                        'properties' => $proposedStateProps === [] ? new stdClass : $proposedStateProps,
+                                    ],
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+            ];
+        }
 
         if ($this->queryEnabled && $uiPatchProps !== []) {
             $uiPatchDescription = match (true) {

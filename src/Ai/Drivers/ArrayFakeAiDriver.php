@@ -1709,6 +1709,8 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
                 'row_drill_down',
                 'chart_proposal',
                 'chartProposal',
+                'clarifications',
+                'proposed_clarifications',
                 'explanation',
                 'confidence',
                 'ambiguities',
@@ -1755,6 +1757,12 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
             ? $data['row_drill_down']
             : null;
 
+        $rawClarifications = $data['clarifications'] ?? $data['proposed_clarifications'] ?? null;
+        /** @var list<array<string, mixed>>|null $proposedClarifications */
+        $proposedClarifications = is_array($rawClarifications)
+            ? array_values(array_filter($rawClarifications, 'is_array'))
+            : null;
+
         return new AiQueryDriverResponse(
             proposedState: $proposedState,
             explanation: $explanation,
@@ -1769,6 +1777,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
             proposedPrefill: $proposedPrefill,
             proposedRowDrillDown: $proposedRowDrillDown,
             chartProposal: $chartProposal,
+            proposedClarifications: $proposedClarifications,
         );
     }
 

@@ -13,6 +13,7 @@ use Tabula\Columns\Column;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Contracts\AiFormattingFieldResolver;
 use Tabula\Query\TableQueryEngine;
+use Tabula\Security\PolicyResolver;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use WeakMap;
@@ -29,6 +30,7 @@ final class AiFormattingSchemaBuilder
     public function __construct(
         private readonly ?AiFormattingFieldResolver $fieldResolver = null,
         private readonly ?ConditionalFormattingBridge $bridge = null,
+        private readonly ?AiUnitGroundingResolver $unitGroundingResolver = null,
     ) {}
 
     public static function flushRequestCache(?Request $request = null): void
@@ -72,6 +74,9 @@ final class AiFormattingSchemaBuilder
             ? (is_object($user) ? spl_object_id($user).':' : '').(string) $user->getAuthIdentifier()
             : 'guest';
 
+        $unitGroundingEnabled = $aiConfig->allowsUnitGrounding()
+            && PolicyResolver::authorizeAi($aiConfig, 'unit_grounding', $table, $config, $request);
+
         $cacheKey = implode("\0", [
             spl_object_id($table),
             spl_object_id($config),
@@ -81,6 +86,7 @@ final class AiFormattingSchemaBuilder
             $timezone,
             $currentDate,
             $userKey,
+            $unitGroundingEnabled ? 'ug1' : 'ug0',
         ]);
 
         $bucket = self::$requestSchemaCache[$request] ?? [];
@@ -132,6 +138,14 @@ final class AiFormattingSchemaBuilder
         $maxConditionDepth = $bridge->getFormattingMaxConditionDepth($config);
         $maxPredicatesPerRule = $bridge->getFormattingMaxPredicatesPerRule($config);
 
+        /** @var array<string, Column<mixed>> $columnsByKey */
+        $columnsByKey = [];
+
+        foreach ($visibleColumns as $column) {
+            $columnsByKey[$column->getKey()] = $column;
+        }
+
+        $unitGroundingResolver = $this->unitGroundingResolver ?? new AiUnitGroundingResolver;
         $rawFields = $resolver->resolve($visibleColumns, $builder, $request);
         $fields = [];
         $maxEnumOptions = $aiConfig->getMaxEnumOptions();
@@ -155,6 +169,23 @@ final class AiFormattingSchemaBuilder
 
             if (isset($field['options']) && is_array($field['options'])) {
                 $field['options'] = array_slice(array_values($field['options']), 0, $maxEnumOptions);
+            }
+
+            if ($unitGroundingEnabled && isset($columnsByKey[$key]) && ! isset($field['minor_unit_scale'])) {
+                $grounding = $unitGroundingResolver->resolve($columnsByKey[$key]);
+                if ($grounding !== null) {
+                    $cc = $grounding['currency_column'] ?? null;
+
+                    if (is_string($cc) && (
+                        isset($excludedColumns[$cc])
+                        || isset($sensitiveKeys[$cc])
+                        || TableQueryEngine::matchesSensitiveTarget($cc, $sensitiveAttributes)
+                    )) {
+                        unset($grounding['currency_column']);
+                    }
+
+                    $field = array_merge($field, $grounding);
+                }
             }
 
             $fields[] = $field;

@@ -77,6 +77,9 @@ import type {
     AiChartResolveRequestPayload,
     AiChartResolveResponse,
     AiChartType,
+    AiClarificationOption,
+    AiClarificationPrompt,
+    AiClarificationStateOverride,
     AiCompareRowsPreviewRow,
     AiConversationTurnWire,
     AiDiagnosticActionScope,
@@ -1046,13 +1049,100 @@ function clonePlainValue<T>(value: T): T {
     if (value !== null && typeof value === 'object') {
         const copy: Record<string, unknown> = {}
         for (const [key, entry] of Object.entries(value)) {
-            if (entry !== undefined) {
+            if (!isUnsafeObjectKey(key) && entry !== undefined) {
                 copy[key] = clonePlainValue(entry)
             }
         }
         return copy as T
     }
     return value
+}
+
+export function buildClarificationChoiceKey(question: string, optionId: string): string {
+    return `${question}::${optionId}`
+}
+
+/** Exported for unit tests. Shallow filters merge; allowlisted TableQueryState keys only; prototype keys ignored. */
+export function mergeClarificationState(
+    base: TableQueryState,
+    override: AiClarificationStateOverride,
+): TableQueryState {
+    const next = cloneQueryState(base)
+    if (!isPlainRecord(override)) {
+        return next
+    }
+
+    if (typeof override.page === 'number' && Number.isFinite(override.page)) {
+        next.page = override.page
+    }
+    if (override.cursor === null || typeof override.cursor === 'string') {
+        next.cursor = override.cursor
+    }
+    if (typeof override.per_page === 'number' && Number.isFinite(override.per_page)) {
+        next.per_page = override.per_page
+    }
+    if (Array.isArray(override.sort)) {
+        next.sort = override.sort.map((clause) => ({ ...clause }))
+    }
+    if (override.search !== undefined) {
+        next.search = override.search === null ? '' : String(override.search)
+    }
+    if (override.filters !== undefined && isPlainRecord(override.filters)) {
+        const mergedFilters: Record<string, FilterValue> = { ...next.filters }
+        for (const [fKey, fVal] of Object.entries(override.filters)) {
+            if (isUnsafeObjectKey(fKey) || fVal === undefined) {
+                continue
+            }
+            if (fVal === null || isEmptyFilterValue(fVal)) {
+                delete mergedFilters[fKey]
+            } else {
+                mergedFilters[fKey] = clonePlainValue(fVal) as FilterValue
+            }
+        }
+        next.filters = cleanFilterMap(mergedFilters)
+    }
+    if (override.tab === null || typeof override.tab === 'string') {
+        next.tab = override.tab
+    }
+    if (Array.isArray(override.filter_presets)) {
+        next.filter_presets = [...override.filter_presets]
+    }
+    if (override.group_by === null || typeof override.group_by === 'string') {
+        next.group_by = override.group_by
+    }
+    if (override.view === null || typeof override.view === 'string') {
+        next.view = override.view
+    }
+    if (typeof override.mode === 'string') {
+        next.mode = override.mode
+    }
+    if (typeof override.now === 'string') {
+        next.now = override.now
+    }
+    if (typeof override.timezone === 'string') {
+        next.timezone = override.timezone
+    }
+    if (override.date_start === null || typeof override.date_start === 'string') {
+        next.date_start = override.date_start
+    }
+    if (override.date_end === null || typeof override.date_end === 'string') {
+        next.date_end = override.date_end
+    }
+    if (override.date_period !== undefined) {
+        next.date_period = override.date_period
+    }
+    if (override.view_options !== undefined) {
+        const sanitized = sanitizeViewOptions(
+            isPlainRecord(override.view_options) ? override.view_options : undefined,
+        )
+        if (sanitized !== undefined) {
+            next.view_options = sanitized
+        } else {
+            delete next.view_options
+        }
+    }
+
+    return next
 }
 
 function cloneSavedViewColumns(
@@ -1840,6 +1930,7 @@ export function useTableAi<
     const prompt = shallowRef('')
     const proposal = shallowRef<AiQueryProposalResponse<TCells> | null>(null)
     const excludedChipKeys = shallowRef<ReadonlySet<string>>(new Set())
+    const chosenClarificationOptionIds = shallowRef<ReadonlySet<string>>(new Set())
     const excludedPinRowKeys = shallowRef<ReadonlySet<string>>(new Set())
     const excludedCompareRowKeys = shallowRef<ReadonlySet<string>>(new Set())
     const compareDifferencesOnly = shallowRef(false)
@@ -2639,6 +2730,43 @@ export function useTableAi<
         return Boolean(canSavePrompts.value && s.ai?.prompt_library?.can_share)
     })
 
+    const canUnitGrounding = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(canQuery.value && s.ai?.unit_grounding && s.capabilities.ai_unit_grounding)
+    })
+
+    const canValueHints = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(canQuery.value && s.ai?.value_hints && s.capabilities.ai_value_hints)
+    })
+
+    const canClarificationChips = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            canQuery.value && s.ai?.clarification_chips && s.capabilities.ai_clarification_chips,
+        )
+    })
+
+    const pendingClarifications = computed<readonly AiClarificationPrompt[]>(() => {
+        const current = proposal.value
+        if (!current || !canClarificationChips.value) {
+            return []
+        }
+        const threshold = options.schema.value.ai?.clarification_confidence_threshold ?? 0.6
+        const gated = current.ambiguities.length > 0 || current.confidence < threshold
+        if (!gated) {
+            return []
+        }
+        return (current.clarifications ?? []).filter((clarPrompt) =>
+            clarPrompt.options.some(
+                (opt) =>
+                    !chosenClarificationOptionIds.value.has(
+                        buildClarificationChoiceKey(clarPrompt.question, opt.id),
+                    ),
+            ),
+        )
+    })
+
     const currentSchemaSignature = computed<string>(() => {
         if (options.schemaHash) {
             return options.schemaHash.value
@@ -3189,6 +3317,7 @@ export function useTableAi<
         chartPreviewStatus.value = 'idle'
         stagedChartFilters.value = {}
         excludedChipKeys.value = new Set()
+        chosenClarificationOptionIds.value = new Set()
         excludedPinRowKeys.value = new Set()
         excludedCompareRowKeys.value = new Set()
         compareDifferencesOnly.value = false
@@ -3260,13 +3389,17 @@ export function useTableAi<
         }
     }
 
-    async function submitAiQuery(
+    async function submitAiQueryInternal(
         rawPrompt: string,
-        requestOptions?: {
-            mergeMode?: 'merge' | 'replace' | undefined
-            intent?: AiQueryIntent | undefined
-            responseLocale?: string | null | undefined
-        },
+        requestOptions:
+            | {
+                  mergeMode?: 'merge' | 'replace' | undefined
+                  intent?: AiQueryIntent | undefined
+                  responseLocale?: string | null | undefined
+                  stateOverride?: AiClarificationStateOverride | undefined
+              }
+            | undefined,
+        preserveChosenClarifications: boolean,
     ): Promise<AiQueryProposalResponse<TCells> | null> {
         prompt.value = rawPrompt
         const trimmed = rawPrompt.trim()
@@ -3291,6 +3424,9 @@ export function useTableAi<
         queryErrorDetail.value = null
         queryBudgetExceeded.value = null
         excludedChipKeys.value = new Set()
+        if (!preserveChosenClarifications) {
+            chosenClarificationOptionIds.value = new Set()
+        }
         excludedPinRowKeys.value = new Set()
         excludedCompareRowKeys.value = new Set()
         compareDifferencesOnly.value = false
@@ -3308,11 +3444,23 @@ export function useTableAi<
             }
         }
 
-        const rawState = toNonPaginatedQueryState(options.queryState.value)
-        let requestState: Partial<TableQueryState> = rawState
+        const stateOverride = requestOptions?.stateOverride
+        let requestState: Partial<TableQueryState>
+        if (stateOverride) {
+            const merged = mergeClarificationState(options.queryState.value, stateOverride)
+            requestState = {
+                ...toNonPaginatedQueryState(merged),
+                ...(stateOverride.per_page !== undefined ? { per_page: merged.per_page } : {}),
+                ...(stateOverride.date_start === null ? { date_start: null } : {}),
+                ...(stateOverride.date_end === null ? { date_end: null } : {}),
+                ...(stateOverride.date_period === null ? { date_period: null } : {}),
+            }
+        } else {
+            requestState = toNonPaginatedQueryState(options.queryState.value)
+        }
         if (canViewNavigation.value) {
             // Omit stale SSR/page-load timestamp so PHP resolves relative dates in live timezone.
-            const { now: _omittedNow, ...rest } = rawState
+            const { now: _omittedNow, ...rest } = requestState
             requestState = rest
         }
 
@@ -3408,6 +3556,64 @@ export function useTableAi<
         }
 
         return executeAiQueryRequest(endpoint, body, mergeMode, seq, controller)
+    }
+
+    async function submitAiQuery(
+        rawPrompt: string,
+        requestOptions?: {
+            mergeMode?: 'merge' | 'replace' | undefined
+            intent?: AiQueryIntent | undefined
+            responseLocale?: string | null | undefined
+            stateOverride?: AiClarificationStateOverride | undefined
+        },
+    ): Promise<AiQueryProposalResponse<TCells> | null> {
+        return submitAiQueryInternal(rawPrompt, requestOptions, false)
+    }
+
+    async function resolveClarification(
+        option: AiClarificationOption,
+        promptQuestion?: string,
+    ): Promise<AiQueryProposalResponse<TCells> | null> {
+        if (queryStatus.value === 'loading') {
+            return null
+        }
+
+        const resolvedQuestion =
+            promptQuestion ??
+            proposal.value?.clarifications?.find((clarPrompt) =>
+                clarPrompt.options.some((opt) => opt === option || opt.id === option.id),
+            )?.question ??
+            ''
+        const choiceKey = buildClarificationChoiceKey(resolvedQuestion, option.id)
+
+        if (chosenClarificationOptionIds.value.has(choiceKey)) {
+            return null
+        }
+        chosenClarificationOptionIds.value = new Set([
+            ...chosenClarificationOptionIds.value,
+            choiceKey,
+        ])
+
+        const base = lastSubmittedPrompt || prompt.value.trim()
+        const patch = option.prompt_patch?.trim() ?? ''
+        const maxLen = Math.max(20, options.schema.value.ai?.max_prompt_length ?? 500)
+        const nextPrompt = (
+            patch === '' ? base : base === '' ? patch : `${base} ${patch}`
+        ).slice(0, maxLen)
+
+        const result = await submitAiQueryInternal(
+            nextPrompt,
+            {
+                stateOverride: option.state_override ?? undefined,
+            },
+            true,
+        )
+        if (result === null) {
+            const rolledBack = new Set(chosenClarificationOptionIds.value)
+            rolledBack.delete(choiceKey)
+            chosenClarificationOptionIds.value = rolledBack
+        }
+        return result
     }
 
     async function resolveChartForState(
@@ -3604,6 +3810,7 @@ export function useTableAi<
         chartPreviewStatus.value = 'idle'
         stagedChartFilters.value = {}
         excludedChipKeys.value = new Set()
+        chosenClarificationOptionIds.value = new Set()
         excludedPinRowKeys.value = new Set()
         excludedCompareRowKeys.value = new Set()
         queryError.value = null
@@ -4006,6 +4213,7 @@ export function useTableAi<
         chartPreviewStatus.value = 'idle'
         stagedChartFilters.value = {}
         excludedChipKeys.value = new Set()
+        chosenClarificationOptionIds.value = new Set()
         excludedPinRowKeys.value = new Set()
         excludedCompareRowKeys.value = new Set()
         compareDifferencesOnly.value = false
@@ -6090,6 +6298,7 @@ export function useTableAi<
         queryErrorDetail.value = null
         queryBudgetExceeded.value = null
         excludedChipKeys.value = new Set()
+        chosenClarificationOptionIds.value = new Set()
         excludedPinRowKeys.value = new Set()
         excludedCompareRowKeys.value = new Set()
         compareDifferencesOnly.value = false
@@ -6891,12 +7100,18 @@ export function useTableAi<
         canPromptLibrary,
         canSavePrompts,
         canSharePrompts,
+        canUnitGrounding,
+        canValueHints,
+        canClarificationChips,
         canInvestigateOutliers,
         canWhatIfSimulation,
         linkedTargetTables,
         queryStatus: queryStatus as Readonly<Ref<AiQueryStatus>>,
         prompt: prompt as Readonly<Ref<string>>,
         proposal: proposal as Readonly<Ref<AiQueryProposalResponse<TCells> | null>>,
+        pendingClarifications,
+        chosenClarificationOptionIds:
+            chosenClarificationOptionIds as Readonly<Ref<ReadonlySet<string>>>,
         excludedChipKeys: excludedChipKeys as Readonly<Ref<ReadonlySet<string>>>,
         excludedPinRowKeys: excludedPinRowKeys as Readonly<Ref<ReadonlySet<string>>>,
         excludedCompareRowKeys: excludedCompareRowKeys as Readonly<Ref<ReadonlySet<string>>>,
@@ -7032,6 +7247,7 @@ export function useTableAi<
         whatIfErrorDetail: whatIfErrorDetail as Readonly<Ref<string | null>>,
         setPrompt,
         submitAiQuery,
+        resolveClarification,
         toggleProposalChip,
         toggleProposalPinRow,
         setAllProposalPinRows,

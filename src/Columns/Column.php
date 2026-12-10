@@ -44,6 +44,7 @@ use Tabula\Exports\XlsxChildSheet;
 use Tabula\Exports\XlsxMatrixConfig;
 use Tabula\Exports\XlsxSlotConfig;
 use Tabula\Summaries\Summarizer;
+use Tabula\Support\Bcp47Locale;
 use Tabula\Support\FriendlyValidationMessages;
 use Tabula\Support\JsonPathSql;
 use Tabula\Support\ScalarNormalizer;
@@ -179,6 +180,16 @@ class Column
     protected ?int $priority = null;
 
     protected ?bool $conditionallyFormattable = null;
+
+    protected ?string $aiUnit = null;
+
+    protected ?string $aiUnitNote = null;
+
+    protected ?int $aiMinorUnitScale = null;
+
+    protected ?string $aiCurrencyCode = null;
+
+    protected bool $allowAiValueHints = false;
 
     final protected function __construct(string $key, ?string $label = null)
     {
@@ -362,6 +373,58 @@ class Column
     public function unit(?string $unit): static
     {
         $this->unit = $unit;
+
+        return $this;
+    }
+
+    /**
+     * AI-only unit label + optional grounding note. Never affects rendering/export.
+     * Passing null falls back to unit().
+     */
+    public function aiUnit(?string $unit = null, ?string $note = null): static
+    {
+        $this->aiUnit = $this->sanitizeAiText($unit, 40);
+
+        if (func_num_args() >= 2) {
+            $this->aiUnitNote = $this->sanitizeAiText($note, 160);
+        }
+
+        return $this;
+    }
+
+    /**
+     * Declares that stored values are minor units at $minorUnitScale (1 = major units,
+     * 100 = cents, 1000 = mills) and optionally the ISO-4217 currency code.
+     *
+     * @throws InvalidArgumentException when $minorUnitScale is outside 1..1_000_000.
+     */
+    public function aiScale(?int $minorUnitScale = null, ?string $currencyCode = null, ?string $note = null): static
+    {
+        if ($minorUnitScale !== null && ($minorUnitScale < 1 || $minorUnitScale > 1_000_000)) {
+            throw new InvalidArgumentException("Invalid aiScale [{$minorUnitScale}] for column [{$this->key}]. Expected 1..1000000.");
+        }
+
+        $this->aiMinorUnitScale = $minorUnitScale;
+
+        if (func_num_args() >= 2) {
+            $cleanCurrency = $this->sanitizeAiText($currencyCode, 16);
+            $upper = $cleanCurrency !== null ? strtoupper($cleanCurrency) : null;
+            $this->aiCurrencyCode = $upper !== null && preg_match('/^[A-Z]{3}$/', $upper) === 1 ? $upper : null;
+        }
+
+        if (func_num_args() >= 3) {
+            $this->aiUnitNote = $this->sanitizeAiText($note, 160);
+        }
+
+        return $this;
+    }
+
+    /**
+     * Explicit, per-column opt-in for database-derived distinct value hints.
+     */
+    public function allowAiValueHints(bool $enabled = true): static
+    {
+        $this->allowAiValueHints = $enabled;
 
         return $this;
     }
@@ -923,6 +986,44 @@ class Column
     public function getUnit(): ?string
     {
         return $this->unit;
+    }
+
+    public function getAiUnit(): ?string
+    {
+        return $this->aiUnit;
+    }
+
+    public function getAiScaleNote(): ?string
+    {
+        return $this->aiUnitNote;
+    }
+
+    public function getAiMinorUnitScale(): ?int
+    {
+        return $this->aiMinorUnitScale;
+    }
+
+    public function getAiCurrencyCode(): ?string
+    {
+        return $this->aiCurrencyCode;
+    }
+
+    public function allowsAiValueHints(): bool
+    {
+        return $this->allowAiValueHints && ! ($this->component instanceof MaskedTextCell);
+    }
+
+    private function sanitizeAiText(?string $value, int $maxLength): ?string
+    {
+        if ($value === null) {
+            return null;
+        }
+
+        $clean = Bcp47Locale::stripUnsafeBidiAndControl($value);
+        $clean = (string) preg_replace('/[\x00-\x1F\x7F]+/u', ' ', $clean);
+        $clean = trim($clean);
+
+        return $clean !== '' ? mb_substr($clean, 0, $maxLength) : null;
     }
 
     public function isDynamic(): bool

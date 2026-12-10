@@ -32,6 +32,7 @@ final readonly class AiQueryDriverResponse
      * @param  array<string, mixed>|null  $proposedPrefill
      * @param  array<string, mixed>|null  $proposedRowDrillDown
      * @param  array<string, mixed>|null  $chartProposal
+     * @param  list<array<string, mixed>>|null  $proposedClarifications
      */
     public function __construct(
         public array $proposedState,
@@ -47,6 +48,7 @@ final readonly class AiQueryDriverResponse
         ?array $proposedPrefill = null,
         public ?array $proposedRowDrillDown = null,
         public ?array $chartProposal = null,
+        public ?array $proposedClarifications = null,
     ) {
         if (is_string($uiPatch)) {
             $this->uiPatch = [];
@@ -95,6 +97,10 @@ final readonly class AiQueryDriverResponse
 
         if ($this->chartProposal !== null) {
             $payload['chart_proposal'] = $this->chartProposal;
+        }
+
+        if ($this->proposedClarifications !== null) {
+            $payload['clarifications'] = $this->proposedClarifications;
         }
 
         return $payload;
