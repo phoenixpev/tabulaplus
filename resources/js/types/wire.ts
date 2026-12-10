@@ -320,6 +320,7 @@ export interface TableEndpoints {
     ai_prompts?: string | null | undefined
     ai_prompt_item?: string | null | undefined
     ai_feedback?: string | null | undefined
+    ai_route?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -2862,4 +2863,85 @@ export interface TabulaErrorPayload {
     locked_by?: RowLockInfo | null | undefined
     ambiguities?: string[] | undefined
     dropped_fields?: string[] | undefined
+}
+
+export type AiRoutedCapabilityToken =
+    | 'query'
+    | 'conditional_formatting'
+    | 'action'
+    | 'batch_edits'
+    | 'formula'
+    | 'saved_view'
+    | 'quick_create'
+    | 'summarize'
+    | 'investigate'
+    | 'approval_triage'
+    | 'diagnose'
+    | 'what_if'
+
+export type AiIntentRouteDispatch = 'client' | 'server'
+
+export type AiIntentRouteDegraded =
+    | 'no_match'
+    | 'budget'
+    | 'driver_unavailable'
+    | 'invalid_driver_output'
+
+export interface AiIntentRoutePayload {
+    prompt: string
+    state?: Partial<TableQueryState> | undefined
+    ui_state?: Record<string, unknown> | undefined
+    merge_mode?: 'merge' | 'replace' | undefined
+    existing_rules?: readonly ConditionalFormattingRule[] | undefined
+    selected_row_keys?: readonly string[] | undefined
+    context_row_key?: string | null | undefined
+    diagnostics?: Record<string, unknown> | undefined
+    force_refresh?: boolean | undefined
+    active_view_id?: string | null | undefined
+    current_views?: readonly AiSavedViewClientViewSummary[] | undefined
+    history?: readonly AiConversationTurnWire[] | undefined
+}
+
+export interface AiIntentRouteWire {
+    route_id: string
+    capabilities: readonly AiRoutedCapabilityToken[]
+    alternatives: readonly AiRoutedCapabilityToken[]
+    excluded: readonly { capability: string; reason: string }[]
+    primary: AiRoutedCapabilityToken
+    confidence: number
+    reason: string
+    routed_by: 'driver' | 'keyword' | 'fallback'
+    dispatch: AiIntentRouteDispatch
+    degraded: AiIntentRouteDegraded | null
+    schema_hash: string
+    cached: boolean
+}
+
+export interface AiRoutedPartialFailure {
+    capability: string
+    status: number
+    code: string
+    message: string
+}
+
+export interface AiRoutedProposalResponse<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    route: AiIntentRouteWire
+    dispatch: AiIntentRouteDispatch
+    proposals: {
+        query?: AiQueryProposalResponse<TCells>
+        conditional_formatting?: AiFormattingProposalResponse
+        action?: AiActionProposalResponse
+        batch_edits?: AiBatchEditStagingResponse
+        formula?: AiFormulaProposalResponse
+        saved_view?: AiSavedViewProposalResponse
+        quick_create?: AiQuickCreateProposalResponse
+        summarize?: AiSummaryResponse
+        investigate?: AiOutlierInvestigationResponse
+        approval_triage?: AiApprovalTriageResponse
+        diagnose?: AiDiagnosticResponse
+        what_if?: AiWhatIfSimulationResponse
+    }
+    partial_failures: readonly AiRoutedPartialFailure[]
 }

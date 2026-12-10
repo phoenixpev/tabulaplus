@@ -190,6 +190,7 @@ final class TableRouteRegistry
                 'filter.options' => 'filter_options',
                 'row.details' => 'row_details',
                 'tree.children' => 'tree_children',
+                'ai.route' => 'ai_route',
                 'ai.query' => 'ai_query',
                 'ai.chart_resolve' => 'ai_chart_resolve',
                 'ai.summarize' => 'ai_summarize',
@@ -235,6 +236,7 @@ final class TableRouteRegistry
             'row_details' => $urls['row_details'] ?? null,
             'tree_children' => $hasTreeView ? ($urls['tree_children'] ?? null) : null,
             'scoped' => $urls['scoped'] ?? null,
+            'ai_route' => $aiUrls['ai_route'],
             'ai_query' => $aiUrls['ai_query'],
             'ai_chart_resolve' => $aiUrls['ai_chart_resolve'],
             'ai_summarize' => $aiUrls['ai_summarize'],
@@ -296,6 +298,7 @@ final class TableRouteRegistry
                 'filter.options' => 'filter_options',
                 'row.details' => 'row_details',
                 'tree.children' => 'tree_children',
+                'ai.route' => 'ai_route',
                 'ai.query' => 'ai_query',
                 'ai.chart_resolve' => 'ai_chart_resolve',
                 'ai.summarize' => 'ai_summarize',
@@ -343,6 +346,7 @@ final class TableRouteRegistry
             'row_details' => $urls['row_details'] ?? null,
             'tree_children' => $hasTreeView ? ($urls['tree_children'] ?? null) : null,
             'scoped' => $scopedTemplate,
+            'ai_route' => $aiUrls['ai_route'],
             'ai_query' => $aiUrls['ai_query'],
             'ai_chart_resolve' => $aiUrls['ai_chart_resolve'],
             'ai_summarize' => $aiUrls['ai_summarize'],
@@ -381,7 +385,7 @@ final class TableRouteRegistry
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, string>  $urls
-     * @return array{ai_query: string|null, ai_chart_resolve: string|null, ai_summarize: string|null, ai_import_assist: string|null, ai_action_propose: string|null, ai_action_items: string|null, ai_batch_edits: string|null, ai_conditional_formatting: string|null, ai_formula: string|null, ai_saved_views: string|null, ai_quick_create: string|null, ai_investigate: string|null, ai_what_if: string|null, ai_impact_preview: string|null, ai_approval_triage: string|null, ai_diagnose: string|null, ai_prompts: string|null, ai_prompt_item: string|null, ai_feedback: string|null}
+     * @return array{ai_route: string|null, ai_query: string|null, ai_chart_resolve: string|null, ai_summarize: string|null, ai_import_assist: string|null, ai_action_propose: string|null, ai_action_items: string|null, ai_batch_edits: string|null, ai_conditional_formatting: string|null, ai_formula: string|null, ai_saved_views: string|null, ai_quick_create: string|null, ai_investigate: string|null, ai_what_if: string|null, ai_impact_preview: string|null, ai_approval_triage: string|null, ai_diagnose: string|null, ai_prompts: string|null, ai_prompt_item: string|null, ai_feedback: string|null}
      */
     private function resolveAiEndpointUrls(
         AbstractTable $table,
@@ -393,6 +397,7 @@ final class TableRouteRegistry
 
         if (! $aiConfig instanceof AiConfig) {
             return [
+                'ai_route' => null,
                 'ai_query' => null,
                 'ai_chart_resolve' => null,
                 'ai_summarize' => null,
@@ -531,7 +536,19 @@ final class TableRouteRegistry
             && $aiConfig->allowsDryRunPreview()
             && $canConditionalFormatting;
 
+        $intentRoutingAuthorized = $aiConfig->isCapabilityAuthorized('intent_routing', $request)
+            ?? ($aiConfig->hasExplicitAuthorize() ? $aiConfig->isAuthorized($request) : true);
+
+        $canRoute = isset($urls['ai_route'])
+            && $aiConfig->allowsIntentRouting()
+            && $intentRoutingAuthorized
+            && ($canQuery || $canPinRows || $canRowDrillDown || $canSummarize
+                || $canAiActions || $canBatchEdits || $canConditionalFormatting || $canFormula
+                || $canSavedViews || $canQuickCreate || $canInvestigate || $canWhatIf
+                || $canApprovalTriage || $canDiagnose);
+
         $resolved = [
+            'ai_route' => $canRoute ? $urls['ai_route'] : null,
             'ai_query' => ($canQuery || $canPinRows || $canRowDrillDown) ? $urls['ai_query'] : null,
             'ai_chart_resolve' => $canChartResolve ? $urls['ai_chart_resolve'] : null,
             'ai_summarize' => $canSummarize ? $urls['ai_summarize'] : null,

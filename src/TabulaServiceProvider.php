@@ -64,6 +64,7 @@ use Tabula\Ai\MissingRecordDiagnosticEngine;
 use Tabula\Ai\Prompts\AiPromptInterpolator;
 use Tabula\Ai\Prompts\AiPromptLibraryManager;
 use Tabula\Ai\Prompts\AiPromptLibraryService;
+use Tabula\Ai\TableAiIntentRouter;
 use Tabula\Ai\TableAiService;
 use Tabula\Ai\TokenBudgets\AiTokenBudgetEnforcer;
 use Tabula\Ai\TokenBudgets\AiTokenBudgetManager;
@@ -757,6 +758,16 @@ final class TabulaServiceProvider extends ServiceProvider
         );
 
         $this->app->singleton(
+            TableAiIntentRouter::class,
+            static fn (Container $app): TableAiIntentRouter => new TableAiIntentRouter(
+                aiManager: $app->make(AiManager::class),
+                actionCatalogBuilder: $app->make(AiActionCatalogBuilder::class),
+                budgetEnforcer: $app->make(AiTokenBudgetEnforcer::class),
+                actorResolver: $app->make(ActorResolver::class),
+            ),
+        );
+
+        $this->app->singleton(
             TableAiService::class,
             static fn (Container $app): TableAiService => new TableAiService(
                 aiManager: $app->make(AiManager::class),
@@ -804,6 +815,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 impactPreviewResolver: $app->make(AiImpactPreviewResolver::class),
                 modelTierResolver: $app->make(AiModelTierResolver::class),
                 proposalFeedback: $app->make(AiProposalFeedbackService::class),
+                intentRouter: $app->make(TableAiIntentRouter::class),
             ),
         );
 
@@ -839,6 +851,7 @@ final class TabulaServiceProvider extends ServiceProvider
                         : null;
                     AiFormattingSchemaBuilder::flushRequestCache($request);
                     AiSchemaSanitizer::flushRequestCache($request);
+                    TableAiIntentRouter::flushRequestCache($request);
                 });
             }
         }
