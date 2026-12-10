@@ -105,7 +105,8 @@ const canOpenQueryMode = computed<boolean>(() => {
             ai.canCompareRows.value ||
             ai.canExportPrefill.value ||
             ai.canSchedulePrefill.value ||
-            ai.canAlertPrefill.value,
+            ai.canAlertPrefill.value ||
+            ai.canRouteIntents.value,
     )
 })
 

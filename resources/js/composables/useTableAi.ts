@@ -99,6 +99,8 @@ import type {
     AiImpactPreviewResponse,
     AiImportAssistRequestPayload,
     AiImportAssistResponse,
+    AiIntentRoutePayload,
+    AiIntentRouteWire,
     AiOutlierInvestigationCard,
     AiOutlierInvestigationRequestPayload,
     AiOutlierInvestigationResponse,
@@ -121,6 +123,9 @@ import type {
     AiQuickCreateMissingField,
     AiQuickCreateProposalResponse,
     AiQuickCreateRequestPayload,
+    AiRoutedCapabilityToken,
+    AiRoutedPartialFailure,
+    AiRoutedProposalResponse,
     AiSavedViewClientViewSummary,
     AiSavedViewProposalResponse,
     AiSavedViewRequestPayload,
@@ -2074,6 +2079,11 @@ export function useTableAi<
     const whatIfError = shallowRef<string | null>(null)
     const whatIfErrorDetail = shallowRef<string | null>(null)
 
+    const intentRoute = shallowRef<AiIntentRouteWire | null>(null)
+    const intentRouteStatus = shallowRef<AiAsyncStatus>('idle')
+    const intentRouteError = shallowRef<string | null>(null)
+    const intentRoutePartialFailures = shallowRef<readonly AiRoutedPartialFailure[]>([])
+
     let lastProposalMergeMode: 'merge' | 'replace' | null = null
     let lastFormattingMergeMode: 'merge' | 'replace' | null = null
     let lastSubmittedPrompt = ''
@@ -2096,6 +2106,7 @@ export function useTableAi<
     let triageController: AbortController | null = null
     let handoffController: AbortController | null = null
     let diagnosticController: AbortController | null = null
+    let intentRouteController: AbortController | null = null
     const resolveControllers = new Map<string, { controller: AbortController; seq: number }>()
     let promptLibraryController: AbortController | null = null
     let promptMutationController: AbortController | null = null
@@ -2119,6 +2130,7 @@ export function useTableAi<
     let triageSeq = 0
     let handoffSeq = 0
     let diagnosticSeq = 0
+    let intentRouteSeq = 0
     let briefSnapshotSeq = 0
     let inflightSnapshotStateKey: string | null = null
     let inflightSnapshotPromise: Promise<AiBriefSnapshot | null> | null = null
@@ -2618,6 +2630,15 @@ export function useTableAi<
         )
     })
 
+    const canRouteIntents = computed<boolean>(() => {
+        const s = options.schema.value
+        return Boolean(
+            s.ai?.intent_routing === true &&
+                s.capabilities.ai_intent_routing === true &&
+                options.endpoints.value.ai_route,
+        )
+    })
+
     const canOpenAssistant = computed<boolean>(
         () =>
             canQuery.value ||
@@ -2627,7 +2648,8 @@ export function useTableAi<
             canExportPrefill.value ||
             canSchedulePrefill.value ||
             canAlertPrefill.value ||
-            canInvestigateOutliers.value,
+            canInvestigateOutliers.value ||
+            canRouteIntents.value,
     )
 
     const canWhatIfSimulation = computed<boolean>(() => {
@@ -2643,6 +2665,7 @@ export function useTableAi<
 
     function isModeEnabled(mode: AiAssistantMode): boolean {
         if (mode === 'query') return canOpenAssistant.value
+        if (mode === 'formatting') return canFormatRules.value
         if (mode === 'action') return canProposeAction.value
         if (mode === 'batch_edits') return canBatchEdit.value
         if (mode === 'formula') return canAuthorFormula.value
@@ -2652,6 +2675,7 @@ export function useTableAi<
 
     function resolveFallbackMode(): AiAssistantMode {
         if (canOpenAssistant.value) return 'query'
+        if (canFormatRules.value) return 'formatting'
         if (canProposeAction.value) return 'action'
         if (canBatchEdit.value) return 'batch_edits'
         if (canAuthorFormula.value) return 'formula'
@@ -2672,6 +2696,7 @@ export function useTableAi<
     watch(
         [
             canOpenAssistant,
+            canFormatRules,
             canProposeAction,
             canBatchEdit,
             canAuthorFormula,
@@ -3197,6 +3222,14 @@ export function useTableAi<
         }
     }
 
+    function abortIntentRouteRequest(): void {
+        intentRouteSeq++
+        if (intentRouteController !== null) {
+            intentRouteController.abort()
+            intentRouteController = null
+        }
+    }
+
     function abortPromptLibraryRequest(): void {
         promptLibrarySeq++
         inFlightPromptLibraryPromise = null
@@ -3441,6 +3474,23 @@ export function useTableAi<
         options.applyQueryState(appliedPatch)
     }
 
+    function hydrateQueryProposal(data: AiQueryProposalResponse<TCells>): void {
+        proposal.value = data
+        chartPreviewOverride.value = null
+        chartPreviewStatus.value = 'idle'
+        stagedChartFilters.value = {}
+        excludedChipKeys.value = new Set()
+        excludedPinRowKeys.value = new Set()
+        excludedCompareRowKeys.value = new Set()
+        compareDifferencesOnly.value = Boolean(
+            data.compare_rows?.rule.highlight_differences_only ?? false,
+        )
+        queryError.value = null
+        queryErrorDetail.value = null
+        queryBudgetExceeded.value = null
+        queryStatus.value = 'proposal'
+    }
+
     async function executeAiQueryRequest(
         endpoint: string,
         body: AiQueryRequestPayload,
@@ -3462,20 +3512,7 @@ export function useTableAi<
             }
 
             queryController = null
-            proposal.value = response.data
-            chartPreviewOverride.value = null
-            chartPreviewStatus.value = 'idle'
-            stagedChartFilters.value = {}
-            excludedChipKeys.value = new Set()
-            excludedPinRowKeys.value = new Set()
-            excludedCompareRowKeys.value = new Set()
-            compareDifferencesOnly.value = Boolean(
-                response.data.compare_rows?.rule.highlight_differences_only ?? false,
-            )
-            queryError.value = null
-            queryErrorDetail.value = null
-            queryBudgetExceeded.value = null
-            queryStatus.value = 'proposal'
+            hydrateQueryProposal(response.data)
             return response.data
         } catch (err) {
             if (isAbortError(err) || seq !== querySeq || controller.signal.aborted) {
@@ -3499,6 +3536,71 @@ export function useTableAi<
             options.onError?.(errObj)
             return null
         }
+    }
+
+    function buildQueryUiState(): AiQueryUiStatePayload | undefined {
+        if (!(canColumnVisibility.value || canColumnLayout.value) || !options.getUiSnapshot) {
+            return undefined
+        }
+        const currentUi = options.getUiSnapshot()
+        const s = options.schema.value
+        const caps = s.capabilities
+        const safeColumns = s.columns.filter((c) => isSafePreferenceKey(c.key))
+        const colByKey = new Map(safeColumns.map((c) => [c.key, c]))
+        const allowedKeys = new Set(colByKey.keys())
+        const uiState: AiQueryUiStatePayload = {}
+
+        if (canColumnVisibility.value) {
+            const visibility: Record<string, boolean> = {}
+            for (const col of safeColumns) {
+                const val = currentUi.columnVisibility?.[col.key]
+                visibility[col.key] = val !== undefined ? Boolean(val) : !col.hidden_by_default
+            }
+            uiState.column_visibility = visibility
+        }
+
+        if (canColumnLayout.value) {
+            if (caps.column_ordering && currentUi.columnOrder !== undefined) {
+                uiState.column_order = dedupeValidKeys(currentUi.columnOrder, colByKey)
+            }
+            if (caps.column_pinning && currentUi.columnPinning !== undefined) {
+                const left = dedupeValidKeys(
+                    currentUi.columnPinning.start,
+                    colByKey,
+                    (col) => col.pinnable === true,
+                )
+                const leftSet = new Set(left)
+                const right = dedupeValidKeys(
+                    currentUi.columnPinning.end,
+                    colByKey,
+                    (col) => col.pinnable === true && !leftSet.has(col.key),
+                )
+                uiState.column_pinning = { left, right }
+            }
+            if (
+                caps.density_toggle &&
+                currentUi.density !== undefined &&
+                VALID_DENSITIES.has(currentUi.density)
+            ) {
+                uiState.density = currentUi.density
+            }
+            if (caps.wrap_toggle !== false) {
+                if (
+                    currentUi.wrapMode !== undefined &&
+                    VALID_WRAP_MODES.has(currentUi.wrapMode)
+                ) {
+                    uiState.wrap = currentUi.wrapMode
+                }
+                if (currentUi.columnWrapModes !== undefined) {
+                    uiState.column_wrap = sanitizeWrapModes(
+                        currentUi.columnWrapModes,
+                        allowedKeys,
+                    )
+                }
+            }
+        }
+
+        return Object.keys(uiState).length > 0 ? uiState : undefined
     }
 
     async function submitAiQueryInternal(
@@ -3590,6 +3692,7 @@ export function useTableAi<
                 ? requestOptions.responseLocale.trim()
                 : ''
         const linkedTables = linkedTargetTables.value.slice(0, 10)
+        const uiState = buildQueryUiState()
         const body: AiQueryRequestPayload = {
             prompt: trimmed,
             state: requestState,
@@ -3601,70 +3704,7 @@ export function useTableAi<
             ...(canRowDrillDown.value && linkedTables.length > 0
                 ? { linked_tables: linkedTables }
                 : {}),
-        }
-
-        if ((canColumnVisibility.value || canColumnLayout.value) && options.getUiSnapshot) {
-            const currentUi = options.getUiSnapshot()
-            const s = options.schema.value
-            const caps = s.capabilities
-            const safeColumns = s.columns.filter((c) => isSafePreferenceKey(c.key))
-            const colByKey = new Map(safeColumns.map((c) => [c.key, c]))
-            const allowedKeys = new Set(colByKey.keys())
-            const uiState: AiQueryUiStatePayload = {}
-
-            if (canColumnVisibility.value) {
-                const visibility: Record<string, boolean> = {}
-                for (const col of safeColumns) {
-                    const val = currentUi.columnVisibility?.[col.key]
-                    visibility[col.key] = val !== undefined ? Boolean(val) : !col.hidden_by_default
-                }
-                uiState.column_visibility = visibility
-            }
-
-            if (canColumnLayout.value) {
-                if (caps.column_ordering && currentUi.columnOrder !== undefined) {
-                    uiState.column_order = dedupeValidKeys(currentUi.columnOrder, colByKey)
-                }
-                if (caps.column_pinning && currentUi.columnPinning !== undefined) {
-                    const left = dedupeValidKeys(
-                        currentUi.columnPinning.start,
-                        colByKey,
-                        (col) => col.pinnable === true,
-                    )
-                    const leftSet = new Set(left)
-                    const right = dedupeValidKeys(
-                        currentUi.columnPinning.end,
-                        colByKey,
-                        (col) => col.pinnable === true && !leftSet.has(col.key),
-                    )
-                    uiState.column_pinning = { left, right }
-                }
-                if (
-                    caps.density_toggle &&
-                    currentUi.density !== undefined &&
-                    VALID_DENSITIES.has(currentUi.density)
-                ) {
-                    uiState.density = currentUi.density
-                }
-                if (caps.wrap_toggle !== false) {
-                    if (
-                        currentUi.wrapMode !== undefined &&
-                        VALID_WRAP_MODES.has(currentUi.wrapMode)
-                    ) {
-                        uiState.wrap = currentUi.wrapMode
-                    }
-                    if (currentUi.columnWrapModes !== undefined) {
-                        uiState.column_wrap = sanitizeWrapModes(
-                            currentUi.columnWrapModes,
-                            allowedKeys,
-                        )
-                    }
-                }
-            }
-
-            if (Object.keys(uiState).length > 0) {
-                body.ui_state = uiState
-            }
+            ...(uiState !== undefined ? { ui_state: uiState } : {}),
         }
 
         return executeAiQueryRequest(endpoint, body, mergeMode, seq, controller)
@@ -4345,6 +4385,12 @@ export function useTableAi<
             lastAppliedProposalId.value = null
         }
         queryStatus.value = nextStatus
+        if (formattingProposal.value === null) {
+            intentRoute.value = null
+            intentRouteError.value = null
+            intentRoutePartialFailures.value = []
+            intentRouteStatus.value = 'idle'
+        }
     }
 
     function stepBackToTurn(turnIndex: number): void {
@@ -4536,6 +4582,10 @@ export function useTableAi<
         prompt.value = ''
         lastSubmittedPrompt = ''
         lastProposalMergeMode = null
+        intentRoute.value = null
+        intentRouteError.value = null
+        intentRoutePartialFailures.value = []
+        intentRouteStatus.value = 'idle'
         clearProposalUiState('idle')
 
         if (initialSnapshot !== null) {
@@ -4969,6 +5019,44 @@ export function useTableAi<
         savedViewPrompt.value = value
     }
 
+    function hydrateSavedViewProposal(
+        data: AiSavedViewProposalResponse,
+        fallbackViewState?: SavedViewStateSchema,
+    ): void {
+        const sourceViewId = data.target_view_id ?? data.duplicate_source_view_id
+        const matchedView = sourceViewId
+            ? (options.getViews?.() ?? []).find((view) => view.id === sourceViewId)
+            : undefined
+        const currentViewState =
+            fallbackViewState ??
+            cloneSavedViewState(
+                options.getCurrentViewState
+                    ? options.getCurrentViewState()
+                    : buildFallbackViewState(options.queryState.value),
+            )
+
+        savedViewBaseStateSnapshot = matchedView
+            ? cloneSavedViewState(matchedView.state)
+            : currentViewState
+        savedViewProposal.value = data
+        savedViewDraft.value = {
+            name: data.name,
+            group: data.group ?? '',
+            is_default: data.is_default,
+            is_pinned: data.is_pinned,
+            is_shared: data.permissions.can_share ? data.is_shared : false,
+            is_locked:
+                data.permissions.can_share && data.permissions.can_lock && data.is_shared
+                    ? data.is_locked
+                    : false,
+            apply_after_save: true,
+        }
+        excludedSavedViewChipKeys.value = new Set()
+        savedViewError.value = null
+        savedViewErrorDetail.value = null
+        savedViewStatus.value = 'proposal'
+    }
+
     async function submitAiSavedView(
         rawPrompt: string,
     ): Promise<AiSavedViewProposalResponse | null> {
@@ -5037,31 +5125,7 @@ export function useTableAi<
 
             savedViewController = null
             const data = response.data
-            const sourceViewId = data.target_view_id ?? data.duplicate_source_view_id
-            const matchedView = sourceViewId
-                ? (options.getViews?.() ?? []).find((view) => view.id === sourceViewId)
-                : undefined
-
-            savedViewBaseStateSnapshot = matchedView
-                ? cloneSavedViewState(matchedView.state)
-                : currentViewState
-            savedViewProposal.value = data
-            savedViewDraft.value = {
-                name: data.name,
-                group: data.group ?? '',
-                is_default: data.is_default,
-                is_pinned: data.is_pinned,
-                is_shared: data.permissions.can_share ? data.is_shared : false,
-                is_locked:
-                    data.permissions.can_share && data.permissions.can_lock && data.is_shared
-                        ? data.is_locked
-                        : false,
-                apply_after_save: true,
-            }
-            excludedSavedViewChipKeys.value = new Set()
-            savedViewError.value = null
-            savedViewErrorDetail.value = null
-            savedViewStatus.value = 'proposal'
+            hydrateSavedViewProposal(data, currentViewState)
             return data
         } catch (err) {
             if (isAbortError(err) || seq !== savedViewSeq || controller.signal.aborted) {
@@ -5216,6 +5280,26 @@ export function useTableAi<
         return extractNonDefaultQuickCreateValues(fields, rawExisting)
     }
 
+    function hydrateQuickCreateProposal(data: AiQuickCreateProposalResponse): void {
+        const priorValues = cloneRecordValues(options.getQuickCreateValues?.() ?? {})
+        const priorErrors = cloneErrorsMap(options.getQuickCreateErrors?.() ?? {})
+        quickCreatePreviousSnapshot.value = {
+            values: priorValues,
+            errors: priorErrors,
+        }
+
+        const sanitizedValues = cloneRecordValues(data.values ?? {})
+        const mergedErrors = buildMergedQuickCreateErrors(priorErrors, data)
+
+        quickCreateProposal.value = data
+        quickCreateFilledFields.value = buildQuickCreateHighlightMap(data)
+        quickCreateError.value = null
+        quickCreateErrorDetail.value = null
+        quickCreateStatus.value = 'ready'
+
+        options.applyQuickCreatePrefill?.(sanitizedValues, mergedErrors)
+    }
+
     async function submitAiQuickCreate(
         rawSnippet: string,
         requestOptions?: { mergeMode?: AiQuickCreateMergeMode | undefined },
@@ -5257,25 +5341,7 @@ export function useTableAi<
             }
 
             quickCreateController = null
-
-            const priorValues = cloneRecordValues(options.getQuickCreateValues?.() ?? {})
-            const priorErrors = cloneErrorsMap(options.getQuickCreateErrors?.() ?? {})
-            quickCreatePreviousSnapshot.value = {
-                values: priorValues,
-                errors: priorErrors,
-            }
-
-            const sanitizedValues = cloneRecordValues(response.data.values ?? {})
-            const mergedErrors = buildMergedQuickCreateErrors(priorErrors, response.data)
-
-            quickCreateProposal.value = response.data
-            quickCreateFilledFields.value = buildQuickCreateHighlightMap(response.data)
-            quickCreateError.value = null
-            quickCreateErrorDetail.value = null
-            quickCreateStatus.value = 'ready'
-
-            options.applyQuickCreatePrefill?.(sanitizedValues, mergedErrors)
-
+            hydrateQuickCreateProposal(response.data)
             return response.data
         } catch (err) {
             if (isAbortError(err) || seq !== quickCreateSeq || controller.signal.aborted) {
@@ -5525,6 +5591,30 @@ export function useTableAi<
         formattingStatus.value = 'idle'
     }
 
+    function hydrateFormattingProposal(data: AiFormattingProposalResponse): boolean {
+        if (!canFormatRules.value) {
+            clearFormattingDraftState()
+            formattingStatus.value = 'idle'
+            return false
+        }
+
+        lastFormattingMergeMode =
+            data.merge_mode ??
+            lastFormattingMergeMode ??
+            options.schema.value.ai?.formatting_merge_mode ??
+            'merge'
+        formattingProposal.value = data
+        excludedFormattingRuleIds.value = new Set()
+        const seededPreview = canImpactPreview.value ? (data.impact_preview ?? null) : null
+        formattingImpactRecount.value = seededPreview
+        impactPreviewStatus.value = seededPreview !== null ? 'ready' : 'idle'
+        formattingError.value = null
+        formattingErrorDetail.value = null
+        formattingStatus.value = 'preview'
+        options.setDraftFormattingRules?.(formattingPreviewRules.value)
+        return true
+    }
+
     async function submitAiFormatting(
         rawPrompt: string,
         requestOptions?: { mergeMode?: 'merge' | 'replace' | undefined },
@@ -5573,23 +5663,9 @@ export function useTableAi<
             }
 
             formattingController = null
-            if (!canFormatRules.value) {
-                clearFormattingDraftState()
-                formattingStatus.value = 'idle'
+            if (!hydrateFormattingProposal(response.data)) {
                 return null
             }
-
-            formattingProposal.value = response.data
-            excludedFormattingRuleIds.value = new Set()
-            const seededPreview = canImpactPreview.value
-                ? (response.data.impact_preview ?? null)
-                : null
-            formattingImpactRecount.value = seededPreview
-            impactPreviewStatus.value = seededPreview !== null ? 'ready' : 'idle'
-            formattingError.value = null
-            formattingErrorDetail.value = null
-            formattingStatus.value = 'preview'
-            options.setDraftFormattingRules?.(formattingPreviewRules.value)
             return response.data
         } catch (err) {
             if (isAbortError(err) || seq !== formattingSeq || controller.signal.aborted) {
@@ -5739,6 +5815,12 @@ export function useTableAi<
         clearFormattingDraftState(true)
         formattingStatus.value =
             previousFormattingRulesSnapshot.value !== null ? 'saved' : 'idle'
+        if (proposal.value === null) {
+            intentRoute.value = null
+            intentRouteError.value = null
+            intentRoutePartialFailures.value = []
+            intentRouteStatus.value = 'idle'
+        }
     }
 
     async function undoLastAiFormatting(): Promise<boolean> {
@@ -6772,8 +6854,13 @@ export function useTableAi<
         abortTriageRequest()
         abortHandoffRequest()
         abortDiagnosticRequest()
+        abortIntentRouteRequest()
         abortPromptLibraryRequest()
         abortPromptMutationRequest()
+
+        if (intentRouteStatus.value === 'loading') {
+            intentRouteStatus.value = intentRoute.value !== null ? 'ready' : 'idle'
+        }
 
         if (chartPreviewStatus.value === 'loading') {
             chartPreviewStatus.value = 'idle'
@@ -6837,6 +6924,40 @@ export function useTableAi<
         if (promptLibraryStatus.value === 'loading') {
             promptLibraryStatus.value = loadedPromptSchemaKey !== null ? 'ready' : 'idle'
         }
+    }
+
+    function hydrateActionProposal(data: AiActionProposalResponse): void {
+        isSyncingActionInputs = true
+        try {
+            const nextValues = buildProposalInputValues(data)
+            const nextChecked = buildProposalCheckedFields(data)
+            prevInputValuesSnapshot = { ...nextValues }
+            actionInputValues.value = nextValues
+            actionCheckedFields.value = nextChecked
+        } finally {
+            isSyncingActionInputs = false
+        }
+
+        actionProposal.value = data
+        actionInputErrors.value = normalizeActionFieldErrors(
+            data.input_errors ?? {},
+            data.is_bulk_edit,
+        )
+        actionDeselectedKeys.value = new Set()
+        actionSelectedRowKey.value =
+            data.scope === 'row' &&
+            !data.requires_row_choice &&
+            data.affected_items.rows.length === 1
+                ? (data.affected_items.rows[0]?._key ?? null)
+                : null
+        actionItemsSearch.value = data.affected_items.meta.search ?? ''
+        actionItemsPerPage.value = data.affected_items.meta.per_page || 25
+        actionDrift.value = null
+        actionDangerAcknowledged.value = false
+        actionDangerPhraseInput.value = ''
+        actionProposalError.value = null
+        actionProposalStatus.value = 'ready'
+        options.closeActionDialog?.()
     }
 
     async function proposeAiAction(
@@ -6910,37 +7031,7 @@ export function useTableAi<
             }
 
             actionProposeController = null
-            isSyncingActionInputs = true
-            try {
-                const nextValues = buildProposalInputValues(data)
-                const nextChecked = buildProposalCheckedFields(data)
-                prevInputValuesSnapshot = { ...nextValues }
-                actionInputValues.value = nextValues
-                actionCheckedFields.value = nextChecked
-            } finally {
-                isSyncingActionInputs = false
-            }
-
-            actionProposal.value = data
-            actionInputErrors.value = normalizeActionFieldErrors(
-                data.input_errors ?? {},
-                data.is_bulk_edit,
-            )
-            actionDeselectedKeys.value = new Set()
-            actionSelectedRowKey.value =
-                data.scope === 'row' &&
-                !data.requires_row_choice &&
-                data.affected_items.rows.length === 1
-                    ? (data.affected_items.rows[0]?._key ?? null)
-                    : null
-            actionItemsSearch.value = data.affected_items.meta.search ?? ''
-            actionItemsPerPage.value = data.affected_items.meta.per_page || 25
-            actionDrift.value = null
-            actionDangerAcknowledged.value = false
-            actionDangerPhraseInput.value = ''
-            actionProposalError.value = null
-            actionProposalStatus.value = 'ready'
-            options.closeActionDialog?.()
+            hydrateActionProposal(data)
             return data
         } catch (err) {
             if (isAbortError(err) || seq !== actionProposeSeq || controller.signal.aborted) {
@@ -7318,6 +7409,291 @@ export function useTableAi<
         })
     }
 
+    async function dispatchRoutedCapabilityClient(
+        capability: AiRoutedCapabilityToken,
+        trimmedPrompt: string,
+        mergeMode?: 'merge' | 'replace',
+    ): Promise<void> {
+        switch (capability) {
+            case 'query':
+                await submitAiQuery(
+                    trimmedPrompt,
+                    mergeMode !== undefined ? { mergeMode } : undefined,
+                )
+                break
+            case 'conditional_formatting':
+                await submitAiFormatting(
+                    trimmedPrompt,
+                    mergeMode !== undefined ? { mergeMode } : undefined,
+                )
+                break
+            case 'action':
+                await proposeAiAction(trimmedPrompt)
+                break
+            case 'batch_edits':
+                await requestAiBatchEdits(trimmedPrompt)
+                break
+            case 'formula':
+                await authorFormula(trimmedPrompt)
+                break
+            case 'saved_view':
+                await submitAiSavedView(trimmedPrompt)
+                break
+            case 'quick_create':
+                await submitAiQuickCreate(trimmedPrompt)
+                break
+            case 'summarize':
+                await requestAiSummary(trimmedPrompt)
+                break
+            case 'investigate':
+                await requestOutlierInvestigation(trimmedPrompt)
+                break
+            case 'approval_triage':
+                await requestApprovalTriage(trimmedPrompt)
+                break
+            case 'diagnose':
+                await diagnosePrompt(trimmedPrompt)
+                break
+            case 'what_if':
+                await submitWhatIfSimulation(trimmedPrompt)
+                break
+        }
+    }
+
+    async function submitAiRoutedPrompt(
+        rawPrompt: string,
+        requestOptions?: { mergeMode?: 'merge' | 'replace' | undefined },
+    ): Promise<AiRoutedProposalResponse<TCells> | null> {
+        prompt.value = rawPrompt
+        const trimmed = rawPrompt.trim()
+        const endpoint = options.endpoints.value.ai_route
+        if (trimmed === '' || !canRouteIntents.value || !endpoint) {
+            return null
+        }
+
+        abortIntentRouteRequest()
+        abortQueryRequest()
+        abortPreviewRequest()
+        abortFormattingRequest()
+        const seq = intentRouteSeq
+        const controller = new AbortController()
+        intentRouteController = controller
+
+        const mergeMode =
+            requestOptions?.mergeMode ?? options.schema.value.ai?.merge_mode ?? 'merge'
+        lastProposalMergeMode = mergeMode
+        lastSubmittedPrompt = trimmed
+
+        intentRouteStatus.value = 'loading'
+        intentRoute.value = null
+        intentRouteError.value = null
+        intentRoutePartialFailures.value = []
+        queryError.value = null
+        queryErrorDetail.value = null
+        queryBudgetExceeded.value = null
+        if (queryStatus.value === 'error') {
+            queryStatus.value = hasAppliedUndoSnapshot() ? 'applied' : 'idle'
+        }
+
+        const rawState = toNonPaginatedQueryState(options.queryState.value)
+        let requestState: Partial<TableQueryState> = rawState
+        if (canViewNavigation.value) {
+            const { now: _omittedNow, ...rest } = rawState
+            requestState = rest
+        }
+
+        const wireHistory: AiConversationTurnWire[] | undefined =
+            canMultiTurn.value && conversationHistory.value.length > 0
+                ? conversationHistory.value.slice(-maxTurns.value).map((turn) => ({
+                      prompt: turn.prompt,
+                      applied_explanation: turn.applied_explanation,
+                      applied_patch: turn.applied_patch,
+                  }))
+                : undefined
+
+        const selectedKeys = options.selectedRowKeys?.value ?? options.getSelection?.().keys ?? []
+        const rawDiagCap = options.schema.value.ai?.diagnostics_max_row_keys
+        const diagnosticsMaxRowKeys =
+            typeof rawDiagCap === 'number' && Number.isFinite(rawDiagCap) && rawDiagCap > 0
+                ? Math.floor(rawDiagCap)
+                : 50
+        const diagnosticRowKeys = selectedKeys.slice(0, diagnosticsMaxRowKeys)
+        const diagnosticsPayload = canDiagnose.value
+            ? {
+                  prompt: trimmed,
+                  state: requestState,
+                  ...(diagnosticRowKeys.length > 0 ? { row_keys: diagnosticRowKeys } : {}),
+              }
+            : undefined
+
+        const uiState = buildQueryUiState()
+        const viewColumns =
+            canSavedViews.value && options.getCurrentViewState
+                ? options.getCurrentViewState().columns
+                : undefined
+        const mergedUiState: Record<string, unknown> | undefined =
+            uiState !== undefined || viewColumns !== undefined
+                ? {
+                      ...(uiState ?? {}),
+                      ...(viewColumns !== undefined
+                          ? { columns: cloneSavedViewColumns(viewColumns) }
+                          : {}),
+                  }
+                : undefined
+
+        const currentViews: AiSavedViewClientViewSummary[] | undefined =
+            canSavedViews.value && options.schema.value.preference_driver === 'client'
+                ? (options.getViews?.() ?? [])
+                      .filter((view) => !view.is_preset)
+                      .slice(0, 50)
+                      .map((view) => ({
+                          id: view.id,
+                          name: view.name,
+                          group: view.group,
+                      }))
+                : undefined
+
+        const activeViewId = options.getActiveViewId
+            ? options.getActiveViewId()
+            : (options.activeViewId?.value ?? options.queryState.value.view ?? null)
+        const existingRules = cloneFormattingRules(options.getFormattingRules?.() ?? [])
+        const body: AiIntentRoutePayload = {
+            prompt: trimmed,
+            state: requestState,
+            existing_rules: existingRules,
+            ...(requestOptions?.mergeMode !== undefined
+                ? { merge_mode: requestOptions.mergeMode }
+                : {}),
+            ...(mergedUiState !== undefined ? { ui_state: mergedUiState } : {}),
+            ...(selectedKeys.length > 0 ? { selected_row_keys: selectedKeys.slice(0, 500) } : {}),
+            ...(diagnosticsPayload !== undefined ? { diagnostics: diagnosticsPayload } : {}),
+            ...(activeViewId !== null && activeViewId !== ''
+                ? { active_view_id: activeViewId }
+                : {}),
+            ...(currentViews !== undefined ? { current_views: currentViews } : {}),
+            ...(wireHistory ? { history: wireHistory } : {}),
+        }
+
+        try {
+            const response = await options.httpClient.request<AiRoutedProposalResponse<TCells>>({
+                url: endpoint,
+                method: 'POST',
+                body,
+                signal: controller.signal,
+            })
+
+            if (seq !== intentRouteSeq || controller.signal.aborted) {
+                return null
+            }
+
+            intentRouteController = null
+            const data = response.data
+            intentRoute.value = data.route
+            intentRoutePartialFailures.value = data.partial_failures ?? []
+            intentRouteStatus.value = 'ready'
+
+            const proposals = data.proposals ?? {}
+            const hasAnyProposal = Object.keys(proposals).length > 0
+            if (data.dispatch === 'client' || !hasAnyProposal) {
+                await dispatchRoutedCapabilityClient(
+                    data.route.primary,
+                    trimmed,
+                    requestOptions?.mergeMode,
+                )
+                return data
+            }
+
+            if (proposals.query) {
+                hydrateQueryProposal(proposals.query)
+            } else if (queryStatus.value === 'proposal') {
+                clearProposalUiState(hasAppliedUndoSnapshot() ? 'applied' : 'idle')
+            }
+
+            if (proposals.conditional_formatting) {
+                formattingPrompt.value = rawPrompt
+                hydrateFormattingProposal(proposals.conditional_formatting)
+            }
+            if (proposals.action) {
+                lastProposedQueryState = rawState
+                lastProposedSelection = null
+                hydrateActionProposal(proposals.action)
+            }
+            if (proposals.batch_edits) {
+                batchEditPrompt.value = rawPrompt
+                batchEditResult.value = proposals.batch_edits
+                batchEditError.value = null
+                batchEditErrorDetail.value = null
+                stageAiBatchEditDrafts(proposals.batch_edits)
+                batchEditStatus.value = 'staged'
+            }
+            if (proposals.formula) {
+                formulaProposal.value = proposals.formula
+                formulaError.value = null
+                formulaErrorDetail.value = null
+                formulaStatus.value = 'ready'
+            }
+            if (proposals.saved_view) {
+                savedViewPrompt.value = rawPrompt
+                hydrateSavedViewProposal(proposals.saved_view)
+            }
+            if (proposals.quick_create) {
+                quickCreateSnippet.value = rawPrompt
+                hydrateQuickCreateProposal(proposals.quick_create)
+            }
+            if (proposals.summarize) {
+                summaryQueryState.value = toNonPaginatedQueryState(options.queryState.value)
+                summary.value = proposals.summarize
+                summaryError.value = null
+                summaryErrorDetail.value = null
+                summaryBudgetExceeded.value = null
+                summaryStatus.value = 'ready'
+            }
+            if (proposals.investigate) {
+                outlierInvestigation.value = proposals.investigate
+                outlierError.value = null
+                outlierErrorDetail.value = null
+                activeOutlierCardId.value = null
+                outlierStatus.value = 'ready'
+            }
+            if (proposals.approval_triage) {
+                triage.value = proposals.approval_triage
+                triageError.value = null
+                triageErrorDetail.value = null
+                triageStatus.value = 'ready'
+            }
+            if (proposals.diagnose) {
+                diagnosticResult.value = proposals.diagnose
+                diagnosticError.value = null
+                diagnosticErrorDetail.value = null
+                diagnosticStatus.value = 'ready'
+            }
+            if (proposals.what_if) {
+                whatIfPrompt.value = rawPrompt
+                whatIfResult.value = proposals.what_if
+                whatIfError.value = null
+                whatIfErrorDetail.value = null
+                whatIfStatus.value = 'ready'
+            }
+
+            return data
+        } catch (err) {
+            if (isAbortError(err) || seq !== intentRouteSeq || controller.signal.aborted) {
+                return null
+            }
+
+            intentRouteController = null
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const failure = resolveAiFailure(err)
+            intentRouteStatus.value = 'error'
+            intentRouteError.value = failure.primaryMessage
+            queryBudgetExceeded.value = failure.budgetInfo
+            queryError.value = failure.primaryMessage
+            queryErrorDetail.value = failure.detail
+            options.onError?.(errObj)
+            return null
+        }
+    }
+
     onScopeDispose(() => {
         isDisposed = true
         briefSnapshotSeq++
@@ -7341,6 +7717,7 @@ export function useTableAi<
         canProposeBulkAction,
         canTriageApprovals,
         canDiagnose,
+        canRouteIntents,
         canBatchEdit,
         canFormatRules,
         canAuthorFormula,
@@ -7450,6 +7827,11 @@ export function useTableAi<
         promptLibraryError: promptLibraryError as Readonly<Ref<string | null>>,
         promptOwnedCount: promptOwnedCount as Readonly<Ref<number>>,
         activePromptTemplateId: activePromptTemplateId as Readonly<Ref<string | null>>,
+        intentRoute: intentRoute as Readonly<Ref<AiIntentRouteWire | null>>,
+        intentRouteStatus: intentRouteStatus as Readonly<Ref<AiAsyncStatus>>,
+        intentRouteError: intentRouteError as Readonly<Ref<string | null>>,
+        intentRoutePartialFailures:
+            intentRoutePartialFailures as Readonly<Ref<readonly AiRoutedPartialFailure[]>>,
         actionProposalStatus: actionProposalStatus as Readonly<Ref<AiActionProposalStatus>>,
         actionProposal: actionProposal as Readonly<Ref<AiActionProposalResponse | null>>,
         actionProposalError: actionProposalError as Readonly<Ref<string | null>>,
@@ -7521,6 +7903,7 @@ export function useTableAi<
         setPrompt,
         submitAiQuery,
         resolveClarification,
+        submitAiRoutedPrompt,
         toggleProposalChip,
         toggleProposalPinRow,
         setAllProposalPinRows,

@@ -230,6 +230,7 @@ final class PendingTableRoute
         $tableConfig = $table->resolveConfig();
         $getThrottle = $tableConfig->resolveGuardrails()->getThrottle();
         $aiThrottle = $tableConfig->getAiConfig()?->getThrottle();
+        $intentRoutingEnabled = $tableConfig->getAiConfig()?->allowsIntentRouting() ?? false;
         $localName = $this->namePrefix !== null && $this->namePrefix !== ''
             ? rtrim($this->namePrefix, '.')
             : 'tables.'.$table->name();
@@ -256,6 +257,7 @@ final class PendingTableRoute
         $filterOptionsUri = $baseUri === '' ? 'filters/{filter}/options' : "{$baseUri}/filters/{filter}/options";
         $rowDetailsUri = $baseUri === '' ? 'row/{rowKey}/details' : "{$baseUri}/row/{rowKey}/details";
         $treeChildrenUri = $baseUri === '' ? 'tree/{rowKey}/children' : "{$baseUri}/tree/{rowKey}/children";
+        $aiRouteUri = $baseUri === '' ? 'ai/route' : "{$baseUri}/ai/route";
         $aiQueryUri = $baseUri === '' ? 'ai/query' : "{$baseUri}/ai/query";
         $aiChartResolveUri = $baseUri === '' ? 'ai/chart-resolve' : "{$baseUri}/ai/chart-resolve";
         $aiSummarizeUri = $baseUri === '' ? 'ai/summarize' : "{$baseUri}/ai/summarize";
@@ -310,6 +312,7 @@ final class PendingTableRoute
             $filterOptionsUri,
             $rowDetailsUri,
             $treeChildrenUri,
+            $aiRouteUri,
             $aiQueryUri,
             $aiChartResolveUri,
             $aiSummarizeUri,
@@ -332,6 +335,7 @@ final class PendingTableRoute
             $scopedUri,
             $getThrottle,
             $aiThrottle,
+            $intentRoutingEnabled,
             &$endpoints,
         ): void {
             if ($enabled['page']) {
@@ -466,6 +470,12 @@ final class PendingTableRoute
                 $treeChildrenRoute = $this->router->get($treeChildrenUri, TableTreeChildrenController::class)->name('tree.children');
                 $this->applyRouteOptions($treeChildrenRoute, 'tree.children', $getThrottle);
                 $endpoints['tree.children'] = (string) $treeChildrenRoute->getName();
+            }
+
+            if ($enabled['ai.route'] && $intentRoutingEnabled) {
+                $aiRouteRoute = $this->router->post($aiRouteUri, [TableAiController::class, 'route'])->name('ai.route');
+                $this->applyRouteOptions($aiRouteRoute, 'ai.route', $getThrottle, $aiThrottle);
+                $endpoints['ai.route'] = (string) $aiRouteRoute->getName();
             }
 
             if ($enabled['ai.query']) {
@@ -650,6 +660,7 @@ final class PendingTableRoute
             'scoped.filter.options' => ['get', "{$scopedUri}/filters/{filter}/options", 'filterOptions'],
             'scoped.row.details' => ['get', "{$scopedUri}/row/{rowKey}/details", 'rowDetails'],
             'scoped.tree.children' => ['get', "{$scopedUri}/tree/{rowKey}/children", 'treeChildren'],
+            'scoped.ai.route' => ['post', "{$scopedUri}/ai/route", 'aiRoute'],
             'scoped.ai.query' => ['post', "{$scopedUri}/ai/query", 'aiQuery'],
             'scoped.ai.chart_resolve' => ['post', "{$scopedUri}/ai/chart-resolve", 'aiChartResolve'],
             'scoped.ai.summarize' => ['post', "{$scopedUri}/ai/summarize", 'aiSummarize'],
@@ -715,6 +726,7 @@ final class PendingTableRoute
             'filter.options' => true,
             'row.details' => true,
             'tree.children' => true,
+            'ai.route' => true,
             'ai.query' => true,
             'ai.chart_resolve' => true,
             'ai.summarize' => true,
@@ -756,6 +768,7 @@ final class PendingTableRoute
             'scoped.filter.options' => true,
             'scoped.row.details' => true,
             'scoped.tree.children' => true,
+            'scoped.ai.route' => true,
             'scoped.ai.query' => true,
             'scoped.ai.chart_resolve' => true,
             'scoped.ai.summarize' => true,
@@ -811,6 +824,7 @@ final class PendingTableRoute
 
             $aiGroupEnabled = in_array('ai', $this->only, true);
             $aiPromptsGroupEnabled = $aiGroupEnabled || in_array('ai.prompts', $this->only, true);
+            $enabled['ai.route'] = $aiGroupEnabled || in_array('ai.route', $this->only, true);
             $enabled['ai.query'] = $aiGroupEnabled || in_array('ai.query', $this->only, true);
             $enabled['ai.chart_resolve'] = $aiGroupEnabled || in_array('ai.chart_resolve', $this->only, true);
             $enabled['ai.summarize'] = $aiGroupEnabled || in_array('ai.summarize', $this->only, true);
@@ -941,6 +955,7 @@ final class PendingTableRoute
             'filter.options',
             'row.details',
             'tree.children',
+            'ai.route',
             'ai.query',
             'ai.chart_resolve',
             'ai.summarize',
@@ -980,6 +995,7 @@ final class PendingTableRoute
         }
 
         if (in_array('ai', $this->except, true)) {
+            $enabled['ai.route'] = false;
             $enabled['ai.query'] = false;
             $enabled['ai.chart_resolve'] = false;
             $enabled['ai.summarize'] = false;
@@ -1001,6 +1017,7 @@ final class PendingTableRoute
             $enabled['ai.prompts.update'] = false;
             $enabled['ai.prompts.destroy'] = false;
             $enabled['ai.feedback'] = false;
+            $enabled['scoped.ai.route'] = false;
             $enabled['scoped.ai.query'] = false;
             $enabled['scoped.ai.chart_resolve'] = false;
             $enabled['scoped.ai.summarize'] = false;
@@ -1025,6 +1042,7 @@ final class PendingTableRoute
         }
 
         if (in_array('scoped.ai.*', $this->except, true)) {
+            $enabled['scoped.ai.route'] = false;
             $enabled['scoped.ai.query'] = false;
             $enabled['scoped.ai.chart_resolve'] = false;
             $enabled['scoped.ai.summarize'] = false;
@@ -1157,6 +1175,7 @@ final class PendingTableRoute
                 $route->middleware("throttle:{$throttle}");
             }
         } elseif (in_array($endpoint, [
+            'ai.route',
             'ai.query',
             'ai.summarize',
             'ai.import_assist',
@@ -1173,6 +1192,7 @@ final class PendingTableRoute
             'ai.prompts.store',
             'ai.prompts.update',
             'ai.prompts.destroy',
+            'scoped.ai.route',
             'scoped.ai.query',
             'scoped.ai.summarize',
             'scoped.ai.import_assist',

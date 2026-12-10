@@ -108,6 +108,7 @@ export interface TableCapabilities {
     ai_clarification_chips?: boolean | undefined
     ai_dry_run_preview?: boolean | undefined
     ai_feedback?: boolean | undefined
+    ai_intent_routing?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -869,6 +870,7 @@ export interface TableAiSchema {
     outlier_investigation?: boolean | undefined
     what_if_simulation?: boolean | undefined
     diagnostics?: boolean | undefined
+    diagnostics_max_row_keys?: number | undefined
     chart_composer?: boolean | undefined
     chart_types?: readonly ('bar' | 'line' | 'area' | 'donut')[] | undefined
     copyable_brief?: boolean | undefined
@@ -903,6 +905,9 @@ export interface TableAiSchema {
     clarification_confidence_threshold?: number | undefined
     dry_run_preview?: boolean | undefined
     dry_run_preview_max_scan_rows?: number | undefined
+    intent_routing?: boolean | undefined
+    intent_routing_max_capabilities?: number | undefined
+    two_stage_schemas?: boolean | undefined
 }
 export interface TableSchema {
     name: string
