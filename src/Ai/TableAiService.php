@@ -11,6 +11,7 @@ use Illuminate\Cache\RateLimiter;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
@@ -47,6 +48,7 @@ use Tabula\Ai\DTO\AiFormulaRequest;
 use Tabula\Ai\DTO\AiOutlierInvestigationCard;
 use Tabula\Ai\DTO\AiOutlierInvestigationRequest;
 use Tabula\Ai\DTO\AiOutlierInvestigationResult;
+use Tabula\Ai\DTO\AiProposalImpactPreview;
 use Tabula\Ai\DTO\AiQueryProposal;
 use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiQuickCreateFieldResult;
@@ -181,6 +183,7 @@ final class TableAiService
         private readonly AiChartComposerService $chartComposer = new AiChartComposerService,
         private readonly ?AiTokenBudgetEnforcer $budgetEnforcer = null,
         private readonly ?AiClarificationResolver $clarificationResolver = null,
+        private readonly ?AiImpactPreviewResolver $impactPreviewResolver = null,
     ) {
         $this->outlierProfiler = $outlierProfiler ?? new AiOutlierProfiler($this->engine, $this->sanitizer);
         $this->outlierValidator = $outlierValidator ?? new AiOutlierInvestigationValidator($this->proposalValidator, $this->engine);
@@ -305,7 +308,30 @@ final class TableAiService
                 $schema->rowDrillDownEnabled => 'row_drill_down',
                 default => 'query',
             };
-        $currentState = $this->normalizeContextState($table, $config, $rawCurrentState, $request);
+        $currentImpactState = new TableQueryState;
+
+        if ($aiConfig->allowsDryRunPreview()) {
+            if ($rawCurrentState === []) {
+                $currentState = [];
+                $currentImpactState = $this->normalizeImpactState($table, $config, [], $request);
+            } else {
+                try {
+                    $currentImpactState = $this->requestValidator->validateQueryStateArray(
+                        $table,
+                        (clone $config)->strictApiValidation(false),
+                        $rawCurrentState,
+                        $request,
+                    );
+                    $currentState = $currentImpactState->toArray();
+                    unset($currentState['now']);
+                } catch (ValidationException) {
+                    $currentState = [];
+                    $currentImpactState = $this->normalizeImpactState($table, $config, [], $request);
+                }
+            }
+        } else {
+            $currentState = $this->normalizeContextState($table, $config, $rawCurrentState, $request);
+        }
         $currentUiState = $this->normalizeUiState($schema, $rawUiState);
         $history = $this->resolveHistorySanitizer()->sanitize(
             rawHistory: $rawHistory,
@@ -398,6 +424,7 @@ final class TableAiService
                         promptTemplateId: $promptTemplateId,
                         currentState: $currentState,
                         prompt: $prompt,
+                        currentImpactState: $currentImpactState,
                     );
                 }
             }
@@ -508,6 +535,7 @@ final class TableAiService
             rawClarifications: $driverResponse->proposedClarifications,
             currentState: $currentState,
             prompt: $prompt,
+            currentImpactState: $currentImpactState,
         );
 
         if ($cacheRepo !== null && $cacheKey !== null && $cacheTtl > 0) {
@@ -793,6 +821,7 @@ final class TableAiService
         ?array $rawClarifications = null,
         array $currentState = [],
         ?string $prompt = null,
+        TableQueryState $currentImpactState = new TableQueryState,
     ): AiQueryProposal {
         $capability = $this->resolveQueryCapability($proposal, $canQuery, $initialCapability);
 
@@ -867,6 +896,28 @@ final class TableAiService
                 ambiguities: $ambiguities,
             );
             $proposal = $proposal->withClarifications($clarifications, $dropped, $ambiguities);
+        }
+
+        if ($aiConfig->allowsDryRunPreview()) {
+            try {
+                $impactPreview = $this->resolveImpactPreviewResolver()->forQuery(
+                    table: $table,
+                    config: $config,
+                    aiConfig: $aiConfig,
+                    proposedState: $proposal->validatedState,
+                    currentState: $currentImpactState,
+                    schemaHash: $schema->schemaHash,
+                    request: $request,
+                );
+            } catch (Throwable $e) {
+                Log::debug('Tabula AI impact preview failed for query proposal.', [
+                    'table' => $table::class,
+                    'exception' => $e->getMessage(),
+                ]);
+                $impactPreview = AiProposalImpactPreview::unavailable('query', 'count_failed');
+            }
+
+            $proposal = $proposal->withImpactPreview($impactPreview);
         }
 
         $this->dispatchEvent(
@@ -2308,6 +2359,7 @@ final class TableAiService
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<mixed>  $rawExistingRules
+     * @param  array<string, mixed>  $rawCurrentState
      */
     public function proposeFormattingRules(
         AbstractTable $table,
@@ -2317,6 +2369,8 @@ final class TableAiService
         string $rawPrompt,
         array $rawExistingRules = [],
         ?string $mergeMode = null,
+        array $rawCurrentState = [],
+        bool $includeImpactPreview = false,
     ): AiFormattingProposal {
         $this->guardNotEmbedRequest($request);
 
@@ -2411,6 +2465,10 @@ final class TableAiService
                 );
 
                 if ($hydrated !== null) {
+                    if ($includeImpactPreview && $aiConfig->allowsDryRunPreview()) {
+                        $hydrated = $this->attachFormattingImpactPreview($hydrated, $table, $config, $aiConfig, $rawCurrentState, $request, $existingRulesForHash);
+                    }
+
                     $this->dispatchEvent(
                         table: $table,
                         capability: 'conditional_formatting',
@@ -2509,6 +2567,10 @@ final class TableAiService
 
         if ($cacheRepo !== null && $cacheKey !== null && $cacheTtl > 0) {
             $cacheRepo->put($cacheKey, $proposal->toArray(), now()->addSeconds($cacheTtl));
+        }
+
+        if ($includeImpactPreview && $aiConfig->allowsDryRunPreview()) {
+            $proposal = $this->attachFormattingImpactPreview($proposal, $table, $config, $aiConfig, $rawCurrentState, $request, $existingRulesForHash);
         }
 
         $this->dispatchEvent(
@@ -3638,6 +3700,33 @@ final class TableAiService
         }
 
         return $clean;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $rawState
+     */
+    public function normalizeImpactState(
+        AbstractTable $table,
+        TableConfig $config,
+        array $rawState,
+        Request $request,
+    ): TableQueryState {
+        try {
+            return $this->requestValidator->validateQueryStateArray(
+                $table,
+                (clone $config)->strictApiValidation(false),
+                $rawState,
+                $request,
+            );
+        } catch (ValidationException) {
+            return $this->requestValidator->validateQueryStateArray(
+                $table,
+                (clone $config)->strictApiValidation(false),
+                [],
+                $request,
+            );
+        }
     }
 
     /**
@@ -5392,6 +5481,50 @@ final class TableAiService
         }
 
         return Container::getInstance()->make(AiRowPinResolver::class);
+    }
+
+    private function resolveImpactPreviewResolver(): AiImpactPreviewResolver
+    {
+        return $this->impactPreviewResolver
+            ?? Container::getInstance()->make(AiImpactPreviewResolver::class);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $rawCurrentState
+     * @param  list<array<string, mixed>>  $existingRulesForPreview
+     */
+    private function attachFormattingImpactPreview(
+        AiFormattingProposal $proposal,
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        array $rawCurrentState,
+        Request $request,
+        array $existingRulesForPreview = [],
+    ): AiFormattingProposal {
+        $validatedRules = $proposal->proposedRules !== []
+            ? [...$existingRulesForPreview, ...$proposal->proposedRules]
+            : [];
+
+        try {
+            $preview = $this->resolveImpactPreviewResolver()->forConditionalFormatting(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                validatedRules: $validatedRules,
+                state: $this->normalizeImpactState($table, $config, $rawCurrentState, $request),
+                request: $request,
+            );
+        } catch (Throwable $e) {
+            Log::debug('Tabula AI impact preview failed for formatting proposal.', [
+                'table' => $table::class,
+                'exception' => $e->getMessage(),
+            ]);
+            $preview = AiProposalImpactPreview::unavailable('conditional_formatting', 'count_failed');
+        }
+
+        return $proposal->withImpactPreview($preview);
     }
 
     private function resolveRowDrillDown(

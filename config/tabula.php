@@ -448,6 +448,11 @@ return [
         'clarification_chips' => [
             'confidence_threshold' => 0.6,
         ],
+        'dry_run_preview' => [
+            'max_scan_rows' => env('TABULA_AI_DRY_RUN_MAX_SCAN_ROWS', 5000),
+            'max_execution_ms' => env('TABULA_AI_DRY_RUN_MAX_EXECUTION_MS'), // null ⇒ inherit guardrails
+            'cache_ttl_seconds' => env('TABULA_AI_DRY_RUN_CACHE_TTL', 0),
+        ],
         'prompt_library' => [
             'driver' => env('TABULA_AI_PROMPT_LIBRARY_DRIVER', 'null'),
             'allow_shared_prompts' => false,

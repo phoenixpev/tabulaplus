@@ -202,6 +202,7 @@ final class TableRouteRegistry
                 'ai.quick_create' => 'ai_quick_create',
                 'ai.investigate' => 'ai_investigate',
                 'ai.what_if' => 'ai_what_if',
+                'ai.impact_preview' => 'ai_impact_preview',
                 'ai.approval_triage' => 'ai_approval_triage',
                 'ai.diagnose' => 'ai_diagnose',
                 'ai.prompts.index' => 'ai_prompts',
@@ -245,6 +246,7 @@ final class TableRouteRegistry
             'ai_quick_create' => $aiUrls['ai_quick_create'],
             'ai_investigate' => $aiUrls['ai_investigate'],
             'ai_what_if' => $aiUrls['ai_what_if'],
+            'ai_impact_preview' => $aiUrls['ai_impact_preview'],
             'ai_approval_triage' => $aiUrls['ai_approval_triage'],
             'ai_diagnose' => $aiUrls['ai_diagnose'],
             'ai_prompts' => $aiUrls['ai_prompts'],
@@ -304,6 +306,7 @@ final class TableRouteRegistry
                 'ai.quick_create' => 'ai_quick_create',
                 'ai.investigate' => 'ai_investigate',
                 'ai.what_if' => 'ai_what_if',
+                'ai.impact_preview' => 'ai_impact_preview',
                 'ai.approval_triage' => 'ai_approval_triage',
                 'ai.diagnose' => 'ai_diagnose',
                 'ai.prompts.index' => 'ai_prompts',
@@ -349,6 +352,7 @@ final class TableRouteRegistry
             'ai_quick_create' => $aiUrls['ai_quick_create'],
             'ai_investigate' => $aiUrls['ai_investigate'],
             'ai_what_if' => $aiUrls['ai_what_if'],
+            'ai_impact_preview' => $aiUrls['ai_impact_preview'],
             'ai_approval_triage' => $aiUrls['ai_approval_triage'],
             'ai_diagnose' => $aiUrls['ai_diagnose'],
             'ai_prompts' => $aiUrls['ai_prompts'],
@@ -372,7 +376,7 @@ final class TableRouteRegistry
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, string>  $urls
-     * @return array{ai_query: string|null, ai_chart_resolve: string|null, ai_summarize: string|null, ai_import_assist: string|null, ai_action_propose: string|null, ai_action_items: string|null, ai_batch_edits: string|null, ai_conditional_formatting: string|null, ai_formula: string|null, ai_saved_views: string|null, ai_quick_create: string|null, ai_investigate: string|null, ai_what_if: string|null, ai_approval_triage: string|null, ai_diagnose: string|null, ai_prompts: string|null, ai_prompt_item: string|null}
+     * @return array{ai_query: string|null, ai_chart_resolve: string|null, ai_summarize: string|null, ai_import_assist: string|null, ai_action_propose: string|null, ai_action_items: string|null, ai_batch_edits: string|null, ai_conditional_formatting: string|null, ai_formula: string|null, ai_saved_views: string|null, ai_quick_create: string|null, ai_investigate: string|null, ai_what_if: string|null, ai_impact_preview: string|null, ai_approval_triage: string|null, ai_diagnose: string|null, ai_prompts: string|null, ai_prompt_item: string|null}
      */
     private function resolveAiEndpointUrls(
         AbstractTable $table,
@@ -397,6 +401,7 @@ final class TableRouteRegistry
                 'ai_quick_create' => null,
                 'ai_investigate' => null,
                 'ai_what_if' => null,
+                'ai_impact_preview' => null,
                 'ai_approval_triage' => null,
                 'ai_diagnose' => null,
                 'ai_prompts' => null,
@@ -516,6 +521,10 @@ final class TableRouteRegistry
             && $aiConfig->allowsPromptLibrary()
             && PolicyResolver::authorizeAiPromptLibrary($aiConfig, 'list', $table, $config, $request);
 
+        $canImpactPreview = isset($urls['ai_impact_preview'])
+            && $aiConfig->allowsDryRunPreview()
+            && $canConditionalFormatting;
+
         return [
             'ai_query' => ($canQuery || $canPinRows || $canRowDrillDown) ? $urls['ai_query'] : null,
             'ai_chart_resolve' => $canChartResolve ? $urls['ai_chart_resolve'] : null,
@@ -530,6 +539,7 @@ final class TableRouteRegistry
             'ai_quick_create' => $canQuickCreate ? $urls['ai_quick_create'] : null,
             'ai_investigate' => $canInvestigate ? $urls['ai_investigate'] : null,
             'ai_what_if' => $canWhatIf ? $urls['ai_what_if'] : null,
+            'ai_impact_preview' => $canImpactPreview ? ($urls['ai_impact_preview'] ?? null) : null,
             'ai_approval_triage' => $canApprovalTriage ? $urls['ai_approval_triage'] : null,
             'ai_diagnose' => $canDiagnose ? $urls['ai_diagnose'] : null,
             'ai_prompts' => ($canPromptLibrary && isset($urls['ai_prompts'])) ? $urls['ai_prompts'] : null,

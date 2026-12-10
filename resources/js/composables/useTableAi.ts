@@ -23,6 +23,7 @@ import {
     sanitizeViewOptions,
     toNonPaginatedQueryState,
 } from '../utils/queryState'
+import { buildActionImpactPreview, buildBatchEditImpactPreview } from '../utils/aiImpactPreview'
 import { isSameOriginSafeUrl } from '../utils/url'
 import { buildActionFieldInput, normalizeActionFieldErrors } from './useTableActions'
 import type {
@@ -93,6 +94,9 @@ import type {
     AiFormulaExistingDraft,
     AiFormulaProposalResponse,
     AiFormulaRequestPayload,
+    AiImpactPreviewPerRuleCount,
+    AiImpactPreviewRequestPayload,
+    AiImpactPreviewResponse,
     AiImportAssistRequestPayload,
     AiImportAssistResponse,
     AiOutlierInvestigationCard,
@@ -104,6 +108,7 @@ import type {
     AiPromptMutationResponse,
     AiPromptSavePayload,
     AiPromptTemplateSchema,
+    AiProposalImpactPreview,
     AiProposedChip,
     AiQueryIntent,
     AiQueryPatch,
@@ -2026,6 +2031,8 @@ export function useTableAi<
     const lastFormattingExplanation = shallowRef<string | null>(null)
     const formattingError = shallowRef<string | null>(null)
     const formattingErrorDetail = shallowRef<string | null>(null)
+    const formattingImpactRecount = shallowRef<AiProposalImpactPreview | null>(null)
+    const impactPreviewStatus = shallowRef<'idle' | 'loading' | 'ready' | 'error'>('idle')
 
     const formulaStatus = shallowRef<AiAsyncStatus>('idle')
     const formulaProposal = shallowRef<AiFormulaProposalResponse | null>(null)
@@ -2077,6 +2084,7 @@ export function useTableAi<
     let actionItemsController: AbortController | null = null
     let batchEditController: AbortController | null = null
     let formattingController: AbortController | null = null
+    let impactPreviewController: AbortController | null = null
     let formulaController: AbortController | null = null
     let savedViewController: AbortController | null = null
     let quickCreateController: AbortController | null = null
@@ -2098,6 +2106,7 @@ export function useTableAi<
     let batchEditSeq = 0
     let formattingSeq = 0
     let formattingEpoch = 0
+    let impactPreviewSeq = 0
     let formulaSeq = 0
     let savedViewSeq = 0
     let quickCreateSeq = 0
@@ -2318,6 +2327,97 @@ export function useTableAi<
             ...rule,
             priority: index,
         }))
+    })
+
+    const canImpactPreview = computed<boolean>(
+        () =>
+            options.schema.value.capabilities.ai_dry_run_preview === true &&
+            options.schema.value.ai?.dry_run_preview !== false,
+    )
+
+    const canRecountFormattingImpact = computed<boolean>(() =>
+        Boolean(
+            canImpactPreview.value &&
+                canFormatRules.value &&
+                options.endpoints.value.ai_impact_preview,
+        ),
+    )
+
+    const queryImpactPreview = computed<AiProposalImpactPreview | null>(() => {
+        if (!canImpactPreview.value) {
+            return null
+        }
+        return proposal.value?.impact_preview ?? null
+    })
+
+    const batchEditImpactPreview = computed<AiProposalImpactPreview | null>(() => {
+        const result = batchEditResult.value
+        if (!canImpactPreview.value || result === null) {
+            return null
+        }
+        return buildBatchEditImpactPreview(result)
+    })
+
+    const actionImpactPreview = computed<AiProposalImpactPreview | null>(() => {
+        const current = actionProposal.value
+        if (!canImpactPreview.value || current === null) {
+            return null
+        }
+        return buildActionImpactPreview(current)
+    })
+
+    const formattingImpactPreview = computed<AiProposalImpactPreview | null>(() => {
+        if (!canImpactPreview.value || formattingStatus.value !== 'preview') {
+            return null
+        }
+        const current = formattingProposal.value
+        if (current === null) {
+            return null
+        }
+
+        const count = options.countFormattingRuleMatches
+        const unionCount = options.getFormattingMatchedRowCount
+        const rowCount = options.getFormattingRowCount
+        if (!count || !unionCount || !rowCount) {
+            return null
+        }
+
+        const rules = current.proposed_rules.filter(
+            (rule) => !excludedFormattingRuleIds.value.has(rule.id),
+        )
+        if (rules.length === 0) {
+            return null
+        }
+
+        const total = rowCount()
+        const perRule: AiImpactPreviewPerRuleCount[] = []
+
+        for (const rule of rules) {
+            const matched = count(rule)
+            if (matched === null) {
+                return null
+            }
+            perRule.push({ key: rule.id, label: rule.name, matched, total })
+        }
+
+        const union = unionCount()
+        if (union === null) {
+            return null
+        }
+
+        return {
+            kind: 'conditional_formatting',
+            status: 'ready',
+            matched_count: union,
+            total_count: total,
+            delta_vs_current: null,
+            per_rule_counts: perRule,
+            affected_column_summary: [],
+            truncated: false,
+            unavailable_reason: null,
+            computed_at: new Date().toISOString(),
+            cached: false,
+        }
     })
 
     const canAuthorFormula = computed<boolean>(() => {
@@ -3019,6 +3119,14 @@ export function useTableAi<
         if (formattingController !== null) {
             formattingController.abort()
             formattingController = null
+        }
+    }
+
+    function abortImpactPreviewRequest(): void {
+        impactPreviewSeq++
+        if (impactPreviewController !== null) {
+            impactPreviewController.abort()
+            impactPreviewController = null
         }
     }
 
@@ -5367,7 +5475,14 @@ export function useTableAi<
         formattingPrompt.value = value
     }
 
+    function resetFormattingImpactRecount(): void {
+        abortImpactPreviewRequest()
+        formattingImpactRecount.value = null
+        impactPreviewStatus.value = 'idle'
+    }
+
     function clearFormattingDraftState(keepUndoSnapshot = false): void {
+        resetFormattingImpactRecount()
         formattingProposal.value = null
         excludedFormattingRuleIds.value = new Set()
         formattingError.value = null
@@ -5399,6 +5514,7 @@ export function useTableAi<
         }
 
         abortFormattingRequest()
+        resetFormattingImpactRecount()
         const seq = formattingSeq
         const controller = new AbortController()
         formattingController = controller
@@ -5442,6 +5558,11 @@ export function useTableAi<
 
             formattingProposal.value = response.data
             excludedFormattingRuleIds.value = new Set()
+            const seededPreview = canImpactPreview.value
+                ? (response.data.impact_preview ?? null)
+                : null
+            formattingImpactRecount.value = seededPreview
+            impactPreviewStatus.value = seededPreview !== null ? 'ready' : 'idle'
             formattingError.value = null
             formattingErrorDetail.value = null
             formattingStatus.value = 'preview'
@@ -5474,8 +5595,67 @@ export function useTableAi<
             next.add(ruleId)
         }
         excludedFormattingRuleIds.value = next
+        resetFormattingImpactRecount()
         if (formattingProposal.value !== null) {
             options.setDraftFormattingRules?.(formattingPreviewRules.value)
+        }
+    }
+
+    async function recountFormattingImpact(
+        rules: readonly ConditionalFormattingRule[],
+    ): Promise<AiProposalImpactPreview | null> {
+        const endpoint = options.endpoints.value.ai_impact_preview
+        if (!canImpactPreview.value || !canFormatRules.value || !endpoint || rules.length === 0) {
+            return null
+        }
+
+        abortImpactPreviewRequest()
+        const seq = impactPreviewSeq
+        const controller = new AbortController()
+        impactPreviewController = controller
+        impactPreviewStatus.value = 'loading'
+
+        const body: AiImpactPreviewRequestPayload = {
+            kind: 'conditional_formatting',
+            state: toNonPaginatedQueryState(options.queryState.value),
+            rules,
+        }
+
+        try {
+            const response = await options.httpClient.request<AiImpactPreviewResponse>({
+                url: endpoint,
+                method: 'POST',
+                body,
+                signal: controller.signal,
+            })
+
+            if (seq !== impactPreviewSeq || controller.signal.aborted) {
+                return null
+            }
+
+            impactPreviewController = null
+            if (!canImpactPreview.value || !canFormatRules.value) {
+                resetFormattingImpactRecount()
+                return null
+            }
+            const preview = response.data.impact_preview ?? null
+            formattingImpactRecount.value = preview
+            impactPreviewStatus.value = preview !== null ? 'ready' : 'idle'
+            return preview
+        } catch (err) {
+            if (isAbortError(err) || seq !== impactPreviewSeq || controller.signal.aborted) {
+                return null
+            }
+
+            impactPreviewController = null
+            if (!canImpactPreview.value || !canFormatRules.value) {
+                resetFormattingImpactRecount()
+                return null
+            }
+            formattingImpactRecount.value = null
+            impactPreviewStatus.value = 'error'
+            options.onError?.(err instanceof Error ? err : new Error(String(err)))
+            return null
         }
     }
 
@@ -5501,6 +5681,7 @@ export function useTableAi<
             }
             previousFormattingRulesSnapshot.value = committedSnapshot
             lastFormattingExplanation.value = currentProposal.explanation
+            resetFormattingImpactRecount()
             formattingProposal.value = null
             excludedFormattingRuleIds.value = new Set()
             options.setDraftFormattingRules?.(null)
@@ -5569,6 +5750,26 @@ export function useTableAi<
             resetFormattingState()
         }
     })
+
+    watch(
+        canImpactPreview,
+        (allowed) => {
+            if (!allowed) {
+                resetFormattingImpactRecount()
+            }
+        },
+        { flush: 'sync' },
+    )
+
+    watch(
+        () => serializeQueryStateKey(toNonPaginatedQueryState(options.queryState.value)),
+        (nextKey, prevKey) => {
+            if (nextKey !== prevKey) {
+                resetFormattingImpactRecount()
+            }
+        },
+        { flush: 'sync' },
+    )
 
     if (options.activeViewId) {
         watch(
@@ -6506,6 +6707,7 @@ export function useTableAi<
         abortActionItemsRequest()
         abortBatchEditRequest()
         abortFormattingRequest()
+        abortImpactPreviewRequest()
         abortFormulaRequest()
         abortSavedViewRequest()
         abortQuickCreateRequest()
@@ -6551,6 +6753,9 @@ export function useTableAi<
                     : previousFormattingRulesSnapshot.value !== null
                       ? 'saved'
                       : 'idle'
+        }
+        if (impactPreviewStatus.value === 'loading') {
+            impactPreviewStatus.value = formattingImpactRecount.value !== null ? 'ready' : 'idle'
         }
         if (formulaStatus.value === 'loading') {
             formulaStatus.value = formulaProposal.value !== null ? 'ready' : 'idle'
@@ -7103,6 +7308,15 @@ export function useTableAi<
         canUnitGrounding,
         canValueHints,
         canClarificationChips,
+        canImpactPreview,
+        canRecountFormattingImpact,
+        queryImpactPreview,
+        batchEditImpactPreview,
+        actionImpactPreview,
+        formattingImpactPreview,
+        formattingImpactRecount: formattingImpactRecount as Readonly<Ref<AiProposalImpactPreview | null>>,
+        impactPreviewStatus: impactPreviewStatus as Readonly<Ref<'idle' | 'loading' | 'ready' | 'error'>>,
+        recountFormattingImpact,
         canInvestigateOutliers,
         canWhatIfSimulation,
         linkedTargetTables,

@@ -1,11 +1,16 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
 import { computed, shallowRef, watch } from 'vue'
-import { translate } from '../formatters'
+import { formatNumber, translateWithFallback } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import { resolveFormattingBadgeClasses, resolveFormattingDotClasses } from '../utils/styles'
+import TableAiImpactSummary from './TableAiImpactSummary.vue'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
-import type { AiFormattingDroppedRule, ConditionalFormattingRule } from '../types/wire'
+import type {
+    AiFormattingDroppedRule,
+    AiProposalImpactPreview,
+    ConditionalFormattingRule,
+} from '../types/wire'
 
 const DROPPED_REASON_FALLBACKS: Record<AiFormattingDroppedRule['reason'], string> = {
     disallowed_field: 'Disallowed or inaccessible column',
@@ -69,18 +74,7 @@ function tf(
     fallback: string,
     params?: Record<string, string | number>,
 ): string {
-    const resolved = translate(props.table.schema.value, plugin.t, key, params)
-    if (resolved !== key) {
-        return resolved
-    }
-    if (!params) {
-        return fallback
-    }
-    return fallback.replace(/:([A-Za-z0-9_]+)/g, (match, paramKey: string) =>
-        Object.hasOwn(params, paramKey) && params[paramKey] !== undefined
-            ? String(params[paramKey])
-            : match,
-    )
+    return translateWithFallback(props.table.schema.value, plugin.t, key, fallback, params)
 }
 
 const isPreviewMode = computed<boolean>(
@@ -167,6 +161,52 @@ function onEscape(): void {
         isSavedDismissed.value = true
     }
 }
+
+const recountStatus = computed(() => props.table.ai.impactPreviewStatus.value)
+const recountPreview = computed(() => props.table.ai.formattingImpactRecount.value)
+
+const canRecountAllRows = computed<boolean>(
+    () => props.table.ai.canRecountFormattingImpact.value,
+)
+
+const effectivePreview = computed<AiProposalImpactPreview | null>(
+    () => recountPreview.value ?? props.table.ai.formattingImpactPreview.value,
+)
+
+const recountErrorFallbackPreview = computed<AiProposalImpactPreview>(() => ({
+    kind: 'conditional_formatting',
+    status: 'unavailable',
+    matched_count: null,
+    total_count: null,
+    delta_vs_current: null,
+    per_rule_counts: [],
+    affected_column_summary: [],
+    truncated: false,
+    unavailable_reason: 'count_failed',
+    computed_at: '',
+    cached: false,
+}))
+
+const primaryImpactPreview = computed<AiProposalImpactPreview | null>(() => {
+    if (recountStatus.value === 'loading') {
+        return null
+    }
+    if (recountStatus.value === 'error') {
+        return recountErrorFallbackPreview.value
+    }
+    return effectivePreview.value
+})
+
+function onRecount(): void {
+    if (allProposedExcluded.value) {
+        return
+    }
+    const rules = props.table.ai.formattingPreviewRules.value
+    if (rules.length === 0) {
+        return
+    }
+    void props.table.ai.recountFormattingImpact(rules)
+}
 </script>
 
 <template>
@@ -231,6 +271,51 @@ function onEscape(): void {
             </div>
 
             <div
+                v-if="
+                    recountStatus === 'loading' ||
+                    recountStatus === 'error' ||
+                    effectivePreview !== null ||
+                    (canRecountAllRows && activeProposal.proposed_rules.length > 0)
+                "
+                class="flex flex-wrap items-center gap-2"
+            >
+                <TableAiImpactSummary
+                    v-if="
+                        recountStatus === 'loading' ||
+                        recountStatus === 'error' ||
+                        effectivePreview !== null
+                    "
+                    :preview="primaryImpactPreview"
+                    :schema="props.table.schema.value"
+                />
+                <TableAiImpactSummary
+                    v-if="
+                        recountStatus !== 'loading' &&
+                        recountStatus !== 'error' &&
+                        recountPreview?.status === 'redacted' &&
+                        props.table.ai.formattingImpactPreview.value !== null
+                    "
+                    :preview="props.table.ai.formattingImpactPreview.value"
+                    :schema="props.table.schema.value"
+                    silent
+                />
+                <button
+                    v-if="canRecountAllRows && activeProposal.proposed_rules.length > 0"
+                    type="button"
+                    data-tabula-ai-formatting-recount
+                    :disabled="
+                        recountStatus === 'loading' ||
+                        allProposedExcluded ||
+                        props.table.ai.formattingPreviewRules.value.length === 0
+                    "
+                    class="inline-flex min-h-7 items-center rounded-full border border-tabula-border px-2.5 py-0.5 text-[11px] font-medium text-tabula-muted hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:opacity-50"
+                    @click="onRecount"
+                >
+                    {{ tf('ai.impact.recount_cta', 'Count all rows') }}
+                </button>
+            </div>
+
+            <div
                 v-if="activeProposal.proposed_rules.length > 0"
                 class="flex flex-wrap items-center gap-1.5"
             >
@@ -261,8 +346,16 @@ function onEscape(): void {
                     >
                         {{
                             tf('ai.formatting.matches_count', 'Matches :count of :total rows', {
-                                count: getRuleMatchCount(rule) ?? 0,
-                                total: props.table.rows.value.length,
+                                count: formatNumber(
+                                    getRuleMatchCount(rule) ?? 0,
+                                    { locale: props.table.schema.value.locale },
+                                    plugin.formatters,
+                                ),
+                                total: formatNumber(
+                                    props.table.rows.value.length,
+                                    { locale: props.table.schema.value.locale },
+                                    plugin.formatters,
+                                ),
                             })
                         }}
                     </span>

@@ -34,6 +34,7 @@ import {
     resolveAiTextDirection,
     type ResolvedAiTextDirection,
 } from '../utils/locale'
+import TableAiImpactSummary from './TableAiImpactSummary.vue'
 import TableAiPromptLibraryPopover from '@tabula/components/TableAiPromptLibraryPopover.vue'
 import TableAiPromptParamForm from '@tabula/components/TableAiPromptParamForm.vue'
 import type {
@@ -1339,6 +1340,9 @@ const hasReadyCompare = computed<boolean>(() => {
     const cmp = compareProposal.value
     return cmp !== null && cmp.status === 'ready' && selectedCompareCount.value >= cmp.rule.min_rows
 })
+
+const queryImpactPreview = computed(() => props.table.ai.queryImpactPreview.value)
+const batchEditImpactPreview = computed(() => props.table.ai.batchEditImpactPreview.value)
 
 const isApplyDisabled = computed<boolean>(
     () =>
@@ -2954,6 +2958,12 @@ async function onEscape(): Promise<void> {
                     <p v-if="activeBatchResult.explanation" class="mt-0.5 text-tabula-muted">
                         {{ activeBatchResult.explanation }}
                     </p>
+                    <TableAiImpactSummary
+                        v-if="batchEditImpactPreview !== null"
+                        :preview="batchEditImpactPreview"
+                        :schema="props.table.schema.value"
+                        compact
+                    />
                     <p
                         v-if="props.table.ai.batchEditPreservedManualCount.value > 0"
                         data-tabula-ai-batch-preserved-manual
@@ -3090,6 +3100,13 @@ async function onEscape(): Promise<void> {
                         <span><bdi dir="auto">{{ entry.chip.value_label }}</bdi></span>
                     </button>
                 </div>
+
+                <TableAiImpactSummary
+                    v-if="queryImpactPreview !== null"
+                    :preview="queryImpactPreview"
+                    :schema="props.table.schema.value"
+                    class="mt-2.5"
+                />
 
                 <TableAiRowPinPreview
                     v-if="activeProposal.row_pinning != null"
