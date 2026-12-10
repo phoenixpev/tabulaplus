@@ -74,6 +74,9 @@ export interface TableCapabilities {
     table_alerts?: boolean | undefined
     conditional_formatting?: boolean | undefined
     formula_columns_manage?: boolean | undefined
+    attachments?: boolean | undefined
+    attachments_upload?: boolean | undefined
+    attachments_delete?: boolean | undefined
     ai_query?: boolean | undefined
     ai_summarize?: boolean | undefined
     ai_import_assist?: boolean | undefined
@@ -313,6 +316,20 @@ export interface MaskedTextCellSchemaProps {
     revealable?: boolean | undefined
     auto_hide_seconds?: number | undefined
     break_glass?: BreakGlassRevealSchema | null | undefined
+}
+
+export interface AttachmentCellSchemaProps {
+    multiple: boolean
+    max_files: number
+    max_file_size_kb: number
+    accepted_mimes: string[]
+    accepted_label?: string | null | undefined
+    allow_upload: boolean
+    allow_delete: boolean
+    allow_download: boolean
+    show_thumbnails: boolean
+    max_inline_thumbnails: number
+    empty_text?: string | null | undefined
 }
 
 export type IncludeSection = 'schema' | 'counts' | 'summaries' | 'groups' | 'charts' | 'rows'

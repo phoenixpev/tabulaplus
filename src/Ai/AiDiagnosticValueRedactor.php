@@ -7,8 +7,10 @@ namespace Tabula\Ai;
 use Illuminate\Http\Request;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
+use Tabula\Components\Cells\AttachmentCell;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Query\TableQueryEngine;
+use Tabula\Security\PolicyResolver;
 use Tabula\Support\JsonPathSql;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
@@ -40,11 +42,21 @@ final readonly class AiDiagnosticValueRedactor
     /** @var array<string, true> */
     private array $sensitiveTargets;
 
+    /** @var AbstractTable<mixed>|null */
+    private ?AbstractTable $table;
+
+    /**
+     * @param  AbstractTable<mixed>|null  $table
+     */
     public function __construct(
         ?TableBuilder $builder = null,
         ?AiConfig $aiConfig = null,
         private ?Request $request = null,
+        ?AbstractTable $table = null,
+        private ?TableConfig $config = null,
     ) {
+        $this->table = $table ?? $builder?->table();
+
         if ($builder === null || $request === null) {
             $this->visibleColumns = [];
             $this->visibleColumnsByKey = [];
@@ -93,6 +105,20 @@ final readonly class AiDiagnosticValueRedactor
                 }
             }
 
+            $isRestrictedAttachment = $col->getComponent() instanceof AttachmentCell
+                && ($this->table === null
+                    || $this->config === null
+                    || ! PolicyResolver::authorizeAttachmentAction('view', $col->getComponent(), $this->table, $this->config, $request));
+
+            if ($isRestrictedAttachment) {
+                $hiddenKeys[$colKey] = true;
+                $hiddenAttrs[$colAttr] = true;
+
+                if ($colJson !== null) {
+                    $hiddenAttrs[(string) $colJson] = true;
+                }
+            }
+
             if ($col->isVisible($request)) {
                 $visibleCols[] = $col;
                 $visibleByKey[$colKey] = $col;
@@ -105,7 +131,7 @@ final readonly class AiDiagnosticValueRedactor
                     $visibleByAttr[(string) $colJson] = $col;
                 }
 
-                if (! $col->getComponent() instanceof MaskedTextCell && ! $isExcluded) {
+                if (! $col->getComponent() instanceof MaskedTextCell && ! $isExcluded && ! $isRestrictedAttachment) {
                     $exposedNonSensitiveAttrs[$colAttr] = true;
 
                     if ($colJson !== null) {
@@ -152,6 +178,8 @@ final readonly class AiDiagnosticValueRedactor
             builder: TableBuilder::resolve($table, $config, $request),
             aiConfig: $aiConfig,
             request: $request,
+            table: $table,
+            config: $config,
         );
     }
 
@@ -215,6 +243,27 @@ final readonly class AiDiagnosticValueRedactor
                     ? $this->sanitizeMessage((string) $masked, 80)
                     : null,
                 'redacted' => true,
+            ];
+        }
+
+        if ($component instanceof AttachmentCell) {
+            if ($this->request === null || $this->table === null || $this->config === null) {
+                return ['value' => null, 'redacted' => true];
+            }
+
+            if (! PolicyResolver::authorizeAttachmentAction('view', $component, $this->table, $this->config, $this->request, $row)) {
+                return ['value' => null, 'redacted' => true];
+            }
+
+            $names = $component->extractExportFilenames($column, $row, $this->request, $this->table, $this->config);
+
+            if ($names === []) {
+                return ['value' => null, 'redacted' => $component->hasExplicitAuthorization('view')];
+            }
+
+            return [
+                'value' => $this->formatSerializedScalar(implode(', ', $names)),
+                'redacted' => false,
             ];
         }
 

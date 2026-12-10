@@ -30,6 +30,7 @@ export { default as ActionButtonCell } from './cells/ActionButtonCell.vue'
 export const ApprovalStatusCell = defineAsyncComponent(
     () => import('./cells/ApprovalStatusCell.vue'),
 )
+export const AttachmentCell = defineAsyncComponent(() => import('./cells/AttachmentCell.vue'))
 export { default as AvatarCell } from './cells/AvatarCell.vue'
 export { default as BadgeCell } from './cells/BadgeCell.vue'
 export { default as BooleanCell } from './cells/BooleanCell.vue'
@@ -114,6 +115,9 @@ export const TableCommentsDrawer = defineAsyncComponent(
 )
 export const TableCellCommentPopover = defineAsyncComponent(
     () => import('@tabula/components/TableCellCommentPopover.vue'),
+)
+export const TableDocumentPreviewDrawer = defineAsyncComponent(
+    () => import('@tabula/components/TableDocumentPreviewDrawer.vue'),
 )
 export { default as TableTabsBar } from '@tabula/components/TableTabsBar.vue'
 export { default as TableToolbar } from '@tabula/components/TableToolbar.vue'

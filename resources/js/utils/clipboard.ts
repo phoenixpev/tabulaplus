@@ -2,6 +2,7 @@ import { formatDate, formatMoney, formatNumber } from '../formatters'
 import type { ClipboardFormat, TabulaFormatters } from '../types/components'
 import type { ColumnSchema, TableSchema } from '../types/schema'
 import type { TableRow } from '../types/wire'
+import { coerceAttachmentCellValue } from './attachments'
 import { isTruthyCellValue, resolveMoneyCurrency } from './cellValues'
 
 /**
@@ -81,6 +82,17 @@ export function formatCellDisplayValue(
             return emptyText
         }
         return String(raw)
+    }
+
+    if (column.component.name === 'tabula:attachment') {
+        const attachmentValue = coerceAttachmentCellValue(raw, componentProps)
+        if (!attachmentValue || attachmentValue.items.length === 0) {
+            return emptyText
+        }
+        return attachmentValue.items
+            .map((item) => item.name)
+            .filter((name) => name !== '')
+            .join(', ') || emptyText
     }
 
     if (column.component.name === 'tabula:money' || column.component.name === 'tabula:editable-money') {

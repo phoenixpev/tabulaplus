@@ -20,6 +20,7 @@ use Tabula\Columns\Column;
 use Tabula\Columns\ComputedColumn;
 use Tabula\Comments\CommentManager;
 use Tabula\Comments\Stores\DatabaseCommentStore;
+use Tabula\Components\Cells\AttachmentCell;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\ExpandableRow;
 use Tabula\Contracts\AiModelOverridable;
@@ -57,6 +58,7 @@ final class DoctorCommand extends Command
         'tabula:enum',
         'tabula:status-dot',
         'tabula:approval-status',
+        'tabula:attachment',
         'tabula:tag-list',
         'tabula:editable-text',
         'tabula:editable-number',
@@ -419,12 +421,17 @@ final class DoctorCommand extends Command
         }
 
         $hasMutations = $table->quickCreate() !== null || $table->import() !== null || $config->isReorderable();
+        $tableAttachmentConfig = $config->getAttachmentConfig();
 
         if (! $hasMutations) {
             foreach ($builder->columns() as $column) {
                 $comp = $column->getComponent();
 
-                if ($comp->usesDefaultSave() || $comp->interactions() !== []) {
+                if (
+                    $comp->usesDefaultSave()
+                    || $comp->interactions() !== []
+                    || ($comp instanceof AttachmentCell && ($comp->isUploadConfigured($tableAttachmentConfig) || $comp->isDeleteConfigured($tableAttachmentConfig)))
+                ) {
                     $hasMutations = true;
 
                     break;

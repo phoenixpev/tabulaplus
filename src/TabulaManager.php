@@ -13,11 +13,15 @@ use Tabula\Ai\Prompts\AiPromptLibraryManager;
 use Tabula\Ai\Prompts\Stores\ArrayAiPromptLibraryStore;
 use Tabula\Ai\TokenBudgets\ArrayAiTokenBudgetStore;
 use Tabula\Alerts\TableAlert;
+use Tabula\Attachments\Providers\ArrayAttachmentProvider;
+use Tabula\Attachments\Scanners\ArrayFakeAttachmentScanner;
 use Tabula\Comments\CommentManager;
 use Tabula\Comments\CommentService;
 use Tabula\Comments\Stores\ArrayCommentStore;
 use Tabula\Contracts\AiPromptLibraryStore;
 use Tabula\Contracts\AiTokenBudgetStore;
+use Tabula\Contracts\AttachmentProvider;
+use Tabula\Contracts\AttachmentScanner;
 use Tabula\Contracts\FrozenSnapshotBlobStorage;
 use Tabula\Contracts\FrozenSnapshotStore;
 use Tabula\Contracts\TableAiDriver;
@@ -106,6 +110,12 @@ class TabulaManager
 
     /** @var array<string, Closure> */
     private array $changeHistoryDriverExtensions = [];
+
+    /** @var array<string, Closure> */
+    private array $attachmentProviderExtensions = [];
+
+    /** @var array<string, Closure> */
+    private array $attachmentScannerExtensions = [];
 
     public function __construct(
         private readonly Container $app,
@@ -629,6 +639,64 @@ class TabulaManager
         }
 
         return $storeInstance;
+    }
+
+    public function extendAttachmentProvider(string $driver, Closure $callback): static
+    {
+        $this->attachmentProviderExtensions[strtolower(trim($driver))] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function attachmentProviderExtensions(): array
+    {
+        return $this->attachmentProviderExtensions;
+    }
+
+    public function extendAttachmentScanner(string $driver, Closure $callback): static
+    {
+        $this->attachmentScannerExtensions[strtolower(trim($driver))] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function attachmentScannerExtensions(): array
+    {
+        return $this->attachmentScannerExtensions;
+    }
+
+    public function fakeAttachmentScanner(?ArrayFakeAttachmentScanner $fake = null): ArrayFakeAttachmentScanner
+    {
+        $instance = $fake ?? new ArrayFakeAttachmentScanner;
+        $this->extendAttachmentScanner('fake', static fn (): AttachmentScanner => $instance);
+
+        if ($this->app->bound('config')) {
+            /** @var ConfigRepository $repository */
+            $repository = $this->app->make('config');
+            $repository->set('tabula.attachments.scan.driver', 'fake');
+        }
+
+        return $instance;
+    }
+
+    public function fakeAttachments(?ArrayAttachmentProvider $fake = null): ArrayAttachmentProvider
+    {
+        $instance = $fake ?? new ArrayAttachmentProvider;
+        $this->extendAttachmentProvider('array', static fn (): AttachmentProvider => $instance);
+
+        if ($this->app->bound('config')) {
+            /** @var ConfigRepository $repository */
+            $repository = $this->app->make('config');
+            $repository->set('tabula.attachments.default_provider', 'array');
+        }
+
+        return $instance;
     }
 
     public function contractVersion(): int

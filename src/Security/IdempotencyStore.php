@@ -8,6 +8,8 @@ use Illuminate\Container\Container;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Http\UploadedFile;
+use SplFileInfo;
 use Symfony\Component\HttpFoundation\Response;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Support\ContainerConfig;
@@ -138,6 +140,26 @@ final class IdempotencyStore
 
     private function sortRecursive(mixed $value): mixed
     {
+        if ($value instanceof SplFileInfo) {
+            $realPath = $value->getRealPath() ?: $value->getPathname();
+            $name = $value instanceof UploadedFile
+                ? $value->getClientOriginalName()
+                : $value->getFilename();
+            $size = $value instanceof UploadedFile
+                ? ($value->getSize() ?: (is_string($realPath) && is_file($realPath) ? filesize($realPath) : 0))
+                : (is_string($realPath) && is_file($realPath) ? filesize($realPath) : 0);
+            $sha256 = is_string($realPath) && $realPath !== '' && is_file($realPath) && is_readable($realPath)
+                ? (hash_file('sha256', $realPath) ?: null)
+                : null;
+
+            return [
+                '__uploaded_file' => true,
+                'name' => $name,
+                'size' => (int) ($size ?: 0),
+                'sha256' => $sha256,
+            ];
+        }
+
         if (! is_array($value)) {
             return $value;
         }

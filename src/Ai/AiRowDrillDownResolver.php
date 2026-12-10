@@ -22,6 +22,7 @@ use Tabula\Columns\EnumColumn;
 use Tabula\Columns\MoneyColumn;
 use Tabula\Columns\NumberColumn;
 use Tabula\Columns\SumColumn;
+use Tabula\Components\Cells\AttachmentCell;
 use Tabula\Components\Cells\BadgeCell;
 use Tabula\Components\Cells\BooleanCell;
 use Tabula\Components\Cells\CheckboxCell;
@@ -34,6 +35,7 @@ use Tabula\Components\Cells\TagListCell;
 use Tabula\Components\Cells\ToggleCell;
 use Tabula\Components\ExpandableRow;
 use Tabula\Enums\PaginationMode;
+use Tabula\Exports\ExportValueExtractor;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
@@ -250,7 +252,7 @@ final class AiRowDrillDownResolver
             }
         }
 
-        [$primaryLabel, $summaryCells] = $this->buildRedactedPreviewCard($builder, $aiConfig, $selectedModel, $request);
+        [$primaryLabel, $summaryCells] = $this->buildRedactedPreviewCard($builder, $aiConfig, $selectedModel, $request, $table, $config);
 
         $resolvedLinkedTables = [];
 
@@ -290,6 +292,7 @@ final class AiRowDrillDownResolver
     }
 
     /**
+     * @param  AbstractTable<mixed>|null  $table
      * @return array{0: string, 1: list<array{key: string, label: string, value: string}>}
      */
     private function buildRedactedPreviewCard(
@@ -297,6 +300,8 @@ final class AiRowDrillDownResolver
         AiConfig $aiConfig,
         mixed $selectedModel,
         Request $request,
+        ?AbstractTable $table = null,
+        ?TableConfig $config = null,
     ): array {
         $targets = TableQueryEngine::resolveSensitiveColumnTargets($builder);
         $sensitiveKeys = $targets['keys'];
@@ -311,7 +316,15 @@ final class AiRowDrillDownResolver
                 continue;
             }
 
-            if ($column->getComponent() instanceof MaskedTextCell) {
+            $component = $column->getComponent();
+
+            if ($component instanceof MaskedTextCell) {
+                continue;
+            }
+
+            if ($component instanceof AttachmentCell
+                && ($table === null || $config === null || ! PolicyResolver::authorizeAttachmentAction('view', $component, $table, $config, $request))
+            ) {
                 continue;
             }
 
@@ -363,7 +376,7 @@ final class AiRowDrillDownResolver
         $summaryCells = [];
 
         foreach ($orderedSafeColumns as $column) {
-            $formatted = $this->formatSafeColumnValue($column, $selectedModel, $request);
+            $formatted = $this->formatSafeColumnValue($column, $selectedModel, $request, $table, $config);
 
             if ($formatted === null || $formatted === '') {
                 continue;
@@ -425,13 +438,36 @@ final class AiRowDrillDownResolver
 
     /**
      * @param  Column<mixed>  $column
+     * @param  AbstractTable<mixed>|null  $table
      */
-    private function formatSafeColumnValue(Column $column, mixed $row, Request $request): ?string
-    {
+    private function formatSafeColumnValue(
+        Column $column,
+        mixed $row,
+        Request $request,
+        ?AbstractTable $table = null,
+        ?TableConfig $config = null,
+    ): ?string {
         $component = $column->getComponent();
 
         if ($component instanceof MaskedTextCell) {
             return null;
+        }
+
+        if ($component instanceof AttachmentCell) {
+            if ($table === null || $config === null) {
+                return null;
+            }
+
+            $exported = ExportValueExtractor::normalize($column->formatForExport($row, $request, $table, $config));
+            $str = ScalarNormalizer::toNullableString($exported);
+
+            if ($str === null) {
+                return null;
+            }
+
+            $clean = $this->stripAndCap($str, 120);
+
+            return $clean !== '' ? $clean : null;
         }
 
         $rawValue = $column->extractValue($row);

@@ -183,6 +183,7 @@ import { useRowLocking } from './useRowLocking'
 import { useChangeHistory } from './useChangeHistory'
 import { useTableActions } from './useTableActions'
 import { useTableComments } from './useTableComments'
+import { useTableAttachments } from './useTableAttachments'
 import { useTableExport } from './useTableExport'
 import { useTableImport } from './useTableImport'
 import { isViewModeDatePaginated, useTableAi } from './useTableAi'
@@ -499,6 +500,7 @@ export function useServerTable<
     let formattingLoadPromise: Promise<void> | null = null
     let resetAiFormattingState: (() => void) | null = null
     let closeChangeHistoryDrawer: (() => void) | null = null
+    let clearAttachmentCache: (() => void) | null = null
 
     function cloneFormattingRule(rule: ConditionalFormattingRule): ConditionalFormattingRule {
         return JSON.parse(JSON.stringify(rule)) as ConditionalFormattingRule
@@ -1002,6 +1004,7 @@ export function useServerTable<
         include: activeInclude,
         ...(options.staleTime !== undefined ? { staleTime: options.staleTime } : {}),
         onPayload(payload) {
+            clearAttachmentCache?.()
             if (payload.schema !== null) {
                 liveSchema.value = payload.schema
                 reconcileColumnState(payload.schema)
@@ -1369,6 +1372,7 @@ export function useServerTable<
             }
         },
         async refresh(refreshOptions) {
+            clearAttachmentCache?.()
             if (isVirtualized.value) {
                 awaitingChunk0Response = true
                 resetVirtualQueryState(true)
@@ -1462,6 +1466,7 @@ export function useServerTable<
             clearPendingSearchTimer()
             archiveSearchInput.value = ''
             frozenSnapshots.exitArchiveMode()
+            clearAttachmentCache?.()
             const nextIsVirtualized =
                 nextInitial.schema.virtualization?.enabled === true &&
                 nextInitial.schema.pagination_mode === 'none'
@@ -1513,6 +1518,7 @@ export function useServerTable<
                 closeChangeHistoryDrawer?.()
                 breakGlass.cancelRevealPrompt()
                 breakGlass.remaskAll()
+                attachments.closeAttachmentDrawer()
             }
             prevRowSnapshots =
                 options.flashUpdatedRows === false
@@ -2027,6 +2033,20 @@ export function useServerTable<
         httpClient,
         t: translator,
     })
+
+    const attachments = useTableAttachments<TCells>({
+        schema,
+        endpoints,
+        rows,
+        findRow: findExternalRow,
+        patchRow: connection.patchRow,
+        transport: resolvedTransport,
+        httpClient,
+        pluginTranslator: pluginContext.t,
+        isRowLockedByOther: rowLocking.isRowLockedByOther,
+        onError: options.onError,
+    })
+    clearAttachmentCache = attachments.clearListCache
 
     const visibleExportColumnKeys = computed<string[]>(() =>
         liveSchema.value.columns
@@ -4713,6 +4733,7 @@ export function useServerTable<
             tableActions.managedModal.value !== null ||
             activeDrawerRowKey.value !== null ||
             changeHistory.activeRowKey.value !== null ||
+            attachments.attachmentDrawer.value !== null ||
             activeOverlays.value.size > 0,
     )
 
@@ -4872,6 +4893,7 @@ export function useServerTable<
             breakGlass.pendingRequest.value !== null ||
             activeDrawerRowKey.value !== null ||
             changeHistory.activeRowKey.value !== null ||
+            attachments.attachmentDrawer.value !== null ||
             activeOverlays.value.size > 0
         ) {
             return
@@ -6230,6 +6252,16 @@ export function useServerTable<
         scrollToRow,
         remeasure,
         virtualChunkStats,
+        attachmentDrawer: attachments.attachmentDrawer,
+        uploadingAttachmentKeys: attachments.uploadingAttachmentKeys,
+        attachmentErrors: attachments.attachmentErrors,
+        openAttachmentDrawer: attachments.openAttachmentDrawer,
+        closeAttachmentDrawer: attachments.closeAttachmentDrawer,
+        selectAttachmentIndex: attachments.selectAttachmentIndex,
+        navigateAttachment: attachments.navigateAttachment,
+        uploadAttachments: attachments.uploadAttachments,
+        deleteAttachment: attachments.deleteAttachment,
+        clearAttachmentError: attachments.clearAttachmentError,
         ai,
         changeHistory,
         frozenSnapshots: exposedFrozenSnapshots,

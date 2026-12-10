@@ -7,6 +7,9 @@ import type { NonPaginatedTableQueryState, TableQueryState } from '../types/stat
 import type {
     ActionExecutionPayload,
     ActionExecutionResponse,
+    AttachmentDeleteResponse,
+    AttachmentListResponse,
+    AttachmentUploadResponse,
     BulkActionDryRunPayload,
     BulkActionDryRunResponse,
     AiActionItemsRequestPayload,
@@ -40,6 +43,7 @@ import type {
     UndoTokenPayload,
 } from '../types/wire'
 import type {
+    AttachmentUploadOptions,
     TableHttpClient,
     TableTransport,
     TransportConnection,
@@ -48,6 +52,7 @@ import type {
 } from '../types/transport'
 
 export type {
+    AttachmentUploadOptions,
     FetchTransportOptions,
     InertiaTransportOptions,
     TableHttpClient,
@@ -175,7 +180,28 @@ export class TableHttpError extends Error {
     }
 
     get isRowLocked(): boolean {
-        return (this.status === 409 || this.status === 423) && this.code === 'row_locked'
+        return (
+            ((this.status === 409 || this.status === 423) && this.code === 'row_locked') ||
+            (this.status === 423 && this.code === 'attachment_row_locked')
+        )
+    }
+
+    get isAttachmentQuarantined(): boolean {
+        return (
+            (this.status === 422 || this.status === 423) &&
+            this.code === 'attachment_quarantined'
+        )
+    }
+
+    get isAttachmentScanPending(): boolean {
+        return this.status === 423 && this.code === 'attachment_scan_pending'
+    }
+
+    get isAttachmentScanFailed(): boolean {
+        return (
+            (this.status === 422 || this.status === 423) &&
+            this.code === 'attachment_scan_failed'
+        )
     }
 
     get isTokenBudgetExceeded(): boolean {
@@ -395,7 +421,7 @@ export function buildFilterOptionsUrl(template: string, filterKey: string): stri
 
 export function buildRowDetailsUrl(template: string, rowKey: string): string {
     return template.replace(
-        /\{rowKey\}|\{row_key\}|%7BrowKey%7D|%7Brow_key%7D/gi,
+        /\{rowKey\}|\{row_key\}|%7BrowKey%7D|%7Brow_key%7D|__ROW_KEY__/gi,
         encodeURIComponent(rowKey),
     )
 }
@@ -421,6 +447,34 @@ export function buildRowHistoryUrl(
     }
     const separator = base.includes('?') ? '&' : '?'
     return `${base}${separator}${qs}`
+}
+
+export function buildAttachmentsUrl(
+    template: string,
+    rowKey: string,
+    columnKey: string,
+): string {
+    return template
+        .replace(
+            /\{rowKey\}|\{row_key\}|%7BrowKey%7D|%7Brow_key%7D|__ROW_KEY__/gi,
+            encodeURIComponent(rowKey),
+        )
+        .replace(
+            /\{column\}|\{columnKey\}|\{column_key\}|%7Bcolumn%7D|%7BcolumnKey%7D|%7Bcolumn_key%7D|__COLUMN__/gi,
+            encodeURIComponent(columnKey),
+        )
+}
+
+export function buildAttachmentDeleteUrl(
+    template: string,
+    rowKey: string,
+    columnKey: string,
+    attachmentId: string,
+): string {
+    return buildAttachmentsUrl(template, rowKey, columnKey).replace(
+        /\{attachmentId\}|\{attachment_id\}|%7BattachmentId%7D|%7Battachment_id%7D|__ATTACHMENT_ID__/gi,
+        encodeURIComponent(attachmentId),
+    )
 }
 
 export interface BuildTreeChildrenUrlOptions {
@@ -707,6 +761,9 @@ export function createBaseTransportWriteMethods(
     httpClient: TableHttpClient,
 ): Omit<TableTransport, 'mode' | 'connect' | 'refresh' | 'prefetchPage'> & {
     previewAction: NonNullable<TableTransport['previewAction']>
+    listAttachments: NonNullable<TableTransport['listAttachments']>
+    uploadAttachment: NonNullable<TableTransport['uploadAttachment']>
+    deleteAttachment: NonNullable<TableTransport['deleteAttachment']>
 } {
     return {
         async mutateSet<TResponse = unknown>(
@@ -910,6 +967,51 @@ export function createBaseTransportWriteMethods(
                 url: endpoint,
                 method: 'POST',
                 body: payload,
+                ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+            })
+            return response.data
+        },
+
+        async listAttachments(
+            endpoint: string,
+            signal?: AbortSignal,
+        ): Promise<AttachmentListResponse> {
+            const response = await httpClient.request<AttachmentListResponse>({
+                url: endpoint,
+                method: 'GET',
+                ...(signal !== undefined ? { signal } : {}),
+            })
+            return response.data
+        },
+
+        async uploadAttachment(
+            endpoint: string,
+            formData: FormData,
+            options?: AttachmentUploadOptions,
+        ): Promise<AttachmentUploadResponse> {
+            options?.onProgress?.(0)
+            const response = await httpClient.request<AttachmentUploadResponse>({
+                url: endpoint,
+                method: 'POST',
+                body: formData,
+                idempotencyKey: options?.idempotencyKey ?? generateIdempotencyKey(),
+                ...(options?.precognition !== undefined
+                    ? { precognition: options.precognition }
+                    : {}),
+                ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+            })
+            options?.onProgress?.(100)
+            return response.data
+        },
+
+        async deleteAttachment(
+            endpoint: string,
+            options?: WriteRequestOptions,
+        ): Promise<AttachmentDeleteResponse> {
+            const response = await httpClient.request<AttachmentDeleteResponse>({
+                url: endpoint,
+                method: 'DELETE',
+                idempotencyKey: options?.idempotencyKey ?? generateIdempotencyKey(),
                 ...(options?.signal !== undefined ? { signal: options.signal } : {}),
             })
             return response.data

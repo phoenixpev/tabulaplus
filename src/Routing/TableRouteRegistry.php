@@ -25,6 +25,7 @@ use Tabula\Ai\AiConfig;
 use Tabula\Ai\AiSchemaSanitizer;
 use Tabula\Ai\ConditionalFormattingBridge;
 use Tabula\Comments\CommentService;
+use Tabula\Components\Cells\AttachmentCell;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\ExpandableRow;
 use Tabula\Exceptions\AmbiguousTableRouteException;
@@ -32,6 +33,7 @@ use Tabula\FrozenSnapshots\FrozenSnapshotConfig;
 use Tabula\FrozenSnapshots\FrozenSnapshotManager;
 use Tabula\History\ChangeHistoryConfig;
 use Tabula\Query\TablePrefill;
+use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
 use Tabula\Support\ContainerConfig;
 use Tabula\Support\ScalarNormalizer;
@@ -183,6 +185,8 @@ final class TableRouteRegistry
                 'import.errors',
                 'lock.release',
                 'embed',
+                'attachment.preview',
+                'attachment.download',
                 'ai.prompts.store',
                 'ai.prompts.destroy',
                 'frozen_snapshots.store',
@@ -221,6 +225,9 @@ final class TableRouteRegistry
                 'comments.mentions' => 'comment_mentions',
                 'tree.children' => 'tree_children',
                 'reveal.copy' => 'reveal_copy',
+                'attachment.index' => 'attachment_index',
+                'attachment.upload' => 'attachment_upload',
+                'attachment.delete' => 'attachment_delete',
                 'ai.route' => 'ai_route',
                 'ai.query' => 'ai_query',
                 'ai.compound' => 'ai_compound',
@@ -253,6 +260,7 @@ final class TableRouteRegistry
         $hasTreeView = $this->hasAuthorizedTreeView($table, $config, $request);
         $breakGlassCaps = $this->resolveBreakGlassEndpointCapabilities($table, $config, $request);
         $commentUrls = $this->resolveCommentEndpointUrls($table, $config, $request, $urls);
+        $attachmentUrls = $this->resolveAttachmentEndpointUrls($table, $config, $request, $urls);
         $aiUrls = $this->resolveAiEndpointUrls($table, $config, $request, $urls);
         $historyUrls = $this->resolveChangeHistoryEndpointUrls($table, $config, $request, $urls);
 
@@ -277,6 +285,9 @@ final class TableRouteRegistry
             'reveal_copy' => ($breakGlassCaps['has_reveal'] && $breakGlassCaps['has_copy_audit']) ? ($urls['reveal_copy'] ?? null) : null,
             'scoped' => $urls['scoped'] ?? null,
             'ai_route' => $aiUrls['ai_route'],
+            'attachments' => $attachmentUrls['attachments'],
+            'attachments_upload' => $attachmentUrls['attachments_upload'],
+            'attachments_delete' => $attachmentUrls['attachments_delete'],
             'ai_query' => $aiUrls['ai_query'],
             'ai_compound' => $aiUrls['ai_compound'],
             'ai_chart_resolve' => $aiUrls['ai_chart_resolve'],
@@ -331,6 +342,8 @@ final class TableRouteRegistry
                 'scoped.import.status',
                 'scoped.import.errors',
                 'scoped.lock.release',
+                'scoped.attachment.preview',
+                'scoped.attachment.download',
                 'scoped.ai.prompts.store',
                 'scoped.ai.prompts.destroy',
                 'scoped.frozen_snapshots.store',
@@ -366,6 +379,9 @@ final class TableRouteRegistry
                 'comments.mentions' => 'comment_mentions',
                 'tree.children' => 'tree_children',
                 'reveal.copy' => 'reveal_copy',
+                'attachment.index' => 'attachment_index',
+                'attachment.upload' => 'attachment_upload',
+                'attachment.delete' => 'attachment_delete',
                 'ai.route' => 'ai_route',
                 'ai.query' => 'ai_query',
                 'ai.compound' => 'ai_compound',
@@ -400,6 +416,7 @@ final class TableRouteRegistry
         $hasTreeView = $this->hasAuthorizedTreeView($table, $config, $request);
         $breakGlassCaps = $this->resolveBreakGlassEndpointCapabilities($table, $config, $request);
         $commentUrls = $this->resolveCommentEndpointUrls($table, $config, $request, $urls);
+        $attachmentUrls = $this->resolveAttachmentEndpointUrls($table, $config, $request, $urls);
         $aiUrls = $this->resolveAiEndpointUrls($table, $config, $request, $urls);
         $historyUrls = $this->resolveChangeHistoryEndpointUrls($table, $config, $request, $urls);
 
@@ -424,6 +441,9 @@ final class TableRouteRegistry
             'reveal_copy' => ($breakGlassCaps['has_reveal'] && $breakGlassCaps['has_copy_audit']) ? ($urls['reveal_copy'] ?? null) : null,
             'scoped' => $scopedTemplate,
             'ai_route' => $aiUrls['ai_route'],
+            'attachments' => $attachmentUrls['attachments'],
+            'attachments_upload' => $attachmentUrls['attachments_upload'],
+            'attachments_delete' => $attachmentUrls['attachments_delete'],
             'ai_query' => $aiUrls['ai_query'],
             'ai_compound' => $aiUrls['ai_compound'],
             'ai_chart_resolve' => $aiUrls['ai_chart_resolve'],
@@ -865,7 +885,9 @@ final class TableRouteRegistry
         $placeholders = [];
         $sentinels = [
             'action' => 'tabulaphaction',
+            'attachmentId' => 'tabulaphattachmentid',
             'batchId' => 'tabulaphbatchid',
+            'column' => 'tabulaphcolumn',
             'filter' => 'tabulaphfilter',
             'promptId' => 'tabulaphpromptid',
             'rowKey' => 'tabulaphrowkey',
@@ -939,6 +961,120 @@ final class TableRouteRegistry
     public function frozenSnapshotStatusUrl(AbstractTable $table, TableConfig $config, string $snapshotId): ?string
     {
         return $this->buildCapabilityUrl($table, $config, 'frozen_snapshots.status', ['snapshotId' => $snapshotId]);
+    }
+
+    /**
+     * Build a temporary actor-bound signed URL for previewing, thumbnailing, or downloading an attachment.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  'preview'|'thumbnail'|'download'  $mode
+     */
+    public function buildSignedAttachmentUrl(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        string $columnKey,
+        string $encodedRowKey,
+        string $attachmentId,
+        string $mode = 'preview',
+        int $ttlSeconds = 300,
+        bool $isEmbed = false,
+    ): ?string {
+        $capability = $mode === 'download' ? 'attachment.download' : 'attachment.preview';
+        $capabilityParams = [
+            'rowKey' => $encodedRowKey,
+            'column' => $columnKey,
+            'attachmentId' => $attachmentId,
+        ];
+
+        $scopeToken = $table->context()->scopeToken();
+
+        if ($scopeToken !== null && $scopeToken !== '') {
+            $definition = $this->resolveForTable(
+                $table->context()->rootTableClass() ?? $table::class,
+                $table->context()->rootRoutePrefix() ?? $config->getRouteNamePrefix(),
+            );
+            $resolvedCapability = 'scoped.'.$capability;
+            $capabilityParams['scope'] = $scopeToken;
+        } else {
+            $definition = $this->resolveForTable($table::class, $config->getRouteNamePrefix());
+            $resolvedCapability = $capability;
+        }
+
+        if ($definition === null || ! isset($definition->endpoints[$resolvedCapability])) {
+            return null;
+        }
+
+        $routeName = $definition->endpoints[$resolvedCapability];
+        $route = $this->router->getRoutes()->getByName($routeName);
+
+        if ($route === null) {
+            return null;
+        }
+
+        $normalizedParams = $this->normalizeRouteParameters($table->context()->routeParameters());
+        $routeParams = [];
+
+        foreach ($route->parameterNames() as $paramName) {
+            if (array_key_exists($paramName, $capabilityParams)) {
+                $routeParams[$paramName] = $capabilityParams[$paramName];
+            } elseif (array_key_exists($paramName, $normalizedParams)) {
+                $routeParams[$paramName] = $normalizedParams[$paramName];
+            }
+        }
+
+        if ($mode === 'thumbnail') {
+            $routeParams['thumbnail'] = '1';
+        }
+
+        if ($isEmbed) {
+            $routeParams['embed'] = '1';
+        }
+
+        $actorId = $isEmbed ? 'embed' : $this->resolveAttachmentActorId($request);
+        $routeParams['actor_sig'] = $this->computeAttachmentActorSignature(
+            actorId: $actorId,
+            tableName: $table->name(),
+            columnKey: $columnKey,
+            encodedRowKey: $encodedRowKey,
+            attachmentId: $attachmentId,
+            mode: $mode,
+        );
+
+        return URL::temporarySignedRoute(
+            $routeName,
+            now()->addSeconds(max(10, $ttlSeconds)),
+            $routeParams,
+            $route->getDomain() !== null,
+        );
+    }
+
+    public function verifyAttachmentActorSignature(
+        Request $request,
+        string $tableName,
+        string $columnKey,
+        string $encodedRowKey,
+        string $attachmentId,
+        string $mode,
+        bool $isEmbed = false,
+    ): bool {
+        $provided = $request->query('actor_sig');
+
+        if (! is_string($provided) || $provided === '') {
+            return false;
+        }
+
+        $actorId = $isEmbed ? 'embed' : $this->resolveAttachmentActorId($request);
+        $expected = $this->computeAttachmentActorSignature(
+            actorId: $actorId,
+            tableName: $tableName,
+            columnKey: $columnKey,
+            encodedRowKey: $encodedRowKey,
+            attachmentId: $attachmentId,
+            mode: $mode,
+        );
+
+        return hash_equals($expected, $provided);
     }
 
     /**
@@ -1172,7 +1308,7 @@ final class TableRouteRegistry
      *
      * @return array{0: TableRouteDefinition, 1: AbstractTable<mixed>}
      */
-    public function resolveAuthorizedTable(Request $request): array
+    public function resolveAuthorizedTable(Request $request, bool $authorize = true): array
     {
         $routeName = $request->route()?->getName();
         $definition = $this->findByRouteName($routeName);
@@ -1239,6 +1375,25 @@ final class TableRouteRegistry
         ], true)) {
             $stripParams[] = 'rowKey';
         } elseif (in_array($routeName, [
+            $definition->endpoints['attachment.index'] ?? null,
+            $definition->endpoints['attachment.upload'] ?? null,
+            $definition->endpoints['scoped.attachment.index'] ?? null,
+            $definition->endpoints['scoped.attachment.upload'] ?? null,
+        ], true)) {
+            $stripParams[] = 'rowKey';
+            $stripParams[] = 'column';
+        } elseif (in_array($routeName, [
+            $definition->endpoints['attachment.preview'] ?? null,
+            $definition->endpoints['attachment.download'] ?? null,
+            $definition->endpoints['attachment.delete'] ?? null,
+            $definition->endpoints['scoped.attachment.preview'] ?? null,
+            $definition->endpoints['scoped.attachment.download'] ?? null,
+            $definition->endpoints['scoped.attachment.delete'] ?? null,
+        ], true)) {
+            $stripParams[] = 'rowKey';
+            $stripParams[] = 'column';
+            $stripParams[] = 'attachmentId';
+        } elseif (in_array($routeName, [
             $definition->endpoints['ai.prompts.update'] ?? null,
             $definition->endpoints['ai.prompts.destroy'] ?? null,
             $definition->endpoints['scoped.ai.prompts.update'] ?? null,
@@ -1272,7 +1427,7 @@ final class TableRouteRegistry
             ->withContext($context)
             ->forRoutePrefix($definition->routeNamePrefix);
 
-        if (! PolicyResolver::authorizeTable($table, $table->resolveConfig(), $request)) {
+        if ($authorize && ! PolicyResolver::authorizeTable($table, $table->resolveConfig(), $request)) {
             throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
         }
 
@@ -1331,6 +1486,100 @@ final class TableRouteRegistry
         $merged = $existing !== null ? $existing->merge($evaluated) : $evaluated;
 
         return $table->withPrefill($merged);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, string>  $urls
+     * @return array{attachments: string|null, attachments_upload: string|null, attachments_delete: string|null}
+     */
+    private function resolveAttachmentEndpointUrls(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        array $urls,
+    ): array {
+        $indexUrl = $urls['attachment_index'] ?? null;
+        $uploadUrl = $urls['attachment_upload'] ?? null;
+        $deleteUrl = $urls['attachment_delete'] ?? null;
+
+        if ($indexUrl === null && $uploadUrl === null && $deleteUrl === null) {
+            return [
+                'attachments' => null,
+                'attachments_upload' => null,
+                'attachments_delete' => null,
+            ];
+        }
+
+        if ($config->getAttachmentConfig() !== null && ! $config->getAttachmentConfig()->isEnabled()) {
+            return [
+                'attachments' => null,
+                'attachments_upload' => null,
+                'attachments_delete' => null,
+            ];
+        }
+
+        $hasView = false;
+        $hasUpload = false;
+        $hasDelete = false;
+        $builder = TableBuilder::resolve($table, $config, $request);
+
+        foreach ($builder->columns() as $column) {
+            if (! $column->isVisible($request)) {
+                continue;
+            }
+
+            $component = $column->getComponent();
+
+            if (! $component instanceof AttachmentCell) {
+                continue;
+            }
+
+            if (PolicyResolver::authorizeAttachmentAction('view', $component, $table, $config, $request)) {
+                $hasView = true;
+            }
+
+            if (PolicyResolver::authorizeAttachmentAction('upload', $component, $table, $config, $request)) {
+                $hasUpload = true;
+            }
+
+            if (PolicyResolver::authorizeAttachmentAction('delete', $component, $table, $config, $request)) {
+                $hasDelete = true;
+            }
+        }
+
+        return [
+            'attachments' => $hasView ? $indexUrl : null,
+            'attachments_upload' => $hasUpload ? $uploadUrl : null,
+            'attachments_delete' => $hasDelete ? $deleteUrl : null,
+        ];
+    }
+
+    private function resolveAttachmentActorId(Request $request): string
+    {
+        $container = Container::getInstance();
+        $resolver = $container->bound(ActorResolver::class)
+            ? $container->make(ActorResolver::class)
+            : new ActorResolver;
+
+        return $resolver->resolve($request);
+    }
+
+    private function computeAttachmentActorSignature(
+        string $actorId,
+        string $tableName,
+        string $columnKey,
+        string $encodedRowKey,
+        string $attachmentId,
+        string $mode,
+    ): string {
+        $key = ContainerConfig::string('app.key', 'tabula-fallback-key');
+
+        return hash_hmac(
+            'sha256',
+            implode('|', [$actorId, $tableName, $columnKey, $encodedRowKey, $attachmentId, $mode]),
+            $key,
+        );
     }
 
     private function normalizeRouteParameter(mixed $value): mixed
