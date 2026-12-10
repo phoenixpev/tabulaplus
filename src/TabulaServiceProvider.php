@@ -81,6 +81,8 @@ use Tabula\Approvals\ApprovalManager;
 use Tabula\Approvals\ApprovalSubmissionManager;
 use Tabula\Automations\DeliveryChannelManager;
 use Tabula\Charts\ChartDataResolver;
+use Tabula\Comments\CommentManager;
+use Tabula\Comments\CommentService;
 use Tabula\Console\AiEvalCommand;
 use Tabula\Console\CheckApprovalSlaCommand;
 use Tabula\Console\DiffComponentsCommand;
@@ -151,6 +153,7 @@ use Tabula\Security\BreakGlass\StepUpAuthEvaluator;
 use Tabula\Security\DeterministicEncryptedRowKeyEncoder;
 use Tabula\Security\IdempotencyStore;
 use Tabula\Security\PlainRowKeyEncoder;
+use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Security\RowLockManager;
 use Tabula\Snapshots\SnapshotManager;
@@ -180,11 +183,28 @@ final class TabulaServiceProvider extends ServiceProvider
         $this->app->singleton(AiActionTokenCodec::class);
 
         $this->app->singleton(
+            CommentManager::class,
+            static fn (Container $app): CommentManager => new CommentManager(
+                $app->make(TabulaManager::class),
+                $app->make(PreferenceManager::class),
+            ),
+        );
+
+        $this->app->singleton(
+            CommentService::class,
+            static fn (Container $app): CommentService => new CommentService(
+                $app->make(CommentManager::class),
+                $app->make(PolicyResolver::class),
+            ),
+        );
+
+        $this->app->singleton(
             TableRouteRegistry::class,
             static fn (Container $app): TableRouteRegistry => new TableRouteRegistry(
                 router: $app->make('router'),
                 actionCatalogBuilder: $app->make(AiActionCatalogBuilder::class),
                 formattingBridge: $app->make(ConditionalFormattingBridge::class),
+                commentService: $app->make(CommentService::class),
             ),
         );
 
@@ -436,6 +456,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 formattingBridge: $app->make(ConditionalFormattingBridge::class),
                 snapshotManager: $app->make(SnapshotManager::class),
                 changeHistorySerializer: $app->make(ChangeHistorySerializer::class),
+                commentService: $app->make(CommentService::class),
             ),
         );
 
@@ -1018,6 +1039,7 @@ final class TabulaServiceProvider extends ServiceProvider
                     TableAiIntentRouter::flushRequestCache($request);
                     ChangeHistoryContext::flush($request);
                     FrozenSnapshotSigner::flushRequestCache($request);
+                    CommentService::flushRequestCache($request);
                 });
             }
         }
@@ -1238,6 +1260,26 @@ final class TabulaServiceProvider extends ServiceProvider
         self::$publishGroups['tabula-break-glass-migrations'] = $breakGlassPublishes;
 
         foreach ($breakGlassPublishes as $from => $to) {
+            self::$publishes[self::class][$from] = $to;
+        }
+
+        $commentOffset = $offset + 5;
+        $commentMigrationStubs = [
+            'create_tabula_comments_table.php.stub',
+            'create_tabula_comment_mentions_table.php.stub',
+            'create_tabula_comment_reads_table.php.stub',
+        ];
+        $commentMigrationPublishes = [];
+
+        foreach ($commentMigrationStubs as $index => $stub) {
+            $timestamp = date('Y_m_d_His', $baseTimestamp + $commentOffset + $index);
+            $targetFilename = str_replace('.php.stub', '.php', $stub);
+            $commentMigrationPublishes[__DIR__."/../database/migrations/{$stub}"] = $this->app->databasePath("migrations/{$timestamp}_{$targetFilename}");
+        }
+
+        self::$publishGroups['tabula-comments-migrations'] = $commentMigrationPublishes;
+
+        foreach ($commentMigrationPublishes as $from => $to) {
             self::$publishes[self::class][$from] = $to;
         }
 

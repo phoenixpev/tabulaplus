@@ -37,6 +37,7 @@ final class TableSubTableController
         private readonly ?TableChangeHistoryController $changeHistoryController = null,
         private readonly ?TableFrozenSnapshotController $frozenSnapshotController = null,
         private readonly ?TableRevealController $revealController = null,
+        private readonly ?TableCommentsController $commentsController = null,
     ) {}
 
     public function get(Request $request): Response
@@ -154,6 +155,22 @@ final class TableSubTableController
     public function rowHistoryRevert(Request $request): Response
     {
         return $this->dispatch($request, fn (AbstractTable $table): Response => $this->resolveChangeHistoryController()->handleRevertForTable($table, $request));
+    }
+
+    public function commentsIndex(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveCommentsController()->handleIndexForTable($table, $request),
+        );
+    }
+
+    public function commentsMentions(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveCommentsController()->handleMentionsForTable($table, $request),
+        );
     }
 
     public function treeChildren(Request $request): Response
@@ -490,6 +507,11 @@ final class TableSubTableController
     private function resolveRevealController(): TableRevealController
     {
         return $this->revealController ?? Container::getInstance()->make(TableRevealController::class);
+    }
+
+    private function resolveCommentsController(): TableCommentsController
+    {
+        return $this->commentsController ?? Container::getInstance()->make(TableCommentsController::class);
     }
 
     /**

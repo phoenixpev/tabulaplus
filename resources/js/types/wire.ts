@@ -337,6 +337,8 @@ export interface TableEndpoints {
     ai_route?: string | null | undefined
     ai_compound?: string | null | undefined
     frozen_snapshots?: string | null | undefined
+    comments?: string | null | undefined
+    comment_mentions?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -399,6 +401,22 @@ export interface TreeRowMeta {
     rollups?: Record<string, TreeRollupCellValue> | undefined
 }
 
+export interface CellCommentsSummary {
+    total: number
+    unresolved: number
+    resolved: number
+    unread: boolean
+}
+
+export interface RowCommentsSummary {
+    total: number
+    unresolved: number
+    resolved: number
+    unread: boolean
+    row_unresolved: number
+    cells?: Record<string, CellCommentsSummary> | undefined
+}
+
 export interface TableRow<TCells extends Record<string, unknown> = Record<string, unknown>> {
     _key: string
     _ref?: string | null | undefined
@@ -418,6 +436,7 @@ export interface TableRow<TCells extends Record<string, unknown> = Record<string
     _component_props?: Record<string, Record<string, unknown>> | undefined
     _cell_meta?: Record<string, CellMetaEntry> | undefined
     _tree?: TreeRowMeta | undefined
+    _comments?: RowCommentsSummary | null | undefined
     cells: TCells
     meta: Record<string, unknown>
 }
@@ -771,6 +790,40 @@ export type SetOperationPayload =
     | {
           operation: 'delete_formula_column'
           formula_id: string
+      }
+    | {
+          operation: 'create_comment'
+          row_key: string
+          column_key?: string | null | undefined
+          parent_id?: string | null | undefined
+          body: string
+          mention_ids?: string[] | undefined
+      }
+    | {
+          operation: 'update_comment'
+          row_key: string
+          comment_id: string
+          body: string
+          mention_ids?: string[] | undefined
+      }
+    | {
+          operation: 'delete_comment'
+          row_key: string
+          comment_id: string
+      }
+    | {
+          operation: 'resolve_comment'
+          row_key: string
+          comment_id: string
+      }
+    | {
+          operation: 'reopen_comment'
+          row_key: string
+          comment_id: string
+      }
+    | {
+          operation: 'mark_comments_read'
+          row_key: string
       }
 
 export interface UndoTokenSchema {
@@ -3329,4 +3382,71 @@ export interface FrozenSnapshotDiffResponse {
     >
     changes: readonly FrozenSnapshotDiffChange[]
     meta: OffsetPaginationMeta
+}
+
+export interface CommentAuthor {
+    id: string
+    label: string
+    handle: string | null
+    avatar_url: string | null
+}
+
+export interface CommentMentionItem {
+    actor_id: string
+    handle: string
+    label: string
+}
+
+export interface CommentItem {
+    id: string
+    column_key: string | null
+    column_label: string | null
+    parent_id: string | null
+    author: CommentAuthor
+    body: string
+    mentions: readonly CommentMentionItem[]
+    is_resolved: boolean
+    resolved_at: string | null
+    resolved_by: { id: string; label: string } | null
+    edited_at: string | null
+    created_at: string
+    can_edit: boolean
+    can_delete: boolean
+    can_resolve: boolean
+    replies: readonly CommentItem[]
+}
+
+export interface MentionCandidateItem {
+    id: string
+    label: string
+    handle: string
+    avatar_url: string | null
+    subtitle: string | null
+}
+
+export interface CommentThreadsResponse {
+    row_key: string
+    threads: readonly CommentItem[]
+    next_cursor: string | null
+    has_more: boolean
+    row_summary: RowCommentsSummary | null
+}
+
+export interface MentionCandidatesResponse {
+    candidates: readonly MentionCandidateItem[]
+}
+
+export interface CommentMutationResponse {
+    comment: CommentItem
+    row_summary: RowCommentsSummary | null
+}
+
+export interface DeleteCommentResponse {
+    deleted_id: string
+    deleted_count: number
+    row_summary: RowCommentsSummary | null
+}
+
+export interface MarkCommentsReadResponse {
+    row_summary: RowCommentsSummary | null
 }

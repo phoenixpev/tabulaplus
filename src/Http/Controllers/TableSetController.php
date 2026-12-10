@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tabula\Http\Controllers;
 
 use Carbon\CarbonImmutable;
+use DomainException;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Support\Responsable;
@@ -21,6 +22,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\ActionField;
@@ -37,6 +39,7 @@ use Tabula\Automations\OwnerAuthorizationGuard;
 use Tabula\Automations\RecipientPolicy;
 use Tabula\Automations\ScheduleCadence;
 use Tabula\Columns\Column;
+use Tabula\Comments\CommentService;
 use Tabula\Components\Cells\DateCell;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\ComponentInteraction;
@@ -148,6 +151,7 @@ final class TableSetController
         private readonly ?ExportQuotaManager $quotaManager = null,
         private readonly ?ExportAuditLogger $auditLogger = null,
         private readonly ?ChangeHistoryRecorder $changeHistoryRecorder = null,
+        private readonly ?CommentService $commentService = null,
     ) {}
 
     public function __invoke(Request $request): Response|Responsable
@@ -228,6 +232,12 @@ final class TableSetController
             'save_formula_column',
             'update_formula_column',
             'delete_formula_column',
+            'create_comment',
+            'update_comment',
+            'delete_comment',
+            'resolve_comment',
+            'reopen_comment',
+            'mark_comments_read',
         ];
 
         if (! in_array($operation, $supported, true)) {
@@ -270,6 +280,12 @@ final class TableSetController
                 'save_formula_column' => $this->handleSaveFormulaColumn($table, $config, $builder, $request),
                 'update_formula_column' => $this->handleUpdateFormulaColumn($table, $config, $builder, $request),
                 'delete_formula_column' => $this->handleDeleteFormulaColumn($table, $config, $builder, $request),
+                'create_comment',
+                'update_comment',
+                'delete_comment',
+                'resolve_comment',
+                'reopen_comment',
+                'mark_comments_read' => $this->handleCommentOperation($operation, $table, $config, $builder, $request),
             };
         });
     }
@@ -5962,5 +5978,98 @@ final class TableSetController
         return $container->bound(FormulaSqlCompiler::class)
             ? $container->make(FormulaSqlCompiler::class)
             : new FormulaSqlCompiler;
+    }
+
+    /**
+     * Execute contextual comment mutations and read-tracking operations inside idempotent /set calls.
+     *
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleCommentOperation(
+        string $operation,
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        $service = $this->resolveCommentService();
+
+        if (! $service->isStoreEnabledForConfig($config)) {
+            return $this->notFoundResponse();
+        }
+
+        $input = $request->all();
+        $rules = match ($operation) {
+            'create_comment' => [
+                'row_key' => ['required', 'string', 'max:512'],
+                'column_key' => ['nullable', 'string', 'max:120'],
+                'parent_id' => ['nullable', 'string', 'max:128'],
+            ],
+            'update_comment', 'delete_comment', 'resolve_comment', 'reopen_comment' => [
+                'row_key' => ['required', 'string', 'max:512'],
+                'comment_id' => ['required', 'string', 'max:128'],
+            ],
+            default => [
+                'row_key' => ['required', 'string', 'max:512'],
+            ],
+        };
+
+        $validated = $this->validateRequestData($input, $rules, attributes: [
+            'row_key' => 'row',
+            'column_key' => 'column',
+            'parent_id' => 'parent comment',
+            'comment_id' => 'comment',
+        ]);
+
+        $rowKey = (string) $validated['row_key'];
+
+        try {
+            $decodedId = $this->decodeRowKey($table, $config, $request, $rowKey);
+        } catch (InvalidRowKeyException) {
+            return $this->unauthorizedResponse();
+        }
+
+        $row = $this->findAuthorizedTableRow($table, $config, $request, $decodedId, 'set');
+
+        if ($row === null) {
+            return $this->notFoundResponse();
+        }
+
+        try {
+            $result = match ($operation) {
+                'create_comment' => $service->createComment($table, $config, $builder, $row, $rowKey, $request, $input),
+                'update_comment' => $service->updateComment($table, $config, $builder, $row, $rowKey, $request, $input),
+                'delete_comment' => $service->deleteComment($table, $config, $builder, $row, $rowKey, $request, $input),
+                'resolve_comment' => $service->resolveComment($table, $config, $builder, $row, $rowKey, $request, $input, true),
+                'reopen_comment' => $service->resolveComment($table, $config, $builder, $row, $rowKey, $request, $input, false),
+                'mark_comments_read' => $service->markRead($table, $config, $builder, $row, $request),
+            };
+        } catch (AuthorizationException) {
+            return $this->unauthorizedResponse();
+        } catch (NotFoundHttpException) {
+            return $this->notFoundResponse();
+        } catch (DomainException $exception) {
+            if ($exception->getCode() === 422) {
+                $field = $operation === 'create_comment' ? 'parent_id' : 'comment_id';
+                $message = $operation === 'create_comment'
+                    ? trans('tabula::tabula.comments.max_depth_exceeded')
+                    : trans('tabula::tabula.comments.only_root_resolvable');
+
+                throw ValidationException::withMessages([
+                    $field => [$message],
+                ]);
+            }
+
+            return $this->notFoundResponse();
+        }
+
+        TableQueryEngine::markFreshWriteSession($request, $table, $config);
+
+        return response()->json($result, $operation === 'create_comment' ? 201 : 200);
+    }
+
+    private function resolveCommentService(): CommentService
+    {
+        return $this->commentService ?? CommentService::resolveInstance();
     }
 }

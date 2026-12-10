@@ -214,7 +214,7 @@ describe('vite-plugin.mjs & entry point import hygiene', () => {
         const LockIcon = resolveIcon('lock') as { name?: string; displayName?: string }
         expect(LockIcon.name).toBe('TabulaIconLock')
         expect(LockIcon.displayName).toBe('TabulaIconLock')
-        expect(Object.keys(defaultIcons)).toHaveLength(53)
+        expect(Object.keys(defaultIcons)).toHaveLength(55)
 
         const wrapper = mount({
             render() {
@@ -358,6 +358,10 @@ describe('vite-plugin.mjs & entry point import hygiene', () => {
             'TableFrozenSnapshotBanner.vue',
             'TableFrozenSnapshotsModal.vue',
             'TableFrozenSnapshotDiffModal.vue',
+            'TableCommentsDrawer.vue',
+            'TableCellCommentPopover.vue',
+            'TableMentionTextarea.vue',
+            'commentMentions.ts',
         ]
         for (const excludedFile of excludedFromEntryChunk) {
             expect(

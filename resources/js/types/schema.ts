@@ -115,6 +115,7 @@ export interface TableCapabilities {
     change_history?: boolean | undefined
     frozen_snapshots?: boolean | undefined
     break_glass_reveal?: boolean | undefined
+    comments?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -947,6 +948,7 @@ export interface TableAiSchema {
     compound_proposals?: boolean | undefined
     transient_highlights?: boolean | undefined
 }
+
 export interface ChangeHistoryTrackedColumnSchema {
     key: string
     label: string
@@ -987,6 +989,25 @@ export interface TableFrozenSnapshotsSchema {
     default_retention_days: number | null
     is_permanently_locked: boolean
     max_rows: number
+}
+
+export interface TableCommentsSchema {
+    enabled: true
+    allow_cell_comments: boolean
+    allow_replies: boolean
+    allow_resolve: boolean
+    track_unread: boolean
+    mentions_enabled: boolean
+    show_row_indicator: boolean
+    show_cell_indicators: boolean
+    can_create: boolean
+    can_resolve: boolean
+    can_moderate: boolean
+    max_body_length: number
+    max_mentions: number
+    edit_window_minutes: number | null
+    drawer_width: 'md' | 'lg' | 'xl' | '2xl' | (string & {})
+    commentable_columns: readonly string[]
 }
 
 export interface TableSchema {
@@ -1052,4 +1073,5 @@ export interface TableSchema {
     frozen_snapshots?: TableFrozenSnapshotsSchema | null | undefined
     ai?: TableAiSchema | null | undefined
     change_history?: TableChangeHistorySchema | null | undefined
+    comments?: TableCommentsSchema | null | undefined
 }

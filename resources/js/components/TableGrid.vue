@@ -172,6 +172,7 @@ const arrowDownIcon = computed(() => resolveIcon('arrowDown', plugin.icons))
 const lockIcon = computed(() => resolveIcon('lock', plugin.icons))
 const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
 const clockIcon = computed(() => resolveIcon('clock', plugin.icons))
+const messageSquareIcon = computed(() => resolveIcon('messageSquare', plugin.icons))
 
 const isMinimal = computed(() => isMinimalTheme(tableController.schema.value))
 
@@ -3040,6 +3041,79 @@ function onDiagnoseRowSelection(row: TableRow<TCells>): void {
         actionScope: 'selection',
     })
 }
+
+const activeCommentsConfig = computed(() =>
+    tableController.schema.value.capabilities.comments &&
+    tableController.schema.value.comments?.enabled
+        ? tableController.schema.value.comments
+        : null,
+)
+
+function getRowCommentsBadge(row: TableRow<TCells>) {
+    const cfg = activeCommentsConfig.value
+    if (!cfg || !cfg.show_row_indicator) {
+        return null
+    }
+    const summary = row._comments
+    if (!summary || summary.total <= 0) {
+        return null
+    }
+    return summary
+}
+
+function getCellCommentIndicator(row: TableRow<TCells>, columnKey: string) {
+    const cfg = activeCommentsConfig.value
+    if (
+        !cfg ||
+        !cfg.allow_cell_comments ||
+        !cfg.show_cell_indicators ||
+        !cfg.commentable_columns.includes(columnKey)
+    ) {
+        return null
+    }
+    const summary = row._comments?.cells?.[columnKey]
+    if (!summary || summary.total <= 0) {
+        return null
+    }
+    return summary
+}
+
+function getCellCommentLabel(columnKey: string, count: number, unresolved: number): string {
+    const columnLabel = columnRenderMeta.value.get(columnKey)?.schema.label ?? columnKey
+    return translate(tableController.schema.value, plugin.t, 'comments.aria_cell_badge', {
+        count,
+        unresolved,
+        column: columnLabel,
+    })
+}
+
+function getRowCommentLabel(count: number, unresolved: number): string {
+    return translate(tableController.schema.value, plugin.t, 'comments.aria_row_badge', {
+        count,
+        unresolved,
+    })
+}
+
+function onOpenRowComments(rowKey: string): void {
+    void tableController.comments?.openRowComments(rowKey, null)
+}
+
+function onOpenCellCommentPopover(
+    event: MouseEvent,
+    rowKey: string,
+    columnKey: string,
+): void {
+    const target = event.currentTarget
+    const anchorEl =
+        target instanceof HTMLElement
+            ? (target.closest('td') ?? target)
+            : null
+    if (!anchorEl) {
+        void tableController.comments?.openRowComments(rowKey, columnKey)
+        return
+    }
+    void tableController.comments?.openCellPopover(rowKey, columnKey, anchorEl)
+}
 </script>
 
 <template>
@@ -4187,6 +4261,10 @@ function onDiagnoseRowSelection(row: TableRow<TCells>): void {
                                         resolveCellWrapClass(cell.column.id),
                                         columnRenderMeta.get(cell.column.id)?.alignClass ?? '',
                                         columnRenderMeta.get(cell.column.id)?.tbodyPinClass ?? '',
+                                        !(columnRenderMeta.get(cell.column.id)?.isPinned ?? false) &&
+                                        getCellCommentIndicator(block.row.original, cell.column.id) !== null
+                                            ? 'relative'
+                                            : '',
                                         getUnpinnedDataCellFormattingClass(
                                             block.row.original,
                                             cell.column.id,
@@ -4216,6 +4294,53 @@ function onDiagnoseRowSelection(row: TableRow<TCells>): void {
                                             )
                                         "
                                     />
+                                    <button
+                                        v-if="getCellCommentIndicator(block.row.original, cell.column.id)"
+                                        type="button"
+                                        data-tabula-stop-row-click
+                                        :data-tabula-cell-comment-indicator="cell.column.id"
+                                        :data-tabula-cell-comment-state="
+                                            getCellCommentIndicator(block.row.original, cell.column.id)!.unresolved > 0
+                                                ? 'unresolved'
+                                                : 'resolved'
+                                        "
+                                        :aria-label="
+                                            getCellCommentLabel(
+                                                cell.column.id,
+                                                getCellCommentIndicator(block.row.original, cell.column.id)!.total,
+                                                getCellCommentIndicator(block.row.original, cell.column.id)!.unresolved,
+                                            )
+                                        "
+                                        :title="
+                                            getCellCommentLabel(
+                                                cell.column.id,
+                                                getCellCommentIndicator(block.row.original, cell.column.id)!.total,
+                                                getCellCommentIndicator(block.row.original, cell.column.id)!.unresolved,
+                                            )
+                                        "
+                                        class="group absolute end-0 top-0 z-[2] inline-flex min-h-6 min-w-6 items-start justify-end rounded-es-sm focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                        @click.stop="onOpenCellCommentPopover($event, block.row.original._key, cell.column.id)"
+                                    >
+                                        <svg
+                                            viewBox="0 0 10 10"
+                                            class="h-2.5 w-2.5 rtl:-scale-x-100"
+                                            :class="
+                                                getCellCommentIndicator(block.row.original, cell.column.id)!.unresolved > 0
+                                                    ? 'text-amber-500 dark:text-amber-400'
+                                                    : 'text-slate-400 dark:text-slate-500'
+                                            "
+                                            fill="currentColor"
+                                            aria-hidden="true"
+                                        >
+                                            <polygon points="0,0 10,0 10,10" />
+                                        </svg>
+                                        <span
+                                            v-if="getCellCommentIndicator(block.row.original, cell.column.id)!.unread"
+                                            data-tabula-cell-comment-unread
+                                            class="pointer-events-none absolute end-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-tabula-accent"
+                                            aria-hidden="true"
+                                        />
+                                    </button>
                                     <div
                                         class="relative z-[1] flex items-center"
                                         :class="
@@ -4318,6 +4443,35 @@ function onDiagnoseRowSelection(row: TableRow<TCells>): void {
                                                 <component :is="lockIcon" class="h-3 w-3 shrink-0" />
                                                 <span>{{ visibleLockBadges.get(block.row.original._key) }}</span>
                                             </span>
+
+                                            <button
+                                                v-if="cellIndex === 0 && getRowCommentsBadge(block.row.original)"
+                                                type="button"
+                                                data-tabula-stop-row-click
+                                                :data-tabula-row-comment-badge="block.row.original._key"
+                                                :aria-label="
+                                                    getRowCommentLabel(
+                                                        getRowCommentsBadge(block.row.original)!.total,
+                                                        getRowCommentsBadge(block.row.original)!.unresolved,
+                                                    )
+                                                "
+                                                class="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                                :class="
+                                                    getRowCommentsBadge(block.row.original)!.unresolved > 0
+                                                        ? 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-200 dark:hover:bg-amber-950/80'
+                                                        : 'border-tabula-border bg-tabula-surface-subtle text-tabula-muted hover:text-tabula-text'
+                                                "
+                                                @click.stop="onOpenRowComments(block.row.original._key)"
+                                            >
+                                                <component :is="messageSquareIcon" class="h-3 w-3 shrink-0" />
+                                                <span
+                                                    v-if="getRowCommentsBadge(block.row.original)!.unread"
+                                                    data-tabula-row-comment-unread
+                                                    class="h-1.5 w-1.5 shrink-0 rounded-full bg-tabula-accent"
+                                                    aria-hidden="true"
+                                                />
+                                                <span>{{ getRowCommentsBadge(block.row.original)!.total }}</span>
+                                            </button>
                                         </div>
                                         <div
                                             v-if="isRefetchingRows"

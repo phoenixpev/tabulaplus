@@ -213,6 +213,66 @@ $config->lockOnEdit(ttlSeconds: 60, heartbeatSeconds: 20, blockOtherEditors: tru
 
 Requires an authenticated user. Acquires short-lived leases via `POST {uri}/set` (`acquire_lock` / `heartbeat_lock` / `release_lock`), releases reliably on tab close using CSRF-exempt signed `POST {uri}/lock/release` (`navigator.sendBeacon`), and blocks conflicting concurrent writers with HTTP `409` (`code: "row_locked"`) when `blockOtherEditors: true`.
 
+### Contextual Row & Cell Comments (`TableConfig::comments()`)
+
+Row and cell comments are **strictly opt-in** (`tabula.comments.driver` defaults to `'null'` and tables without `$config->comments(...)` execute zero comment queries, emit `capabilities.comments = false`, omit comment routes unless enabled, and load **0 KB** of comment UI code):
+
+```php
+use App\Models\User;
+use Illuminate\Http\Request;
+use Tabula\Comments\CommentsConfig;
+use Tabula\Comments\DTO\MentionCandidate;
+use Tabula\Comments\DTO\MentionContext;
+use Tabula\Filters\CommentsFilter;
+
+public function configure(TableConfig $config): void
+{
+    $config->comments(
+        CommentsConfig::make()
+            ->driver('database') // overrides tabula.comments.driver ('null' | 'database' | 'array' | custom)
+            ->allowCellComments(true)
+            ->excludeColumns(['internal_notes']) // MaskedTextCell & sensitive/hidden columns are always blocked
+            ->allowReplies(true)
+            ->allowResolve(true)
+            ->trackUnread(true)
+            ->allowEditWindowMinutes(15) // null = unlimited, 0 = disabled
+            ->allowAuthorDelete(true)
+            ->allowModeratorEdit(false)
+            ->drawerWidth('lg') // 'md' | 'lg' | 'xl' | '2xl'
+            ->mentions(function (string $query, MentionContext $ctx, int $limit): array {
+                return User::query()
+                    ->where('team_id', $ctx->tenantScope)
+                    ->where('name', 'like', "%{$query}%")
+                    ->limit($limit)
+                    ->get()
+                    ->map(fn (User $u) => new MentionCandidate(
+                        id: (string) $u->getKey(),
+                        label: $u->name,
+                        handle: $u->handle,
+                        avatarUrl: $u->avatar_url,
+                        subtitle: $u->title,
+                    ))
+                    ->all();
+            })
+            ->authorizeCreate(fn (Request $req): bool => $req->user() !== null)
+            ->authorizeResolve(fn (Request $req, $row, $comment): bool => $req->user() !== null)
+            ->authorizeModerate(fn (Request $req): bool => $req->user()?->hasRole('admin') ?? false),
+    );
+}
+
+public function filters(): array
+{
+    return [
+        CommentsFilter::make('comments'),
+        CommentsFilter::hasUnresolved(),
+    ];
+}
+```
+
+- **Zero-N+1 batched page hydration:** `CommentService::summarizeForPage()` fetches counts, unresolved counts, unread flags, and per-cell summaries for all visible rows in **1 batched `CommentStore::summarizeForRows()` query**, attaching `_comments` to each row payload (and refreshing single-row summaries on mutation responses). Signed public embeds (`publicEmbed()`) always strip comment payloads and block comment routes.
+- **Tenant-scoped `@mentions` & profile sanitization:** Configure `mentions()` with a `MentionCandidateResolver` (implementing both `search()` and `resolveByIds()`), a `Closure(string $query, MentionContext $context, int $limit): list<MentionCandidate>`, or a class-string. Submitted `mention_ids` are authoritatively re-validated server-side against `MentionCandidateResolver` (invalid or cross-tenant IDs are silently dropped), and `MentionCandidate::sanitizeAvatarUrl()` permits only `http(s)://` URLs or single-slash relative paths.
+- **Cross-references:** See [`CommentsFilter`](04-filtering-searching-sorting-pagination.md#built-in-filter-types-11-classes) for SQL `EXISTS` filtering, [`CommentStore` Drivers & Migrations](06-views-drivers-exports-and-imports.md#commentstore-drivers--migrations) for database tables and `tabula:prune` retention, [Frontend Headless & Lazy Comment Components](08-frontend-transports-and-theming.md#pure-headless-mode-tabulaheadless--useservertable) for `useTableComments` / `<TableCommentsDrawer>` / `<TableCellCommentPopover>`, and [Security, Events & `Tabula::fakeComments()`](09-security-datasources-cli-and-testing.md#policy-authorization--weakmap-memoization) for `CommentColumnGuard` and policy/testing helpers.
+
 ---
 
 ## Live Polling, Echo Broadcasts, Reordering & UX Shortcuts

@@ -92,6 +92,7 @@ final class ServiceProviderTest extends TestCase
             'alerts',
             'change_history',
             'frozen_snapshots',
+            'comments',
         ] as $topLevelKey) {
             $this->assertArrayHasKey($topLevelKey, $config);
         }
@@ -121,6 +122,8 @@ final class ServiceProviderTest extends TestCase
         $this->assertSame('log', Tabula::config('security.break_glass.audit_store'));
         $this->assertSame('tabula_pii_reveal_audits', Tabula::config('security.break_glass.audit_table'));
         $this->assertSame('cache', Tabula::config('security.break_glass.rate_limit.driver'));
+        $this->assertSame('null', Tabula::config('comments.driver'));
+        $this->assertSame('60,1', Tabula::config('routing.comments_mentions_throttle'));
     }
 
     public function test_registers_generate_table_command_without_eager_generator_bindings(): void
@@ -698,6 +701,7 @@ final class ServiceProviderTest extends TestCase
             'tabula-change-history-migrations',
             'tabula-frozen-snapshots-migrations',
             'tabula-break-glass-migrations',
+            'tabula-comments-migrations',
             'tabula-stubs',
         ];
 
@@ -799,6 +803,24 @@ final class ServiceProviderTest extends TestCase
             substr(basename($breakGlassDestination), 0, 17),
             substr(basename($destination), 0, 17),
         );
+
+        $commentsMigrations = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, 'tabula-comments-migrations');
+        $this->assertCount(3, $commentsMigrations);
+        $commentDestinations = array_values($commentsMigrations);
+        $this->assertStringEndsWith('_create_tabula_comments_table.php', $commentDestinations[0]);
+        $this->assertStringEndsWith('_create_tabula_comment_mentions_table.php', $commentDestinations[1]);
+        $this->assertStringEndsWith('_create_tabula_comment_reads_table.php', $commentDestinations[2]);
+
+        $allMigrationPrefixes = [
+            substr(basename($destination), 0, 17),
+            substr(basename($historyDestination), 0, 17),
+            substr(basename($frozenDestination), 0, 17),
+            substr(basename($breakGlassDestination), 0, 17),
+            substr(basename($commentDestinations[0]), 0, 17),
+            substr(basename($commentDestinations[1]), 0, 17),
+            substr(basename($commentDestinations[2]), 0, 17),
+        ];
+        $this->assertCount(7, array_unique($allMigrationPrefixes));
     }
 
     public function test_fake_frozen_snapshots_configures_array_store_and_blob_drivers(): void

@@ -719,6 +719,7 @@ return [
         'history_revert_throttle' => '30,1',
         'frozen_snapshot_capture_throttle' => '10,1',
         'frozen_snapshot_read_throttle' => '60,1',
+        'comments_mentions_throttle' => '60,1',
     ],
 
     /*
@@ -833,6 +834,33 @@ return [
             ],
             'owen_it' => [
                 'model' => null,
+            ],
+        ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Contextual Row & Cell Comments (Opt-In)
+    |--------------------------------------------------------------------------
+    | Supported drivers: "null" (disabled), "database", "array", or custom via Tabula::extendCommentStore()
+    */
+    'comments' => [
+        'driver' => env('TABULA_COMMENTS_DRIVER', 'null'),
+        'mention_resolver' => null, // class-string<MentionCandidateResolver> or null
+        'actor_profile_resolver' => null, // invokable class-string returning array|object|null
+        'max_body_length' => 2000,
+        'max_mentions_per_comment' => 10,
+        'max_comments_per_row' => 500,
+        'max_replies_per_thread' => 100,
+        'edit_window_minutes' => 15,
+        'prune_deleted_after_days' => null, // null = keep soft-deleted rows indefinitely; int >= 1 = purge in tabula:prune
+        'drivers' => [
+            'database' => [
+                'connection' => null,
+                'comments_table' => 'tabula_comments',
+                'mentions_table' => 'tabula_comment_mentions',
+                'reads_table' => 'tabula_comment_reads',
+                'scope_resolver' => null, // Closure|class-string|null; falls back to PreferenceManager tenant scope
             ],
         ],
     ],
