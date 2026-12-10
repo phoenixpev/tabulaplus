@@ -1897,10 +1897,12 @@ async function onSelectExample(example: string): Promise<void> {
 }
 
 function onApplyAndOpenPrefill(): void {
+    const proposalId = activeProposal.value?.proposal_id
     const staged = props.table.ai.applyAiProposalAndStagePrefill()
     if (!staged) {
         return
     }
+    props.table.ai.sendAiFeedback(proposalId, 'applied')
     const kindLabel = resolvePrefillKindLabel(staged.kind)
     const notice = translate(props.table.schema.value, plugin.t, 'ai.prefill_review_notice')
     transitionAnnouncement.value = `${kindLabel}: ${notice}`
@@ -1908,8 +1910,12 @@ function onApplyAndOpenPrefill(): void {
 }
 
 function onApplyFiltersOnly(): void {
+    const proposalId = activeProposal.value?.proposal_id
     transitionAnnouncement.value = ''
-    props.table.ai.applyAiProposal()
+    void props.table.ai.applyAiProposal()
+    if (proposalId && props.table.ai.proposal.value === null) {
+        props.table.ai.sendAiFeedback(proposalId, 'applied')
+    }
 }
 
 function onToggleIncludeSelection(event: Event): void {
@@ -1934,12 +1940,15 @@ function onRefine(): void {
 }
 
 function onDismissProposal(): void {
+    const proposalId = activeProposal.value?.proposal_id
     transitionAnnouncement.value = ''
     threadNotice.value = null
     props.table.ai.discardAiProposal()
+    props.table.ai.sendAiFeedback(proposalId, 'discarded')
 }
 
 function onUndo(): void {
+    const proposalId = props.table.ai.lastAppliedProposalId.value
     const hadPinUndo = props.table.ai.lastAppliedPinSummary.value !== null
     const hadPureUiUndo =
         !hadPinUndo &&
@@ -1948,6 +1957,7 @@ function onUndo(): void {
     transitionAnnouncement.value = ''
     threadNotice.value = null
     props.table.ai.undoLastAiQuery()
+    props.table.ai.sendAiFeedback(proposalId, 'undone')
     undoAnnouncement.value = hadPinUndo
         ? translate(props.table.schema.value, plugin.t, 'ai.pin_rows_undone')
         : hadPureUiUndo
@@ -2082,7 +2092,9 @@ function onClose(): void {
         (isQueryMode.value || isDiagnoseMode.value) &&
         (wasQueryLoading || props.table.ai.queryStatus.value === 'proposal')
     ) {
+        const proposalId = activeProposal.value?.proposal_id
         props.table.ai.discardAiProposal()
+        props.table.ai.sendAiFeedback(proposalId, 'discarded')
     }
     emit('close')
 }

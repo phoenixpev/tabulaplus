@@ -9,6 +9,7 @@ use InvalidArgumentException;
 use Tabula\Ai\Drivers\ArrayFakeAiDriver;
 use Tabula\Ai\Drivers\GeminiAiDriver;
 use Tabula\Ai\Drivers\NullAiDriver;
+use Tabula\Contracts\AiModelOverridable;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Support\AbstractDriverManager;
@@ -32,7 +33,7 @@ final class AiManager extends AbstractDriverManager
         return $global !== '' ? $global : 'null';
     }
 
-    public function driver(?string $name = null): TableAiDriver
+    public function driver(?string $name = null, ?string $modelOverride = null): TableAiDriver
     {
         $driverName = strtolower(trim($name ?? $this->configString('tabula.ai.driver', 'null')));
 
@@ -51,31 +52,37 @@ final class AiManager extends AbstractDriverManager
         );
 
         if ($custom !== null) {
-            return $custom;
-        }
+            $driver = $custom;
+        } else {
+            $configuredClass = is_string($driverConfig['driver'] ?? null) ? $driverConfig['driver'] : null;
 
-        $configuredClass = is_string($driverConfig['driver'] ?? null) ? $driverConfig['driver'] : null;
+            if ($configuredClass !== null && $configuredClass !== '') {
+                $resolved = Container::getInstance()->make($configuredClass);
 
-        if ($configuredClass !== null && $configuredClass !== '') {
-            $resolved = Container::getInstance()->make($configuredClass);
+                if (! $resolved instanceof TableAiDriver) {
+                    throw new InvalidArgumentException(sprintf(
+                        'Configured AI driver [%s] must implement %s.',
+                        $configuredClass,
+                        TableAiDriver::class,
+                    ));
+                }
 
-            if (! $resolved instanceof TableAiDriver) {
-                throw new InvalidArgumentException(sprintf(
-                    'Configured AI driver [%s] must implement %s.',
-                    $configuredClass,
-                    TableAiDriver::class,
-                ));
+                $driver = $resolved;
+            } else {
+                $driver = match ($driverName) {
+                    'null' => new NullAiDriver,
+                    'array', 'fake' => new ArrayFakeAiDriver,
+                    'gemini' => $this->createGeminiDriver($driverConfig),
+                    default => throw AiDriverUnavailableException::unconfigured($driverName),
+                };
             }
-
-            return $resolved;
         }
 
-        return match ($driverName) {
-            'null' => new NullAiDriver,
-            'array', 'fake' => new ArrayFakeAiDriver,
-            'gemini' => $this->createGeminiDriver($driverConfig),
-            default => throw AiDriverUnavailableException::unconfigured($driverName),
-        };
+        if ($modelOverride !== null && trim($modelOverride) !== '' && $driver instanceof AiModelOverridable) {
+            $driver = $driver->withModel(trim($modelOverride));
+        }
+
+        return $driver;
     }
 
     /**
@@ -84,12 +91,13 @@ final class AiManager extends AbstractDriverManager
     public function createGeminiDriver(?array $driverConfig = null): GeminiAiDriver
     {
         $config = $driverConfig ?? $this->driverConfig('tabula.ai.drivers', 'gemini');
+        $configuredModel = is_string($config['model'] ?? null) && trim($config['model']) !== ''
+            ? trim($config['model'])
+            : 'gemini-3.5-flash-lite';
 
         return new GeminiAiDriver(
             apiKey: is_string($config['api_key'] ?? null) ? $config['api_key'] : '',
-            model: is_string($config['model'] ?? null) && trim($config['model']) !== ''
-                ? $config['model']
-                : 'gemini-3.5-flash-lite',
+            model: $configuredModel,
             baseUrl: is_string($config['base_url'] ?? null) && trim($config['base_url']) !== ''
                 ? $config['base_url']
                 : 'https://generativelanguage.googleapis.com/v1beta',

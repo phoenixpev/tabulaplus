@@ -675,6 +675,7 @@ final class TablePayloadSerializer
                     'ai_copyable_brief' => false,
                     'ai_voice_input' => false,
                     'ai_prompt_library' => false,
+                    'ai_feedback' => false,
                 ];
 
                 if (array_key_exists('formula_columns_manage', $schema['capabilities'])) {
@@ -903,6 +904,7 @@ final class TablePayloadSerializer
             'ai_diagnose' => null,
             'ai_prompts' => null,
             'ai_prompt_item' => null,
+            'ai_feedback' => null,
         ];
 
         return $payload;
@@ -1585,6 +1587,9 @@ final class TablePayloadSerializer
             'ai_copyable_brief' => $aiCopyableBriefEnabled,
             'ai_voice_input' => $aiVoiceInputEnabled,
             'ai_prompt_library' => $aiPromptLibraryEnabled,
+            'ai_feedback' => $aiSchema !== null
+                && ContainerConfig::bool('tabula.ai.telemetry.enabled', false)
+                && ContainerConfig::bool('tabula.ai.telemetry.feedback', false),
         ];
 
         $formulasSchema = null;

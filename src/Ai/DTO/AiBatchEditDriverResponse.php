@@ -23,6 +23,7 @@ final readonly class AiBatchEditDriverResponse
         public array $ambiguities = [],
         public ?AiTokenUsage $usage = null,
         public ?string $model = null,
+        public bool $schemaFallback = false,
     ) {}
 
     /**

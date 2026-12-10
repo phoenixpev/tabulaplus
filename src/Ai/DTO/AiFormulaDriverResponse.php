@@ -26,6 +26,7 @@ final readonly class AiFormulaDriverResponse
         public array $ambiguities = [],
         public ?AiTokenUsage $usage = null,
         public ?string $model = null,
+        public bool $schemaFallback = false,
     ) {}
 
     /**

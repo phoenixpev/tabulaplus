@@ -170,6 +170,7 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_copyable_brief: false,
         ai_voice_input: false,
         ai_prompt_library: false,
+        ai_feedback: false,
     }
 }
 
@@ -846,6 +847,7 @@ export function createTablePayload(
         ai_chart_resolve: '/tabula/test-table/ai/chart-resolve',
         ai_prompts: '/tabula/test-table/ai/prompts',
         ai_prompt_item: '/tabula/test-table/ai/prompts/{promptId}',
+        ai_feedback: null,
         ...(overrides.endpoints ?? {}),
     }
 

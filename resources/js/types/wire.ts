@@ -318,6 +318,7 @@ export interface TableEndpoints {
     ai_chart_resolve?: string | null | undefined
     ai_prompts?: string | null | undefined
     ai_prompt_item?: string | null | undefined
+    ai_feedback?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -1726,6 +1727,8 @@ export interface AiWorkflowPrefill {
     schedule?: AiSchedulePrefill | undefined
     alert?: AiAlertPrefill | undefined
 }
+
+export type AiProposalOutcome = 'applied' | 'undone' | 'discarded'
 
 export interface AiQueryPatch {
     search?: string | null | undefined

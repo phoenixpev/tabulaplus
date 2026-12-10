@@ -312,6 +312,14 @@ final class TableSubTableController
         );
     }
 
+    public function aiFeedback(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleFeedbackForTable($table, $request),
+        );
+    }
+
     private function resolveAiController(): TableAiController
     {
         return $this->aiController ?? Container::getInstance()->make(TableAiController::class);

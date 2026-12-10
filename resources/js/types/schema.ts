@@ -103,6 +103,7 @@ export interface TableCapabilities {
     ai_copyable_brief?: boolean | undefined
     ai_voice_input?: boolean | undefined
     ai_prompt_library?: boolean | undefined
+    ai_feedback?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {

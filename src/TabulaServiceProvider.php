@@ -29,10 +29,12 @@ use Tabula\Ai\AiFormattingProposalValidator;
 use Tabula\Ai\AiFormattingSchemaBuilder;
 use Tabula\Ai\AiHistorySanitizer;
 use Tabula\Ai\AiManager;
+use Tabula\Ai\AiModelTierResolver;
 use Tabula\Ai\AiOutlierInvestigationValidator;
 use Tabula\Ai\AiOutlierProfiler;
 use Tabula\Ai\AiPrefillProposalValidator;
 use Tabula\Ai\AiPrefillSchemaBuilder;
+use Tabula\Ai\AiProposalFeedbackService;
 use Tabula\Ai\AiProposalFieldSanitizer;
 use Tabula\Ai\AiQueryProposalValidator;
 use Tabula\Ai\AiQuickCreateProposalValidator;
@@ -49,6 +51,7 @@ use Tabula\Ai\AiWhatIfSqlCompiler;
 use Tabula\Ai\ApprovalDiagnosticBridge;
 use Tabula\Ai\Bridges\AiApprovalBridge;
 use Tabula\Ai\ConditionalFormattingBridge;
+use Tabula\Ai\Evals\AiEvalRunner;
 use Tabula\Ai\Formulas\AiFormulaBridge;
 use Tabula\Ai\Formulas\AiFormulaPreviewEvaluator;
 use Tabula\Ai\Formulas\AiFormulaProposalValidator;
@@ -72,6 +75,7 @@ use Tabula\Approvals\ApprovalManager;
 use Tabula\Approvals\ApprovalSubmissionManager;
 use Tabula\Automations\DeliveryChannelManager;
 use Tabula\Charts\ChartDataResolver;
+use Tabula\Console\AiEvalCommand;
 use Tabula\Console\CheckApprovalSlaCommand;
 use Tabula\Console\DiffComponentsCommand;
 use Tabula\Console\DoctorCommand;
@@ -717,6 +721,16 @@ final class TabulaServiceProvider extends ServiceProvider
             ),
         );
 
+        $this->app->singleton(AiModelTierResolver::class);
+
+        $this->app->singleton(
+            AiProposalFeedbackService::class,
+            static fn (Container $app): AiProposalFeedbackService => new AiProposalFeedbackService(
+                preferenceManager: $app->make(PreferenceManager::class),
+                actorResolver: $app->make(ActorResolver::class),
+            ),
+        );
+
         $this->app->singleton(
             TableAiService::class,
             static fn (Container $app): TableAiService => new TableAiService(
@@ -761,6 +775,17 @@ final class TabulaServiceProvider extends ServiceProvider
                 chartProposalValidator: $app->make(AiChartProposalValidator::class),
                 chartComposer: $app->make(AiChartComposerService::class),
                 budgetEnforcer: $app->make(AiTokenBudgetEnforcer::class),
+                modelTierResolver: $app->make(AiModelTierResolver::class),
+                proposalFeedback: $app->make(AiProposalFeedbackService::class),
+            ),
+        );
+
+        $this->app->singleton(
+            AiEvalRunner::class,
+            static fn (Container $app): AiEvalRunner => new AiEvalRunner(
+                aiService: $app->make(TableAiService::class),
+                discoverer: $app->make(TableDiscoverer::class),
+                modelTierResolver: $app->make(AiModelTierResolver::class),
             ),
         );
     }
@@ -820,6 +845,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 RunScheduledExportsCommand::class,
                 RunAlertsCommand::class,
                 CheckApprovalSlaCommand::class,
+                AiEvalCommand::class,
             ]);
             $this->registerPublishables();
         }

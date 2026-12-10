@@ -20,6 +20,7 @@ final readonly class AiDiagnosticIntentDriverResponse
         public float $confidence = 1.0,
         public ?AiTokenUsage $usage = null,
         public ?string $model = null,
+        public bool $schemaFallback = false,
     ) {}
 
     /**

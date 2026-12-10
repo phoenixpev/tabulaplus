@@ -112,13 +112,14 @@ final class ServiceProviderTest extends TestCase
 
         $commands = Artisan::all();
         $this->assertArrayHasKey('tabula:generate', $commands);
+        $this->assertArrayHasKey('tabula:ai-eval', $commands);
         $this->assertArrayHasKey('make:table', $commands);
 
         $tabulaCommands = array_filter(
             array_keys($commands),
             static fn (string $name): bool => str_starts_with($name, 'tabula:') || str_starts_with($name, 'make:table'),
         );
-        $this->assertCount(15, $tabulaCommands);
+        $this->assertCount(16, $tabulaCommands);
     }
 
     public function test_registers_driver_extensions_on_tabula_manager(): void

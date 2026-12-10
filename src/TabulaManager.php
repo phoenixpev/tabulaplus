@@ -232,6 +232,13 @@ class TabulaManager
         return $this->aiDriverExtensions;
     }
 
+    public function forgetAiDriverExtension(string $driver): static
+    {
+        unset($this->aiDriverExtensions[strtolower(trim($driver))]);
+
+        return $this;
+    }
+
     public function fakeAi(?ArrayFakeAiDriver $fake = null): ArrayFakeAiDriver
     {
         $instance = $fake ?? new ArrayFakeAiDriver;
