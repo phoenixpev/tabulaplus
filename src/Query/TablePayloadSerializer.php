@@ -222,6 +222,10 @@ final class TablePayloadSerializer
             }
         }
 
+        if ($execution->comparisonMeta !== null) {
+            $meta['comparison'] = $execution->comparisonMeta;
+        }
+
         return [
             'contract_version' => TabulaManager::CONTRACT_VERSION,
             'schema_hash' => $schemaHash,
@@ -374,6 +378,9 @@ final class TablePayloadSerializer
             $historySig,
             $frozenCacheSegment,
             $commentsSig,
+            $config->getPeriodComparisonConfig() !== null
+                ? ($config->getPeriodComparisonConfig()->isAuthorized($request) ? 'pc1' : 'pc0')
+                : 'pc-',
         ]);
 
         $bucket = self::$schemaCache[$request] ?? [];
@@ -509,8 +516,26 @@ final class TablePayloadSerializer
             }
         }
 
+        $comparisonConfig = $config->getPeriodComparisonConfig();
+        $allowComparisonInEmbeds = $comparisonConfig !== null
+            && $comparisonConfig->allowsInEmbeds()
+            && $comparisonConfig->isAuthorized($request);
+
         if (is_array($payload['schema'] ?? null)) {
             $schema = $payload['schema'];
+
+            if (! $allowComparisonInEmbeds) {
+                $schema['period_comparison'] = null;
+
+                if (is_array($schema['columns'] ?? null)) {
+                    foreach ($schema['columns'] as &$colEntry) {
+                        if (is_array($colEntry)) {
+                            unset($colEntry['comparison']);
+                        }
+                    }
+                    unset($colEntry);
+                }
+            }
 
             if ($sensitiveKeys !== [] && is_array($schema['columns'] ?? null)) {
                 $schema['columns'] = array_values(array_filter(
@@ -793,6 +818,7 @@ final class TablePayloadSerializer
                     'attachments' => $embeddableAttachmentColumns !== [],
                     'attachments_upload' => false,
                     'attachments_delete' => false,
+                    'period_comparison' => $allowComparisonInEmbeds,
                     'ai_query' => false,
                     'ai_summarize' => false,
                     'ai_import_assist' => false,
@@ -915,6 +941,20 @@ final class TablePayloadSerializer
                     }
                 }
 
+                if (! $allowComparisonInEmbeds && is_array($row['_cell_meta'] ?? null)) {
+                    foreach ($row['_cell_meta'] as $metaColKey => $metaEntry) {
+                        if (is_array($metaEntry)) {
+                            unset($metaEntry['comparison']);
+
+                            if ($metaEntry === []) {
+                                unset($row['_cell_meta'][$metaColKey]);
+                            } else {
+                                $row['_cell_meta'][$metaColKey] = $metaEntry;
+                            }
+                        }
+                    }
+                }
+
                 if (is_array($row['_component_props']['_row'] ?? null)) {
                     unset($row['_component_props']['_row']['detail']);
 
@@ -977,6 +1017,55 @@ final class TablePayloadSerializer
         if ($sensitiveKeys !== [] && is_array($payload['summaries'] ?? null)) {
             foreach ($sensitiveKeys as $sKey => $_) {
                 unset($payload['summaries'][$sKey]);
+            }
+        }
+
+        if (! $allowComparisonInEmbeds) {
+            if (is_array($payload['meta'] ?? null)) {
+                unset($payload['meta']['comparison']);
+            }
+
+            if (is_array($payload['summaries'] ?? null)) {
+                foreach ($payload['summaries'] as &$summaryItems) {
+                    if (! is_array($summaryItems)) {
+                        continue;
+                    }
+
+                    foreach ($summaryItems as &$summaryItem) {
+                        if (is_array($summaryItem)) {
+                            unset($summaryItem['comparison']);
+                        }
+                    }
+                    unset($summaryItem);
+                }
+                unset($summaryItems);
+            }
+
+            if (is_array($payload['groups'] ?? null)) {
+                foreach ($payload['groups'] as &$groupEntry) {
+                    if (! is_array($groupEntry)) {
+                        continue;
+                    }
+
+                    unset($groupEntry['comparison']);
+
+                    if (is_array($groupEntry['summaries'] ?? null)) {
+                        foreach ($groupEntry['summaries'] as &$gSummaryItems) {
+                            if (! is_array($gSummaryItems)) {
+                                continue;
+                            }
+
+                            foreach ($gSummaryItems as &$gSummaryItem) {
+                                if (is_array($gSummaryItem)) {
+                                    unset($gSummaryItem['comparison']);
+                                }
+                            }
+                            unset($gSummaryItem);
+                        }
+                        unset($gSummaryItems);
+                    }
+                }
+                unset($groupEntry);
             }
         }
 
@@ -1296,6 +1385,9 @@ final class TablePayloadSerializer
         $searchConfig = $table->search();
         $rowComponent = $table->rowComponent();
 
+        $comparisonConfig = $config->getPeriodComparisonConfig();
+        $periodComparisonEnabled = $comparisonConfig !== null && $comparisonConfig->isAuthorized($request);
+
         $hasInteractions = $rowComponent !== null && $rowComponent->interactions() !== [];
         $hasBreakGlassReveal = false;
         $columnSchemas = [];
@@ -1311,6 +1403,16 @@ final class TablePayloadSerializer
             $visibleColumnKeys[] = $column->getKey();
             $colSchema = $column->toSchema($request);
             $component = $column->getComponent();
+
+            if (! $periodComparisonEnabled) {
+                unset($colSchema['comparison']);
+            } elseif (! $column->isSensitive()) {
+                $compRule = $column->getComparisonRule();
+
+                if ($compRule !== null) {
+                    $colSchema['comparison'] = $compRule->toSchema($comparisonConfig);
+                }
+            }
 
             if ($component instanceof MaskedTextCell && $component->isBreakGlassEnabled()) {
                 $bgConfig = $component->getBreakGlassConfig();
@@ -1965,6 +2067,7 @@ final class TablePayloadSerializer
             'attachments' => $attachmentsEnabled,
             'attachments_upload' => $attachmentsUploadEnabled,
             'attachments_delete' => $attachmentsDeleteEnabled,
+            'period_comparison' => $periodComparisonEnabled,
             'ai_query' => $aiQueryEnabled,
             'ai_summarize' => $aiSummarizeEnabled,
             'ai_import_assist' => $aiImportAssistEnabled,
@@ -2111,6 +2214,7 @@ final class TablePayloadSerializer
                 )
                 : null,
             'comments' => $commentsSchema,
+            'period_comparison' => $periodComparisonEnabled ? $comparisonConfig->toSchema($request) : null,
             'ai' => $aiSchema,
             'change_history' => $changeHistorySchema,
         ];
@@ -2752,12 +2856,14 @@ final class TablePayloadSerializer
             request: $request,
             broadcastEnabled: $broadcastEnabled,
             treeState: $execution->treeState,
+            rowComparisons: $execution->rowComparisons,
         );
     }
 
     /**
      * @param  Collection<int, mixed>  $pageModels
      * @param  array<string, array{user_id: string|int, name: string, expires_at: string}|null>|null  $rowLockMap
+     * @param  array<string, array<string, array<string, mixed>>>  $rowComparisons
      * @return list<array<string, mixed>>
      */
     private function serializeBatchRows(
@@ -2771,6 +2877,7 @@ final class TablePayloadSerializer
         ?array $rowLockMap = null,
         ?TreeExecutionState $treeState = null,
         bool $includeEagerDetails = true,
+        array $rowComparisons = [],
     ): array {
         if ($pageModels->isEmpty()) {
             return [];
@@ -2886,6 +2993,7 @@ final class TablePayloadSerializer
             treeState: $treeState,
             includeEagerDetails: $includeEagerDetails,
             commentSummaries: $commentSummaries,
+            rowComparisons: $rowComparisons,
         );
 
         $rows = [];
@@ -2952,6 +3060,7 @@ final class TablePayloadSerializer
      *     ganttResourceLabels: array<string, string>,
      *     commentSummaries: array<string, RowCommentsSummary>,
      *     attachmentService: AttachmentService|null,
+     *     rowComparisons: array<string, array<string, array<string, mixed>>>,
      * }
      */
     private function buildRowContext(
@@ -2971,6 +3080,7 @@ final class TablePayloadSerializer
         bool $includeEagerDetails = true,
         array $breakGlassAuthManyMaps = [],
         array $commentSummaries = [],
+        array $rowComparisons = [],
     ): array {
         $columns = [];
         $hasAttachmentColumns = false;
@@ -3090,6 +3200,7 @@ final class TablePayloadSerializer
             'ganttResourceLabels' => $ganttResourceLabels,
             'commentSummaries' => $commentSummaries,
             'attachmentService' => $hasAttachmentColumns ? $this->resolveAttachmentService() : null,
+            'rowComparisons' => $rowComparisons,
         ];
     }
 
@@ -3133,6 +3244,7 @@ final class TablePayloadSerializer
      *     ganttResourceLabels: array<string, string>,
      *     commentSummaries: array<string, RowCommentsSummary>,
      *     attachmentService: AttachmentService|null,
+     *     rowComparisons: array<string, array<string, array<string, mixed>>>,
      * }  $rowCtx
      * @return array<string, mixed>
      */
@@ -3164,6 +3276,9 @@ final class TablePayloadSerializer
         $componentProps = [];
         $cellMeta = [];
         $interactionsMap = [];
+
+        $rowKeyStr = (string) $rawKey;
+        $rowComparisonMap = $rowCtx['rowComparisons'][$rowKeyStr] ?? [];
 
         foreach ($rowCtx['columns'] as $colMeta) {
             $column = $colMeta['column'];
@@ -3197,6 +3312,10 @@ final class TablePayloadSerializer
             }
 
             $resolvedCellMeta = $column->resolveCellMeta($row, $rawValue, $rowCtx['timezone'], $rowCtx['nowCarbon']);
+
+            if (isset($rowComparisonMap[$colKey]) && ! $column->isSensitive()) {
+                $resolvedCellMeta['comparison'] = $rowComparisonMap[$colKey];
+            }
 
             if ($resolvedCellMeta !== []) {
                 $cellMeta[$colKey] = $resolvedCellMeta;

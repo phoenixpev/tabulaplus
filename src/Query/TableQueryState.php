@@ -37,6 +37,9 @@ final readonly class TableQueryState
         public ?int $rangeOffset = null,
         public ?int $rangeLimit = null,
         public array $viewOptions = [],
+        public ?string $compare = null,
+        public ?string $compareStart = null,
+        public ?string $compareEnd = null,
     ) {}
 
     /**
@@ -58,6 +61,9 @@ final readonly class TableQueryState
      *     date_end: string|null,
      *     date_period: string|null,
      *     view_options?: array<string, mixed>,
+     *     compare?: string,
+     *     compare_start?: string,
+     *     compare_end?: string,
      * }
      */
     public function toArray(): array
@@ -86,6 +92,18 @@ final readonly class TableQueryState
 
         if ($this->viewOptions !== []) {
             $state['view_options'] = $this->viewOptions;
+        }
+
+        if ($this->compare !== null) {
+            $state['compare'] = $this->compare;
+        }
+
+        if ($this->compareStart !== null) {
+            $state['compare_start'] = $this->compareStart;
+        }
+
+        if ($this->compareEnd !== null) {
+            $state['compare_end'] = $this->compareEnd;
         }
 
         return $state;

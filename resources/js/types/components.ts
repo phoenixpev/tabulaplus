@@ -31,6 +31,7 @@ import type {
     ColumnAlignment,
     ColumnGroupSchema,
     ColumnSchema,
+    ComparisonMode,
     DatePeriod,
     EmptyStateSchema,
     FilterOption,
@@ -131,6 +132,7 @@ import type {
     ChangeHistoryRevertResponse,
     ChangeHistorySnapshotResponse,
     CommentItem,
+    ComparisonMeta,
     ComponentInteractionError,
     ComponentInteractionResponse,
     ConditionalFormattingRule,
@@ -361,6 +363,8 @@ export interface DataTableUiClasses {
     attachmentCell?: string | undefined
     attachmentDrawer?: string | undefined
     attachmentDropzone?: string | undefined
+    comparisonControl?: string | undefined
+    varianceBadge?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -1812,6 +1816,15 @@ export interface UseServerTableReturn<
     previousDateWindow: () => void
     nextDateWindow: () => void
     goToTodayDateWindow: (period?: DatePeriod) => void
+    canComparePeriods: ComputedRef<boolean>
+    comparisonMode: ComputedRef<ComparisonMode>
+    comparisonMeta: ComputedRef<ComparisonMeta | null>
+    isComparisonActive: ComputedRef<boolean>
+    setComparisonMode: (
+        mode: ComparisonMode,
+        customRange?: { start?: string | null; end?: string | null },
+    ) => void
+    clearComparison: () => void
     isCommandPaletteOpen: Readonly<Ref<boolean>>
     openCommandPalette: () => void
     closeCommandPalette: () => void
@@ -2209,7 +2222,11 @@ export type DataTableDynamicSlots<
     [key: `header-${string}`]: ((props: HeaderSlotProps<TCells>) => unknown) | undefined
     [key: `filter-${string}`]: ((props: FilterSlotProps) => unknown) | undefined
     [key: `summary-${string}`]:
-        | ((props: { summaries: readonly TableSummaryItem[]; column: ColumnSchema }) => unknown)
+        | ((props: {
+              summaries: readonly TableSummaryItem[]
+              column: ColumnSchema
+              comparison?: ComparisonMeta | null | undefined
+          }) => unknown)
         | undefined
     [key: `chart-${string}`]: ((props: { series: TableChartSeries }) => unknown) | undefined
 }

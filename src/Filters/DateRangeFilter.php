@@ -55,6 +55,11 @@ class DateRangeFilter extends Filter
         return $this;
     }
 
+    public function usesWhereDate(): bool
+    {
+        return $this->useWhereDate;
+    }
+
     public function validationRules(Request $request): array
     {
         $presetValues = array_map(
@@ -153,10 +158,12 @@ class DateRangeFilter extends Filter
     }
 
     /**
+     * Resolve local actor-timezone [start, end] Carbon bounds from explicit {from, to} or preset filter input.
+     *
      * @param  array<string, mixed>  $value
      * @return array{0: CarbonImmutable|null, 1: CarbonImmutable|null}
      */
-    private function resolveLocalBounds(array $value, string $frozenNow, string $timezone): array
+    public function resolveLocalBounds(array $value, string $frozenNow, string $timezone): array
     {
         $presetRaw = $value['preset'] ?? null;
 

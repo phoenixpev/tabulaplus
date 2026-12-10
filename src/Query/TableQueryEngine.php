@@ -25,11 +25,13 @@ use Tabula\Columns\ComputedColumn;
 use Tabula\Columns\FormulaColumn;
 use Tabula\Columns\NumberColumn;
 use Tabula\Comments\CommentService;
+use Tabula\Comparison\PeriodComparisonResolver;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\Cells\MoneyCell;
 use Tabula\Contracts\DataSource;
 use Tabula\Contracts\DataSourceResult;
 use Tabula\DataSources\EloquentDataSource;
+use Tabula\Enums\ComparisonMode;
 use Tabula\Enums\CountStrategy;
 use Tabula\Enums\PaginationMode;
 use Tabula\Enums\SummaryScope;
@@ -212,6 +214,8 @@ final class TableQueryEngine
         $groups = [];
         $charts = [];
         $tabCounts = [];
+        $comparisonMeta = null;
+        $rowComparisons = [];
         $cacheBuffer = new QueryCacheBuffer($table->name(), $config->getCacheStore());
         $tabCountResolver = new TabCountResolver;
         $bypassCacheReads = self::shouldBypassReadConnection($request, $table, $config);
@@ -275,6 +279,8 @@ final class TableQueryEngine
                 &$groups,
                 &$charts,
                 &$tabCounts,
+                &$comparisonMeta,
+                &$rowComparisons,
             ): DataSourceResult {
                 /** @var DataSourceResult<mixed> $result */
                 $result = $collector->measureStage('rows_ms', function () use ($prefill, $usingPrefilledRows, $config, $state, $dataSource, $context, $hiddenColumnKeys, &$listingQuery, $customDataSource, $collector, $cacheBuffer): DataSourceResult {
@@ -303,14 +309,35 @@ final class TableQueryEngine
                     );
                 }
 
+                $activeViewMode = self::resolveActiveViewMode($context);
                 $sharedAggregateQuery = null;
-                $getAggregateQuery = function () use (&$sharedAggregateQuery, &$context, $hiddenColumnKeys): Builder {
-                    return $sharedAggregateQuery ??= $this->buildScopedQuery(
+                $getAggregateQuery = function () use (&$sharedAggregateQuery, &$context, $hiddenColumnKeys, $activeViewMode): Builder {
+                    if ($sharedAggregateQuery !== null) {
+                        return $sharedAggregateQuery;
+                    }
+
+                    $query = $this->buildScopedQuery(
                         $context,
                         forListing: false,
                         applyTab: true,
                         hiddenColumnKeys: $hiddenColumnKeys,
                     );
+
+                    if ($activeViewMode !== null && $activeViewMode->isDatePaginated()) {
+                        if ($activeViewMode instanceof GanttView) {
+                            DateWindowResolver::applyOverlapRangeToQuery(
+                                $query,
+                                $context,
+                                $activeViewMode,
+                                $activeViewMode->getStartDateColumn(),
+                                $activeViewMode->getEndDateColumn(),
+                            );
+                        } else {
+                            DateWindowResolver::applyRangeToQuery($query, $context, $activeViewMode);
+                        }
+                    }
+
+                    return $sharedAggregateQuery = $query;
                 };
 
                 if ($includeSummaries && $summaryColumns !== []) {
@@ -352,6 +379,30 @@ final class TableQueryEngine
                     );
                 }
 
+                if (
+                    ! $usingPrefilledRows
+                    && $config->allowsPeriodComparison()
+                    && $context->state->compare !== null
+                    && $context->state->compare !== ComparisonMode::Off->value
+                ) {
+                    $comparisonOutput = $collector->measureStage(
+                        'comparison_ms',
+                        fn (): array => (new PeriodComparisonResolver)->resolve(
+                            engine: $this,
+                            context: $context,
+                            summaries: $summaries,
+                            groups: $groups,
+                            pageModels: $result->rows,
+                            activeGroup: $activeGroup,
+                            customDataSource: $customDataSource,
+                        ),
+                    );
+                    $comparisonMeta = $comparisonOutput['meta'];
+                    $summaries = $comparisonOutput['summaries'];
+                    $groups = $comparisonOutput['groups'];
+                    $rowComparisons = $comparisonOutput['row_comparisons'];
+                }
+
                 return $result;
             };
 
@@ -388,6 +439,8 @@ final class TableQueryEngine
             debug: $debug,
             tabCounts: $tabCounts,
             treeState: $result->treeState,
+            comparisonMeta: $comparisonMeta,
+            rowComparisons: $rowComparisons,
         );
     }
 
@@ -1089,6 +1142,7 @@ final class TableQueryEngine
         bool $applyTab = true,
         bool $applySearchAndFilters = true,
         bool $forceWriteConnection = false,
+        ?string $excludeFilterKey = null,
     ): Builder {
         $table = $context->table;
         $config = $context->config;
@@ -1149,6 +1203,10 @@ final class TableQueryEngine
 
             foreach ($context->visibleFilters as $filter) {
                 $key = $filter->getKey();
+
+                if ($excludeFilterKey !== null && $key === $excludeFilterKey) {
+                    continue;
+                }
 
                 if (! array_key_exists($key, $state->filters)) {
                     continue;

@@ -10,6 +10,7 @@ import { createInertiaTransport } from '../../resources/js/transports/inertiaTra
 import {
     buildTanStackQueryKey,
     createTanStackQueryTransport,
+    normalizeQueryStateForKey,
 } from '../../resources/js/transports/tanstackQueryTransport'
 import {
     buildActionModalUrl,
@@ -496,6 +497,199 @@ describe('httpClientAndTransports', () => {
             wrapper.unmount()
             queryClient.clear()
         })
+
+        it('isolates query keys and refetches across comparison modes and custom ranges while leaving baseline keys unchanged', async () => {
+            const initial = createTablePayload({
+                schema: {
+                    url_param_prefix: 'orders',
+                    transport: 'tanstack-query',
+                    capabilities: { period_comparison: true },
+                    period_comparison: {
+                        allowed_modes: ['previous_period', 'mom', 'yoy', 'custom'],
+                        default_mode: 'off',
+                        allow_custom_range: true,
+                    },
+                },
+                endpoints: { get: '/api/orders/data' },
+            })
+
+            // Non-comparison query key leaves comparison keys completely absent
+            const baselineNormalized = normalizeQueryStateForKey(initial.state)
+            expect(Object.hasOwn(baselineNormalized, 'compare')).toBe(false)
+            expect(Object.hasOwn(baselineNormalized, 'compare_start')).toBe(false)
+            expect(Object.hasOwn(baselineNormalized, 'compare_end')).toBe(false)
+
+            // Non-custom mode omits stale custom dates; custom mode distinguishes date ranges
+            const momNormalized = normalizeQueryStateForKey({
+                ...initial.state,
+                compare: 'mom',
+                compare_start: '2026-01-01',
+                compare_end: '2026-01-31',
+            })
+            expect(momNormalized.compare).toBe('mom')
+            expect(Object.hasOwn(momNormalized, 'compare_start')).toBe(false)
+            expect(Object.hasOwn(momNormalized, 'compare_end')).toBe(false)
+
+            const keyDefault = buildTanStackQueryKey('/api/orders/data', 'orders', initial.state)
+            const keyMom = buildTanStackQueryKey('/api/orders/data', 'orders', {
+                ...initial.state,
+                compare: 'mom',
+            })
+            const keyOff = buildTanStackQueryKey('/api/orders/data', 'orders', {
+                ...initial.state,
+                compare: 'off',
+            })
+            const keyCustomJan = buildTanStackQueryKey('/api/orders/data', 'orders', {
+                ...initial.state,
+                compare: 'custom',
+                compare_start: '2026-01-01',
+                compare_end: '2026-01-31',
+            })
+            const keyCustomFeb = buildTanStackQueryKey('/api/orders/data', 'orders', {
+                ...initial.state,
+                compare: 'custom',
+                compare_start: '2026-02-01',
+                compare_end: '2026-02-28',
+            })
+            expect(keyMom).not.toEqual(keyDefault)
+            expect(keyOff).not.toEqual(keyDefault)
+            expect(keyMom).not.toEqual(keyOff)
+            expect(keyCustomJan).not.toEqual(keyCustomFeb)
+            expect(keyCustomJan).not.toEqual(keyMom)
+
+            const requests: TableHttpRequest[] = []
+            const httpClient: TableHttpClient = {
+                async request<TResponse = unknown>(
+                    input: TableHttpRequest,
+                ): Promise<TableHttpResponse<TResponse>> {
+                    requests.push(input)
+                    const urlObj = new URL(input.url, 'https://example.test')
+                    const cmp = urlObj.searchParams.get('compare')
+                    const cStart = urlObj.searchParams.get('compare_start')
+                    const cEnd = urlObj.searchParams.get('compare_end')
+                    const refreshPayload: TableRefreshPayload = {
+                        ...initial,
+                        schema: null,
+                        data: [
+                            createTableRow({
+                                _key: '1',
+                                cells: {
+                                    id: 1,
+                                    name: `Mode:${cmp ?? 'none'}:${cStart ?? ''}:${cEnd ?? ''}`,
+                                },
+                            }),
+                        ],
+                        meta: {
+                            mode: 'offset',
+                            current_page: 1,
+                            per_page: 15,
+                            total: 1,
+                            total_is_estimate: false,
+                            total_capped: false,
+                            last_page: 1,
+                            from: 1,
+                            to: 1,
+                            next_cursor: null,
+                            prev_cursor: null,
+                            has_more: false,
+                            has_previous: false,
+                            comparison:
+                                cmp && cmp !== 'off'
+                                    ? {
+                                          active: true,
+                                          mode: cmp as NonNullable<TableQueryState['compare']>,
+                                          inactive_reason: null,
+                                          source: 'date_filter',
+                                          compare_start: cStart,
+                                          compare_end: cEnd,
+                                      }
+                                    : null,
+                        },
+                        state: {
+                            ...initial.state,
+                            ...(cmp ? { compare: cmp as NonNullable<TableQueryState['compare']> } : {}),
+                            ...(cStart ? { compare_start: cStart } : {}),
+                            ...(cEnd ? { compare_end: cEnd } : {}),
+                        },
+                    }
+                    return {
+                        status: 200,
+                        headers: {},
+                        data: refreshPayload as TResponse,
+                    }
+                },
+            }
+
+            const queryClient = new QueryClient({
+                defaultOptions: { queries: { retry: false } },
+            })
+            const queryState = ref<TableQueryState>({ ...initial.state })
+            const schemaHash = ref(initial.schema_hash)
+            const transport = createTanStackQueryTransport({ httpClient, staleTime: 60_000 })
+
+            let connection: ReturnType<typeof transport.connect> | undefined
+            const Host = defineComponent({
+                setup() {
+                    connection = transport.connect({
+                        initial,
+                        queryState,
+                        schema: computed(() => initial.schema),
+                        endpoints: computed(() => initial.endpoints),
+                        schemaHash,
+                        httpClient,
+                        staleTime: 60_000,
+                    })
+                    return () => null
+                },
+            })
+
+            const wrapper = mount(Host, {
+                global: { plugins: [[VueQueryPlugin, { queryClient }]] },
+            })
+            await flushPromises()
+            expect(requests).toHaveLength(0)
+
+            // Switch to MoM -> triggers fetch with compare=mom
+            queryState.value = { ...initial.state, compare: 'mom' }
+            await flushPromises()
+            expect(requests).toHaveLength(1)
+            expect(requests[0]?.url).toContain('compare=mom')
+            expect(connection?.rows.value[0]?.cells['name']).toBe('Mode:mom::')
+
+            // Switch to custom Jan -> triggers fetch with custom bounds
+            queryState.value = {
+                ...initial.state,
+                compare: 'custom',
+                compare_start: '2026-01-01',
+                compare_end: '2026-01-31',
+            }
+            await flushPromises()
+            expect(requests).toHaveLength(2)
+            expect(requests[1]?.url).toContain('compare=custom')
+            expect(requests[1]?.url).toContain('compare_start=2026-01-01')
+            expect(requests[1]?.url).toContain('compare_end=2026-01-31')
+            expect(connection?.rows.value[0]?.cells['name']).toBe('Mode:custom:2026-01-01:2026-01-31')
+
+            // Switch to custom Feb -> new cache key triggers another fetch without collision
+            queryState.value = {
+                ...initial.state,
+                compare: 'custom',
+                compare_start: '2026-02-01',
+                compare_end: '2026-02-28',
+            }
+            await flushPromises()
+            expect(requests).toHaveLength(3)
+            expect(connection?.rows.value[0]?.cells['name']).toBe('Mode:custom:2026-02-01:2026-02-28')
+
+            // Returning to MoM hits isolated cache within staleTime (no extra fetch)
+            queryState.value = { ...initial.state, compare: 'mom' }
+            await flushPromises()
+            expect(requests).toHaveLength(3)
+            expect(connection?.rows.value[0]?.cells['name']).toBe('Mode:mom::')
+
+            wrapper.unmount()
+            queryClient.clear()
+        })
     })
 
     describe('createInertiaTransport', () => {
@@ -708,6 +902,189 @@ describe('httpClientAndTransports', () => {
             expect(mockRouter.get).toHaveBeenCalledTimes(1)
 
             wrapper.unmount()
+        })
+
+        it('serializes compare, compare_start, compare_end, and explicit off overrides in Inertia visits and prefetch', async () => {
+            mockRouter.get.mockReset()
+            mockRouter.reload.mockReset()
+            mockRouter.prefetch.mockReset()
+
+            const initial = createTablePayload({
+                schema: {
+                    transport: 'inertia',
+                    inertia_prop: 'ordersTable',
+                    url_param_prefix: 'orders',
+                    capabilities: { period_comparison: true },
+                    period_comparison: {
+                        allowed_modes: ['previous_period', 'mom', 'custom'],
+                        default_mode: 'off',
+                        allow_custom_range: true,
+                    },
+                },
+                endpoints: { page: '/orders' },
+            })
+
+            const queryState = ref<TableQueryState>({ ...initial.state })
+            const schemaHash = ref(initial.schema_hash)
+            const transport = createInertiaTransport()
+            const httpClient = createDefaultHttpClient()
+
+            let connection: ReturnType<typeof transport.connect> | undefined
+            const Host = defineComponent({
+                setup() {
+                    connection = transport.connect({
+                        initial,
+                        queryState,
+                        schema: computed(() => initial.schema),
+                        endpoints: computed(() => initial.endpoints),
+                        schemaHash,
+                        httpClient,
+                    })
+                    return () => null
+                },
+            })
+
+            const wrapper = mount(Host)
+
+            // Switching to MoM emits orders[compare]=mom without custom range keys
+            queryState.value = { ...initial.state, compare: 'mom' }
+            await nextTick()
+            expect(mockRouter.get).toHaveBeenLastCalledWith(
+                '/orders',
+                { orders: { compare: 'mom' } },
+                expect.objectContaining({ only: ['ordersTable'] }),
+            )
+
+            // Switching to custom emits compare + compare_start + compare_end
+            queryState.value = {
+                ...initial.state,
+                compare: 'custom',
+                compare_start: '2026-01-01',
+                compare_end: '2026-01-31',
+            }
+            await nextTick()
+            expect(mockRouter.get).toHaveBeenLastCalledWith(
+                '/orders',
+                {
+                    orders: {
+                        compare: 'custom',
+                        compare_start: '2026-01-01',
+                        compare_end: '2026-01-31',
+                    },
+                },
+                expect.objectContaining({ only: ['ordersTable'] }),
+            )
+
+            // Prefetch forwards comparison params cleanly
+            connection?.prefetchPage?.({
+                ...initial.state,
+                page: 2,
+                compare: 'custom',
+                compare_start: '2026-01-01',
+                compare_end: '2026-01-31',
+            })
+            expect(mockRouter.prefetch).toHaveBeenLastCalledWith(
+                '/orders',
+                expect.objectContaining({
+                    data: {
+                        orders: {
+                            page: 2,
+                            compare: 'custom',
+                            compare_start: '2026-01-01',
+                            compare_end: '2026-01-31',
+                        },
+                    },
+                    only: ['ordersTable'],
+                }),
+            )
+
+            // Explicit 'off' when default_mode === 'off' omits compare cleanly
+            queryState.value = { ...initial.state, compare: 'off' }
+            await nextTick()
+            expect(mockRouter.get).toHaveBeenLastCalledWith(
+                '/orders',
+                {},
+                expect.objectContaining({ only: ['ordersTable'] }),
+            )
+
+            wrapper.unmount()
+
+            // Non-off default_mode emits explicit compare='off' override and omits custom bounds when allow_custom_range=false
+            mockRouter.get.mockReset()
+            mockRouter.prefetch.mockReset()
+            const defaultMomInitial = createTablePayload({
+                schema: {
+                    transport: 'inertia',
+                    inertia_prop: 'ordersTable',
+                    url_param_prefix: 'orders',
+                    capabilities: { period_comparison: true },
+                    period_comparison: {
+                        allowed_modes: ['mom', 'yoy'],
+                        default_mode: 'mom',
+                        allow_custom_range: false,
+                    },
+                },
+                endpoints: { page: '/orders' },
+                state: { compare: 'mom' },
+            })
+            const momState = ref<TableQueryState>({ ...defaultMomInitial.state })
+            const momHash = ref(defaultMomInitial.schema_hash)
+            let momConn: ReturnType<typeof transport.connect> | undefined
+            const MomHost = defineComponent({
+                setup() {
+                    momConn = transport.connect({
+                        initial: defaultMomInitial,
+                        queryState: momState,
+                        schema: computed(() => defaultMomInitial.schema),
+                        endpoints: computed(() => defaultMomInitial.endpoints),
+                        schemaHash: momHash,
+                        httpClient,
+                    })
+                    return () => null
+                },
+            })
+            const momWrapper = mount(MomHost)
+
+            // Pagination while keeping default_mode omits redundant compare=mom
+            momState.value = { ...defaultMomInitial.state, page: 2 }
+            await nextTick()
+            expect(mockRouter.get).toHaveBeenLastCalledWith(
+                '/orders',
+                { orders: { page: 2 } },
+                expect.objectContaining({ only: ['ordersTable'] }),
+            )
+
+            // Explicit 'off' override MUST be serialized when default_mode !== 'off'
+            momState.value = { ...defaultMomInitial.state, compare: 'off' }
+            await nextTick()
+            expect(mockRouter.get).toHaveBeenLastCalledWith(
+                '/orders',
+                { orders: { compare: 'off' } },
+                expect.objectContaining({ only: ['ordersTable'] }),
+            )
+            momConn?.prefetchPage?.({ ...defaultMomInitial.state, page: 2, compare: 'off' })
+            expect(mockRouter.prefetch).toHaveBeenLastCalledWith(
+                '/orders',
+                expect.objectContaining({
+                    data: { orders: { page: 2, compare: 'off' } },
+                }),
+            )
+
+            // Custom dates are omitted when allow_custom_range is false
+            momState.value = {
+                ...defaultMomInitial.state,
+                compare: 'custom',
+                compare_start: '2026-01-01',
+                compare_end: '2026-01-31',
+            }
+            await nextTick()
+            const lastCallParams = mockRouter.get.mock.calls.at(-1)?.[1] as {
+                orders?: Record<string, unknown>
+            }
+            expect(lastCallParams?.orders?.['compare_start']).toBeUndefined()
+            expect(lastCallParams?.orders?.['compare_end']).toBeUndefined()
+
+            momWrapper.unmount()
         })
     })
 

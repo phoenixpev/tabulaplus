@@ -127,6 +127,7 @@ import type {
 import type {
     ActionSchema,
     ColumnSchema,
+    ComparisonMode,
     DatePeriod,
     FilterOption,
     IncludeSection,
@@ -149,6 +150,7 @@ import type {
     AiChartType,
     AuditAiBriefCopyResponse,
     BatchComponentInteractionResponse,
+    ComparisonMeta,
     ConditionalFormattingRule,
     CreateSnapshotResponse,
     DeleteViewResponse,
@@ -1543,6 +1545,15 @@ export function useServerTable<
         const next: TableQueryState = {
             ...queryState.value,
             ...patch,
+        }
+        if (next.compare === undefined) {
+            delete next.compare
+        }
+        if (next.compare_start === undefined) {
+            delete next.compare_start
+        }
+        if (next.compare_end === undefined) {
+            delete next.compare_end
         }
 
         if (JSON.stringify(next) === JSON.stringify(queryState.value)) {
@@ -3264,6 +3275,15 @@ export function useServerTable<
             queryState.value.mode,
             meta.value,
         )
+        const comparisonConfig =
+            liveSchema.value.capabilities.period_comparison === true &&
+            liveSchema.value.period_comparison?.enabled === true
+                ? liveSchema.value.period_comparison
+                : null
+        const defaultCompareMode =
+            comparisonConfig && comparisonConfig.default_mode !== 'off'
+                ? comparisonConfig.default_mode
+                : undefined
         commitQueryState({
             page: 1,
             cursor: null,
@@ -3275,6 +3295,9 @@ export function useServerTable<
             tab: defaultTab,
             group_by: null,
             view: null,
+            compare: defaultCompareMode,
+            compare_start: undefined,
+            compare_end: undefined,
         })
     }
 
@@ -3741,6 +3764,19 @@ export function useServerTable<
             activeFormattingRules.length > 0
                 ? { formatting_rules: activeFormattingRules.map(stripTransientFormattingRule) }
                 : {}),
+            ...(canComparePeriods.value && queryState.value.compare !== undefined
+                ? { compare: queryState.value.compare }
+                : {}),
+            ...(canComparePeriods.value &&
+            queryState.value.compare === 'custom' &&
+            queryState.value.compare_start !== undefined
+                ? { compare_start: queryState.value.compare_start }
+                : {}),
+            ...(canComparePeriods.value &&
+            queryState.value.compare === 'custom' &&
+            queryState.value.compare_end !== undefined
+                ? { compare_end: queryState.value.compare_end }
+                : {}),
         }
     }
 
@@ -3813,6 +3849,31 @@ export function useServerTable<
             ? liveSchema.value.default_per_page
             : resolveModeTransitionPerPage(targetMode, vs.per_page)
 
+        const defaultCmpMode =
+            canComparePeriods.value &&
+            liveSchema.value.period_comparison &&
+            liveSchema.value.period_comparison.default_mode !== 'off'
+                ? liveSchema.value.period_comparison.default_mode
+                : undefined
+        const resolvedCompare =
+            canComparePeriods.value && vs.compare !== undefined && vs.compare !== null
+                ? vs.compare === 'off' && defaultCmpMode === undefined
+                    ? undefined
+                    : vs.compare
+                : defaultCmpMode
+        const resolvedCompareStart =
+            resolvedCompare === 'custom' &&
+            typeof vs.compare_start === 'string' &&
+            vs.compare_start !== ''
+                ? vs.compare_start
+                : undefined
+        const resolvedCompareEnd =
+            resolvedCompare === 'custom' &&
+            typeof vs.compare_end === 'string' &&
+            vs.compare_end !== ''
+                ? vs.compare_end
+                : undefined
+
         commitQueryState({
             view: view.id,
             page: 1,
@@ -3829,6 +3890,9 @@ export function useServerTable<
                 : {}),
             ...(vs.group_by !== undefined ? { group_by: vs.group_by } : {}),
             ...(resolvedMode !== undefined ? { mode: resolvedMode } : {}),
+            compare: resolvedCompare,
+            compare_start: resolvedCompareStart,
+            compare_end: resolvedCompareEnd,
         })
     }
 
@@ -4151,6 +4215,9 @@ export function useServerTable<
             ...(state.date_start !== undefined ? { date_start: state.date_start } : {}),
             ...(state.date_end !== undefined ? { date_end: state.date_end } : {}),
             ...(state.date_period !== undefined ? { date_period: state.date_period } : {}),
+            ...(state.compare !== undefined ? { compare: state.compare } : {}),
+            ...(state.compare_start !== undefined ? { compare_start: state.compare_start } : {}),
+            ...(state.compare_end !== undefined ? { compare_end: state.compare_end } : {}),
         }
     }
 
@@ -5360,6 +5427,87 @@ export function useServerTable<
         setDateWindow(range.start, range.end, targetPeriod)
     }
 
+    const canComparePeriods = computed<boolean>(
+        () =>
+            liveSchema.value.capabilities.period_comparison === true &&
+            liveSchema.value.period_comparison?.enabled === true,
+    )
+
+    const comparisonMeta = computed<ComparisonMeta | null>(() => meta.value.comparison ?? null)
+
+    const comparisonMode = computed<ComparisonMode>(() => {
+        if (!canComparePeriods.value) {
+            return 'off'
+        }
+        return queryState.value.compare ?? liveSchema.value.period_comparison?.default_mode ?? 'off'
+    })
+
+    const isComparisonActive = computed<boolean>(
+        () =>
+            canComparePeriods.value &&
+            comparisonMode.value !== 'off' &&
+            meta.value.comparison?.active === true,
+    )
+
+    function setComparisonMode(
+        mode: ComparisonMode,
+        customRange?: { start?: string | null; end?: string | null },
+    ): void {
+        const cfg = liveSchema.value.period_comparison
+        if (!canComparePeriods.value || !cfg) {
+            return
+        }
+
+        if (mode === 'off') {
+            commitQueryState({
+                compare: cfg.default_mode !== 'off' ? 'off' : undefined,
+                compare_start: undefined,
+                compare_end: undefined,
+            })
+            return
+        }
+
+        const isAllowed =
+            cfg.allowed_modes.includes(mode) && (mode !== 'custom' || cfg.allow_custom_range)
+        if (!isAllowed) {
+            return
+        }
+
+        if (mode === 'custom') {
+            const start =
+                customRange !== undefined
+                    ? customRange.start?.trim() || undefined
+                    : queryState.value.compare_start
+            const end =
+                customRange !== undefined
+                    ? customRange.end?.trim() || undefined
+                    : queryState.value.compare_end
+
+            if (customRange !== undefined) {
+                if (!start || !end || end < start) {
+                    return
+                }
+            }
+
+            commitQueryState({
+                compare: 'custom',
+                compare_start: start,
+                compare_end: end,
+            })
+            return
+        }
+
+        commitQueryState({
+            compare: mode,
+            compare_start: undefined,
+            compare_end: undefined,
+        })
+    }
+
+    function clearComparison(): void {
+        setComparisonMode('off')
+    }
+
     function resolveViewModeComponent(modeKey?: string): Component | null {
         const targetKey = modeKey ?? viewMode.value
         const matched = liveSchema.value.view_modes.find((m) => m.key === targetKey)
@@ -6179,6 +6327,12 @@ export function useServerTable<
         previousDateWindow,
         nextDateWindow,
         goToTodayDateWindow,
+        canComparePeriods,
+        comparisonMode,
+        comparisonMeta,
+        isComparisonActive,
+        setComparisonMode,
+        clearComparison,
         resolveViewModeComponent,
         groupBy,
         setGroupBy,

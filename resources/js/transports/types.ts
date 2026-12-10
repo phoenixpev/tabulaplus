@@ -267,6 +267,27 @@ export function serializeQueryStateKey(
     ) {
         delete normalized['date_period']
     }
+    if (
+        normalized['compare'] === null ||
+        normalized['compare'] === undefined ||
+        normalized['compare'] === ''
+    ) {
+        delete normalized['compare']
+    }
+    if (
+        normalized['compare_start'] === null ||
+        normalized['compare_start'] === undefined ||
+        normalized['compare_start'] === ''
+    ) {
+        delete normalized['compare_start']
+    }
+    if (
+        normalized['compare_end'] === null ||
+        normalized['compare_end'] === undefined ||
+        normalized['compare_end'] === ''
+    ) {
+        delete normalized['compare_end']
+    }
     const sanitizedViewOptions = sanitizeViewOptions(state.view_options)
     if (sanitizedViewOptions === undefined) {
         delete normalized['view_options']
@@ -356,6 +377,26 @@ export function buildFlatQueryParams(
 
     if (state.date_period !== undefined && state.date_period !== null) {
         params.set('date_period', state.date_period)
+    }
+
+    if (state.compare !== undefined && state.compare !== null) {
+        params.set('compare', state.compare)
+        if (state.compare === 'custom') {
+            if (
+                state.compare_start !== undefined &&
+                state.compare_start !== null &&
+                state.compare_start !== ''
+            ) {
+                params.set('compare_start', state.compare_start)
+            }
+            if (
+                state.compare_end !== undefined &&
+                state.compare_end !== null &&
+                state.compare_end !== ''
+            ) {
+                params.set('compare_end', state.compare_end)
+            }
+        }
     }
 
     const sanitizedViewOptions = sanitizeViewOptions(state.view_options)

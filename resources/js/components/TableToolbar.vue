@@ -27,6 +27,7 @@ import type { FilterValue } from '../types/state'
 import TableClipboardMenu from '@tabula/components/TableClipboardMenu.vue'
 
 const TableColumnCustomizer = defineAsyncComponent(() => import('@tabula/components/TableColumnCustomizer.vue'))
+const TableComparisonControl = defineAsyncComponent(() => import('@tabula/components/TableComparisonControl.vue'))
 const TableFilters = defineAsyncComponent(() => import('@tabula/components/TableFilters.vue'))
 
 const {
@@ -431,6 +432,12 @@ defineExpose({
                         {{ activeFilterValueCount }}
                     </span>
                 </button>
+
+                <TableComparisonControl
+                    v-if="tableState.canComparePeriods.value"
+                    :table="tableState"
+                    :ui="ui"
+                />
 
                 <TableColumnCustomizer
                     v-if="showCustomizer"

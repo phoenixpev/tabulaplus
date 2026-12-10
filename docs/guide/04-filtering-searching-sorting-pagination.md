@@ -211,6 +211,8 @@ MoneyColumn::make('amount_cents', 'Amount')
     ]);
 ```
 
+Pair `summarize()` (and per-summarizer `->comparison(...)` rules) with `$config->periodComparison(...)` when you want automatic `MoM` / `QoQ` / `YoY` / custom prior-period variance badges and intra-window sparklines (see [Period-over-Period Comparison Overlay](07-details-view-modes-and-power-ux.md#period-over-period-comparison-overlay-tableconfigperiodcomparison)).
+
 ---
 
 **Next:** [05 · Actions, Selection & Prefill](05-actions-selection-and-prefill.md) · [Guardrails & Timeouts](09-security-datasources-cli-and-testing.md#tableguardrails--statement-timeouts)

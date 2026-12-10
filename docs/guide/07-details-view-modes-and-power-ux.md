@@ -341,6 +341,55 @@ public function presetViews(): array
 
 ---
 
+## Period-over-Period Comparison Overlay (`TableConfig::periodComparison()`)
+
+Period-over-period comparisons are **100% opt-in and zero-overhead when unconfigured or set to `ComparisonMode::Off`** (executing zero extra SQL queries, emitting `capabilities.period_comparison = false` and `schema.period_comparison = null`, and omitting `.comparison` keys across `meta`, `summaries`, `groups`, and `_cell_meta`). Configure them in `configure(TableConfig $config)` with `PeriodComparisonConfig`:
+
+```php
+use Tabula\Columns\MoneyColumn;
+use Tabula\Comparison\PeriodComparisonConfig;
+use Tabula\Enums\ComparisonFormat;
+use Tabula\Enums\ComparisonMode;
+use Tabula\Enums\ComparisonPolarity;
+use Tabula\Enums\DatePreset;
+use Tabula\Enums\ZeroBaselineBehavior;
+use Tabula\Summaries\Sum;
+use Tabula\TableConfig;
+
+public function configure(TableConfig $config): void
+{
+    $config->periodComparison(
+        PeriodComparisonConfig::make()
+            ->dateColumn('ordered_at')
+            ->dateFilterKey('ordered_at')
+            ->allowedModes([
+                ComparisonMode::PreviousPeriod,
+                ComparisonMode::MonthOverMonth,
+                ComparisonMode::QuarterOverQuarter,
+                ComparisonMode::YearOverYear,
+                ComparisonMode::Custom,
+            ])
+            ->defaultMode(ComparisonMode::Off)
+            ->defaultWindow(DatePreset::ThisMonth)
+            ->defaultPolarity(ComparisonPolarity::HigherIsBetter)
+            ->defaultFormat(ComparisonFormat::DeltaAndPercent)
+            ->zeroBaselineBehavior(ZeroBaselineBehavior::Na)
+            ->sparklineBuckets(6) // 0 disables; non-zero clamps to 4..config('tabula.period_comparison.max_sparkline_buckets', 14)
+            ->maxWindowDays(366)
+            ->rowKeyMatcher(
+                column: 'order_number',
+                rowKeyResolver: static fn (Order $order): string => (string) $order->order_number,
+            ),
+    );
+}
+```
+
+- **Column & summarizer rules:** Override defaults on any column via `Column::comparable(enabled: true, polarity: ComparisonPolarity::LowerIsBetter, format: ..., zeroBaseline: ..., sparkline: true, aggregate: 'sum')` or per summarizer via `Summarizer::comparison(...)`. Passing `comparable()` on a `MaskedTextCell` column (or assigning `MaskedTextCell` to a `comparable()` column) throws `InvalidArgumentException`, and `sensitive()` / `SummaryScope::Page` entries are excluded automatically.
+- **Bounded server-side execution:** `DateWindowResolver::resolveComparisonWindow()` computes DST-safe, leap-year-safe, and month-end-safe `CarbonImmutable` bounds from either the linked visible `DateRangeFilter` (which `defaultWindow()` pre-populates when comparison is active and no range is selected) or an active date-paginated `ViewMode` (`CalendarView` / `TimelineView` / `GanttView`); if neither is active, it returns `meta.comparison.active = false` with `inactive_reason: 'no_active_date_range'` instead of comparing unfiltered rows against a windowed prior period. `PeriodComparisonResolver` runs prior-period footer aggregates (`SqlSummaryCompiler` + automatic `by_currency` segregation on `MoneyColumn`s with `currencyColumn`, never summing mixed currencies), optional group subtotal comparisons (skipped automatically on `DateBucket` groups over the same date column), batched `rowKeyMatcher` entity queries (with automatic `currency_mismatch` checks), and single-query `values` sparklines strictly inside `$table->query()`, `beforeQuery()`, read routing, and `TableGuardrails::runWithTimeout()` (`'comparison_ms'`).
+- **State, embeds & exports:** URL params (`compare`, `compare_start`, `compare_end`, respecting `urlParamPrefix()`), `SavedViewData::sanitizeState()`, and `TableResponseCache` isolate comparison state automatically. `TablePayloadSerializer::stripPayloadForEmbed()` strips all comparison capabilities and payloads unless `->allowInEmbeds(true)` is configured explicitly, and `ExportConfig::includePeriodComparison(true)` appends DLP-safe `Prior`, `Δ`, and `Δ%` export columns with formula-safe sanitization.
+
+---
+
 ## Public Signed Embeds (`publicEmbed`) & Response Caching (`cache`)
 
 ### Read-Only Public Embeds
