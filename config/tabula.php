@@ -628,4 +628,18 @@ return [
         'cache_store' => null,
         'cache_ttl_seconds' => 0,
     ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Optional Period-over-Period Comparison Overlay
+    |--------------------------------------------------------------------------
+    */
+    'period_comparison' => [
+        'max_window_days' => 366,
+        'hard_max_window_days' => 1096,
+        'max_sparkline_buckets' => 14,
+        'max_group_comparison_groups' => 100,
+        'max_row_matcher_keys' => 250,
+        'default_infinity_cap_percent' => 999.9,
+    ],
 ];

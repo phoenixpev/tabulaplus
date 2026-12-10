@@ -9,6 +9,7 @@ use Carbon\CarbonInterface;
 use DateTimeZone;
 use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Database\Query\Builder as QueryBuilder;
+use Tabula\Enums\ComparisonMode;
 use Tabula\Support\JsonPathSql;
 use Tabula\Views\Modes\TableViewMode;
 use Throwable;
@@ -656,14 +657,188 @@ final class DateWindowResolver
         }
 
         $resolved = self::resolve($context, $viewMode);
-        $dateColumn = $resolved['date_column'];
-        $utcStart = $resolved['utc_start']->toDateTimeString();
-        $utcEnd = $resolved['utc_end']->toDateTimeString();
+        self::applyExplicitBoundsToQuery($query, $resolved['date_column'], $resolved['utc_start'], $resolved['utc_end']);
+    }
+
+    /**
+     * Resolve timezone-aware, DST-safe, month-end-safe, and leap-year-safe local and UTC bounds for comparisons.
+     *
+     * @param  'date_filter'|'date_window'|'default_window'  $source
+     * @return array{
+     *     mode: string,
+     *     date_column: string,
+     *     source: 'date_filter'|'date_window'|'default_window',
+     *     current_start: string,
+     *     current_end: string,
+     *     current_label: string,
+     *     current_utc_start: CarbonImmutable,
+     *     current_utc_end: CarbonImmutable,
+     *     compare_start: string,
+     *     compare_end: string,
+     *     compare_label: string,
+     *     compare_utc_start: CarbonImmutable,
+     *     compare_utc_end: CarbonImmutable,
+     *     span_days: int,
+     * }
+     */
+    public static function resolveComparisonWindow(
+        CarbonImmutable $currentStartLocal,
+        CarbonImmutable $currentEndLocal,
+        ComparisonMode $mode,
+        string $dateColumn,
+        string $source,
+        ?string $customStartRaw = null,
+        ?string $customEndRaw = null,
+        ?int $customOffsetDays = null,
+    ): array {
+        $tz = self::resolveTimezone($currentStartLocal->getTimezone()->getName());
+        $startDay = $currentStartLocal->setTimezone($tz)->startOfDay();
+        $endDay = $currentEndLocal->setTimezone($tz)->endOfDay();
+
+        if ($endDay->lt($startDay)) {
+            $endDay = $startDay->endOfDay();
+        }
+
+        $startNoon = CarbonImmutable::create($startDay->year, $startDay->month, $startDay->day, 12, 0, 0, $tz)
+            ?? $startDay->setTime(12, 0, 0);
+        $endNoon = CarbonImmutable::create($endDay->year, $endDay->month, $endDay->day, 12, 0, 0, $tz)
+            ?? $endDay->setTime(12, 0, 0);
+
+        $isFullMonth = $startNoon->isStartOfMonth() && $endNoon->isSameDay($startNoon->endOfMonth());
+        $isFullQuarter = $startNoon->isSameDay($startNoon->startOfQuarter()) && $endNoon->isSameDay($startNoon->endOfQuarter());
+        $isFullYear = $startNoon->month === 1
+            && $startNoon->day === 1
+            && $endNoon->month === 12
+            && $endNoon->day === 31
+            && $startNoon->year === $endNoon->year;
+        $spanDays = max(1, self::countInclusiveCalendarDays($startNoon, $endNoon));
+
+        if ($mode === ComparisonMode::Custom) {
+            $parsedCustomStart = $customStartRaw !== null ? self::parseStrictIsoDate($customStartRaw, $tz) : null;
+            $parsedCustomEnd = $customEndRaw !== null ? self::parseStrictIsoDate($customEndRaw, $tz) : null;
+
+            if ($parsedCustomStart !== null && $parsedCustomEnd !== null) {
+                $compStartNoon = CarbonImmutable::create($parsedCustomStart->year, $parsedCustomStart->month, $parsedCustomStart->day, 12, 0, 0, $tz)
+                    ?? $parsedCustomStart->setTime(12, 0, 0);
+                $compEndNoon = CarbonImmutable::create($parsedCustomEnd->year, $parsedCustomEnd->month, $parsedCustomEnd->day, 12, 0, 0, $tz)
+                    ?? $parsedCustomEnd->setTime(12, 0, 0);
+
+                if ($compEndNoon->lt($compStartNoon)) {
+                    $compEndNoon = $compStartNoon;
+                }
+            } elseif ($customOffsetDays !== null && $customOffsetDays > 0) {
+                $compStartNoon = $startNoon->subDays($customOffsetDays);
+                $compEndNoon = $endNoon->subDays($customOffsetDays);
+            } else {
+                $compStartNoon = $startNoon->subDays($spanDays);
+                $compEndNoon = $startNoon->subDay();
+            }
+        } elseif ($mode === ComparisonMode::MonthOverMonth) {
+            if ($isFullMonth) {
+                $compStartNoon = $startNoon->subMonthNoOverflow()->startOfMonth()->setTime(12, 0, 0);
+                $compEndNoon = $compStartNoon->endOfMonth()->setTime(12, 0, 0);
+            } else {
+                $compStartNoon = $startNoon->subMonthNoOverflow();
+                $compEndNoon = $endNoon->subMonthNoOverflow();
+            }
+        } elseif ($mode === ComparisonMode::QuarterOverQuarter) {
+            if ($isFullQuarter) {
+                $compStartNoon = $startNoon->subMonthsNoOverflow(3)->startOfQuarter()->setTime(12, 0, 0);
+                $compEndNoon = $compStartNoon->endOfQuarter()->setTime(12, 0, 0);
+            } else {
+                $compStartNoon = $startNoon->subMonthsNoOverflow(3);
+                $compEndNoon = $endNoon->subMonthsNoOverflow(3);
+            }
+        } elseif ($mode === ComparisonMode::YearOverYear) {
+            if ($isFullMonth) {
+                $compStartNoon = $startNoon->subYearNoOverflow()->startOfMonth()->setTime(12, 0, 0);
+                $compEndNoon = $compStartNoon->endOfMonth()->setTime(12, 0, 0);
+            } else {
+                $compStartNoon = $startNoon->subYearNoOverflow();
+                $compEndNoon = $endNoon->subYearNoOverflow();
+            }
+        } else {
+            if ($isFullMonth) {
+                $compStartNoon = $startNoon->subMonthNoOverflow()->startOfMonth()->setTime(12, 0, 0);
+                $compEndNoon = $compStartNoon->endOfMonth()->setTime(12, 0, 0);
+            } elseif ($isFullQuarter) {
+                $compStartNoon = $startNoon->subMonthsNoOverflow(3)->startOfQuarter()->setTime(12, 0, 0);
+                $compEndNoon = $compStartNoon->endOfQuarter()->setTime(12, 0, 0);
+            } elseif ($isFullYear) {
+                $compStartNoon = $startNoon->subYearNoOverflow()->startOfYear()->setTime(12, 0, 0);
+                $compEndNoon = $compStartNoon->endOfYear()->setTime(12, 0, 0);
+            } else {
+                $compStartNoon = $startNoon->subDays($spanDays);
+                $compEndNoon = $startNoon->subDay();
+            }
+        }
+
+        $compareStartLocal = $compStartNoon->startOfDay();
+        $compareEndLocal = $compEndNoon->endOfDay();
+
+        return [
+            'mode' => $mode->value,
+            'date_column' => $dateColumn,
+            'source' => $source,
+            'current_start' => $startDay->toDateString(),
+            'current_end' => $endDay->toDateString(),
+            'current_label' => self::formatComparisonWindowLabel($startDay, $endDay),
+            'current_utc_start' => $startDay->startOfDay()->setMicrosecond(0)->utc(),
+            'current_utc_end' => $endDay->endOfDay()->setMicrosecond(0)->utc(),
+            'compare_start' => $compareStartLocal->toDateString(),
+            'compare_end' => $compareEndLocal->toDateString(),
+            'compare_label' => self::formatComparisonWindowLabel($compareStartLocal, $compareEndLocal),
+            'compare_utc_start' => $compareStartLocal->setMicrosecond(0)->utc(),
+            'compare_utc_end' => $compareEndLocal->setMicrosecond(0)->utc(),
+            'span_days' => $spanDays,
+        ];
+    }
+
+    /**
+     * Apply explicit UTC timestamp or local calendar-date bounds to a standard, qualified, or JSON-path SQL column.
+     */
+    public static function applyExplicitBoundsToQuery(
+        ?object $query,
+        string $dateColumn,
+        CarbonImmutable $utcStart,
+        CarbonImmutable $utcEnd,
+        bool $useWhereDate = false,
+        ?string $localStart = null,
+        ?string $localEnd = null,
+    ): void {
+        if (! $query instanceof EloquentBuilder && ! $query instanceof QueryBuilder) {
+            return;
+        }
+
+        if ($useWhereDate) {
+            $startDate = $localStart ?? $utcStart->toDateString();
+            $endDate = $localEnd ?? $utcEnd->toDateString();
+
+            if (JsonPathSql::isJsonPath($dateColumn)) {
+                $expr = JsonPathSql::expression($query, $dateColumn);
+                $query->whereDate($expr, '>=', $startDate);
+                $query->whereDate($expr, '<=', $endDate);
+
+                return;
+            }
+
+            $column = $query instanceof EloquentBuilder
+                ? $query->getModel()->qualifyColumn($dateColumn)
+                : $dateColumn;
+
+            $query->whereDate($column, '>=', $startDate);
+            $query->whereDate($column, '<=', $endDate);
+
+            return;
+        }
+
+        $utcStartStr = $utcStart->setMicrosecond(0)->utc()->toDateTimeString();
+        $utcEndStr = $utcEnd->setMicrosecond(0)->utc()->toDateTimeString();
 
         if (JsonPathSql::isJsonPath($dateColumn)) {
             $expr = JsonPathSql::extract($query, $dateColumn);
-            $query->whereRaw("{$expr} >= ?", [$utcStart]);
-            $query->whereRaw("{$expr} <= ?", [$utcEnd]);
+            $query->whereRaw("{$expr} >= ?", [$utcStartStr]);
+            $query->whereRaw("{$expr} <= ?", [$utcEndStr]);
 
             return;
         }
@@ -672,8 +847,8 @@ final class DateWindowResolver
             ? $query->getModel()->qualifyColumn($dateColumn)
             : $dateColumn;
 
-        $query->where($column, '>=', $utcStart);
-        $query->where($column, '<=', $utcEnd);
+        $query->where($column, '>=', $utcStartStr);
+        $query->where($column, '<=', $utcEndStr);
     }
 
     public static function applyOverlapRangeToQuery(
@@ -856,6 +1031,23 @@ final class DateWindowResolver
                 ? $endLocal->startOfMonth()->startOfDay()
                 : $endLocal->subMonthNoOverflow()->addDay()->startOfDay(),
         };
+    }
+
+    private static function formatComparisonWindowLabel(CarbonImmutable $startLocal, CarbonImmutable $endLocal): string
+    {
+        if ($startLocal->isStartOfMonth() && $endLocal->isSameDay($startLocal->endOfMonth())) {
+            return $startLocal->format('F Y');
+        }
+
+        if ($startLocal->isSameDay($startLocal->startOfQuarter()) && $endLocal->isSameDay($startLocal->endOfQuarter())) {
+            return sprintf('Q%d %s', $startLocal->quarter, $startLocal->format('Y'));
+        }
+
+        if ($startLocal->month === 1 && $startLocal->day === 1 && $endLocal->month === 12 && $endLocal->day === 31 && $startLocal->year === $endLocal->year) {
+            return $startLocal->format('Y');
+        }
+
+        return self::formatRangeLabel($startLocal, $endLocal);
     }
 
     private static function formatRangeLabel(CarbonImmutable $startLocal, CarbonImmutable $endLocal): string

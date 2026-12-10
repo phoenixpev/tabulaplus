@@ -17,6 +17,7 @@ use ReflectionNamedType;
 use Tabula\Actions\SelectionConfig;
 use Tabula\Ai\AiConfig;
 use Tabula\Columns\ColumnSet;
+use Tabula\Comparison\PeriodComparisonConfig;
 use Tabula\Contracts\CustomFieldProvider;
 use Tabula\Contracts\TablePlugin;
 use Tabula\CustomFields\CustomFieldsConfig;
@@ -243,6 +244,8 @@ class TableConfig
     private ?Closure $reorderAuthorize = null;
 
     private ?Closure $reorderSaveUsing = null;
+
+    protected ?PeriodComparisonConfig $periodComparison = null;
 
     private bool $reorderAllowWhileFiltered = false;
 
@@ -1759,6 +1762,34 @@ class TableConfig
     public function getAiConfig(): ?AiConfig
     {
         return $this->aiConfig;
+    }
+
+    /**
+     * Configure opt-in Period-over-Period Comparison Overlay (MoM / QoQ / YoY / custom bounds).
+     *
+     * @param  PeriodComparisonConfig|(Closure(PeriodComparisonConfig): mixed)|null  $config
+     */
+    public function periodComparison(PeriodComparisonConfig|Closure|null $config): self
+    {
+        if ($config instanceof Closure) {
+            $instance = $this->periodComparison ?? PeriodComparisonConfig::make();
+            $returned = $config($instance);
+            $this->periodComparison = $returned instanceof PeriodComparisonConfig ? $returned : $instance;
+        } else {
+            $this->periodComparison = $config;
+        }
+
+        return $this;
+    }
+
+    public function getPeriodComparisonConfig(): ?PeriodComparisonConfig
+    {
+        return $this->periodComparison;
+    }
+
+    public function allowsPeriodComparison(): bool
+    {
+        return $this->periodComparison !== null;
     }
 
     /**

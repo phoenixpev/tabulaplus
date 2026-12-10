@@ -266,6 +266,9 @@ final readonly class TableExecutionContext
             dateStart: is_string($raw['date_start'] ?? null) && $raw['date_start'] !== '' ? $raw['date_start'] : null,
             dateEnd: is_string($raw['date_end'] ?? null) && $raw['date_end'] !== '' ? $raw['date_end'] : null,
             datePeriod: is_string($raw['date_period'] ?? null) && $raw['date_period'] !== '' ? $raw['date_period'] : null,
+            compare: is_string($raw['compare'] ?? null) && trim($raw['compare']) !== '' ? strtolower(trim($raw['compare'])) : null,
+            compareStart: is_string($raw['compare_start'] ?? null) && trim($raw['compare_start']) !== '' ? trim($raw['compare_start']) : null,
+            compareEnd: is_string($raw['compare_end'] ?? null) && trim($raw['compare_end']) !== '' ? trim($raw['compare_end']) : null,
         );
     }
 

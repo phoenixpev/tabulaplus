@@ -19,8 +19,10 @@ use Tabula\AbstractTable;
 use Tabula\Columns\Column;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Drivers\State\StateManager;
+use Tabula\Enums\ComparisonMode;
 use Tabula\Enums\PaginationMode;
 use Tabula\Filters\BooleanFilter;
+use Tabula\Filters\DateRangeFilter;
 use Tabula\Filters\Filter;
 use Tabula\Filters\FilterPreset;
 use Tabula\Filters\SelectFilter;
@@ -62,6 +64,9 @@ final class TableRequestValidator
         'calendar_end',
         'date_period',
         'view_options',
+        'compare',
+        'compare_start',
+        'compare_end',
     ];
 
     public function __construct(
@@ -157,7 +162,12 @@ final class TableRequestValidator
         $unknownViewOptionKeys = $this->normalizeViewOptionsForValidation($rawInput, $modeOptionRules, $config);
 
         $effectivePerPage = $this->resolveEffectivePerPage($rawInput, $perPageConfig['options'], $perPageConfig['default']);
-        $validator = $this->makeValidator($rawInput, $rules, $unknownFilterKeys, $config, $effectivePerPage, $unknownViewOptionKeys);
+        $comparisonConfig = $config->getPeriodComparisonConfig();
+        $comparisonMaxDays = ($comparisonConfig !== null && $comparisonConfig->isAuthorized($request))
+            ? $comparisonConfig->getMaxWindowDays()
+            : null;
+        $comparisonTimezone = $config->resolveTimezone($request);
+        $validator = $this->makeValidator($rawInput, $rules, $unknownFilterKeys, $config, $effectivePerPage, $unknownViewOptionKeys, $comparisonMaxDays, $comparisonTimezone);
 
         if ($validator->fails()) {
             if (! $isWebPageVisit) {
@@ -239,7 +249,12 @@ final class TableRequestValidator
         $unknownViewOptionKeys = $this->normalizeViewOptionsForValidation($rawInput, $modeOptionRules, $config);
 
         $effectivePerPage = $this->resolveEffectivePerPage($rawInput, $perPageConfig['options'], $perPageConfig['default']);
-        $validator = $this->makeValidator($rawInput, $rules, $unknownFilterKeys, $config, $effectivePerPage, $unknownViewOptionKeys);
+        $comparisonConfig = $config->getPeriodComparisonConfig();
+        $comparisonMaxDays = ($comparisonConfig !== null && $comparisonConfig->isAuthorized($request))
+            ? $comparisonConfig->getMaxWindowDays()
+            : null;
+        $comparisonTimezone = $config->resolveTimezone($request);
+        $validator = $this->makeValidator($rawInput, $rules, $unknownFilterKeys, $config, $effectivePerPage, $unknownViewOptionKeys, $comparisonMaxDays, $comparisonTimezone);
 
         if ($validator->fails()) {
             throw new ValidationException($validator);
@@ -291,6 +306,9 @@ final class TableRequestValidator
             rangeOffset: $state->rangeOffset,
             rangeLimit: $state->rangeLimit,
             viewOptions: $state->viewOptions,
+            compare: $state->compare,
+            compareStart: $state->compareStart,
+            compareEnd: $state->compareEnd,
         );
     }
 
@@ -709,6 +727,36 @@ final class TableRequestValidator
             }
         }
 
+        $comparisonConfig = $config->getPeriodComparisonConfig();
+
+        if ($comparisonConfig !== null && $comparisonConfig->isAuthorized($request)) {
+            if (isset($normalized['compare']) && is_string($normalized['compare'])) {
+                $compareMode = $normalized['compare'];
+
+                if ($compareMode === ComparisonMode::Off->value || $comparisonConfig->allowsMode($compareMode)) {
+                    $sanitized['compare'] = $compareMode;
+                }
+            }
+
+            if (($sanitized['compare'] ?? null) === ComparisonMode::Custom->value) {
+                $tz = $config->resolveTimezone($request);
+                $rawCStart = is_string($normalized['compare_start'] ?? null) ? $normalized['compare_start'] : null;
+                $rawCEnd = is_string($normalized['compare_end'] ?? null) ? $normalized['compare_end'] : null;
+                $parsedCStart = $rawCStart !== null ? DateWindowResolver::parseStrictIsoDate($rawCStart, $tz) : null;
+                $parsedCEnd = $rawCEnd !== null ? DateWindowResolver::parseStrictIsoDate($rawCEnd, $tz) : null;
+
+                if (
+                    $parsedCStart !== null
+                    && $parsedCEnd !== null
+                    && ! $parsedCEnd->lt($parsedCStart)
+                    && DateWindowResolver::countInclusiveCalendarDays($parsedCStart, $parsedCEnd) <= $comparisonConfig->getMaxWindowDays()
+                ) {
+                    $sanitized['compare_start'] = $parsedCStart->toDateString();
+                    $sanitized['compare_end'] = $parsedCEnd->toDateString();
+                }
+            }
+        }
+
         return $sanitized;
     }
 
@@ -1037,7 +1085,7 @@ final class TableRequestValidator
      */
     private function normalizeRawInput(array $input, array $visibleFilters, bool $isVirtualized = false): array
     {
-        $scalarKeys = ['page', 'cursor', 'per_page', 'tab', 'group_by', 'view', 'mode', 'date_start', 'calendar_start', 'date_end', 'calendar_end', 'date_period'];
+        $scalarKeys = ['page', 'cursor', 'per_page', 'tab', 'group_by', 'view', 'mode', 'date_start', 'calendar_start', 'date_end', 'calendar_end', 'date_period', 'compare', 'compare_start', 'compare_end'];
 
         if ($isVirtualized) {
             $scalarKeys[] = 'range_offset';
@@ -1047,6 +1095,18 @@ final class TableRequestValidator
         foreach ($scalarKeys as $scalarKey) {
             if (array_key_exists($scalarKey, $input) && $input[$scalarKey] === '') {
                 $input[$scalarKey] = null;
+            }
+        }
+
+        if (array_key_exists('compare', $input) && is_string($input['compare'])) {
+            $trimmedCompare = strtolower(trim($input['compare']));
+            $input['compare'] = $trimmedCompare === '' ? null : $trimmedCompare;
+        }
+
+        foreach (['compare_start', 'compare_end'] as $compareDateKey) {
+            if (array_key_exists($compareDateKey, $input) && is_string($input[$compareDateKey])) {
+                $trimmedCompareDate = trim($input[$compareDateKey]);
+                $input[$compareDateKey] = $trimmedCompareDate === '' ? null : $trimmedCompareDate;
             }
         }
 
@@ -1314,6 +1374,20 @@ final class TableRequestValidator
             }
         }
 
+        $comparisonConfig = $config->getPeriodComparisonConfig();
+
+        if ($comparisonConfig !== null && $comparisonConfig->isAuthorized($request)) {
+            $rules['compare'] = ['nullable', 'string', Rule::in([ComparisonMode::Off->value, ...$comparisonConfig->getAllowedModeValues()])];
+            $rules['compare_start'] = ['nullable', 'date_format:Y-m-d'];
+            $compareEndRules = ['nullable', 'date_format:Y-m-d'];
+
+            if (isset($rawInput['compare_start']) && is_string($rawInput['compare_start']) && $rawInput['compare_start'] !== '') {
+                $compareEndRules[] = 'after_or_equal:compare_start';
+            }
+
+            $rules['compare_end'] = $compareEndRules;
+        }
+
         return $rules;
     }
 
@@ -1420,6 +1494,8 @@ final class TableRequestValidator
         ?TableConfig $config = null,
         int $effectivePerPage = 1,
         array $unknownViewOptionKeys = [],
+        ?int $comparisonMaxWindowDays = null,
+        string $comparisonTimezone = 'UTC',
     ): \Illuminate\Validation\Validator {
         $validator = Validator::make($rawInput, $rules);
         $guardrails = $config?->resolveGuardrails();
@@ -1444,7 +1520,7 @@ final class TableRequestValidator
         $safeMaxOffset = PHP_INT_MAX - max(1, $effectiveRangeLimit);
         $safeMaxPage = intdiv(PHP_INT_MAX, max(1, $effectivePerPage));
 
-        $validator->after(static function (\Illuminate\Validation\Validator $v) use ($rawInput, $unknownFilterKeys, $unknownViewOptionKeys, $guardrails, $isUnpaginated, $isVirtualized, $safeMaxOffset, $safeMaxPage): void {
+        $validator->after(static function (\Illuminate\Validation\Validator $v) use ($rawInput, $unknownFilterKeys, $unknownViewOptionKeys, $guardrails, $isUnpaginated, $isVirtualized, $safeMaxOffset, $safeMaxPage, $comparisonMaxWindowDays, $comparisonTimezone): void {
             foreach ($unknownFilterKeys as $unknownKey) {
                 $v->errors()->add("filters.{$unknownKey}", "Unknown filter [{$unknownKey}].");
             }
@@ -1549,6 +1625,24 @@ final class TableRequestValidator
                     }
                 }
             }
+
+            if ($comparisonMaxWindowDays !== null && ($rawInput['compare'] ?? null) === ComparisonMode::Custom->value) {
+                $cStartRaw = $rawInput['compare_start'] ?? null;
+                $cEndRaw = $rawInput['compare_end'] ?? null;
+
+                if (is_string($cStartRaw) && is_string($cEndRaw) && ! $v->errors()->has('compare_start') && ! $v->errors()->has('compare_end')) {
+                    $parsedStart = DateWindowResolver::parseStrictIsoDate($cStartRaw, $comparisonTimezone);
+                    $parsedEnd = DateWindowResolver::parseStrictIsoDate($cEndRaw, $comparisonTimezone);
+
+                    if ($parsedStart !== null && $parsedEnd !== null && ! $parsedEnd->lt($parsedStart)) {
+                        $spanDays = DateWindowResolver::countInclusiveCalendarDays($parsedStart, $parsedEnd);
+
+                        if ($spanDays > $comparisonMaxWindowDays) {
+                            $v->errors()->add('compare_end', "The custom comparison window must not exceed {$comparisonMaxWindowDays} days.");
+                        }
+                    }
+                }
+            }
         });
 
         return $validator;
@@ -1632,6 +1726,11 @@ final class TableRequestValidator
             unset($cleaned['view_options'][$unknownOptKey]);
         }
 
+        $comparisonConfig = $config->getPeriodComparisonConfig();
+        $comparisonMaxDays = ($comparisonConfig !== null && $comparisonConfig->isAuthorized($request))
+            ? $comparisonConfig->getMaxWindowDays()
+            : null;
+        $comparisonTimezone = $config->resolveTimezone($request);
         $resolvedDefaultPerPage = max(1, $defaultPerPage ?? TableViewMode::resolvePerPageConfig($config, $targetMode)['default']);
         $retry = $this->makeValidator(
             $cleaned,
@@ -1639,6 +1738,9 @@ final class TableRequestValidator
             [],
             $config,
             $this->resolveEffectivePerPage($cleaned, $allowedPerPageOptions, $resolvedDefaultPerPage),
+            [],
+            $comparisonMaxDays,
+            $comparisonTimezone,
         );
 
         if ($retry->fails()) {
@@ -1649,6 +1751,9 @@ final class TableRequestValidator
                 [],
                 $config,
                 $this->resolveEffectivePerPage($cleaned, $allowedPerPageOptions, $resolvedDefaultPerPage),
+                [],
+                $comparisonMaxDays,
+                $comparisonTimezone,
             );
         }
 
@@ -1750,6 +1855,22 @@ final class TableRequestValidator
 
             if ($collapseFilters && preg_match('/^filters\.([^.]+)/', $failedKey, $matches) === 1) {
                 unset($input['filters'][$matches[1]]);
+
+                continue;
+            }
+
+            if ($failedKey === 'compare') {
+                unset($input['compare'], $input['compare_start'], $input['compare_end']);
+
+                continue;
+            }
+
+            if ($failedKey === 'compare_start' || $failedKey === 'compare_end') {
+                unset($input['compare_start'], $input['compare_end']);
+
+                if (($input['compare'] ?? null) === ComparisonMode::Custom->value) {
+                    unset($input['compare']);
+                }
 
                 continue;
             }
@@ -1911,6 +2032,70 @@ final class TableRequestValidator
             }
         }
 
+        $comparisonConfig = $config->getPeriodComparisonConfig();
+        $compare = null;
+        $compareStart = null;
+        $compareEnd = null;
+
+        if ($comparisonConfig !== null && $comparisonConfig->isAuthorized($request)) {
+            $defaultComparisonMode = $comparisonConfig->getDefaultMode();
+
+            if (array_key_exists('compare', $validated) && is_string($validated['compare']) && $validated['compare'] !== '') {
+                $submittedCompare = $validated['compare'];
+
+                if ($submittedCompare === ComparisonMode::Off->value) {
+                    $compare = $defaultComparisonMode !== ComparisonMode::Off
+                        ? ComparisonMode::Off->value
+                        : null;
+                } else {
+                    $compare = $submittedCompare;
+                }
+            } elseif ($defaultComparisonMode !== ComparisonMode::Off) {
+                $compare = $defaultComparisonMode->value;
+            }
+
+            if ($compare === ComparisonMode::Custom->value) {
+                $cStart = isset($validated['compare_start']) && is_string($validated['compare_start']) && $validated['compare_start'] !== ''
+                    ? $validated['compare_start']
+                    : null;
+                $cEnd = isset($validated['compare_end']) && is_string($validated['compare_end']) && $validated['compare_end'] !== ''
+                    ? $validated['compare_end']
+                    : null;
+
+                if ($cStart !== null && $cEnd !== null) {
+                    $compareStart = $cStart;
+                    $compareEnd = $cEnd;
+                }
+            }
+
+            if (
+                $compare !== null
+                && $compare !== ComparisonMode::Off->value
+                && $comparisonConfig->getDefaultWindow() !== null
+                && ! $isDatePaginated
+            ) {
+                $linkedDateFilter = $this->resolveLinkedDateRangeFilter($visibleFilters, $comparisonConfig->getDateFilterKey());
+
+                if ($linkedDateFilter !== null) {
+                    $linkedKey = $linkedDateFilter->getKey();
+                    $currentFilterVal = $filters[$linkedKey] ?? null;
+                    $isEmptyFilter = $currentFilterVal === null
+                        || $currentFilterVal === ''
+                        || $currentFilterVal === []
+                        || (
+                            is_array($currentFilterVal)
+                            && empty($currentFilterVal['from'])
+                            && empty($currentFilterVal['to'])
+                            && empty($currentFilterVal['preset'])
+                        );
+
+                    if ($isEmptyFilter) {
+                        $filters[$linkedKey] = ['preset' => $comparisonConfig->getDefaultWindow()->value];
+                    }
+                }
+            }
+        }
+
         return new TableQueryState(
             page: $page,
             cursor: $cursor,
@@ -1931,7 +2116,38 @@ final class TableRequestValidator
             rangeOffset: $rangeOffset,
             rangeLimit: $rangeLimit,
             viewOptions: $viewOptions,
+            compare: $compare,
+            compareStart: $compareStart,
+            compareEnd: $compareEnd,
         );
+    }
+
+    /**
+     * Resolve the DateRangeFilter linked to PeriodComparisonConfig by explicit key or unique visible DateRangeFilter.
+     *
+     * @param  list<Filter<Model>>  $visibleFilters
+     */
+    private function resolveLinkedDateRangeFilter(array $visibleFilters, ?string $preferredKey): ?DateRangeFilter
+    {
+        $dateFilters = [];
+
+        foreach ($visibleFilters as $filter) {
+            if (! $filter instanceof DateRangeFilter) {
+                continue;
+            }
+
+            if ($preferredKey !== null && $filter->getKey() === $preferredKey) {
+                return $filter;
+            }
+
+            $dateFilters[] = $filter;
+        }
+
+        if ($preferredKey !== null) {
+            return null;
+        }
+
+        return count($dateFilters) === 1 ? $dateFilters[0] : null;
     }
 
     /**

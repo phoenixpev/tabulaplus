@@ -15,7 +15,12 @@ import type {
     TableRow,
 } from '../types/wire'
 import { resolveDefaultViewModeKey, resolveModePerPageConfig } from '../utils/gridPagination'
-import { areSortsEqual, isEmptyFilterValue, sanitizeViewOptions } from '../utils/queryState'
+import {
+    areSortsEqual,
+    isEmptyFilterValue,
+    isValidCalendarIsoDate,
+    sanitizeViewOptions,
+} from '../utils/queryState'
 import { createDefaultHttpClient } from './httpClient'
 import {
     createBaseTransportWriteMethods,
@@ -135,6 +140,37 @@ function buildInertiaVisitParams(
 
     if (state.date_period !== undefined && state.date_period !== null) {
         inner['date_period'] = state.date_period
+    }
+
+    const comparisonSchema =
+        schema.capabilities.period_comparison === true && schema.period_comparison?.enabled === true
+            ? schema.period_comparison
+            : null
+    if (comparisonSchema !== null) {
+        const defaultComparisonMode = comparisonSchema.default_mode
+        const compareVal = state.compare
+        const hasActiveView = state.view !== null && state.view !== ''
+        if (compareVal !== undefined && compareVal !== null) {
+            if (compareVal === 'off') {
+                if (defaultComparisonMode !== 'off' || hasActiveView) {
+                    inner['compare'] = 'off'
+                }
+            } else if (
+                compareVal === 'custom' ||
+                compareVal !== defaultComparisonMode ||
+                hasActiveView
+            ) {
+                inner['compare'] = compareVal
+            }
+        }
+        if (compareVal === 'custom' && comparisonSchema.allow_custom_range) {
+            if (isValidCalendarIsoDate(state.compare_start)) {
+                inner['compare_start'] = state.compare_start
+            }
+            if (isValidCalendarIsoDate(state.compare_end)) {
+                inner['compare_end'] = state.compare_end
+            }
+        }
     }
 
     const sanitizedViewOptions = sanitizeViewOptions(state.view_options)
