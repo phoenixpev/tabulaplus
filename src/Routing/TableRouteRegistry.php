@@ -32,6 +32,7 @@ use Tabula\Exceptions\AmbiguousTableRouteException;
 use Tabula\FrozenSnapshots\FrozenSnapshotConfig;
 use Tabula\FrozenSnapshots\FrozenSnapshotManager;
 use Tabula\History\ChangeHistoryConfig;
+use Tabula\Imports\ImportConfig;
 use Tabula\Query\TablePrefill;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
@@ -183,6 +184,9 @@ final class TableRouteRegistry
                 'export.reject',
                 'import.status',
                 'import.errors',
+                'import.profiles.store',
+                'import.profiles.update',
+                'import.profiles.destroy',
                 'lock.release',
                 'embed',
                 'attachment.preview',
@@ -216,6 +220,7 @@ final class TableRouteRegistry
                 'action.status' => 'action_status',
                 'import.template' => 'import_template',
                 'import.preview' => 'import_preview',
+                'import.profiles.index' => 'import_profiles',
                 'filter.options' => 'filter_options',
                 'row.details' => 'row_details',
                 'row.history' => 'row_history',
@@ -261,6 +266,7 @@ final class TableRouteRegistry
         $breakGlassCaps = $this->resolveBreakGlassEndpointCapabilities($table, $config, $request);
         $commentUrls = $this->resolveCommentEndpointUrls($table, $config, $request, $urls);
         $attachmentUrls = $this->resolveAttachmentEndpointUrls($table, $config, $request, $urls);
+        $importProfilesUrl = $this->resolveImportProfilesEndpointUrl($table, $config, $request, $urls['import_profiles'] ?? null);
         $aiUrls = $this->resolveAiEndpointUrls($table, $config, $request, $urls);
         $historyUrls = $this->resolveChangeHistoryEndpointUrls($table, $config, $request, $urls);
 
@@ -276,6 +282,7 @@ final class TableRouteRegistry
             'import_template' => $urls['import_template'] ?? null,
             'import_preview' => $urls['import_preview'] ?? null,
             'import' => $urls['import'] ?? null,
+            'import_profiles' => $importProfilesUrl,
             'filter_options' => $urls['filter_options'] ?? null,
             'row_details' => $urls['row_details'] ?? null,
             'comments' => $commentUrls['comments'],
@@ -341,6 +348,9 @@ final class TableRouteRegistry
                 'scoped.export.reject',
                 'scoped.import.status',
                 'scoped.import.errors',
+                'scoped.import.profiles.store',
+                'scoped.import.profiles.update',
+                'scoped.import.profiles.destroy',
                 'scoped.lock.release',
                 'scoped.attachment.preview',
                 'scoped.attachment.download',
@@ -370,6 +380,7 @@ final class TableRouteRegistry
                 'action.status' => 'action_status',
                 'import.template' => 'import_template',
                 'import.preview' => 'import_preview',
+                'import.profiles.index' => 'import_profiles',
                 'filter.options' => 'filter_options',
                 'row.details' => 'row_details',
                 'row.history' => 'row_history',
@@ -417,6 +428,7 @@ final class TableRouteRegistry
         $breakGlassCaps = $this->resolveBreakGlassEndpointCapabilities($table, $config, $request);
         $commentUrls = $this->resolveCommentEndpointUrls($table, $config, $request, $urls);
         $attachmentUrls = $this->resolveAttachmentEndpointUrls($table, $config, $request, $urls);
+        $importProfilesUrl = $this->resolveImportProfilesEndpointUrl($table, $config, $request, $urls['import_profiles'] ?? null);
         $aiUrls = $this->resolveAiEndpointUrls($table, $config, $request, $urls);
         $historyUrls = $this->resolveChangeHistoryEndpointUrls($table, $config, $request, $urls);
 
@@ -432,6 +444,7 @@ final class TableRouteRegistry
             'import_template' => $urls['import_template'] ?? null,
             'import_preview' => $urls['import_preview'] ?? null,
             'import' => $urls['import'] ?? null,
+            'import_profiles' => $importProfilesUrl,
             'filter_options' => $urls['filter_options'] ?? null,
             'row_details' => $urls['row_details'] ?? null,
             'comments' => $commentUrls['comments'],
@@ -482,6 +495,27 @@ final class TableRouteRegistry
         }
 
         return false;
+    }
+
+    private function resolveImportProfilesEndpointUrl(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        ?string $rawUrl,
+    ): ?string {
+        if ($rawUrl === null || $rawUrl === '') {
+            return null;
+        }
+
+        $importConfig = TableBuilder::resolve($table, $config, $request)->resolveImportConfig();
+
+        if (! $importConfig instanceof ImportConfig) {
+            return null;
+        }
+
+        return PolicyResolver::authorizeViewImportProfiles($importConfig, $table, $config, $request)
+            ? $rawUrl
+            : null;
     }
 
     /**
@@ -1354,6 +1388,13 @@ final class TableRouteRegistry
             $definition->endpoints['scoped.import.errors'] ?? null,
         ], true)) {
             $stripParams[] = 'importId';
+        } elseif (in_array($routeName, [
+            $definition->endpoints['import.profiles.update'] ?? null,
+            $definition->endpoints['import.profiles.destroy'] ?? null,
+            $definition->endpoints['scoped.import.profiles.update'] ?? null,
+            $definition->endpoints['scoped.import.profiles.destroy'] ?? null,
+        ], true)) {
+            $stripParams[] = 'profileId';
         } elseif (in_array($routeName, [
             $definition->endpoints['filter.options'] ?? null,
             $definition->endpoints['scoped.filter.options'] ?? null,

@@ -16,6 +16,9 @@ use Tabula\Enums\XlsxMultiSelectMode;
 use Tabula\Exports\XlsxChildSheet;
 use Tabula\Exports\XlsxLookupSheet;
 use Tabula\Exports\XlsxMatrixConfig;
+use Tabula\Imports\Ingestion\ImportIngestionConfig;
+use Tabula\Imports\Profiles\ImportMappingProfileConfig;
+use Tabula\Imports\Profiles\ImportMappingProfilePreset;
 use Tabula\Support\ContainerConfig;
 
 /**
@@ -77,6 +80,13 @@ class ImportConfig
     protected array $matrixSheets = [];
 
     protected ?bool $requireScopedAutoLookups = null;
+
+    protected ?ImportMappingProfileConfig $mappingProfileConfig = null;
+
+    /** @var list<ImportMappingProfilePreset> */
+    protected array $presetMappingProfiles = [];
+
+    protected ?ImportIngestionConfig $ingestionConfig = null;
 
     final protected function __construct()
     {
@@ -344,6 +354,75 @@ class ImportConfig
         $this->requireScopedAutoLookups = $required;
 
         return $this;
+    }
+
+    public function mappingProfiles(ImportMappingProfileConfig|bool $config = true): static
+    {
+        if ($config === false) {
+            $this->mappingProfileConfig = null;
+        } elseif ($config === true) {
+            $this->mappingProfileConfig = ImportMappingProfileConfig::make();
+        } else {
+            $this->mappingProfileConfig = $config;
+        }
+
+        return $this;
+    }
+
+    public function presetMappingProfile(ImportMappingProfilePreset $preset): static
+    {
+        $this->presetMappingProfiles[] = $preset;
+
+        return $this;
+    }
+
+    /**
+     * @param  list<ImportMappingProfilePreset>  $presets
+     */
+    public function presetMappingProfiles(array $presets): static
+    {
+        foreach ($presets as $preset) {
+            if ($preset instanceof ImportMappingProfilePreset) {
+                $this->presetMappingProfiles[] = $preset;
+            }
+        }
+
+        return $this;
+    }
+
+    public function automatedIngestion(?ImportIngestionConfig $config): static
+    {
+        $this->ingestionConfig = $config;
+
+        return $this;
+    }
+
+    public function getMappingProfileConfig(): ?ImportMappingProfileConfig
+    {
+        return $this->mappingProfileConfig;
+    }
+
+    /**
+     * @return list<ImportMappingProfilePreset>
+     */
+    public function getPresetMappingProfiles(): array
+    {
+        return $this->presetMappingProfiles;
+    }
+
+    public function hasMappingProfiles(): bool
+    {
+        return $this->mappingProfileConfig !== null || $this->presetMappingProfiles !== [];
+    }
+
+    public function getIngestionConfig(): ?ImportIngestionConfig
+    {
+        return $this->ingestionConfig;
+    }
+
+    public function hasAutomatedIngestion(): bool
+    {
+        return $this->ingestionConfig !== null;
     }
 
     /**

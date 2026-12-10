@@ -44,6 +44,8 @@ use Tabula\FrozenSnapshots\DTO\FrozenSnapshotRecord;
 use Tabula\FrozenSnapshots\FrozenSnapshotConfig;
 use Tabula\History\ChangeHistoryConfig;
 use Tabula\Imports\ImportConfig;
+use Tabula\Imports\Profiles\ImportMappingProfileManager;
+use Tabula\Imports\Profiles\Stores\DatabaseImportMappingProfileStore;
 use Tabula\Security\BreakGlass\BreakGlassRevealConfig;
 use Tabula\Support\ContainerConfig;
 use Tabula\TableConfig;
@@ -846,6 +848,97 @@ final class PolicyResolver
         }
 
         return $importConfig->isAuthorized($request);
+    }
+
+    public static function authorizeViewImportProfiles(
+        ImportConfig $importConfig,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if (! $importConfig->hasMappingProfiles() || ! self::authorizeImport($importConfig, $table, $config, $request)) {
+            return false;
+        }
+
+        $profileConfig = $importConfig->getMappingProfileConfig();
+
+        if ($profileConfig !== null && $profileConfig->hasExplicitViewAuthorize()) {
+            return $profileConfig->isViewAuthorized($request);
+        }
+
+        if ($config->usesPolicy()) {
+            return self::allows($request, $config, $table, 'viewImportProfiles');
+        }
+
+        return $profileConfig?->isViewAuthorized($request) ?? true;
+    }
+
+    public static function authorizeManageImportProfiles(
+        ImportConfig $importConfig,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if (! self::authorizeViewImportProfiles($importConfig, $table, $config, $request)) {
+            return false;
+        }
+
+        $profileConfig = $importConfig->getMappingProfileConfig();
+
+        if ($profileConfig === null || ! $profileConfig->allowsPersonal()) {
+            return false;
+        }
+
+        $container = Container::getInstance();
+        $manager = $container->bound(ImportMappingProfileManager::class)
+            ? $container->make(ImportMappingProfileManager::class)
+            : new ImportMappingProfileManager;
+        $store = $manager->resolveForTable($importConfig);
+
+        if (! $store->isServerBacked()) {
+            return false;
+        }
+
+        if ($store instanceof DatabaseImportMappingProfileStore && $request->user() === null) {
+            return false;
+        }
+
+        if ($profileConfig->hasExplicitManageAuthorize()) {
+            return $profileConfig->isManageAuthorized($request);
+        }
+
+        if ($config->usesPolicy()) {
+            return self::allows($request, $config, $table, 'manageImportProfiles');
+        }
+
+        return $profileConfig->isManageAuthorized($request);
+    }
+
+    public static function authorizeShareImportProfiles(
+        ImportConfig $importConfig,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if (! self::authorizeManageImportProfiles($importConfig, $table, $config, $request)) {
+            return false;
+        }
+
+        $profileConfig = $importConfig->getMappingProfileConfig();
+
+        if ($profileConfig === null || ! $profileConfig->allowsTeamSharing() || $request->user() === null) {
+            return false;
+        }
+
+        if ($profileConfig->hasExplicitShareAuthorize()) {
+            return $profileConfig->isShareAuthorized($request);
+        }
+
+        if ($config->usesPolicy()) {
+            return self::allows($request, $config, $table, 'shareImportProfiles');
+        }
+
+        return $profileConfig->isShareAuthorized($request);
     }
 
     public static function authorizeScheduledReports(
@@ -2223,6 +2316,8 @@ final class PolicyResolver
             if (in_array($ability, [
                 'export',
                 'import',
+                'viewImportProfiles',
+                'manageImportProfiles',
                 'scheduleExport',
                 'manageAlerts',
                 'createSnapshot',

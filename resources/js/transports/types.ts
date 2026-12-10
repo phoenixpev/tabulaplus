@@ -25,6 +25,7 @@ import type {
     ImportCommitPayload,
     ImportCommitResponse,
     ImportPreviewResponse,
+    ImportRepreviewPayload,
     ImportStatusResponse,
     IncludeSection,
     PaginationMeta,
@@ -947,13 +948,13 @@ export function createBaseTransportWriteMethods(
 
         async importPreview(
             endpoint: string,
-            formData: FormData,
+            payload: FormData | ImportRepreviewPayload,
             options?: WriteRequestOptions,
         ): Promise<ImportPreviewResponse> {
             const response = await httpClient.request<ImportPreviewResponse>({
                 url: endpoint,
                 method: 'POST',
-                body: formData,
+                body: payload,
                 ...(options?.precognition !== undefined
                     ? { precognition: options.precognition }
                     : {}),

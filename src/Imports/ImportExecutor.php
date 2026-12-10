@@ -17,11 +17,17 @@ use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Enums\ExecutionMode;
+use Tabula\Enums\ImportMatchMode;
+use Tabula\Imports\Profiles\ImportMappingProfileManager;
+use Tabula\Imports\Profiles\ImportMappingProfileResolver;
+use Tabula\Imports\Profiles\ImportProfileSanitizer;
+use Tabula\Imports\Transforms\ImportTransformValidator;
 use Tabula\Jobs\ImportTableRowsJob;
 use Tabula\Query\TableExecutionContext;
 use Tabula\Query\TableQueryState;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
+use Tabula\Security\PolicyResolver;
 use Tabula\TableConfig;
 use UnitEnum;
 
@@ -38,12 +44,19 @@ final class ImportExecutor
         private readonly ?TableRouteRegistry $routeRegistry = null,
         private readonly ImportRelationResolver $relationResolver = new ImportRelationResolver,
         private readonly ImportChildSheetResolver $childSheetResolver = new ImportChildSheetResolver,
+        private readonly ImportTransformValidator $transformValidator = new ImportTransformValidator,
+        private readonly ImportProfileSanitizer $profileSanitizer = new ImportProfileSanitizer,
+        private readonly ?ImportMappingProfileManager $profileManager = null,
+        private readonly ?ImportMappingProfileResolver $profileResolver = null,
     ) {}
 
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, string>  $mapping
      * @param  array<string, list<string>>|null  $slotMappings
+     * @param  array<string, list<array<string, mixed>>>|null  $transforms
+     * @param  array<string, string|int|float|bool|null>|null  $columnDefaults
+     * @param  array<string, string>|null  $sheetMappings
      * @return array<string, mixed>
      */
     public function commit(
@@ -55,8 +68,42 @@ final class ImportExecutor
         bool $skipInvalidRows,
         Request $request,
         ?array $slotMappings = null,
+        ?string $profileId = null,
+        ?array $transforms = null,
+        ?array $columnDefaults = null,
+        ?array $sheetMappings = null,
+        ?string $matchMode = null,
+        ?bool $canViewProfiles = null,
     ): array {
-        $execute = function () use ($table, $config, $importConfig, $importToken, $mapping, $skipInvalidRows, $request, $slotMappings): array {
+        [, $profilesAuthorized] = $this->authorizeProfilesOrFail(
+            table: $table,
+            importConfig: $importConfig,
+            request: $request,
+            config: $config,
+            canViewProfiles: $canViewProfiles,
+            profileId: $profileId,
+            transforms: $transforms,
+            columnDefaults: $columnDefaults,
+            sheetMappings: $sheetMappings,
+            matchMode: $matchMode,
+        );
+
+        $execute = function () use (
+            $table,
+            $config,
+            $importConfig,
+            $importToken,
+            $mapping,
+            $skipInvalidRows,
+            $request,
+            $slotMappings,
+            $profileId,
+            $transforms,
+            $columnDefaults,
+            $sheetMappings,
+            $matchMode,
+            $profilesAuthorized,
+        ): array {
             $metadata = $this->previewService->readMetadata($importToken);
 
             if ($metadata === null || ($metadata['table_name'] ?? null) !== $table->name()) {
@@ -101,6 +148,36 @@ final class ImportExecutor
                 ? $metadata['primary_sheet_name']
                 : null;
 
+            [
+                'profile_id' => $effectiveProfileId,
+                'transforms' => $effectiveTransforms,
+                'column_defaults' => $effectiveDefaults,
+                'sheet_mappings' => $effectiveSheetMappings,
+                'match_mode' => $effectiveMatchMode,
+            ] = $this->resolveCommitOverrides(
+                table: $table,
+                importConfig: $importConfig,
+                metadata: $metadata,
+                request: $request,
+                profileId: $profileId,
+                transforms: $transforms,
+                columnDefaults: $columnDefaults,
+                sheetMappings: $sheetMappings,
+                matchMode: $matchMode,
+                config: $config,
+                canViewProfiles: $profilesAuthorized,
+            );
+
+            if (! $profilesAuthorized) {
+                unset(
+                    $metadata['profile_id'],
+                    $metadata['match_mode'],
+                    $metadata['transforms'],
+                    $metadata['column_defaults'],
+                    $metadata['sheet_mappings'],
+                );
+            }
+
             $evaluation = $this->previewService->evaluateRows(
                 importConfig: $importConfig,
                 headers: $headers,
@@ -110,6 +187,11 @@ final class ImportExecutor
                 slotMappings: $effectiveSlotMappings,
                 companionSheets: $companionSheets,
                 table: $table,
+                transforms: $effectiveTransforms,
+                columnDefaults: $effectiveDefaults,
+                sheetMappings: $effectiveSheetMappings,
+                matchMode: $effectiveMatchMode,
+                timezone: $config->resolveTimezone($request),
             );
             $disk = $this->previewService->disk();
             $ttlMinutes = $this->previewService->ttlMinutes();
@@ -153,15 +235,39 @@ final class ImportExecutor
             $isQueued = $mode === ExecutionMode::Queued
                 || ($mode === ExecutionMode::Auto && $validCount > $importConfig->getQueueThreshold());
 
+            if ($profilesAuthorized) {
+                if ($effectiveProfileId !== null) {
+                    $metadata['profile_id'] = $effectiveProfileId;
+                }
+
+                if ($effectiveMatchMode !== ImportMatchMode::Upsert) {
+                    $metadata['match_mode'] = $effectiveMatchMode->value;
+                }
+
+                if ($effectiveTransforms !== []) {
+                    $metadata['transforms'] = $effectiveTransforms;
+                }
+
+                if ($effectiveDefaults !== []) {
+                    $metadata['column_defaults'] = $effectiveDefaults;
+                }
+
+                if ($effectiveSheetMappings !== []) {
+                    $metadata['sheet_mappings'] = $effectiveSheetMappings;
+                }
+            }
+
             if (! $isQueued) {
                 $imported = 0;
                 $updated = 0;
                 $chunkSize = max(1, $importConfig->getChunkSize());
 
                 foreach (array_chunk($validRows, $chunkSize) as $chunk) {
-                    $counts = $this->persistChunk($table, $importConfig, $chunk, $request);
+                    $chunkSkipped = 0;
+                    $counts = $this->persistChunk($table, $importConfig, $chunk, $request, $effectiveMatchMode, $chunkSkipped);
                     $imported += $counts['imported'];
                     $updated += $counts['updated'];
+                    $skippedCount += $chunkSkipped;
                 }
 
                 if ($externalParents !== []) {
@@ -184,6 +290,8 @@ final class ImportExecutor
                 $metadata['raw_rows'] = [];
                 $metadata['expires_at'] = CarbonImmutable::now()->addMinutes($ttlMinutes)->toIso8601String();
                 $this->previewService->writeMetadata($disk, $importToken, $metadata);
+
+                $this->recordProfileUsage($importConfig, $effectiveProfileId);
 
                 return [
                     'http_status' => 200,
@@ -243,6 +351,8 @@ final class ImportExecutor
                 skipInvalidRows: $skipInvalidRows,
                 chunkSize: $importConfig->getChunkSize(),
                 slotMappings: $effectiveSlotMappings ?? [],
+                matchMode: $effectiveMatchMode->value,
+                profileId: $effectiveProfileId,
             );
 
             if ($importConfig->getQueueConnection() !== null) {
@@ -254,6 +364,8 @@ final class ImportExecutor
             }
 
             dispatch($job);
+
+            $this->recordProfileUsage($importConfig, $effectiveProfileId);
 
             return [
                 'http_status' => 202,
@@ -287,12 +399,18 @@ final class ImportExecutor
         ImportConfig $importConfig,
         array $chunkRows,
         Request $request,
+        ImportMatchMode $matchMode = ImportMatchMode::Upsert,
+        int &$skipped = 0,
     ): array {
         if ($chunkRows === []) {
+            $skipped = 0;
+
             return ['imported' => 0, 'updated' => 0];
         }
 
-        return DB::transaction(function () use ($table, $importConfig, $chunkRows, $request): array {
+        $chunkSkipped = 0;
+
+        $counts = DB::transaction(function () use ($table, $importConfig, $chunkRows, $request, $matchMode, &$chunkSkipped): array {
             $hasRelations = $this->configHasRelations($importConfig);
             $hasChildSheets = $this->chunkHasChildSheets($chunkRows);
             $handler = $importConfig->getHandleRow();
@@ -316,7 +434,7 @@ final class ImportExecutor
                 ? $this->childSheetResolver->prefetchChunkLookups($importConfig, $chunkRows, $request, $rootModel)
                 : [];
 
-            if ($upsertColumn !== null) {
+            if ($upsertColumn !== null && $matchMode !== ImportMatchMode::InsertOnly) {
                 $this->prefetchExistingForUpsertColumn($table, $importConfig, $chunkRows, $context);
             }
 
@@ -324,10 +442,12 @@ final class ImportExecutor
             $updated = 0;
 
             foreach ($chunkRows as $validatedRow) {
-                $action = $this->persistRowWithContext($table, $importConfig, $validatedRow, $request, $context, $childChunkContext);
+                $action = $this->persistRowWithContext($table, $importConfig, $validatedRow, $request, $context, $childChunkContext, $matchMode);
 
                 if ($action === 'updated') {
                     $updated++;
+                } elseif ($action === 'skipped') {
+                    $chunkSkipped++;
                 } else {
                     $imported++;
                 }
@@ -338,6 +458,10 @@ final class ImportExecutor
                 'updated' => $updated,
             ];
         });
+
+        $skipped = $chunkSkipped;
+
+        return $counts;
     }
 
     /**
@@ -381,7 +505,7 @@ final class ImportExecutor
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, mixed>  $validatedRow
      * @param  array<string, mixed>  $childChunkContext
-     * @return 'imported'|'updated'
+     * @return 'imported'|'updated'|'skipped'
      */
     private function persistRowWithContext(
         AbstractTable $table,
@@ -390,6 +514,7 @@ final class ImportExecutor
         Request $request,
         ?ImportChunkContext $context,
         array &$childChunkContext = [],
+        ImportMatchMode $matchMode = ImportMatchMode::Upsert,
     ): string {
         $childSheetsPayload = isset($validatedRow['_child_sheets']) && is_array($validatedRow['_child_sheets'])
             ? $validatedRow['_child_sheets']
@@ -448,7 +573,7 @@ final class ImportExecutor
         $existing = null;
         $singleUpsertNorm = null;
 
-        if ($upsertBy !== []) {
+        if ($upsertBy !== [] && $matchMode !== ImportMatchMode::InsertOnly) {
             $hasCompleteUpsertKeys = true;
 
             foreach ($upsertBy as $keyColumn) {
@@ -486,6 +611,16 @@ final class ImportExecutor
 
                     $existing = $lookupQuery->first();
                 }
+            }
+        }
+
+        if ($upsertBy !== []) {
+            if ($matchMode === ImportMatchMode::UpdateOnly && ! $existing instanceof Model) {
+                return 'skipped';
+            }
+
+            if ($matchMode === ImportMatchMode::SkipDuplicates && $existing instanceof Model) {
+                return 'skipped';
             }
         }
 
@@ -719,7 +854,7 @@ final class ImportExecutor
         }
     }
 
-    private static function normalizeUpsertKey(mixed $value): ?string
+    public static function normalizeUpsertKey(mixed $value): ?string
     {
         if ($value instanceof BackedEnum) {
             $scalar = $value->value;
@@ -740,7 +875,7 @@ final class ImportExecutor
         return $normalized === '' ? null : $normalized;
     }
 
-    private static function unwrapUpsertQueryValue(mixed $value): mixed
+    public static function unwrapUpsertQueryValue(mixed $value): mixed
     {
         if ($value instanceof BackedEnum) {
             return $value->value;
@@ -755,5 +890,246 @@ final class ImportExecutor
         }
 
         return $value;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, mixed>  $metadata
+     * @param  array<string, list<array<string, mixed>>>|null  $transforms
+     * @param  array<string, string|int|float|bool|null>|null  $columnDefaults
+     * @param  array<string, string>|null  $sheetMappings
+     * @return array{
+     *     profile_id: ?string,
+     *     transforms: array<string, list<array<string, mixed>>>,
+     *     column_defaults: array<string, string|int|float|bool|null>,
+     *     sheet_mappings: array<string, string>,
+     *     match_mode: ImportMatchMode,
+     * }
+     */
+    private function resolveCommitOverrides(
+        AbstractTable $table,
+        ImportConfig $importConfig,
+        array $metadata,
+        Request $request,
+        ?string $profileId,
+        ?array $transforms,
+        ?array $columnDefaults,
+        ?array $sheetMappings,
+        ?string $matchMode,
+        ?TableConfig $config = null,
+        ?bool $canViewProfiles = null,
+    ): array {
+        $upsertBy = $importConfig->getUpsertBy();
+        $defaultMatchMode = ImportMatchMode::defaultForUpsertBy($upsertBy);
+        [$hasConfiguredProfiles, $profilesAuthorized] = $this->authorizeProfilesOrFail(
+            table: $table,
+            importConfig: $importConfig,
+            request: $request,
+            config: $config,
+            canViewProfiles: $canViewProfiles,
+            profileId: $profileId,
+            transforms: $transforms,
+            columnDefaults: $columnDefaults,
+            sheetMappings: $sheetMappings,
+            matchMode: $matchMode,
+        );
+
+        if (! $profilesAuthorized) {
+            if (! $hasConfiguredProfiles) {
+                $this->profileSanitizer->validateOverrides(
+                    importConfig: $importConfig,
+                    request: $request,
+                    transforms: $transforms,
+                    columnDefaults: $columnDefaults,
+                    sheetMappings: $sheetMappings,
+                    matchMode: $matchMode,
+                    activeProfile: null,
+                    profileId: $profileId,
+                );
+            }
+
+            return [
+                'profile_id' => null,
+                'transforms' => [],
+                'column_defaults' => [],
+                'sheet_mappings' => [],
+                'match_mode' => $defaultMatchMode,
+            ];
+        }
+
+        $profileConfig = $importConfig->getMappingProfileConfig();
+        $validColKeys = array_map(static fn (ImportColumn $c): string => $c->getKey(), $importConfig->getColumns());
+        $validKeySet = array_flip($validColKeys);
+
+        $resolvedProfileId = match (true) {
+            $profileId === '' => null,
+            $profileId !== null => $profileId,
+            is_string($metadata['profile_id'] ?? null) && $metadata['profile_id'] !== '' => $metadata['profile_id'],
+            default => null,
+        };
+
+        $sanitizedProfile = null;
+
+        if ($resolvedProfileId !== null) {
+            $resolver = $this->profileResolver ?? new ImportMappingProfileResolver($this->profileManager ?? new ImportMappingProfileManager);
+            $found = $resolver->findVisible($table, $importConfig, $request, $resolvedProfileId);
+
+            if ($found === null) {
+                if ($profileId !== null && $profileId !== '') {
+                    throw ValidationException::withMessages([
+                        'profile_id' => ['The selected import mapping profile could not be found or is inaccessible.'],
+                    ]);
+                }
+
+                $resolvedProfileId = null;
+            } else {
+                $sanitized = $this->profileSanitizer->sanitize($found, $importConfig, $profileConfig, $request);
+                $sanitizedProfile = $sanitized['profile'];
+            }
+        }
+
+        $validatedRequest = $this->profileSanitizer->validateOverrides(
+            importConfig: $importConfig,
+            request: $request,
+            transforms: $transforms,
+            columnDefaults: $columnDefaults,
+            sheetMappings: $sheetMappings,
+            matchMode: $matchMode,
+            activeProfile: $sanitizedProfile,
+            profileId: $profileId,
+        );
+
+        $metaTransforms = null;
+        $metaDefaults = null;
+        $metaSheets = null;
+        $metaMatchMode = null;
+
+        if ($profileId === null) {
+            if ($transforms === null && is_array($metadata['transforms'] ?? null) && $metadata['transforms'] !== []) {
+                $metaTransforms = array_intersect_key($metadata['transforms'], $validKeySet);
+            }
+
+            if ($columnDefaults === null && is_array($metadata['column_defaults'] ?? null) && $metadata['column_defaults'] !== []) {
+                $metaDefaults = array_intersect_key($metadata['column_defaults'], $validKeySet);
+            }
+
+            if ($sheetMappings === null && is_array($metadata['sheet_mappings'] ?? null) && $metadata['sheet_mappings'] !== []) {
+                $validSheetTargets = [];
+
+                foreach ($importConfig->resolveChildSheets($request) as $cs) {
+                    $validSheetTargets[$cs->getKey()] = true;
+                }
+
+                foreach ($importConfig->getMatrixConfigs() as $mc) {
+                    $validSheetTargets[$mc->columnKey] = true;
+                }
+
+                $metaSheets = array_filter(
+                    $metadata['sheet_mappings'],
+                    static fn (mixed $target): bool => is_string($target) && isset($validSheetTargets[$target]),
+                );
+            }
+
+            if (($matchMode === null || $matchMode === '') && is_string($metadata['match_mode'] ?? null) && $metadata['match_mode'] !== '') {
+                $parsedMeta = ImportMatchMode::tryFrom($metadata['match_mode']);
+
+                if ($parsedMeta !== null && ($upsertBy !== [] || ! $parsedMeta->requiresUpsertBy())) {
+                    $metaMatchMode = $parsedMeta->value;
+                }
+            }
+        }
+
+        $validatedMeta = $this->profileSanitizer->validateOverrides(
+            importConfig: $importConfig,
+            request: $request,
+            transforms: $metaTransforms,
+            columnDefaults: $metaDefaults,
+            sheetMappings: $metaSheets,
+            matchMode: $metaMatchMode,
+            activeProfile: $sanitizedProfile,
+        );
+
+        $effectiveTransforms = $validatedRequest['transforms']
+            ?? $validatedMeta['transforms']
+            ?? $sanitizedProfile?->transforms
+            ?? [];
+
+        $effectiveDefaults = $validatedRequest['column_defaults']
+            ?? $validatedMeta['column_defaults']
+            ?? $sanitizedProfile?->columnDefaults
+            ?? [];
+
+        $effectiveSheetMappings = $validatedRequest['sheet_mappings']
+            ?? $validatedMeta['sheet_mappings']
+            ?? $sanitizedProfile?->sheetMappings
+            ?? [];
+
+        $effectiveMatchMode = $validatedRequest['match_mode']
+            ?? $validatedMeta['match_mode']
+            ?? $sanitizedProfile?->matchMode
+            ?? $defaultMatchMode;
+
+        return [
+            'profile_id' => $resolvedProfileId,
+            'transforms' => $effectiveTransforms,
+            'column_defaults' => $effectiveDefaults,
+            'sheet_mappings' => $effectiveSheetMappings,
+            'match_mode' => $effectiveMatchMode,
+        ];
+    }
+
+    public function recordProfileUsage(ImportConfig $importConfig, ?string $profileId): void
+    {
+        if ($profileId === null || $profileId === '' || str_starts_with($profileId, 'preset:')) {
+            return;
+        }
+
+        $manager = $this->profileManager ?? new ImportMappingProfileManager;
+        $store = $manager->resolveForTable($importConfig);
+
+        if ($store->isServerBacked()) {
+            $store->recordUsage($profileId, CarbonImmutable::now('UTC'));
+        }
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<mixed>|null  $transforms
+     * @param  array<mixed>|null  $columnDefaults
+     * @param  array<mixed>|null  $sheetMappings
+     * @return array{0: bool, 1: bool}
+     */
+    private function authorizeProfilesOrFail(
+        AbstractTable $table,
+        ImportConfig $importConfig,
+        Request $request,
+        ?TableConfig $config,
+        ?bool $canViewProfiles,
+        ?string $profileId,
+        ?array $transforms,
+        ?array $columnDefaults,
+        ?array $sheetMappings,
+        ?string $matchMode,
+    ): array {
+        $hasConfiguredProfiles = $importConfig->hasMappingProfiles();
+        $profilesAuthorized = $hasConfiguredProfiles
+            && ($canViewProfiles ?? PolicyResolver::authorizeViewImportProfiles(
+                $importConfig,
+                $table,
+                $config ?? $table->resolveConfig(),
+                $request,
+            ));
+
+        if ($hasConfiguredProfiles && ! $profilesAuthorized) {
+            ImportProfileSanitizer::assertOverridesAuthorized(
+                profileId: $profileId,
+                transforms: $transforms,
+                columnDefaults: $columnDefaults,
+                sheetMappings: $sheetMappings,
+                matchMode: $matchMode,
+            );
+        }
+
+        return [$hasConfiguredProfiles, $profilesAuthorized];
     }
 }

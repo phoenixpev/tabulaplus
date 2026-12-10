@@ -26,6 +26,8 @@ use Tabula\Imports\ImportColumn;
 use Tabula\Imports\ImportConfig;
 use Tabula\Imports\ImportExecutor;
 use Tabula\Imports\ImportPreviewService;
+use Tabula\Imports\Profiles\ImportMappingProfileData;
+use Tabula\Imports\Profiles\ImportProfileSanitizer;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
@@ -357,53 +359,115 @@ final class TableImportController
             throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
         }
 
-        $request->validate([
-            'file' => ['required', 'file'],
+        $hasMappingProfiles = $importConfig->hasMappingProfiles();
+        $canViewProfiles = $hasMappingProfiles
+            && PolicyResolver::authorizeViewImportProfiles($importConfig, $table, $config, $request);
+
+        if ($hasMappingProfiles && ! $canViewProfiles) {
+            ImportProfileSanitizer::assertRequestOverridesAuthorized($request);
+        }
+
+        [$rawInput, $explicitKeys] = $this->normalizePreviewOrCommitInput($request);
+        [$hasExplicitProfileId, $requestedProfileId] = $this->extractProfileIdParam($request);
+
+        $validated = validator($rawInput, [
+            'file' => ['required_without:import_token', 'nullable', 'file'],
+            'import_token' => ['required_without:file', 'nullable', 'string', 'regex:/^[A-Za-z0-9_-]{1,64}$/'],
+            'profile_id' => ['nullable', 'string', 'max:128'],
+            'match_mode' => ['nullable', 'string', 'in:insert_only,upsert,update_only,skip_duplicates'],
             'mapping' => ['nullable', 'array'],
             'mapping.*' => ['nullable', 'string', 'max:128'],
             'slot_mappings' => ['nullable', 'array'],
             'slot_mappings.*' => ['nullable', 'array'],
             'slot_mappings.*.*' => ['nullable', 'string', 'max:128'],
-        ]);
+            'sheet_mappings' => ['nullable', 'array'],
+            'sheet_mappings.*' => ['nullable', 'string', 'max:128'],
+            'transforms' => ['nullable', 'array'],
+            'column_defaults' => ['nullable', 'array'],
+        ])->validate();
 
-        $file = $request->file('file');
-
-        if (! $file instanceof UploadedFile) {
-            throw ValidationException::withMessages([
-                'file' => ['A valid import file is required.'],
-            ]);
-        }
-
-        $rawMapping = $request->input('mapping');
         $mapping = null;
 
-        if (is_array($rawMapping)) {
+        if (isset($explicitKeys['mapping']) && is_array($validated['mapping'] ?? null)) {
             $mapping = [];
 
-            foreach ($rawMapping as $key => $header) {
+            foreach ($validated['mapping'] as $key => $header) {
                 $mapping[(string) $key] = is_string($header) ? $header : '';
             }
         }
 
-        $slotMappings = $this->parseSlotMappingsInput($request->input('slot_mappings'));
+        $slotMappings = $this->parseSlotMappingsInput($validated['slot_mappings'] ?? null);
+        $sheetMappings = is_array($validated['sheet_mappings'] ?? null) ? $validated['sheet_mappings'] : null;
+        $transforms = is_array($validated['transforms'] ?? null) ? $validated['transforms'] : null;
+        $columnDefaults = is_array($validated['column_defaults'] ?? null) ? $validated['column_defaults'] : null;
+        $matchMode = is_string($validated['match_mode'] ?? null) && $validated['match_mode'] !== ''
+            ? $validated['match_mode']
+            : null;
         $isPrecognition = $this->isPrecognition($request);
 
-        $result = $this->previewService->preview(
-            table: $table,
-            config: $config,
-            importConfig: $importConfig,
-            file: $file,
-            request: $request,
-            requestedMapping: $mapping,
-            precognitionOnly: $isPrecognition,
-            requestedSlotMappings: $slotMappings,
-        );
+        $file = $request->file('file');
+
+        if ($file instanceof UploadedFile) {
+            $result = $this->previewService->preview(
+                table: $table,
+                config: $config,
+                importConfig: $importConfig,
+                file: $file,
+                request: $request,
+                requestedMapping: $mapping,
+                precognitionOnly: $isPrecognition,
+                requestedSlotMappings: $slotMappings,
+                requestedProfileId: $requestedProfileId,
+                requestedTransforms: $transforms,
+                requestedColumnDefaults: $columnDefaults,
+                requestedSheetMappings: $sheetMappings,
+                requestedMatchMode: $matchMode,
+                hasExplicitMapping: isset($explicitKeys['mapping']),
+                hasExplicitTransforms: isset($explicitKeys['transforms']),
+                hasExplicitColumnDefaults: isset($explicitKeys['column_defaults']),
+                hasExplicitSheetMappings: isset($explicitKeys['sheet_mappings']),
+                hasExplicitMatchMode: isset($explicitKeys['match_mode']),
+                canViewProfiles: $canViewProfiles,
+            );
+        } else {
+            $importToken = is_string($validated['import_token'] ?? null) ? $validated['import_token'] : '';
+
+            if ($importToken === '') {
+                throw ValidationException::withMessages([
+                    'file' => ['A valid import file or import_token is required.'],
+                ]);
+            }
+
+            $result = $this->previewService->repreview(
+                table: $table,
+                config: $config,
+                importConfig: $importConfig,
+                importToken: $importToken,
+                request: $request,
+                requestedProfileId: $requestedProfileId,
+                requestedMapping: $mapping,
+                requestedSlotMappings: $slotMappings,
+                requestedSheetMappings: $sheetMappings,
+                requestedTransforms: $transforms,
+                requestedColumnDefaults: $columnDefaults,
+                requestedMatchMode: $matchMode,
+                precognitionOnly: $isPrecognition,
+                hasExplicitProfileId: $hasExplicitProfileId,
+                hasExplicitMapping: isset($explicitKeys['mapping']),
+                hasExplicitSlotMappings: isset($explicitKeys['slot_mappings']),
+                hasExplicitSheetMappings: isset($explicitKeys['sheet_mappings']),
+                hasExplicitTransforms: isset($explicitKeys['transforms']),
+                hasExplicitColumnDefaults: isset($explicitKeys['column_defaults']),
+                hasExplicitMatchMode: isset($explicitKeys['match_mode']),
+                canViewProfiles: $canViewProfiles,
+            );
+        }
 
         if ($isPrecognition) {
             return $this->precognitionSuccessResponse();
         }
 
-        return response()->json($result);
+        return response()->json($this->serializePreviewEmptyMapsAsObjects($result));
     }
 
     public function store(Request $request): Response|Responsable
@@ -430,16 +494,33 @@ final class TableImportController
             throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
         }
 
-        return $this->idempotency->execute($request, $table->name(), 'import', function () use ($table, $config, $importConfig, $request): Response {
-            $validated = $request->validate([
+        $hasMappingProfiles = $importConfig->hasMappingProfiles();
+        $canViewProfiles = $hasMappingProfiles
+            && PolicyResolver::authorizeViewImportProfiles($importConfig, $table, $config, $request);
+
+        if ($hasMappingProfiles && ! $canViewProfiles) {
+            ImportProfileSanitizer::assertRequestOverridesAuthorized($request);
+        }
+
+        return $this->idempotency->execute($request, $table->name(), 'import', function () use ($table, $config, $importConfig, $request, $canViewProfiles): Response {
+            [$rawInput] = $this->normalizePreviewOrCommitInput($request);
+            [, $requestedProfileId] = $this->extractProfileIdParam($request);
+
+            $validated = validator($rawInput, [
                 'import_token' => ['required', 'string', 'regex:/^[A-Za-z0-9_-]{1,64}$/'],
                 'mapping' => ['present', 'array'],
                 'mapping.*' => ['nullable', 'string', 'max:128'],
                 'slot_mappings' => ['nullable', 'array'],
                 'slot_mappings.*' => ['nullable', 'array'],
                 'slot_mappings.*.*' => ['nullable', 'string', 'max:128'],
+                'sheet_mappings' => ['nullable', 'array'],
+                'sheet_mappings.*' => ['nullable', 'string', 'max:128'],
+                'profile_id' => ['nullable', 'string', 'max:128'],
+                'match_mode' => ['nullable', 'string', 'in:insert_only,upsert,update_only,skip_duplicates'],
+                'transforms' => ['nullable', 'array'],
+                'column_defaults' => ['nullable', 'array'],
                 'skip_invalid_rows' => ['required', 'boolean'],
-            ]);
+            ])->validate();
 
             $mapping = [];
 
@@ -448,6 +529,12 @@ final class TableImportController
             }
 
             $slotMappings = $this->parseSlotMappingsInput($validated['slot_mappings'] ?? null);
+            $sheetMappings = is_array($validated['sheet_mappings'] ?? null) ? $validated['sheet_mappings'] : null;
+            $transforms = is_array($validated['transforms'] ?? null) ? $validated['transforms'] : null;
+            $columnDefaults = is_array($validated['column_defaults'] ?? null) ? $validated['column_defaults'] : null;
+            $matchMode = is_string($validated['match_mode'] ?? null) && $validated['match_mode'] !== ''
+                ? $validated['match_mode']
+                : null;
 
             $outcome = $this->executor->commit(
                 table: $table,
@@ -458,6 +545,12 @@ final class TableImportController
                 skipInvalidRows: (bool) $validated['skip_invalid_rows'],
                 request: $request,
                 slotMappings: $slotMappings,
+                profileId: $requestedProfileId,
+                transforms: $transforms,
+                columnDefaults: $columnDefaults,
+                sheetMappings: $sheetMappings,
+                matchMode: $matchMode,
+                canViewProfiles: $canViewProfiles,
             );
 
             TableQueryEngine::markFreshWriteSession($request, $table, $config);
@@ -594,5 +687,115 @@ final class TableImportController
         }
 
         return $parsed;
+    }
+
+    /**
+     * Decode optional FormData JSON strings on preview/commit map parameters while tracking explicitly supplied keys.
+     *
+     * @return array{0: array<string, mixed>, 1: array<string, true>}
+     */
+    private function normalizePreviewOrCommitInput(Request $request): array
+    {
+        $input = $request->all();
+        $explicit = [];
+
+        foreach (['mapping', 'slot_mappings', 'sheet_mappings', 'transforms', 'column_defaults', 'match_mode', 'profile_id'] as $key) {
+            if (array_key_exists($key, $input)) {
+                $explicit[$key] = true;
+            }
+        }
+
+        foreach (['mapping', 'slot_mappings', 'sheet_mappings', 'transforms', 'column_defaults'] as $jsonKey) {
+            if (array_key_exists($jsonKey, $input) && is_string($input[$jsonKey])) {
+                $trimmed = trim($input[$jsonKey]);
+
+                if ($trimmed === '') {
+                    $input[$jsonKey] = null;
+
+                    continue;
+                }
+
+                $decoded = json_decode($trimmed, true);
+
+                if (json_last_error() !== JSON_ERROR_NONE || ! is_array($decoded)) {
+                    throw ValidationException::withMessages([
+                        $jsonKey => ["The {$jsonKey} field must be valid JSON object or array."],
+                    ]);
+                }
+
+                $input[$jsonKey] = $decoded;
+            }
+        }
+
+        return [$input, $explicit];
+    }
+
+    /**
+     * Preserve distinction between omitted profile_id (null -> auto-match) and explicit empty string '' (disable auto-match).
+     *
+     * @return array{0: bool, 1: ?string}
+     */
+    private function extractProfileIdParam(Request $request): array
+    {
+        if ($request->isJson()) {
+            $rawBody = json_decode((string) $request->getContent(), true);
+
+            if (is_array($rawBody) && array_key_exists('profile_id', $rawBody)) {
+                $raw = $rawBody['profile_id'];
+
+                if ($raw === '') {
+                    return [true, ''];
+                }
+
+                return [true, is_string($raw) && trim($raw) !== '' ? trim($raw) : null];
+            }
+
+            return [false, null];
+        }
+
+        if (! $request->exists('profile_id')) {
+            return [false, null];
+        }
+
+        $val = $request->input('profile_id');
+
+        if (is_string($val) && trim($val) !== '') {
+            return [true, trim($val)];
+        }
+
+        return [true, ''];
+    }
+
+    /**
+     * @param  array<string, mixed>  $response
+     * @return array<string, mixed>
+     */
+    private function serializePreviewEmptyMapsAsObjects(array $response): array
+    {
+        foreach (['detected_mapping', 'active_transforms', 'active_column_defaults', 'active_sheet_mappings'] as $mapKey) {
+            if (array_key_exists($mapKey, $response) && is_array($response[$mapKey])) {
+                $response[$mapKey] = ImportMappingProfileData::mapOrObject($response[$mapKey]);
+            }
+        }
+
+        if (isset($response['suggested_profiles']) && is_array($response['suggested_profiles'])) {
+            foreach ($response['suggested_profiles'] as $idx => $suggestion) {
+                if (! is_array($suggestion) || ! is_array($suggestion['profile'] ?? null)) {
+                    continue;
+                }
+
+                $profileArr = $suggestion['profile'];
+
+                foreach (['mapping', 'header_aliases', 'slot_mappings', 'sheet_mappings', 'transforms', 'column_defaults'] as $pKey) {
+                    if (array_key_exists($pKey, $profileArr) && is_array($profileArr[$pKey])) {
+                        $profileArr[$pKey] = ImportMappingProfileData::mapOrObject($profileArr[$pKey]);
+                    }
+                }
+
+                $response['suggested_profiles'][$idx]['profile'] = $profileArr;
+            }
+        }
+
+        return $response;
     }
 }
