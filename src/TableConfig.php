@@ -32,6 +32,7 @@ use Tabula\Enums\TableDensity;
 use Tabula\Enums\TransportMode;
 use Tabula\Formatting\ConditionalFormattingConfig;
 use Tabula\Formulas\FormulaColumnsConfig;
+use Tabula\FrozenSnapshots\FrozenSnapshotConfig;
 use Tabula\History\ChangeHistoryConfig;
 use Tabula\History\ChangeHistoryManager;
 use Tabula\Plugins\CustomFieldsPlugin;
@@ -159,6 +160,8 @@ class TableConfig
 
     /** @var (Closure(Request): bool)|null */
     private ?Closure $shareableSnapshotAuthorize = null;
+
+    private ?FrozenSnapshotConfig $frozenSnapshotConfig = null;
 
     private ?Closure $manageLockedViews = null;
 
@@ -1111,6 +1114,31 @@ class TableConfig
     public function getShareableSnapshotAuthorize(): ?Closure
     {
         return $this->shareableSnapshotAuthorize;
+    }
+
+    public function frozenSnapshots(FrozenSnapshotConfig|bool $config = true): self
+    {
+        if ($config === false) {
+            $this->frozenSnapshotConfig = null;
+
+            return $this;
+        }
+
+        $this->frozenSnapshotConfig = $config === true
+            ? FrozenSnapshotConfig::make()
+            : $config;
+
+        return $this;
+    }
+
+    public function getFrozenSnapshotConfig(): ?FrozenSnapshotConfig
+    {
+        return $this->frozenSnapshotConfig;
+    }
+
+    public function allowsFrozenSnapshots(): bool
+    {
+        return $this->frozenSnapshotConfig !== null && $this->frozenSnapshotConfig->isEnabled();
     }
 
     public function manageLockedViews(Closure $authorize): self

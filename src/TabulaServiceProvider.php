@@ -116,6 +116,12 @@ use Tabula\Exports\ScheduledExportManager;
 use Tabula\Formulas\FormulaEvaluator;
 use Tabula\Formulas\FormulaParser;
 use Tabula\Formulas\FormulaSqlCompiler;
+use Tabula\FrozenSnapshots\FrozenSnapshotCaptureService;
+use Tabula\FrozenSnapshots\FrozenSnapshotDiffService;
+use Tabula\FrozenSnapshots\FrozenSnapshotExporter;
+use Tabula\FrozenSnapshots\FrozenSnapshotManager;
+use Tabula\FrozenSnapshots\FrozenSnapshotReader;
+use Tabula\FrozenSnapshots\FrozenSnapshotSigner;
 use Tabula\History\ApplyApprovedRevertListener;
 use Tabula\History\ApprovalLifecycleHistoryListener;
 use Tabula\History\ChangeHistoryContext;
@@ -206,6 +212,22 @@ final class TabulaServiceProvider extends ServiceProvider
         $this->app->singleton(
             SnapshotManager::class,
             static fn (Container $app): SnapshotManager => new SnapshotManager($app->make(PreferenceManager::class)),
+        );
+
+        $this->app->singleton(
+            FrozenSnapshotManager::class,
+            static fn (Container $app): FrozenSnapshotManager => new FrozenSnapshotManager(
+                $app->make(TabulaManager::class),
+                $app->make(PreferenceManager::class),
+            ),
+        );
+        $this->app->singleton(FrozenSnapshotSigner::class);
+        $this->app->singleton(
+            FrozenSnapshotReader::class,
+            static fn (Container $app): FrozenSnapshotReader => new FrozenSnapshotReader(
+                $app->make(FrozenSnapshotManager::class),
+                $app->make(FrozenSnapshotSigner::class),
+            ),
         );
 
         $this->app->singleton(
@@ -411,6 +433,41 @@ final class TabulaServiceProvider extends ServiceProvider
                 formattingBridge: $app->make(ConditionalFormattingBridge::class),
                 snapshotManager: $app->make(SnapshotManager::class),
                 changeHistorySerializer: $app->make(ChangeHistorySerializer::class),
+            ),
+        );
+
+        $this->app->singleton(
+            FrozenSnapshotCaptureService::class,
+            static fn (Container $app): FrozenSnapshotCaptureService => new FrozenSnapshotCaptureService(
+                $app->make(FrozenSnapshotManager::class),
+                $app->make(FrozenSnapshotSigner::class),
+                $app->make(TableQueryEngine::class),
+                $app->make(TableRequestValidator::class),
+                $app->make(TablePayloadSerializer::class),
+                $app->make(ActorResolver::class),
+            ),
+        );
+
+        $this->app->singleton(
+            FrozenSnapshotExporter::class,
+            static fn (Container $app): FrozenSnapshotExporter => new FrozenSnapshotExporter(
+                $app->make(FrozenSnapshotManager::class),
+                $app->make(FrozenSnapshotSigner::class),
+                $app->make(FrozenSnapshotReader::class),
+                $app->make(ExportManager::class),
+                $app->make(ActorResolver::class),
+                $app->make(TabulaManager::class),
+            ),
+        );
+
+        $this->app->singleton(
+            FrozenSnapshotDiffService::class,
+            static fn (Container $app): FrozenSnapshotDiffService => new FrozenSnapshotDiffService(
+                $app->make(FrozenSnapshotManager::class),
+                $app->make(FrozenSnapshotSigner::class),
+                $app->make(FrozenSnapshotReader::class),
+                $app->make(TableQueryEngine::class),
+                $app->make(TableRequestValidator::class),
             ),
         );
 
@@ -948,6 +1005,7 @@ final class TabulaServiceProvider extends ServiceProvider
                     AiSchemaSanitizer::flushRequestCache($request);
                     TableAiIntentRouter::flushRequestCache($request);
                     ChangeHistoryContext::flush($request);
+                    FrozenSnapshotSigner::flushRequestCache($request);
                 });
             }
         }
@@ -1144,6 +1202,18 @@ final class TabulaServiceProvider extends ServiceProvider
         self::$publishGroups['tabula-change-history-migrations'] = $changeHistoryPublishes;
 
         foreach ($changeHistoryPublishes as $from => $to) {
+            self::$publishes[self::class][$from] = $to;
+        }
+
+        $frozenSnapshotStub = 'create_tabula_frozen_snapshots_table.php.stub';
+        $frozenSnapshotTimestamp = date('Y_m_d_His', $baseTimestamp + $offset + 3);
+        $frozenSnapshotTarget = str_replace('.php.stub', '.php', $frozenSnapshotStub);
+        $frozenSnapshotPublishes = [
+            __DIR__."/../database/migrations/{$frozenSnapshotStub}" => $this->app->databasePath("migrations/{$frozenSnapshotTimestamp}_{$frozenSnapshotTarget}"),
+        ];
+        self::$publishGroups['tabula-frozen-snapshots-migrations'] = $frozenSnapshotPublishes;
+
+        foreach ($frozenSnapshotPublishes as $from => $to) {
             self::$publishes[self::class][$from] = $to;
         }
 

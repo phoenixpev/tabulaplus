@@ -9,6 +9,7 @@ import type {
     ActionResultStatus,
     ActionSchema,
     ActionVariant,
+    ColumnAlignment,
     CuratedPaletteToken,
     DatePeriod,
     FormattingEmphasis,
@@ -333,6 +334,7 @@ export interface TableEndpoints {
     ai_feedback?: string | null | undefined
     ai_route?: string | null | undefined
     ai_compound?: string | null | undefined
+    frozen_snapshots?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -2901,6 +2903,7 @@ export interface TabulaErrorPayload {
     message?: string | undefined
     error?: string | undefined
     code?: string | null | undefined
+    error_code?: string | null | undefined
     provider?: string | null | undefined
     model?: string | null | undefined
     reason?: string | null | undefined
@@ -2908,6 +2911,9 @@ export interface TabulaErrorPayload {
     retry_after?: number | undefined
     scope?: AiTokenBudgetScope | null | undefined
     reset_at?: string | null | undefined
+    locked_until?: string | null | undefined
+    is_permanently_locked?: boolean | undefined
+    integrity_status?: FrozenSnapshotIntegrityStatus | string | null | undefined
     errors?: Record<string, string[]> | undefined
     formula_diagnostic?: FormulaDiagnosticSchema | undefined
     row?: TableRow | undefined
@@ -3136,4 +3142,154 @@ export interface ChangeHistorySectionData {
     per_page: number
     show_point_in_time_diff: boolean
     lazy: boolean
+}
+
+export type FrozenSnapshotStatus =
+    | 'pending'
+    | 'capturing'
+    | 'ready'
+    | 'partially_signed'
+    | 'signed_off'
+    | 'failed'
+
+export type FrozenSnapshotIntegrityStatus = 'verified' | 'tampered' | 'unverifiable'
+
+export interface FrozenSnapshotIntegrity {
+    status: FrozenSnapshotIntegrityStatus
+    checked_at: string
+    reason: string | null
+}
+
+export interface FrozenSnapshotSignOffItem {
+    id: string
+    signer_name: string
+    sign_off_role: string | null
+    attestation_note: string | null
+    signed_at: string
+}
+
+export interface FrozenSnapshotSummary {
+    id: string
+    table_name: string
+    period_label: string
+    description: string | null
+    status: FrozenSnapshotStatus
+    frozen_at: string
+    row_count: number
+    blob_size_bytes: number
+    compression: 'gzip' | 'none'
+    masked_mode: 'redacted' | 'omit' | 'unmasked'
+    content_hash: string | null
+    signing_key_id: string | null
+    signature_fingerprint: string | null
+    created_by_name: string | null
+    required_sign_offs: number
+    sign_offs: readonly FrozenSnapshotSignOffItem[]
+    signed_off_at: string | null
+    is_permanently_locked: boolean
+    locked_until: string | null
+    is_locked: boolean
+    can_sign_off: boolean
+    can_delete: boolean
+    error_message?: string | null | undefined
+    query_state?: Partial<TableQueryState> | undefined
+}
+
+export interface FrozenSnapshotListResponse {
+    data: FrozenSnapshotSummary[]
+    meta: {
+        current_page: number
+        per_page: number
+        total: number
+        last_page: number
+    }
+}
+
+export interface FrozenSnapshotCaptureSyncResponse {
+    snapshot: FrozenSnapshotSummary
+    integrity: FrozenSnapshotIntegrity
+}
+
+export interface FrozenSnapshotCaptureQueuedResponse {
+    snapshot_id: string
+    status: 'pending' | 'capturing'
+    status_url: string
+    poll_interval_ms: number
+}
+
+export interface FrozenSnapshotStatusResponse {
+    snapshot_id: string
+    status: FrozenSnapshotStatus
+    row_count: number
+    error_message: string | null
+    snapshot: FrozenSnapshotSummary | null
+}
+
+export interface FrozenSnapshotSignOffResponse {
+    snapshot: FrozenSnapshotSummary
+    integrity: FrozenSnapshotIntegrity
+}
+
+export interface FrozenSnapshotDeleteResponse {
+    deleted: boolean
+    id: string
+}
+
+export interface FrozenSnapshotViewColumn {
+    key: string
+    label: string
+    component: string
+    align: ColumnAlignment
+    sortable: boolean
+    masked: boolean
+}
+
+export interface FrozenSnapshotViewPayload<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    contract_version: number
+    frozen_snapshot: FrozenSnapshotSummary
+    integrity: FrozenSnapshotIntegrity
+    read_only: true
+    columns: readonly FrozenSnapshotViewColumn[]
+    data: TableRow<TCells>[]
+    summaries: TableSummaries
+    meta: OffsetPaginationMeta
+}
+
+export interface FrozenSnapshotDiffChange {
+    type: 'added' | 'removed' | 'modified'
+    row_ref: string | null
+    row_fp: string
+    frozen_cells: Record<string, unknown> | null
+    live_cells: Record<string, unknown> | null
+    changed_columns: ReadonlyArray<{
+        column: string
+        frozen: unknown
+        live: unknown
+    }>
+}
+
+export interface FrozenSnapshotDiffResponse {
+    snapshot_id: string
+    integrity: FrozenSnapshotIntegrity
+    frozen_row_count: number
+    live_row_count: number
+    added_count: number
+    removed_count: number
+    modified_count: number
+    unchanged_count: number
+    summary_deltas: Record<
+        string,
+        ReadonlyArray<{
+            key: string
+            label: string
+            frozen: number | string | null
+            live: number | string | null
+            delta: number | null
+            delta_percent?: number | null | undefined
+        }>
+    >
+    changes: readonly FrozenSnapshotDiffChange[]
+    meta: OffsetPaginationMeta
 }

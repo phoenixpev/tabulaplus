@@ -50,6 +50,7 @@ export interface UseClientPreferencesOptions {
     storagePrefix?: string | undefined
     cookieMirrorPreferences?: boolean | undefined
     mode?: ComputedRef<string> | undefined
+    paused?: Readonly<Ref<boolean>> | undefined
     columnVisibility: Ref<ColumnVisibilityState>
     columnOrder: Ref<ColumnOrderState>
     columnPinning: Ref<ColumnPinningState>
@@ -169,7 +170,7 @@ export function useClientPreferences(
     }
 
     function flushPendingPersist(): void {
-        if (!hasPendingPersist) {
+        if (options.paused?.value === true || !hasPendingPersist) {
             return
         }
         cancelPendingPersist()
@@ -179,6 +180,9 @@ export function useClientPreferences(
     }
 
     function scheduleClientPersist(): void {
+        if (options.paused?.value === true) {
+            return
+        }
         hasPendingPersist = true
         syncUnloadListener(true)
         if (persistTimer !== undefined) {
@@ -191,6 +195,9 @@ export function useClientPreferences(
             }
             hasPendingPersist = false
             syncUnloadListener(false)
+            if (options.paused?.value === true) {
+                return
+            }
             if (options.schema.value.preference_driver === 'client') {
                 persistToLocalStorage()
             }
@@ -520,6 +527,10 @@ export function useClientPreferences(
 
     if (getCurrentScope() !== null) {
         onScopeDispose(() => {
+            if (options.paused?.value === true) {
+                cancelPendingPersist()
+                return
+            }
             flushPendingPersist()
         })
     }
@@ -538,7 +549,7 @@ export function useClientPreferences(
                 options.formattingRules?.value ?? EMPTY_FORMATTING_RULES,
             ] as const,
         (nextTuple) => {
-            if (!isHydrated.value || isApplyingHydration) {
+            if (!isHydrated.value || isApplyingHydration || options.paused?.value === true) {
                 return
             }
             if (suppressedClientTuple !== null) {
@@ -557,7 +568,7 @@ export function useClientPreferences(
     watch(
         () => [options.wrapMode.value, options.columnWrapModes?.value] as const,
         (nextWrapTuple) => {
-            if (!isHydrated.value || isApplyingHydration) {
+            if (!isHydrated.value || isApplyingHydration || options.paused?.value === true) {
                 return
             }
             const driver = options.schema.value.preference_driver
@@ -608,6 +619,9 @@ export function useClientPreferences(
     )
 
     async function savePreferences(): Promise<void> {
+        if (options.paused?.value === true) {
+            return
+        }
         const driver = options.schema.value.preference_driver
         if (driver === 'client') {
             cancelPendingPersist()
@@ -672,6 +686,9 @@ export function useClientPreferences(
     }
 
     async function resetPreferences(): Promise<void> {
+        if (options.paused?.value === true) {
+            return
+        }
         cancelPendingPersist()
         const driver = options.schema.value.preference_driver
         const defaults = buildSchemaDefaultColumnState(options.schema.value)
