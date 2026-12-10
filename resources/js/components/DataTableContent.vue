@@ -82,9 +82,6 @@ const TableAiActionConfirmModal = defineAsyncComponent(
 )
 const TableAiDiagnosticsPanel = defineAsyncComponent(() => import('@tabula/components/TableAiDiagnosticsPanel.vue'))
 const TableAiSummaryDrawer = defineAsyncComponent(() => import('@tabula/components/TableAiSummaryDrawer.vue'))
-const TableAiFormattingPrompt = defineAsyncComponent(
-    () => import('@tabula/components/TableAiFormattingPrompt.vue'),
-)
 const TableAiFormattingPreviewBanner = defineAsyncComponent(
     () => import('@tabula/components/TableAiFormattingPreviewBanner.vue'),
 )
@@ -161,6 +158,7 @@ const isAlertsModalOpen = shallowRef(false)
 const isFormattingModalOpen = shallowRef(false)
 const hasOpenedFormattingModal = shallowRef(false)
 const formattingInitialColumn = shallowRef<string | null>(null)
+const formattingShowAiPrompt = shallowRef(false)
 const isFormulaModalOpen = shallowRef(false)
 const hasOpenedFormulaModal = shallowRef(false)
 const editingFormula = shallowRef<FormulaColumnMetaSchema | null>(null)
@@ -172,7 +170,6 @@ const isAiSummaryOpen = shallowRef(false)
 const hasOpenedAiSummary = shallowRef(false)
 const aiSummaryMode = shallowRef<'summary' | 'approval_triage'>('summary')
 const isAiFormattingPromptOpen = shallowRef(false)
-const hasOpenedAiFormattingPrompt = shallowRef(false)
 const isAiFormulaModalOpen = shallowRef(false)
 const hasOpenedAiFormulaModal = shallowRef(false)
 const activeFormulaProposal = shallowRef<AiFormulaProposalResponse | null>(null)
@@ -299,6 +296,7 @@ const canOpenAiQueryOrPrefill = computed<boolean>(() =>
 const canOpenAiBar = computed<boolean>(() =>
     Boolean(
         tableState.ai.canOpenAssistant.value ||
+            tableState.ai.canFormatRules.value ||
             tableState.ai.canProposeAction.value ||
             tableState.ai.canBatchEdit.value ||
             tableState.ai.canAuthorFormula.value ||
@@ -426,7 +424,12 @@ function openAiAssistantBar(initialPrompt?: string, mode?: AiAssistantMode): voi
         tableState.ai.canOpenAssistant.value || tableState.ai.canPromptLibrary.value
 
     let resolvedMode: AiAssistantMode | null = null
-    if (mode === 'action') {
+    if (mode === 'formatting') {
+        if (!tableState.ai.canFormatRules.value) {
+            return
+        }
+        resolvedMode = 'formatting'
+    } else if (mode === 'action') {
         if (!tableState.ai.canProposeAction.value) {
             return
         }
@@ -462,17 +465,19 @@ function openAiAssistantBar(initialPrompt?: string, mode?: AiAssistantMode): voi
     } else {
         resolvedMode = canAskOrPrompt
             ? 'query'
-            : tableState.ai.canProposeAction.value
-              ? 'action'
-              : tableState.ai.canBatchEdit.value
-                ? 'batch_edits'
-                : tableState.ai.canAuthorFormula.value
-                  ? 'formula'
-                  : tableState.ai.canQuickCreatePrefill.value
-                    ? 'quick-create'
-                    : canDiagnose
-                      ? 'diagnose'
-                      : null
+            : tableState.ai.canFormatRules.value
+              ? 'formatting'
+              : tableState.ai.canProposeAction.value
+                ? 'action'
+                : tableState.ai.canBatchEdit.value
+                  ? 'batch_edits'
+                  : tableState.ai.canAuthorFormula.value
+                    ? 'formula'
+                    : tableState.ai.canQuickCreatePrefill.value
+                      ? 'quick-create'
+                      : canDiagnose
+                        ? 'diagnose'
+                        : null
         if (resolvedMode === null) {
             return
         }
@@ -486,7 +491,11 @@ function openAiAssistantBar(initialPrompt?: string, mode?: AiAssistantMode): voi
 
     if (typeof initialPrompt === 'string' && initialPrompt.trim() !== '') {
         const trimmed = initialPrompt.trim()
-        if (resolvedMode === 'action') {
+        if (resolvedMode === 'formatting') {
+            tableState.ai.setPrompt(trimmed)
+            tableState.ai.setFormattingPrompt(trimmed)
+            void tableState.ai.submitAiFormatting(trimmed)
+        } else if (resolvedMode === 'action') {
             tableState.ai.setPrompt(trimmed)
             void tableState.ai.proposeAiAction(trimmed)
         } else if (resolvedMode === 'batch_edits') {
@@ -712,8 +721,11 @@ function openAiFormattingPrompt(): void {
     if (!tableState.ai.canFormatRules.value) {
         return
     }
-    hasOpenedAiFormattingPrompt.value = true
-    isAiFormattingPromptOpen.value = true
+    if (slots['ai-formatting-prompt']) {
+        isAiFormattingPromptOpen.value = true
+        return
+    }
+    openFormattingModal(null, true)
 }
 
 function closeAiFormattingPrompt(): void {
@@ -723,11 +735,12 @@ function closeAiFormattingPrompt(): void {
     isAiFormattingPromptOpen.value = false
 }
 
-function openFormattingModal(targetColumn: string | null = null): void {
+function openFormattingModal(targetColumn: string | null = null, showAi = false): void {
     if (tableState.schema.value.capabilities.conditional_formatting !== true) {
         return
     }
     formattingInitialColumn.value = targetColumn
+    formattingShowAiPrompt.value = showAi
     hasOpenedFormattingModal.value = true
     isFormattingModalOpen.value = true
 }
@@ -735,6 +748,7 @@ function openFormattingModal(targetColumn: string | null = null): void {
 function closeFormattingModal(): void {
     isFormattingModalOpen.value = false
     formattingInitialColumn.value = null
+    formattingShowAiPrompt.value = false
 }
 
 watch(
@@ -1210,6 +1224,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-prefill="onOpenAiPrefill"
             @open-ai-triage="openAiApprovalTriage($event)"
             @open-ai-summary="openAiSummaryDrawer(false)"
+            @open-ai-what-if="openAiWhatIfDrawer()"
         />
 
         <slot
@@ -1219,19 +1234,6 @@ function onRootKeydown(event: KeyboardEvent): void {
             :ai="tableState.ai"
             :open="isAiFormattingPromptOpen"
             :close="closeAiFormattingPrompt"
-        />
-        <TableAiFormattingPrompt
-            v-else-if="
-                hasOpenedAiFormattingPrompt &&
-                isAiFormattingPromptOpen &&
-                tableState.ai.canFormatRules.value
-            "
-            :table="tableState"
-            :open="isAiFormattingPromptOpen"
-            :show-proposal="false"
-            :ui="effectiveUi"
-            @close="closeAiFormattingPrompt"
-            @edit-in-modal="openFormattingModal()"
         />
 
         <slot
@@ -1713,6 +1715,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             :table="tableState"
             :open="isFormattingModalOpen"
             :initial-target-column="formattingInitialColumn"
+            :initial-show-ai-prompt="formattingShowAiPrompt"
             :ui="effectiveUi"
             @close="closeFormattingModal"
         />
@@ -1724,6 +1727,7 @@ function onRootKeydown(event: KeyboardEvent): void {
             :table="tableState"
             :open="isFormattingModalOpen"
             :initial-target-column="formattingInitialColumn"
+            :initial-show-ai-prompt="formattingShowAiPrompt"
             :ui="effectiveUi"
             @close="closeFormattingModal"
         />

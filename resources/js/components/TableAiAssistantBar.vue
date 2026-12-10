@@ -42,7 +42,13 @@ import type {
     UseServerTableReturn,
 } from '../types/components'
 import type { AiVoiceInsertMode, UseAiVoiceInputReturn } from '../types/speech'
-import type { AiFormulaProposalResponse, AiPromptTemplateSchema, AiProposedChip } from '../types/wire'
+import type {
+    AiFormulaProposalResponse,
+    AiPromptTemplateSchema,
+    AiProposedChip,
+    AiRoutedCapabilityToken,
+    AiRoutedProposalResponse,
+} from '../types/wire'
 
 const TableAiRowPinPreview = defineAsyncComponent(
     () => import('@tabula/components/TableAiRowPinPreview.vue'),
@@ -79,6 +85,7 @@ const emit = defineEmits<{
     'open-prefill': [kind: 'export' | 'schedule' | 'alert']
     'open-ai-triage': [prompt: string | null]
     'open-ai-summary': []
+    'open-ai-what-if': []
 }>()
 
 const plugin = useTabulaContext()
@@ -132,6 +139,7 @@ const promptInputRef = useTemplateRef<HTMLInputElement>('promptInputEl')
 const modeTablistRef = useTemplateRef<HTMLElement>('modeTablistEl')
 const promptsTriggerRef = useTemplateRef<HTMLButtonElement>('promptsTriggerEl')
 const queryTabId = useId()
+const formattingTabId = useId()
 const actionTabId = useId()
 const batchTabId = useId()
 const formulaTabId = useId()
@@ -217,12 +225,14 @@ const canQueryOrPrefill = computed<boolean>(() =>
 const canPinOrCompare = computed<boolean>(() =>
     Boolean(props.table.ai.canPinRows.value || props.table.ai.canCompareRows.value),
 )
+const canRouteIntents = computed<boolean>(() => props.table.ai.canRouteIntents.value)
 const canSubmitQueryEndpoint = computed<boolean>(
-    () => canQueryOrPrefill.value || canPinOrCompare.value,
+    () => canQueryOrPrefill.value || canPinOrCompare.value || canRouteIntents.value,
 )
 const canInvestigateOutliers = computed<boolean>(
     () => props.table.ai.canInvestigateOutliers.value,
 )
+const canFormatRules = computed<boolean>(() => props.table.ai.canFormatRules.value)
 const canProposeAction = computed<boolean>(() => props.table.ai.canProposeAction.value)
 const canBatchEdit = computed<boolean>(() => props.table.ai.canBatchEdit.value)
 const canAuthorFormula = computed<boolean>(() => props.table.ai.canAuthorFormula.value)
@@ -233,6 +243,9 @@ const availableModes = computed<readonly AiAssistantMode[]>(() => {
     const modes: AiAssistantMode[] = []
     if (canOpenQueryAssistant.value) {
         modes.push('query')
+    }
+    if (canFormatRules.value) {
+        modes.push('formatting')
     }
     if (canProposeAction.value) {
         modes.push('action')
@@ -255,6 +268,7 @@ const availableModes = computed<readonly AiAssistantMode[]>(() => {
 const useFormulaGroupSwitch = computed<boolean>(
     () =>
         canAuthorFormula.value &&
+        !canFormatRules.value &&
         !canProposeAction.value &&
         !canBatchEdit.value &&
         !canQuickCreate.value &&
@@ -280,6 +294,9 @@ const resolvedMode = computed<AiAssistantMode>(() => {
     return availableModes.value[0] ?? 'query'
 })
 
+const isFormattingMode = computed<boolean>(
+    () => resolvedMode.value === 'formatting' && canFormatRules.value,
+)
 const isActionMode = computed<boolean>(
     () => resolvedMode.value === 'action' && canProposeAction.value,
 )
@@ -297,6 +314,7 @@ const isDiagnoseMode = computed<boolean>(
 )
 const isQueryMode = computed<boolean>(
     () =>
+        !isFormattingMode.value &&
         !isActionMode.value &&
         !isBatchMode.value &&
         !isFormulaMode.value &&
@@ -306,6 +324,7 @@ const isQueryMode = computed<boolean>(
 
 const tabIds = computed<Record<AiAssistantMode, string>>(() => ({
     query: queryTabId,
+    formatting: formattingTabId,
     action: actionTabId,
     batch_edits: batchTabId,
     formula: formulaTabId,
@@ -334,6 +353,7 @@ const isBatchSelectionBlocked = computed<boolean>(
 
 const hasPromptInputControl = computed<boolean>(
     () =>
+        isFormattingMode.value ||
         isActionMode.value ||
         isBatchMode.value ||
         isFormulaMode.value ||
@@ -531,6 +551,9 @@ const turnCountLabel = computed<string>(() => {
 
 const examplePrompts = computed<readonly string[]>(() => {
     const ai = props.table.schema.value.ai
+    if (isFormattingMode.value) {
+        return ai?.formatting_example_prompts ?? []
+    }
     if (isBatchMode.value) {
         return ai?.batch_edit_example_prompts ?? []
     }
@@ -556,7 +579,11 @@ const activeInputValue = computed<string>(() => {
     return localPrompt.value
 })
 
-const isQueryLoading = computed<boolean>(() => props.table.ai.queryStatus.value === 'loading')
+const isQueryLoading = computed<boolean>(
+    () =>
+        props.table.ai.queryStatus.value === 'loading' ||
+        props.table.ai.intentRouteStatus.value === 'loading',
+)
 const isQuickCreateLoading = computed<boolean>(
     () => props.table.ai.quickCreateStatus.value === 'loading',
 )
@@ -566,6 +593,9 @@ const isDiagnosticLoading = computed<boolean>(
 )
 
 const isNonDiagnosticLoading = computed<boolean>(() => {
+    if (isFormattingMode.value) {
+        return props.table.ai.formattingStatus.value === 'loading'
+    }
     if (isBatchMode.value) {
         return props.table.ai.batchEditStatus.value === 'loading'
     }
@@ -596,6 +626,9 @@ const isAnyLoading = computed<boolean>(
 )
 
 const activeError = computed<string | null>(() => {
+    if (isFormattingMode.value) {
+        return props.table.ai.formattingError.value
+    }
     if (isBatchMode.value) {
         return props.table.ai.batchEditError.value
     }
@@ -612,6 +645,9 @@ const activeError = computed<string | null>(() => {
 })
 
 const activeErrorDetail = computed<string | null>(() => {
+    if (isFormattingMode.value) {
+        return props.table.ai.formattingErrorDetail.value
+    }
     if (isBatchMode.value) {
         return props.table.ai.batchEditErrorDetail.value
     }
@@ -798,8 +834,60 @@ const batchEmptyNoticeText = computed<string>(() => {
     return activeBatchResult.value?.explanation || base
 })
 
+const activeIntentRoute = computed(() => props.table.ai.intentRoute.value)
+const routeChipText = computed<string>(() => {
+    const route = activeIntentRoute.value
+    if (!route) {
+        return ''
+    }
+    const s = props.table.schema.value
+    const primary = translate(s, plugin.t, `ai.capability.${route.primary}`)
+    const base = translate(s, plugin.t, 'ai.route.routed_to', { capability: primary })
+    const altCount = route.alternatives.length
+    if (altCount === 0) {
+        return base
+    }
+    const altKey = altCount === 1 ? 'ai.route.alternatives_single' : 'ai.route.alternatives_plural'
+    const resolvedAlt = translate(s, plugin.t, altKey, { count: altCount })
+    const altText =
+        resolvedAlt === altKey
+            ? translate(s, plugin.t, 'ai.route.alternatives', { count: altCount })
+            : resolvedAlt
+    return `${base}. ${altText}`
+})
+const intentRoutePartialFailures = computed(() => props.table.ai.intentRoutePartialFailures.value)
+function formatCapabilityList(labels: readonly string[], rawLocale: string | undefined): string {
+    const locale = normalizeBcp47Locale(rawLocale) ?? 'en'
+    if (typeof Intl !== 'undefined' && typeof Intl.ListFormat === 'function') {
+        try {
+            return new Intl.ListFormat(locale, { style: 'short', type: 'conjunction' }).format(
+                labels,
+            )
+        } catch {
+            // Fall through to comma-separated fallback for unsupported locales.
+        }
+    }
+    return labels.join(', ')
+}
+const partialFailureNoticeText = computed<string>(() => {
+    const failures = intentRoutePartialFailures.value
+    if (failures.length === 0) {
+        return ''
+    }
+    const s = props.table.schema.value
+    const labels = failures.map((entry) => {
+        const key = `ai.capability.${entry.capability}`
+        const translated = translate(s, plugin.t, key)
+        return translated === key ? entry.capability : translated
+    })
+    return `${translate(s, plugin.t, 'ai.route.partial_failure')}: ${formatCapabilityList(labels, s.locale)}`
+})
+
 const regionAriaLabel = computed<string>(() => {
     const s = props.table.schema.value
+    if (isFormattingMode.value) {
+        return translate(s, plugin.t, 'ai.formatting.prompt_label')
+    }
     if (isBatchMode.value) {
         return translate(s, plugin.t, 'ai.batch_edit_label')
     }
@@ -826,6 +914,9 @@ const regionAriaLabel = computed<string>(() => {
 
 const inputPlaceholder = computed<string>(() => {
     const s = props.table.schema.value
+    if (isFormattingMode.value) {
+        return translate(s, plugin.t, 'ai.formatting.prompt_placeholder')
+    }
     if (isBatchMode.value) {
         return translate(s, plugin.t, 'ai.batch_edit_placeholder')
     }
@@ -870,6 +961,9 @@ const inputPlaceholder = computed<string>(() => {
 
 const inputAriaLabel = computed<string>(() => {
     const s = props.table.schema.value
+    if (isFormattingMode.value) {
+        return translate(s, plugin.t, 'ai.formatting.prompt_label')
+    }
     if (isBatchMode.value) {
         return translate(s, plugin.t, 'ai.batch_edit_label')
     }
@@ -893,6 +987,9 @@ const inputAriaLabel = computed<string>(() => {
 
 const submitLabel = computed<string>(() => {
     const s = props.table.schema.value
+    if (isFormattingMode.value) {
+        return translate(s, plugin.t, 'ai.formatting.submit')
+    }
     if (isBatchMode.value) {
         return translate(s, plugin.t, 'ai.batch_edit_submit')
     }
@@ -910,6 +1007,9 @@ const submitLabel = computed<string>(() => {
 
 const loadingLabel = computed<string>(() => {
     const s = props.table.schema.value
+    if (isFormattingMode.value) {
+        return translate(s, plugin.t, 'ai.formatting.loading')
+    }
     if (isBatchMode.value) {
         return translate(s, plugin.t, 'ai.batch_edit_loading')
     }
@@ -1425,6 +1525,19 @@ watch(
 
 const queryAnnouncement = computed<string>(() => {
     const s = props.table.schema.value
+    if (isFormattingMode.value) {
+        const fmtStatus = props.table.ai.formattingStatus.value
+        if (fmtStatus === 'loading') {
+            return translate(s, plugin.t, 'ai.formatting.loading')
+        }
+        if (fmtStatus === 'preview' && props.table.ai.formattingProposal.value !== null) {
+            return props.table.ai.formattingProposal.value.explanation
+        }
+        if (fmtStatus === 'error' && props.table.ai.formattingError.value) {
+            return props.table.ai.formattingError.value
+        }
+        return ''
+    }
     if (isActionMode.value) {
         const actionStatus = props.table.ai.actionProposalStatus.value
         if (actionStatus === 'proposing') {
@@ -1487,75 +1600,100 @@ const queryAnnouncement = computed<string>(() => {
         return ''
     }
 
-    if (threadNotice.value !== null) {
-        return threadNotice.value
-    }
-    const status = props.table.ai.queryStatus.value
-    const outlierStatus = props.table.ai.outlierStatus.value
-    if (status === 'loading') {
-        return translate(s, plugin.t, 'ai.loading_query')
-    }
-    if (outlierStatus === 'loading') {
-        return translate(s, plugin.t, 'ai.investigate_outliers_loading')
-    }
-    if (status === 'proposal' && activeProposal.value !== null) {
-        if (activePrefill.value !== null) {
-            return `${activeProposal.value.explanation} ${prefillKindLabel.value}. ${translate(s, plugin.t, 'ai.prefill_review_notice')}`
+    const baseAnnouncement = (() => {
+        if (threadNotice.value !== null) {
+            return threadNotice.value
         }
-        const matchedTarget =
-            activeProposal.value.row_drill_down?.matched
-                ? activeProposal.value.row_drill_down.target
-                : null
-        if (matchedTarget !== null) {
-            return `Matched ${matchedTarget.primary_label}. ${activeProposal.value.explanation}`
+        const status = props.table.ai.queryStatus.value
+        const outlierStatus = props.table.ai.outlierStatus.value
+        if (status === 'loading' || props.table.ai.intentRouteStatus.value === 'loading') {
+            return translate(s, plugin.t, 'ai.loading_query')
         }
-        if (compareProposal.value?.status === 'ready') {
-            return `${activeProposal.value.explanation} Found ${selectedCompareCount.value} rows to compare. Review and open comparison.`
+        if (outlierStatus === 'loading') {
+            return translate(s, plugin.t, 'ai.investigate_outliers_loading')
         }
-        return activeProposal.value.explanation
-    }
-    if (transitionAnnouncement.value !== '') {
-        return transitionAnnouncement.value
-    }
-    if (status === 'applied') {
+        if (status === 'proposal' && activeProposal.value !== null) {
+            if (activePrefill.value !== null) {
+                return `${activeProposal.value.explanation} ${prefillKindLabel.value}. ${translate(s, plugin.t, 'ai.prefill_review_notice')}`
+            }
+            const matchedTarget =
+                activeProposal.value.row_drill_down?.matched
+                    ? activeProposal.value.row_drill_down.target
+                    : null
+            if (matchedTarget !== null) {
+                return `Matched ${matchedTarget.primary_label}. ${activeProposal.value.explanation}`
+            }
+            if (compareProposal.value?.status === 'ready') {
+                return `${activeProposal.value.explanation} Found ${selectedCompareCount.value} rows to compare. Review and open comparison.`
+            }
+            return activeProposal.value.explanation
+        }
+        if (transitionAnnouncement.value !== '') {
+            return transitionAnnouncement.value
+        }
+        if (status === 'applied') {
+            if (
+                props.table.ai.activeOutlierCardId.value !== null &&
+                props.table.ai.lastAppliedExplanation.value
+            ) {
+                return translate(s, plugin.t, 'ai.investigate_outliers_inspecting_notice', {
+                    title: props.table.ai.lastAppliedExplanation.value,
+                })
+            }
+            if (appliedDrillDownNotice.value !== null) {
+                return props.table.ai.lastAppliedDrillDownSummary.value?.openedViaFallbackDrawer
+                    ? `${appliedDrillDownNotice.value}. ${translate(s, plugin.t, 'ai.drill_down_off_page_drawer_note')}`
+                    : appliedDrillDownNotice.value
+            }
+            return appliedNoticeText.value
+        }
+        if (status === 'idle' && undoAnnouncement.value !== '') {
+            return undoAnnouncement.value
+        }
+        if (status === 'idle' && justUndidDrillDown.value) {
+            return translate(s, plugin.t, 'ai.drill_down_undone')
+        }
+        if (status === 'idle' && hasUndoneLastQuery.value) {
+            return translate(s, plugin.t, 'ai.undone_notice')
+        }
         if (
-            props.table.ai.activeOutlierCardId.value !== null &&
-            props.table.ai.lastAppliedExplanation.value
+            (status === 'error' || props.table.ai.intentRouteStatus.value === 'error') &&
+            props.table.ai.queryError.value
         ) {
-            return translate(s, plugin.t, 'ai.investigate_outliers_inspecting_notice', {
-                title: props.table.ai.lastAppliedExplanation.value,
-            })
+            return props.table.ai.queryError.value
         }
-        if (appliedDrillDownNotice.value !== null) {
-            return props.table.ai.lastAppliedDrillDownSummary.value?.openedViaFallbackDrawer
-                ? `${appliedDrillDownNotice.value}. ${translate(s, plugin.t, 'ai.drill_down_off_page_drawer_note')}`
-                : appliedDrillDownNotice.value
+        if (outlierStatus === 'error' && props.table.ai.outlierError.value) {
+            return props.table.ai.outlierError.value
         }
-        return appliedNoticeText.value
+        if (outlierStatus === 'ready' && props.table.ai.outlierInvestigation.value !== null) {
+            return props.table.ai.outlierInvestigation.value.summary
+        }
+        return ''
+    })()
+
+    if (
+        (isQueryMode.value || isDiagnoseMode.value) &&
+        props.table.ai.intentRouteStatus.value === 'ready' &&
+        props.table.ai.queryStatus.value !== 'loading' &&
+        props.table.ai.outlierStatus.value !== 'loading'
+    ) {
+        const routeParts = [routeChipText.value, partialFailureNoticeText.value].filter(
+            (part) => part !== '',
+        )
+        if (routeParts.length > 0) {
+            return baseAnnouncement !== ''
+                ? `${routeParts.join('. ')}. ${baseAnnouncement}`
+                : routeParts.join('. ')
+        }
     }
-    if (status === 'idle' && undoAnnouncement.value !== '') {
-        return undoAnnouncement.value
-    }
-    if (status === 'idle' && justUndidDrillDown.value) {
-        return translate(s, plugin.t, 'ai.drill_down_undone')
-    }
-    if (status === 'idle' && hasUndoneLastQuery.value) {
-        return translate(s, plugin.t, 'ai.undone_notice')
-    }
-    if (status === 'error' && props.table.ai.queryError.value) {
-        return props.table.ai.queryError.value
-    }
-    if (outlierStatus === 'error' && props.table.ai.outlierError.value) {
-        return props.table.ai.outlierError.value
-    }
-    if (outlierStatus === 'ready' && props.table.ai.outlierInvestigation.value !== null) {
-        return props.table.ai.outlierInvestigation.value.summary
-    }
-    return ''
+    return baseAnnouncement
 })
 
 function getModeTabLabel(mode: AiAssistantMode): string {
     const s = props.table.schema.value
+    if (mode === 'formatting') {
+        return translate(s, plugin.t, 'ai.mode_formatting')
+    }
     if (mode === 'action') {
         return translate(s, plugin.t, 'ai.actions.propose_mode')
     }
@@ -1738,6 +1876,9 @@ function onPromptInput(event: Event): void {
         }
         localPrompt.value = value
         props.table.ai.setPrompt(value)
+        if (isFormattingMode.value) {
+            props.table.ai.setFormattingPrompt(value)
+        }
     }
 }
 
@@ -1757,6 +1898,45 @@ async function submitFormulaPrompt(rawPrompt: string): Promise<void> {
     }
 }
 
+function hasRouted(
+    res: AiRoutedProposalResponse<TCells>,
+    capability: AiRoutedCapabilityToken,
+): boolean {
+    return (
+        res.proposals[capability] !== undefined ||
+        ((res.dispatch === 'client' || Object.keys(res.proposals ?? {}).length === 0) &&
+            res.route.primary === capability)
+    )
+}
+
+async function submitQueryPrompt(promptToSubmit: string): Promise<void> {
+    if (canRouteIntents.value) {
+        const res = await props.table.ai.submitAiRoutedPrompt(promptToSubmit)
+        if (res !== null) {
+            if (hasRouted(res, 'formula') && props.table.ai.formulaProposal.value !== null) {
+                emit('open-formula-proposal', props.table.ai.formulaProposal.value)
+            }
+            if (hasRouted(res, 'saved_view') && props.table.ai.savedViewProposal.value !== null) {
+                emit('open-ai-saved-view')
+            }
+            if (hasRouted(res, 'quick_create') && props.table.ai.quickCreateProposal.value !== null) {
+                emit('focus-quick-create')
+            }
+            if (hasRouted(res, 'summarize') && props.table.ai.summary.value !== null) {
+                emit('open-ai-summary')
+            }
+            if (hasRouted(res, 'approval_triage') && props.table.ai.triage.value !== null) {
+                emit('open-ai-triage', null)
+            }
+            if (hasRouted(res, 'what_if') && props.table.ai.whatIfResult.value !== null) {
+                emit('open-ai-what-if')
+            }
+        }
+        return
+    }
+    void props.table.ai.submitAiQuery(promptToSubmit)
+}
+
 function onQuery(): void {
     const promptToSubmit = localPrompt.value
     if (!canSubmitQueryEndpoint.value || isQueryLoading.value || promptToSubmit.trim() === '') {
@@ -1769,7 +1949,7 @@ function onQuery(): void {
     }
     transitionAnnouncement.value = ''
     threadNotice.value = null
-    void props.table.ai.submitAiQuery(promptToSubmit)
+    void submitQueryPrompt(promptToSubmit)
 }
 
 function onDiagnose(): void {
@@ -1803,6 +1983,13 @@ async function onSubmit(): Promise<void> {
             includeSelection:
                 useCurrentSelection.value && props.table.selectedCount.value > 0,
         })
+        return
+    }
+    if (isFormattingMode.value) {
+        if (localPrompt.value.trim() === '' || isLoading.value) {
+            return
+        }
+        void props.table.ai.submitAiFormatting(localPrompt.value)
         return
     }
     if (isFormulaMode.value) {
@@ -1880,6 +2067,11 @@ async function onSelectExample(example: string): Promise<void> {
     localPrompt.value = clamped
     threadNotice.value = null
     props.table.ai.setPrompt(clamped)
+    if (isFormattingMode.value) {
+        props.table.ai.setFormattingPrompt(clamped)
+        void props.table.ai.submitAiFormatting(clamped)
+        return
+    }
     if (isActionMode.value) {
         void props.table.ai.proposeAiAction(clamped, {
             includeSelection:
@@ -1888,7 +2080,7 @@ async function onSelectExample(example: string): Promise<void> {
         return
     }
     if (canSubmitQueryEndpoint.value) {
-        void props.table.ai.submitAiQuery(clamped)
+        void submitQueryPrompt(clamped)
         return
     }
     if (canInvestigateOutliers.value && !isOutlierLoading.value) {
@@ -2074,7 +2266,8 @@ function onClose(): void {
     props.table.ai.selectPromptTemplate(null)
     const wasQueryLoading =
         (isQueryMode.value || isDiagnoseMode.value) &&
-        props.table.ai.queryStatus.value === 'loading'
+        (props.table.ai.queryStatus.value === 'loading' ||
+            props.table.ai.intentRouteStatus.value === 'loading')
     if (isAnyLoading.value) {
         props.table.ai.cancelAiRequests()
     }
@@ -2122,6 +2315,7 @@ async function onEscape(): Promise<void> {
         <p
             class="sr-only"
             aria-live="polite"
+            aria-atomic="true"
             :lang="liveAnnouncementMeta.lang"
             :dir="liveAnnouncementMeta.dir"
         >
@@ -2159,7 +2353,7 @@ async function onEscape(): Promise<void> {
                 role="tablist"
                 data-tabula-ai-mode-switch
                 :aria-label="translate(props.table.schema.value, plugin.t, 'ai.actions.mode_group_label')"
-                class="inline-flex rounded-md border border-tabula-border bg-tabula-surface p-0.5"
+                class="inline-flex max-w-full flex-wrap rounded-md border border-tabula-border bg-tabula-surface p-0.5"
             >
                 <button
                     v-for="(modeOption, index) in availableModes"
@@ -2305,6 +2499,7 @@ async function onEscape(): Promise<void> {
                 <template v-else>
                     <button
                         v-if="
+                            isFormattingMode ||
                             isActionMode ||
                             isBatchMode ||
                             isFormulaMode ||
@@ -2312,6 +2507,7 @@ async function onEscape(): Promise<void> {
                             canSubmitQueryEndpoint
                         "
                         :type="
+                            isFormattingMode ||
                             isActionMode ||
                             isBatchMode ||
                             isFormulaMode ||
@@ -2432,6 +2628,27 @@ async function onEscape(): Promise<void> {
                 <component :is="closeIcon" class="h-4 w-4" />
             </button>
         </form>
+
+        <p
+            v-if="(isQueryMode || isDiagnoseMode) && routeChipText !== ''"
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            data-tabula-ai-route-chip
+            class="mt-2 text-xs text-tabula-muted"
+        >
+            {{ routeChipText }}
+        </p>
+
+        <p
+            v-if="(isQueryMode || isDiagnoseMode) && partialFailureNoticeText !== ''"
+            role="status"
+            aria-atomic="true"
+            data-tabula-ai-route-partial-failures
+            class="mt-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-tabula-danger dark:border-rose-800/70 dark:bg-rose-950/40"
+        >
+            {{ partialFailureNoticeText }}
+        </p>
 
         <TableAiPromptLibraryPopover
             v-if="canPromptLibrary"
@@ -2703,7 +2920,7 @@ async function onEscape(): Promise<void> {
                 !isActionMode &&
                 activeTemplate === null &&
                 activeInputValue.trim() === '' &&
-                ((isBatchMode || isFormulaMode || isQuickCreateMode)
+                ((isFormattingMode || isBatchMode || isFormulaMode || isQuickCreateMode)
                     ? examplePrompts.length > 0
                     : props.table.ai.queryStatus.value !== 'proposal' &&
                       !hasActiveThread &&
@@ -2714,7 +2931,7 @@ async function onEscape(): Promise<void> {
             "
             class="mt-2 flex flex-wrap items-center gap-1.5"
         >
-            <template v-if="!isBatchMode && !isFormulaMode && !isQuickCreateMode">
+            <template v-if="!isFormattingMode && !isBatchMode && !isFormulaMode && !isQuickCreateMode">
                 <button
                     v-for="pinned in pinnedPrompts"
                     :key="pinned.id"
@@ -2738,7 +2955,7 @@ async function onEscape(): Promise<void> {
                 </button>
             </template>
             <button
-                v-for="example in isBatchMode || isFormulaMode || isQuickCreateMode || (!isDiagnoseMode && canAskOrDrillDown) ? examplePrompts : []"
+                v-for="example in isFormattingMode || isBatchMode || isFormulaMode || isQuickCreateMode || (!isDiagnoseMode && canAskOrDrillDown) ? examplePrompts : []"
                 :key="example"
                 type="button"
                 data-tabula-ai-example-prompt

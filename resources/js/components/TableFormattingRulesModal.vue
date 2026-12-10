@@ -1,8 +1,11 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
 import {
     computed,
+    defineAsyncComponent,
+    nextTick,
     onScopeDispose,
     shallowRef,
+    useId,
     useTemplateRef,
     watch,
 } from 'vue'
@@ -50,10 +53,15 @@ import {
     resolveFormattingSurfaceClasses,
 } from '../utils/styles'
 
+const TableAiFormattingPrompt = defineAsyncComponent(
+    () => import('@tabula/components/TableAiFormattingPrompt.vue'),
+)
+
 const props = defineProps<{
     table: UseServerTableReturn<TCells>
     open: boolean
     initialTargetColumn?: string | null | undefined
+    initialShowAiPrompt?: boolean | undefined
     ui?: DataTableUiClasses | undefined
 }>()
 
@@ -76,6 +84,8 @@ const lockIcon = computed(() => resolveIcon('lock', plugin.icons))
 const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
 
 const drawerRef = useTemplateRef<HTMLElement>('drawerEl')
+const aiToggleRef = useTemplateRef<HTMLButtonElement>('aiToggleEl')
+const aiFormattingPromptId = useId()
 
 const draftRules = shallowRef<ConditionalFormattingRule[]>([])
 const expandedRuleId = shallowRef<string | null>(null)
@@ -83,6 +93,7 @@ const draggedRuleId = shallowRef<string | null>(null)
 const dragOverRuleId = shallowRef<string | null>(null)
 const localValidationError = shallowRef<string | null>(null)
 const reorderAnnouncement = shallowRef('')
+const showAiFormattingPrompt = shallowRef(false)
 
 const SEMANTIC_TONES: readonly SemanticTone[] = [
     'success',
@@ -154,6 +165,7 @@ const activeView = computed<SavedViewSchema | null>(() => {
     return props.table.views.value.find((entry) => entry.id === viewId) ?? null
 })
 const isReadOnly = computed<boolean>(() => !props.table.canEditFormattingRules.value)
+const canFormatRules = computed<boolean>(() => props.table.ai?.canFormatRules.value ?? false)
 
 const readOnlyMessage = computed<string>(() => {
     if (cfConfig.value?.can_manage !== true) {
@@ -278,13 +290,44 @@ watch(
     ([isOpen]) => {
         props.table.registerActiveOverlay('formatting-modal', isOpen)
         if (isOpen) {
+            showAiFormattingPrompt.value = Boolean(props.initialShowAiPrompt && canFormatRules.value)
             initializeSession()
         } else {
+            showAiFormattingPrompt.value = false
             restoreOrClearDraftRules()
         }
     },
     { immediate: true },
 )
+
+watch(
+    () => props.table.ai?.formattingProposal.value?.proposal_id ?? null,
+    (proposalId, previousId) => {
+        if (!props.open || !proposalId || proposalId === previousId) {
+            return
+        }
+        const proposal = props.table.ai?.formattingProposal.value
+        const mergeMode = proposal?.merge_mode ?? 'merge'
+        const base = mergeMode === 'replace' ? [] : draftRules.value
+        const existingIds = new Set(base.map((rule) => rule.id))
+        const excludedIds = props.table.ai?.excludedFormattingRuleIds.value ?? new Set<string>()
+        const proposed = cloneRuleList(
+            (proposal?.proposed_rules ?? []).filter(
+                (rule) => !excludedIds.has(rule.id) && !existingIds.has(rule.id),
+            ),
+        )
+        syncDraftToTable(normalizePriorities([...base, ...proposed]))
+        if (expandedRuleId.value === null && proposed[0]) {
+            expandedRuleId.value = proposed[0].id
+        }
+    },
+    { flush: 'post' },
+)
+
+function onCloseAiFormattingPrompt(): void {
+    showAiFormattingPrompt.value = false
+    void nextTick(() => aiToggleRef.value?.focus())
+}
 
 onScopeDispose(() => {
     props.table.registerActiveOverlay('formatting-modal', false)
@@ -293,7 +336,14 @@ onScopeDispose(() => {
 
 function onCancel(): void {
     localValidationError.value = null
-    restoreOrClearDraftRules()
+    if (
+        props.table.ai?.formattingProposal.value !== null &&
+        props.table.ai?.formattingProposal.value !== undefined
+    ) {
+        props.table.ai.discardAiFormattingProposal()
+    } else {
+        restoreOrClearDraftRules()
+    }
     emit('close')
 }
 
@@ -1122,16 +1172,47 @@ function getDepthIndentClass(depth: number): string {
                     </p>
                 </div>
 
-                <button
-                    type="button"
-                    data-tabula-formatting-close
-                    :aria-label="translate(schema, plugin.t, 'accessibility.close_modal')"
-                    class="inline-flex min-h-8 min-w-8 shrink-0 items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                    @click="onCancel"
-                >
-                    <component :is="closeIcon" class="h-4 w-4" />
-                </button>
+                <div class="flex shrink-0 items-center gap-1.5">
+                    <button
+                        v-if="canFormatRules"
+                        ref="aiToggleEl"
+                        type="button"
+                        data-tabula-formatting-ai-toggle
+                        :aria-expanded="showAiFormattingPrompt"
+                        :aria-controls="aiFormattingPromptId"
+                        class="inline-flex min-h-8 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        :class="
+                            showAiFormattingPrompt
+                                ? 'border-tabula-accent bg-tabula-accent/10 text-tabula-accent'
+                                : 'border-tabula-border bg-tabula-surface text-tabula-text'
+                        "
+                        @click="showAiFormattingPrompt = !showAiFormattingPrompt"
+                    >
+                        <component :is="sparklesIcon" aria-hidden="true" class="h-3.5 w-3.5 text-tabula-accent" />
+                        <span>{{ translate(schema, plugin.t, 'ai.formatting.open_builder_prompt') }}</span>
+                    </button>
+
+                    <button
+                        type="button"
+                        data-tabula-formatting-close
+                        :aria-label="translate(schema, plugin.t, 'accessibility.close_modal')"
+                        class="inline-flex min-h-8 min-w-8 shrink-0 items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        @click="onCancel"
+                    >
+                        <component :is="closeIcon" class="h-4 w-4" />
+                    </button>
+                </div>
             </div>
+
+            <TableAiFormattingPrompt
+                v-if="showAiFormattingPrompt && canFormatRules"
+                :id="aiFormattingPromptId"
+                :table="table"
+                :open="open"
+                :show-proposal="false"
+                :ui="ui"
+                @close="onCloseAiFormattingPrompt"
+            />
 
             <div
                 v-if="isReadOnly"

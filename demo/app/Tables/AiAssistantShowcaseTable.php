@@ -99,7 +99,7 @@ final class AiAssistantShowcaseTable extends AbstractDemoOrderTable
             ->allowRowSelection(true, allowSelectAllMatching: true)
             ->allowRowPinning(true)
             ->allowBatchCellEditing(true, transactional: true, maxChangesPerBatch: 100)
-            ->allowConditionalFormatting(true)
+            ->allowConditionalFormatting(true, authorize: $isSignedIn)
             ->allowSavedViews(true, allowShared: true)
             ->allowRowComparison(true, minRows: 2, maxRows: 4, columns: ['order_number', 'customer_name', 'category', 'status', 'amount_cents', 'items_count'])
             ->shareableSnapshots(true)
@@ -122,6 +122,8 @@ final class AiAssistantShowcaseTable extends AbstractDemoOrderTable
                     ->bulkActions(true)
                     ->batchEdits(true, 100, false)
                     ->conditionalFormatting(true)
+                    ->intentRouting(true, maxCapabilities: 2)
+                    ->twoStageSchemas(true)
                     ->savedViews(true)
                     ->formulaColumns(true)
                     ->exportPrefill(true)
@@ -202,6 +204,7 @@ final class AiAssistantShowcaseTable extends AbstractDemoOrderTable
                     ->authorizeBulkActions($canMutate)
                     ->authorizeBatchEdits($canMutate)
                     ->authorizeConditionalFormatting($isSignedIn)
+                    ->authorizeIntentRouting($isSignedIn)
                     ->authorizeSavedViews($isSignedIn)
                     ->authorizeFormulaColumns($canMutate)
                     ->authorizeQuickCreate($canMutate)
@@ -231,9 +234,9 @@ final class AiAssistantShowcaseTable extends AbstractDemoOrderTable
                     ])
                     ->examplePrompts([
                         'Show pending USD orders over $500 sorted by amount descending',
+                        'Highlight pending orders over $3,000 with an amber badge',
                         'Completed software orders from last 30 days grouped by currency',
                         'Cancelled orders in EUR sorted by order date newest first',
-                        'Group all orders by status and sort by amount descending',
                     ]);
             });
     }

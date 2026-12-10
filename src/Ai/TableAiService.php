@@ -13,6 +13,7 @@ use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use stdClass;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Actions\Action;
@@ -51,6 +52,7 @@ use Tabula\Ai\DTO\AiQueryRequest;
 use Tabula\Ai\DTO\AiQuickCreateFieldResult;
 use Tabula\Ai\DTO\AiQuickCreateProposal;
 use Tabula\Ai\DTO\AiQuickCreateRequest;
+use Tabula\Ai\DTO\AiRoutedProposalResult;
 use Tabula\Ai\DTO\AiRowDrillDownProposal;
 use Tabula\Ai\DTO\AiRowDrillDownRule;
 use Tabula\Ai\DTO\AiRowPinRule;
@@ -179,9 +181,311 @@ final class TableAiService
         private readonly AiChartProposalValidator $chartProposalValidator = new AiChartProposalValidator,
         private readonly AiChartComposerService $chartComposer = new AiChartComposerService,
         private readonly ?AiTokenBudgetEnforcer $budgetEnforcer = null,
+        private readonly ?TableAiIntentRouter $intentRouter = null,
     ) {
         $this->outlierProfiler = $outlierProfiler ?? new AiOutlierProfiler($this->engine, $this->sanitizer);
         $this->outlierValidator = $outlierValidator ?? new AiOutlierInvestigationValidator($this->proposalValidator, $this->engine);
+    }
+
+    /**
+     * Stage-1 intent classification and optional stage-2 per-capability dispatch (FEAT-44).
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array{
+     *   state?: array<string, mixed>,
+     *   ui_state?: array<string, mixed>,
+     *   merge_mode?: string|null,
+     *   existing_rules?: array<mixed>,
+     *   selected_row_keys?: list<string>,
+     *   context_row_key?: string|null,
+     *   diagnostics?: array<string, mixed>,
+     *   force_refresh?: bool,
+     *   active_view_id?: string|null,
+     *   current_views?: array<mixed>,
+     *   history?: list<array{prompt: string, applied_explanation?: string|null}>
+     * }  $options
+     */
+    public function routeIntent(
+        AbstractTable $table,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        Request $request,
+        string $rawPrompt,
+        array $options = [],
+    ): AiRoutedProposalResult {
+        $this->guardNotEmbedRequest($request);
+
+        $start = hrtime(true);
+        $prompt = $this->sanitizePrompt($rawPrompt, $aiConfig, required: true);
+        $promptHash = hash('sha256', $prompt);
+        $actorId = $this->actorResolver->resolve($request);
+        $driverName = $this->aiManager->resolveDriverName($config);
+
+        $router = $this->resolveIntentRouter();
+        $route = $router->route($table, $config, $aiConfig, $request, $prompt, $options);
+
+        if ($route->dispatch === 'client') {
+            $this->dispatchEvent(
+                table: $table,
+                capability: 'intent_routing',
+                driver: $driverName,
+                actorId: $actorId,
+                promptHash: $promptHash,
+                cacheHit: false,
+                startHrTime: $start,
+                droppedFields: [],
+                usage: $route->usage,
+                status: 'ok',
+                request: $request,
+            );
+
+            return new AiRoutedProposalResult(route: $route);
+        }
+
+        $accepted = array_slice($route->capabilities, 0, $aiConfig->getIntentRoutingMaxCapabilities());
+        $proposals = [];
+        $partialFailures = [];
+        $primaryException = null;
+
+        /** @var array<string, mixed> $state */
+        $state = is_array($options['state'] ?? null) ? $options['state'] : [];
+        /** @var array<string, mixed> $uiState */
+        $uiState = is_array($options['ui_state'] ?? null) ? $options['ui_state'] : [];
+        $mergeMode = is_string($options['merge_mode'] ?? null) ? $options['merge_mode'] : null;
+        /** @var array<mixed> $existingRules */
+        $existingRules = is_array($options['existing_rules'] ?? null) ? $options['existing_rules'] : [];
+        /** @var list<string> $selectedRowKeys */
+        $selectedRowKeys = is_array($options['selected_row_keys'] ?? null)
+            ? array_values(array_map('strval', $options['selected_row_keys']))
+            : [];
+        $contextRowKey = is_string($options['context_row_key'] ?? null) ? $options['context_row_key'] : null;
+        /** @var array<string, mixed> $diagnostics */
+        $diagnostics = is_array($options['diagnostics'] ?? null) ? $options['diagnostics'] : [];
+        $forceRefresh = (bool) ($options['force_refresh'] ?? false);
+        $activeViewId = is_string($options['active_view_id'] ?? null) ? $options['active_view_id'] : null;
+        /** @var list<array{id: string, name: string, group?: string|null}> $currentViews */
+        $currentViews = is_array($options['current_views'] ?? null) ? array_values($options['current_views']) : [];
+        /** @var array<mixed> $history */
+        $history = is_array($options['history'] ?? null) ? $options['history'] : [];
+
+        $liveCapabilities = $router->capabilities($table, $config, $aiConfig, $request, $options, fresh: true);
+
+        foreach ($accepted as $index => $token) {
+            if (! isset($liveCapabilities[$token])) {
+                $ex = new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+
+                if ($index === 0) {
+                    $primaryException ??= $ex;
+                }
+
+                $partialFailures[] = [
+                    'capability' => $token,
+                    'status' => 403,
+                    'code' => 'unauthorized',
+                    'message' => trans('tabula::tabula.errors.unauthorized'),
+                ];
+
+                continue;
+            }
+
+            try {
+                $proposals[$token] = match ($token) {
+                    'query' => $this->normalizeRoutedQueryPayload(
+                        $this->query(
+                            $table,
+                            $config,
+                            $aiConfig,
+                            $request,
+                            $prompt,
+                            $state,
+                            $mergeMode,
+                            $uiState,
+                            ['top' => [], 'bottom' => []],
+                            null,
+                            $history,
+                            'auto',
+                        )->toArray(),
+                    ),
+                    'conditional_formatting' => $this->proposeFormattingRules(
+                        $table,
+                        $config,
+                        $aiConfig,
+                        $request,
+                        $prompt,
+                        $existingRules,
+                        $mergeMode,
+                    )->toArray(),
+                    'action' => $this->proposeAction(
+                        $table,
+                        $config,
+                        $aiConfig,
+                        $request,
+                        $prompt,
+                        $state,
+                        $contextRowKey,
+                    )->toArray(),
+                    'batch_edits' => $this->stageBatchEdits(
+                        $table,
+                        $config,
+                        $aiConfig,
+                        $request,
+                        $prompt,
+                        $state,
+                        $selectedRowKeys,
+                    )->toArray(),
+                    'formula' => $this->authorFormula(
+                        $table,
+                        $config,
+                        $aiConfig,
+                        $request,
+                        $prompt,
+                        $state,
+                    )->toArray(),
+                    'saved_view' => $this->proposeSavedView(
+                        $table,
+                        $config,
+                        $aiConfig,
+                        $request,
+                        $prompt,
+                        $activeViewId,
+                        $state,
+                        $uiState,
+                        $currentViews,
+                    )->toWireArray(),
+                    'quick_create' => $this->normalizeRoutedQuickCreatePayload(
+                        $this->quickCreatePrefill(
+                            $table,
+                            $config,
+                            $aiConfig,
+                            $request,
+                            $prompt,
+                            [],
+                            in_array($mergeMode, ['fill_empty', 'overwrite'], true) ? $mergeMode : null,
+                        )->toArray(),
+                    ),
+                    'summarize' => $this->summarize(
+                        $table,
+                        $config,
+                        $aiConfig,
+                        $request,
+                        $state,
+                        $prompt,
+                    ),
+                    'investigate' => $this->investigateOutliers(
+                        $table,
+                        $config,
+                        $aiConfig,
+                        $request,
+                        $state,
+                        $prompt,
+                    )->toArray(),
+                    'approval_triage' => $this->triageApprovals(
+                        $table,
+                        $config,
+                        $aiConfig,
+                        $request,
+                        $prompt,
+                        $state,
+                        $forceRefresh,
+                    )->toArray(),
+                    'diagnose' => $this->diagnose(
+                        $table,
+                        $config,
+                        $aiConfig,
+                        $request,
+                        array_merge([
+                            'prompt' => $prompt,
+                            'state' => $state,
+                            'row_keys' => array_slice($selectedRowKeys, 0, $aiConfig->getDiagnosticsMaxRowKeys()),
+                        ], $diagnostics),
+                    )->toArray(),
+                    'what_if' => $this->simulateWhatIf(
+                        $table,
+                        $config,
+                        $aiConfig,
+                        $request,
+                        $prompt,
+                        $state,
+                    )->toArray(),
+                };
+            } catch (AiRateLimitException|AiTokenBudgetExceededException|AiDriverUnavailableException $e) {
+                throw $e;
+            } catch (AiProposalException $e) {
+                if ($index === 0) {
+                    $primaryException ??= $e;
+                }
+
+                $partialFailures[] = [
+                    'capability' => $token,
+                    'status' => $e->httpStatus,
+                    'code' => $e->errorCode,
+                    'message' => $this->translatedPartialFailureMessage($e->errorCode),
+                ];
+            } catch (ValidationException $e) {
+                if ($index === 0) {
+                    $primaryException ??= $e;
+                }
+
+                $partialFailures[] = [
+                    'capability' => $token,
+                    'status' => 422,
+                    'code' => 'validation_failed',
+                    'message' => trans('tabula::tabula.errors.validation_failed'),
+                ];
+            } catch (NotFoundHttpException $e) {
+                if ($index === 0) {
+                    $primaryException ??= $e;
+                }
+
+                $partialFailures[] = [
+                    'capability' => $token,
+                    'status' => 404,
+                    'code' => 'not_found',
+                    'message' => trans('tabula::tabula.errors.not_found'),
+                ];
+            } catch (AuthorizationException $e) {
+                if ($index === 0) {
+                    $primaryException ??= $e;
+                }
+
+                $partialFailures[] = [
+                    'capability' => $token,
+                    'status' => 403,
+                    'code' => 'unauthorized',
+                    'message' => trans('tabula::tabula.errors.unauthorized'),
+                ];
+            } catch (Throwable $e) {
+                throw $this->wrapDriverFailure($e, $driverName);
+            }
+        }
+
+        if ($proposals === [] && $partialFailures !== []) {
+            if ($primaryException !== null) {
+                throw $primaryException;
+            }
+
+            throw AiProposalException::emptyProposal(reason: 'ai_route_empty');
+        }
+
+        $this->dispatchEvent(
+            table: $table,
+            capability: 'intent_routing',
+            driver: $driverName,
+            actorId: $actorId,
+            promptHash: $promptHash,
+            cacheHit: false,
+            startHrTime: $start,
+            droppedFields: [],
+            usage: $route->usage,
+            status: 'ok',
+            request: $request,
+        );
+
+        return new AiRoutedProposalResult(
+            route: $route,
+            proposals: $proposals,
+            partialFailures: $partialFailures,
+        );
     }
 
     /**
@@ -528,6 +832,17 @@ final class TableAiService
         array $clientViews = [],
     ): AiSavedViewProposal {
         $this->guardNotEmbedRequest($request);
+
+        if (! $aiConfig->allowsSavedViews()
+            || ! $config->allowsSavedViews()
+            || $config->getPreferenceDriver() === 'null') {
+            throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
+        }
+
+        if (($config->getPreferenceDriver() === 'database' && $request->user() === null)
+            || ! PolicyResolver::authorizeAi($aiConfig, 'saved_views', $table, $config, $request)) {
+            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+        }
 
         $start = hrtime(true);
         $prompt = $this->sanitizePrompt($rawPrompt, $aiConfig, required: true);
@@ -5565,7 +5880,7 @@ final class TableAiService
 
     /**
      * @param  AbstractTable<mixed>  $table
-     * @param  'query'|'summarize'|'import_assist'|'pin_rows'|'compare_rows'|'action_propose'|'batch_edits'|'conditional_formatting'|'formula_columns'|'saved_views'|'quick_create'|'outlier_investigation'|'what_if_simulation'|'row_drill_down'|'approval_triage'|'diagnostics'|string  $capability
+     * @param  'query'|'summarize'|'import_assist'|'pin_rows'|'compare_rows'|'action_propose'|'batch_edits'|'conditional_formatting'|'formula_columns'|'saved_views'|'quick_create'|'outlier_investigation'|'what_if_simulation'|'row_drill_down'|'approval_triage'|'diagnostics'|'intent_routing'|string  $capability
      * @param  list<string>  $droppedFields
      * @param  'ok'|'empty'|'rejected'|'error'|'rate_limited'|'budget_exceeded'  $status
      */
@@ -5615,6 +5930,60 @@ final class TableAiService
             prefillKind: $prefillKind,
             promptTemplateId: $promptTemplateId,
         ));
+    }
+
+    private function resolveIntentRouter(): TableAiIntentRouter
+    {
+        return $this->intentRouter ?? new TableAiIntentRouter(
+            aiManager: $this->aiManager,
+            actionCatalogBuilder: $this->actionCatalogBuilder,
+            budgetEnforcer: $this->budgetEnforcer,
+            actorResolver: $this->actorResolver,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    private function normalizeRoutedQueryPayload(array $payload): array
+    {
+        if (($payload['patch'] ?? null) === []) {
+            $payload['patch'] = new stdClass;
+        }
+
+        return $payload;
+    }
+
+    /**
+     * @param  array<string, mixed>  $payload
+     * @return array<string, mixed>
+     */
+    private function normalizeRoutedQuickCreatePayload(array $payload): array
+    {
+        foreach (['values', 'fields', 'validation_errors'] as $objKey) {
+            if (($payload[$objKey] ?? null) === []) {
+                $payload[$objKey] = new stdClass;
+            }
+        }
+
+        return $payload;
+    }
+
+    private function translatedPartialFailureMessage(string $errorCode): string
+    {
+        return match ($errorCode) {
+            'ai_proposal_empty' => trans('tabula::tabula.ai.proposal_empty'),
+            'ai_action_not_allowed' => trans('tabula::tabula.errors.ai_action_not_allowed'),
+            'ai_no_editable_columns' => trans('tabula::tabula.ai.no_editable_columns'),
+            'ai_batch_edit_target_required' => trans('tabula::tabula.ai.batch_edit_target_required'),
+            'ai_formula_invalid' => trans('tabula::tabula.ai.formula_invalid'),
+            'no_referenceable_columns' => trans('tabula::tabula.ai.no_referenceable_columns'),
+            'validation_failed' => trans('tabula::tabula.errors.validation_failed'),
+            'unauthorized' => trans('tabula::tabula.errors.unauthorized'),
+            'not_found' => trans('tabula::tabula.errors.not_found'),
+            default => trans('tabula::tabula.ai.route.partial_failure'),
+        };
     }
 
     private function resolveHistorySanitizer(): AiHistorySanitizer
