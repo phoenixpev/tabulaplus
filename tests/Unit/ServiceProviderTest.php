@@ -431,6 +431,7 @@ final class ServiceProviderTest extends TestCase
             'compare_rows_row_fallback',
             'actions',
             'mode_query',
+            'mode_formatting',
             'mode_batch_edits',
             'batch_edit_label',
             'batch_edit_placeholder',
@@ -455,6 +456,8 @@ final class ServiceProviderTest extends TestCase
             'no_editable_columns',
             'batch_edit_target_required',
             'formatting',
+            'route',
+            'capability',
             'mode_formula',
             'formula_label',
             'formula_placeholder',
@@ -583,7 +586,7 @@ final class ServiceProviderTest extends TestCase
         $actualKeys = array_keys($ai);
         $this->assertSame([], array_values(array_diff($expectedKeys, $actualKeys)), 'Missing ai translation keys');
         $this->assertSame([], array_values(array_diff($actualKeys, $expectedKeys)), 'Unexpected extra ai translation keys');
-        $this->assertCount(403, $ai);
+        $this->assertCount(406, $ai);
 
         foreach ([
             'diagnostics_label',

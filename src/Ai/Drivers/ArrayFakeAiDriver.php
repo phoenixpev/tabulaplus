@@ -21,6 +21,8 @@ use Tabula\Ai\DTO\AiFormulaDriverResponse;
 use Tabula\Ai\DTO\AiFormulaRequest;
 use Tabula\Ai\DTO\AiImportAssistDriverResponse;
 use Tabula\Ai\DTO\AiImportAssistRequest;
+use Tabula\Ai\DTO\AiIntentRouteDriverResponse;
+use Tabula\Ai\DTO\AiIntentRouteRequest;
 use Tabula\Ai\DTO\AiOutlierInvestigationDriverResponse;
 use Tabula\Ai\DTO\AiOutlierInvestigationRequest;
 use Tabula\Ai\DTO\AiQueryDriverResponse;
@@ -45,13 +47,14 @@ use Tabula\Contracts\TableAiApprovalTriageDriver;
 use Tabula\Contracts\TableAiBatchEditDriver;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Contracts\TableAiFormulaDriver;
+use Tabula\Contracts\TableAiRouterDriver;
 use Tabula\Contracts\TableAiSimulationDriver;
 use Throwable;
 
 /**
  * Deterministic in-memory test double for TableAiDriver and extension driver contracts with fluent stubbing, request recording, and privacy assertions.
  */
-final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, DiagnosticsAiDriver, OutlierInvestigationAiDriver, SupportsAiQuickCreate, SupportsAiSavedViews, TableAiActionDriver, TableAiApprovalTriageDriver, TableAiBatchEditDriver, TableAiDriver, TableAiFormulaDriver, TableAiSimulationDriver
+final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, DiagnosticsAiDriver, OutlierInvestigationAiDriver, SupportsAiQuickCreate, SupportsAiSavedViews, TableAiActionDriver, TableAiApprovalTriageDriver, TableAiBatchEditDriver, TableAiDriver, TableAiFormulaDriver, TableAiRouterDriver, TableAiSimulationDriver
 {
     private AiQueryDriverResponse|Closure|null $queryResponder = null;
 
@@ -78,6 +81,8 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
     private AiApprovalTriageDriverResponse|Closure|null $approvalTriageResponder = null;
 
     private AiDiagnosticIntentDriverResponse|Closure|null $diagnosticResponder = null;
+
+    private AiIntentRouteDriverResponse|Closure|null $intentRouteResponder = null;
 
     /** @var list<AiDiagnosticIntentDriverResponse|Closure> */
     private array $diagnosticQueue = [];
@@ -127,6 +132,9 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
 
     /** @var list<AiDiagnosticIntentRequest> */
     private array $recordedDiagnostics = [];
+
+    /** @var list<AiIntentRouteRequest> */
+    private array $recordedIntentRoutes = [];
 
     /**
      * @param  AiQueryDriverResponse|Closure(AiQueryRequest): (AiQueryDriverResponse|array<string, mixed>)|array<string, mixed>  $response
@@ -403,6 +411,25 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
         return $this;
     }
 
+    /**
+     * @param  AiIntentRouteDriverResponse|Closure(AiIntentRouteRequest): (AiIntentRouteDriverResponse|array<string, mixed>)|array<mixed>  $response
+     */
+    public function respondWithIntentRoute(AiIntentRouteDriverResponse|Closure|array $response): self
+    {
+        unset($this->capabilityFailures['intent_routing']);
+        $this->globalFailure = null;
+
+        if ($response instanceof AiIntentRouteDriverResponse || $response instanceof Closure) {
+            $this->intentRouteResponder = $response;
+
+            return $this;
+        }
+
+        $this->intentRouteResponder = $this->normalizeIntentRouteResponse($response);
+
+        return $this;
+    }
+
     public function failWith(Throwable|string $exception, ?string $capability = null): self
     {
         $throwable = is_string($exception) ? new RuntimeException($exception) : $exception;
@@ -433,6 +460,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
         $this->whatIfSimulationResponder = null;
         $this->approvalTriageResponder = null;
         $this->diagnosticResponder = null;
+        $this->intentRouteResponder = null;
         $this->diagnosticQueue = [];
         $this->globalFailure = null;
         $this->capabilityFailures = [];
@@ -450,6 +478,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
         $this->recordedWhatIfSimulations = [];
         $this->recordedApprovalTriages = [];
         $this->recordedDiagnostics = [];
+        $this->recordedIntentRoutes = [];
 
         return $this;
     }
@@ -804,6 +833,29 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
         );
     }
 
+    public function routeIntent(AiIntentRouteRequest $request): AiIntentRouteDriverResponse
+    {
+        $this->recordedIntentRoutes[] = $request;
+        $this->throwIfFailing('intent_routing');
+
+        if ($this->intentRouteResponder instanceof Closure) {
+            $result = ($this->intentRouteResponder)($request);
+
+            return $result instanceof AiIntentRouteDriverResponse
+                ? $result
+                : $this->normalizeIntentRouteResponse(is_array($result) ? $result : []);
+        }
+
+        if ($this->intentRouteResponder instanceof AiIntentRouteDriverResponse) {
+            return $this->intentRouteResponder;
+        }
+
+        return new AiIntentRouteDriverResponse(
+            capabilities: [['capability' => 'query', 'confidence' => 1.0]],
+            reason: 'Default query route.',
+        );
+    }
+
     /**
      * @return list<AiQueryRequest>
      */
@@ -978,6 +1030,19 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
     public function lastDiagnosticRequest(): ?AiDiagnosticIntentRequest
     {
         return $this->recordedDiagnostics === [] ? null : $this->recordedDiagnostics[array_key_last($this->recordedDiagnostics)];
+    }
+
+    /**
+     * @return list<AiIntentRouteRequest>
+     */
+    public function recordedIntentRoutes(): array
+    {
+        return $this->recordedIntentRoutes;
+    }
+
+    public function lastIntentRouteRequest(): ?AiIntentRouteRequest
+    {
+        return $this->recordedIntentRoutes === [] ? null : $this->recordedIntentRoutes[array_key_last($this->recordedIntentRoutes)];
     }
 
     /**
@@ -2193,6 +2258,39 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
             actionScope: is_string($data['action_scope'] ?? null) && $data['action_scope'] !== '' ? $data['action_scope'] : null,
             confidence: is_numeric($data['confidence'] ?? null) ? (float) $data['confidence'] : 1.0,
             usage: $usage,
+            model: is_string($data['model'] ?? null) ? $data['model'] : null,
+        );
+    }
+
+    /**
+     * @param  array<mixed>  $data
+     */
+    private function normalizeIntentRouteResponse(array $data): AiIntentRouteDriverResponse
+    {
+        $rawCaps = array_is_list($data)
+            ? $data
+            : (is_array($data['capabilities'] ?? null) ? $data['capabilities'] : []);
+
+        $capabilities = [];
+
+        foreach ($rawCaps as $entry) {
+            if (is_string($entry)) {
+                $capabilities[] = ['capability' => $entry, 'confidence' => 1.0];
+            } elseif (is_array($entry)) {
+                $capabilities[] = $entry;
+            }
+        }
+
+        /** @var list<string> $alternatives */
+        $alternatives = is_array($data['alternatives'] ?? null)
+            ? array_values(array_filter($data['alternatives'], 'is_string'))
+            : [];
+
+        return new AiIntentRouteDriverResponse(
+            capabilities: $capabilities,
+            reason: is_string($data['reason'] ?? null) ? $data['reason'] : '',
+            alternatives: $alternatives,
+            usage: $this->normalizeUsage($data['usage'] ?? null),
             model: is_string($data['model'] ?? null) ? $data['model'] : null,
         );
     }

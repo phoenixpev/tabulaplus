@@ -86,6 +86,7 @@ import type {
     AiFormulaExistingDraft,
     AiFormulaProposalResponse,
     AiImportAssistResponse,
+    AiIntentRouteWire,
     AiOutlierInvestigationCard,
     AiOutlierInvestigationResponse,
     AiPromptSavePayload,
@@ -97,6 +98,8 @@ import type {
     AiQuickCreateMergeMode,
     AiQuickCreateMissingField,
     AiQuickCreateProposalResponse,
+    AiRoutedPartialFailure,
+    AiRoutedProposalResponse,
     AiRowDrillDownAction,
     AiSavedViewProposalResponse,
     AiSchedulePrefill,
@@ -722,6 +725,7 @@ export interface LastAppliedAiCompare<
 
 export type AiAssistantMode =
     | 'query'
+    | 'formatting'
     | 'action'
     | 'batch_edits'
     | 'formula'
@@ -1008,6 +1012,7 @@ export interface UseTableAiReturn<
     canWhatIfSimulation: ComputedRef<boolean>
     canTriageApprovals: ComputedRef<boolean>
     canDiagnose: ComputedRef<boolean>
+    canRouteIntents: ComputedRef<boolean>
     linkedTargetTables: ComputedRef<readonly string[]>
     canCopyBrief: ComputedRef<boolean>
     canAttachBriefSnapshot: ComputedRef<boolean>
@@ -1136,6 +1141,10 @@ export interface UseTableAiReturn<
     promptLibraryError: Readonly<Ref<string | null>>
     promptOwnedCount: Readonly<Ref<number>>
     activePromptTemplateId: Readonly<Ref<string | null>>
+    intentRoute: Readonly<Ref<AiIntentRouteWire | null>>
+    intentRouteStatus: Readonly<Ref<AiAsyncStatus>>
+    intentRouteError: Readonly<Ref<string | null>>
+    intentRoutePartialFailures: Readonly<Ref<readonly AiRoutedPartialFailure[]>>
     setPrompt: (value: string) => void
     submitAiQuery: (
         prompt: string,
@@ -1145,6 +1154,12 @@ export interface UseTableAiReturn<
             responseLocale?: string | null | undefined
         },
     ) => Promise<AiQueryProposalResponse<TCells> | null>
+    submitAiRoutedPrompt: (
+        prompt: string,
+        options?: {
+            mergeMode?: 'merge' | 'replace' | undefined
+        },
+    ) => Promise<AiRoutedProposalResponse<TCells> | null>
     toggleProposalChip: (chipKey: string) => void
     toggleProposalPinRow: (rowKey: string) => void
     setAllProposalPinRows: (included: boolean) => void

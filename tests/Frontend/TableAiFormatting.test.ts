@@ -224,21 +224,29 @@ function createFormattingEvaluator(): FormattingEvaluatorAdapter {
 }
 
 function createFormattingAiPayload(overrides?: Parameters<typeof createTablePayload>[0]) {
+    const {
+        capabilities: capOverrides,
+        conditional_formatting: cfOverrides,
+        ai: aiOverrides,
+        ...restSchemaOverrides
+    } = overrides?.schema ?? {}
+
     return createTablePayload({
         ...overrides,
         schema: {
             name: 'orders_formatting',
             preference_driver: 'database',
             command_palette: true,
+            ...restSchemaOverrides,
             capabilities: {
                 keyboard_navigation: true,
                 saved_views: true,
                 conditional_formatting: true,
                 ai_conditional_formatting: true,
-                ...(overrides?.schema?.capabilities ?? {}),
+                ...(capOverrides ?? {}),
             },
             conditional_formatting:
-                overrides?.schema?.conditional_formatting === null
+                cfOverrides === null
                     ? null
                     : {
                           can_manage: true,
@@ -268,10 +276,10 @@ function createFormattingAiPayload(overrides?: Parameters<typeof createTablePayl
                                   column_compare_operators: ['equals', 'gt', 'gte', 'lt', 'lte'],
                               },
                           ],
-                          ...(overrides?.schema?.conditional_formatting ?? {}),
+                          ...(cfOverrides ?? {}),
                       },
             ai:
-                overrides?.schema?.ai === null
+                aiOverrides === null
                     ? null
                     : {
                           query: false,
@@ -286,9 +294,8 @@ function createFormattingAiPayload(overrides?: Parameters<typeof createTablePayl
                               'Highlight pending orders over $5,000 in red',
                           ],
                           allow_row_sample: false,
-                          ...(overrides?.schema?.ai ?? {}),
+                          ...(aiOverrides ?? {}),
                       },
-            ...(overrides?.schema ?? {}),
         },
         columns: overrides?.columns ?? [
             createColumnSchema({ key: 'id', label: 'ID', sortable: true }),
@@ -471,11 +478,24 @@ describe('FEAT-16: AI Conditional Formatting Rule Authoring', () => {
             data: proposal,
         }))
 
-        const payload = createFormattingAiPayload()
+        const payload = createFormattingAiPayload({
+            schema: {
+                capabilities: {
+                    ai_query: true,
+                },
+                ai: {
+                    query: true,
+                },
+            },
+            endpoints: {
+                ai_query: '/tabula/test-table/ai/query',
+            },
+        })
         const CustomFormattingModal = defineComponent({
             props: {
                 table: { type: Object, required: true },
                 open: { type: Boolean, required: true },
+                initialShowAiPrompt: { type: Boolean, default: false },
             },
             emits: ['close'],
             setup(props, { emit }) {
@@ -490,6 +510,11 @@ describe('FEAT-16: AI Conditional Formatting Rule Authoring', () => {
                                           props.table as ReturnType<typeof useServerTable>
                                       ).effectiveFormattingRules.value.length,
                                   ),
+                              ),
+                              h(
+                                  'span',
+                                  { 'data-test-modal-show-ai': 'true' },
+                                  String(props.initialShowAiPrompt),
                               ),
                               h(
                                   'button',
@@ -538,7 +563,7 @@ describe('FEAT-16: AI Conditional Formatting Rule Authoring', () => {
         await vi.dynamicImportSettled()
         await flushPromises()
 
-        // Open prompt via command palette
+        // Command palette ai:conditional-formatting opens the registered modal with initialShowAiPrompt=true
         await wrapper.find('[data-tabula-command-palette-trigger]').trigger('click')
         await vi.dynamicImportSettled()
         await flushPromises()
@@ -548,24 +573,25 @@ describe('FEAT-16: AI Conditional Formatting Rule Authoring', () => {
         await vi.dynamicImportSettled()
         await flushPromises()
 
-        const promptRegion = wrapper.find('[data-tabula-ai-formatting-prompt]')
-        expect(promptRegion.exists()).toBe(true)
-        expect(promptRegion.attributes('data-tabula-no-print')).toBeDefined()
+        expect(wrapper.find('[data-test-formatting-modal="true"]').exists()).toBe(true)
+        expect(wrapper.find('[data-test-modal-show-ai="true"]').text()).toBe('true')
+        await wrapper.find('[data-test-modal-close="true"]').trigger('click')
+        await flushPromises()
+        expect(wrapper.find('[data-test-formatting-modal="true"]').exists()).toBe(false)
 
-        const input = wrapper.find<HTMLInputElement>('[data-tabula-ai-formatting-input]')
+        // Open AI Assistant Bar and switch to formatting mode to generate a live preview
+        await wrapper.find('[data-tabula-ai-query-trigger]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+        await wrapper.find('[data-tabula-ai-mode-option="formatting"]').trigger('click')
+        await nextTick()
+
+        const input = wrapper.find<HTMLInputElement>('[data-tabula-ai-prompt-input]')
         expect(input.attributes('maxlength')).toBe('160')
         expect(document.activeElement).toBe(input.element)
 
-        // Toggle merge mode -> replace -> merge
-        const mergeBtn = wrapper.find('[data-tabula-ai-formatting-merge-mode]')
-        expect(mergeBtn.attributes('aria-pressed')).toBe('false')
-        await mergeBtn.trigger('click')
-        expect(mergeBtn.attributes('aria-pressed')).toBe('true')
-        await mergeBtn.trigger('click')
-        expect(mergeBtn.attributes('aria-pressed')).toBe('false')
-
-        // Click example prompt chip
-        const exampleChip = wrapper.find('[data-tabula-ai-formatting-example]')
+        // Click formatting example prompt chip
+        const exampleChip = wrapper.find('[data-tabula-ai-example-prompt]')
         expect(exampleChip.text()).toBe('Highlight pending orders over $5,000 in red')
         await exampleChip.trigger('click')
         await vi.dynamicImportSettled()
@@ -1016,7 +1042,7 @@ describe('FEAT-16: AI Conditional Formatting Rule Authoring', () => {
 
         const payload = createFormattingAiPayload()
 
-        // 1. #formatting-modal slot on DataTableContent + ui classes + live evaluatedFormatting + Escape discard
+        // 1. Default modal mounts TableAiFormattingPrompt with ui classes + live evaluatedFormatting + Escape discard
         const wrapper = mount(DataTableContent, {
             props: {
                 initial: payload,
@@ -1031,35 +1057,13 @@ describe('FEAT-16: AI Conditional Formatting Rule Authoring', () => {
                     aiFormattingBanner: 'custom-ai-fmt-banner',
                 },
             },
-            slots: {
-                'formatting-modal': ({ open, close, table }) =>
-                    open
-                        ? h(
-                              'div',
-                              { 'data-slot-formatting-modal': 'true' },
-                              [
-                                  h(
-                                      'span',
-                                      { 'data-slot-rules-count': 'true' },
-                                      String(table.effectiveFormattingRules.value.length),
-                                  ),
-                                  h(
-                                      'button',
-                                      {
-                                          type: 'button',
-                                          'data-slot-modal-close': 'true',
-                                          onClick: close,
-                                      },
-                                      'Close',
-                                  ),
-                              ],
-                          )
-                        : null,
-            },
             attachTo: document.body,
         })
         await vi.dynamicImportSettled()
         await flushPromises()
+
+        // DataTableContent no longer mounts standalone prompt by default
+        expect(wrapper.find('[data-tabula-ai-formatting-prompt]').exists()).toBe(false)
 
         await wrapper.find('[data-tabula-command-palette-trigger]').trigger('click')
         await vi.dynamicImportSettled()
@@ -1069,6 +1073,7 @@ describe('FEAT-16: AI Conditional Formatting Rule Authoring', () => {
         await flushPromises()
 
         const promptEl = wrapper.find('[data-tabula-ai-formatting-prompt]')
+        expect(promptEl.exists()).toBe(true)
         expect(promptEl.classes()).toContain('custom-ai-fmt-prompt')
 
         await wrapper.find('[data-tabula-ai-formatting-input]').setValue('Highlight pending > 5k')
@@ -1079,25 +1084,19 @@ describe('FEAT-16: AI Conditional Formatting Rule Authoring', () => {
         const previewEl = wrapper.find('[data-tabula-ai-formatting-preview]')
         expect(previewEl.classes()).toContain('custom-ai-fmt-banner')
 
-        await previewEl.find('[data-tabula-ai-formatting-edit]').trigger('click')
+        // Escape on prompt collapses prompt inside modal without closing modal
+        await wrapper.find('[data-tabula-ai-formatting-prompt]').trigger('keydown.escape')
         await flushPromises()
-        expect(wrapper.find('[data-slot-formatting-modal="true"]').exists()).toBe(true)
-        expect(wrapper.find('[data-slot-rules-count="true"]').text()).toBe('1')
-        await wrapper.find('[data-slot-modal-close="true"]').trigger('click')
-        expect(wrapper.find('[data-slot-formatting-modal="true"]').exists()).toBe(false)
+        expect(wrapper.find('[data-tabula-ai-formatting-prompt]').exists()).toBe(false)
+        expect(wrapper.find('[data-tabula-formatting-modal]').exists()).toBe(true)
 
         // Escape on preview banner discards proposal
         await previewEl.trigger('keydown.escape')
         await flushPromises()
         expect(wrapper.find('[data-tabula-ai-formatting-preview]').exists()).toBe(false)
-
-        // Escape on prompt closes prompt
-        await wrapper.find('[data-tabula-ai-formatting-prompt]').trigger('keydown.escape')
-        await flushPromises()
-        expect(wrapper.find('[data-tabula-ai-formatting-prompt]').exists()).toBe(false)
         wrapper.unmount()
 
-        // 2. #ai-formatting-prompt and #ai-formatting-preview custom slots on DataTableContent
+        // 2. #ai-formatting-prompt, #ai-formatting-preview, and #formatting-modal custom slots on DataTableContent
         const slotted = mount(DataTableContent, {
             props: {
                 initial: payload,
@@ -1109,12 +1108,32 @@ describe('FEAT-16: AI Conditional Formatting Rule Authoring', () => {
                     h('div', { 'data-custom-fmt-prompt': 'true' }, String(ai.canFormatRules.value)),
                 'ai-formatting-preview': ({ ai }) =>
                     h('div', { 'data-custom-fmt-preview': 'true' }, ai.formattingStatus.value),
+                'formatting-modal': ({ open, close, table }) =>
+                    open
+                        ? h('div', { 'data-slot-formatting-modal': 'true' }, [
+                              h(
+                                  'span',
+                                  { 'data-slot-rules-count': 'true' },
+                                  String(table.effectiveFormattingRules.value.length),
+                              ),
+                              h(
+                                  'button',
+                                  { type: 'button', 'data-slot-modal-close': 'true', onClick: close },
+                                  'Close',
+                              ),
+                          ])
+                        : null,
             },
         })
         await vi.dynamicImportSettled()
         await flushPromises()
         expect(slotted.find('[data-custom-fmt-prompt="true"]').text()).toBe('true')
         expect(slotted.find('[data-custom-fmt-preview="true"]').text()).toBe('idle')
+        await slotted.find('[data-tabula-formatting-trigger]').trigger('click')
+        await flushPromises()
+        expect(slotted.find('[data-slot-formatting-modal="true"]').exists()).toBe(true)
+        await slotted.find('[data-slot-modal-close="true"]').trigger('click')
+        expect(slotted.find('[data-slot-formatting-modal="true"]').exists()).toBe(false)
         slotted.unmount()
 
         // 3. evaluatedFormatting live update check in headless composable + 503 error fallback
@@ -1251,10 +1270,17 @@ describe('FEAT-16: AI Conditional Formatting Rule Authoring', () => {
         expect(dtSlotted.find('[data-dt-formatting-modal="true"]').exists()).toBe(false)
         dtSlotted.unmount()
 
-        // 2. #formatting-modal on <DataTable> integrates with built-in prompt & preview banner
+        // 2. #formatting-modal on <DataTable> integrates with TableAiAssistantBar formatting mode & preview banner
+        const dtModalOnlyPayload = createFormattingAiPayload({
+            schema: {
+                capabilities: { ai_query: true },
+                ai: { query: true },
+            },
+            endpoints: { ai_query: '/tabula/test-table/ai/query' },
+        })
         const dtModalOnly = mount(DataTable, {
             props: {
-                initial: payload,
+                initial: dtModalOnlyPayload,
                 transport,
                 options: { syncUrl: false, httpClient: client },
             },
@@ -1279,17 +1305,13 @@ describe('FEAT-16: AI Conditional Formatting Rule Authoring', () => {
         await vi.dynamicImportSettled()
         await flushPromises()
 
-        await dtModalOnly.find('[data-tabula-command-palette-trigger]').trigger('click')
+        await dtModalOnly.find('[data-tabula-ai-query-trigger]').trigger('click')
         await vi.dynamicImportSettled()
         await flushPromises()
-        await dtModalOnly
-            .find('[data-tabula-command-item="ai:conditional-formatting"]')
-            .trigger('click')
-        await vi.dynamicImportSettled()
-        await flushPromises()
-
-        await dtModalOnly.find('[data-tabula-ai-formatting-input]').setValue('Highlight pending')
-        await dtModalOnly.find('[data-tabula-ai-formatting-prompt] form').trigger('submit')
+        await dtModalOnly.find('[data-tabula-ai-mode-option="formatting"]').trigger('click')
+        await nextTick()
+        await dtModalOnly.find('[data-tabula-ai-prompt-input]').setValue('Highlight pending')
+        await dtModalOnly.find('[data-tabula-ai-assistant-bar] form').trigger('submit')
         await vi.dynamicImportSettled()
         await flushPromises()
 
@@ -1654,6 +1676,17 @@ describe('FEAT-16: AI Conditional Formatting Rule Authoring', () => {
                 cached: false,
             },
             {
+                proposal_id: 'p_modal_replace',
+                schema_hash: 'mock-schema-hash',
+                merge_mode: 'replace',
+                proposed_rules: [aiRule1],
+                explanation: 'Modal replace proposal.',
+                confidence: 0.93,
+                ambiguities: [],
+                dropped_rules: [],
+                cached: false,
+            },
+            {
                 proposal_id: 'p_default_2',
                 schema_hash: 'mock-schema-hash',
                 merge_mode: 'replace',
@@ -1684,6 +1717,11 @@ describe('FEAT-16: AI Conditional Formatting Rule Authoring', () => {
         }))
 
         const payload = createFormattingAiPayload({
+            schema: {
+                capabilities: { ai_query: true },
+                ai: { query: true },
+            },
+            endpoints: { ai_query: '/tabula/test-table/ai/query' },
             dynamic: {
                 preferences: {
                     formatting_rules: [existingRule],
@@ -1706,16 +1744,15 @@ describe('FEAT-16: AI Conditional Formatting Rule Authoring', () => {
         await vi.dynamicImportSettled()
         await flushPromises()
 
-        // 1. Trigger AI formatting prompt & generate proposal
-        await wrapper.find('[data-tabula-command-palette-trigger]').trigger('click')
+        // 1. Trigger AI formatting via Assistant Bar formatting mode & generate proposal
+        await wrapper.find('[data-tabula-ai-query-trigger]').trigger('click')
         await vi.dynamicImportSettled()
         await flushPromises()
-        await wrapper.find('[data-tabula-command-item="ai:conditional-formatting"]').trigger('click')
-        await vi.dynamicImportSettled()
-        await flushPromises()
+        await wrapper.find('[data-tabula-ai-mode-option="formatting"]').trigger('click')
+        await nextTick()
 
-        await wrapper.find('[data-tabula-ai-formatting-input]').setValue('Highlight pending and review')
-        await wrapper.find('[data-tabula-ai-formatting-prompt] form').trigger('submit')
+        await wrapper.find('[data-tabula-ai-prompt-input]').setValue('Highlight pending and review')
+        await wrapper.find('[data-tabula-ai-assistant-bar] form').trigger('submit')
         await vi.dynamicImportSettled()
         await flushPromises()
 
@@ -1756,22 +1793,36 @@ describe('FEAT-16: AI Conditional Formatting Rule Authoring', () => {
         await flushPromises()
         expect(wrapper.find('[data-tabula-row="1"]').classes()).toContain('bg-indigo-100/75')
 
-        // 3. Cancel modal -> restores AI preview rules on grid & keeps preview banner open without saving
+        // 3. Cancel modal -> discards AI proposal, clears draft & resets preview banner without saving (FEAT-44 §6.4)
         await modal.find('[data-tabula-formatting-cancel]').trigger('click')
         await flushPromises()
         expect(wrapper.find('[data-tabula-formatting-modal]').exists()).toBe(false)
-        expect(wrapper.find('[data-tabula-ai-formatting-preview]').exists()).toBe(true)
-        expect(wrapper.find('[data-tabula-row="1"]').attributes('data-tabula-row-format-rules')).toBe(
-            'ai_default_1',
-        )
-        expect(wrapper.find('[data-tabula-row="1"]').classes()).toContain('bg-rose-100/75')
+        expect(wrapper.find('[data-tabula-ai-formatting-preview]').exists()).toBe(false)
+        expect(wrapper.find('[data-tabula-row="1"]').attributes('data-tabula-row-format-rules')).toBeUndefined()
         expect(wrapper.find('[data-tabula-row="1"]').classes()).not.toContain('bg-indigo-100/75')
         expect(transport.setCalls).toHaveLength(0)
 
-        // 4. Re-open Edit in Rule Builder, edit palette to emerald, and Save -> saves & closes preview banner cleanly
-        await wrapper.find('[data-tabula-ai-formatting-edit]').trigger('click')
+        // 4. Open Rule Builder via Command Palette ai:conditional-formatting (initialShowAiPrompt=true),
+        // generate inside modal, mirror into draft list, edit palette to emerald, and Save
+        await wrapper.find('[data-tabula-command-palette-trigger]').trigger('click')
+        await vi.dynamicImportSettled()
         await flushPromises()
+        await wrapper.find('[data-tabula-command-item="ai:conditional-formatting"]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
         const modal2 = wrapper.find('[data-tabula-formatting-modal]')
+        expect(modal2.find('[data-tabula-ai-formatting-prompt]').exists()).toBe(true)
+        await modal2.find('[data-tabula-ai-formatting-input]').setValue('Replace with AI rules')
+        await modal2.find('[data-tabula-ai-formatting-prompt] form').trigger('submit')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        expect(
+            modal2
+                .findAll('[data-tabula-formatting-rule]')
+                .map((el) => el.attributes('data-tabula-formatting-rule')),
+        ).toEqual(['ai_default_1'])
         const aiCard2 = modal2.find('[data-tabula-formatting-rule="ai_default_1"]')
         await aiCard2.find('button[aria-label="Toggle rule details"]').trigger('click')
         await nextTick()
@@ -1787,8 +1838,7 @@ describe('FEAT-16: AI Conditional Formatting Rule Authoring', () => {
         expect(transport.setCalls[0]?.payload).toMatchObject({
             operation: 'save_preferences',
             formatting_rules: [
-                { id: 'existing_rule_1', priority: 0 },
-                { id: 'ai_default_1', priority: 1, style: { palette: 'emerald', tone: null } },
+                { id: 'ai_default_1', priority: 0, style: { palette: 'emerald', tone: null } },
             ],
         })
         expect(wrapper.find('[data-tabula-row="1"]').attributes('data-tabula-row-format-rules')).toBe(
@@ -1862,5 +1912,186 @@ describe('FEAT-16: AI Conditional Formatting Rule Authoring', () => {
         expect(disposeTable.ai.formattingProposal.value).toBeNull()
         expect(disposeTable.draftFormattingRules.value).toBeNull()
         directModal2.unmount()
+    })
+
+    it('FEAT-44: mounts lazy AI prompt inside TableFormattingRulesModal, mirrors proposals (merge & replace), and discards on close', async () => {
+        const transport = createMockTransport()
+        const existingRule = createSampleRule({ id: 'saved_rule_1', name: 'Saved rule', priority: 0 })
+        const mergedAiRule = createSecondSampleRule({ id: 'ai_merged_1', name: 'Merged AI rule', priority: 0 })
+        const replacedAiRule = createSampleRule({ id: 'ai_replaced_1', name: 'Replaced AI rule', priority: 0 })
+
+        let reqIdx = 0
+        const responses: AiFormattingProposalResponse[] = [
+            {
+                proposal_id: 'p_merge_1',
+                schema_hash: 'mock-schema-hash',
+                merge_mode: 'merge',
+                proposed_rules: [mergedAiRule],
+                explanation: 'Merged 1 AI rule.',
+                confidence: 0.91,
+                ambiguities: [],
+                dropped_rules: [],
+                cached: false,
+            },
+            {
+                proposal_id: 'p_replace_2',
+                schema_hash: 'mock-schema-hash',
+                merge_mode: 'replace',
+                proposed_rules: [replacedAiRule],
+                explanation: 'Replaced with 1 AI rule.',
+                confidence: 0.95,
+                ambiguities: [],
+                dropped_rules: [],
+                cached: false,
+            },
+        ]
+        const { client } = createStubHttpClient(() => ({
+            status: 200,
+            headers: {},
+            data: responses[reqIdx++] ?? responses[0]!,
+        }))
+
+        const payload = createFormattingAiPayload({
+            dynamic: {
+                preferences: {
+                    formatting_rules: [existingRule],
+                },
+            },
+        })
+
+        // 1. DataTableContent does not mount standalone prompt by default, and opening modal without initialShowAiPrompt does not mount prompt
+        const wrapper = mount(DataTableContent, {
+            props: {
+                initial: payload,
+                transport,
+                options: { syncUrl: false, httpClient: client },
+            },
+            attachTo: document.body,
+        })
+        await vi.dynamicImportSettled()
+        await flushPromises()
+        expect(wrapper.find('[data-tabula-ai-formatting-prompt]').exists()).toBe(false)
+
+        await wrapper.find('[data-tabula-formatting-trigger]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        const modal = wrapper.find('[data-tabula-formatting-modal]')
+        expect(modal.exists()).toBe(true)
+        expect(modal.find('[data-tabula-ai-formatting-prompt]').exists()).toBe(false)
+
+        // Header toggle mounts lazy AI prompt on demand with accessible disclosure semantics
+        const toggleBtn = modal.find('[data-tabula-formatting-ai-toggle]')
+        expect(toggleBtn.exists()).toBe(true)
+        expect(toggleBtn.attributes('aria-label')).toBeUndefined()
+        expect(toggleBtn.attributes('aria-expanded')).toBe('false')
+        expect(toggleBtn.classes()).toContain('border-tabula-border')
+        expect(toggleBtn.classes()).not.toContain('border-tabula-accent')
+
+        await toggleBtn.trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        expect(toggleBtn.attributes('aria-expanded')).toBe('true')
+        expect(toggleBtn.classes()).toContain('border-tabula-accent')
+        expect(toggleBtn.classes()).not.toContain('border-tabula-border')
+        const promptEl = modal.find('[data-tabula-ai-formatting-prompt]')
+        expect(promptEl.exists()).toBe(true)
+        expect(toggleBtn.attributes('aria-controls')).toBe(promptEl.attributes('id'))
+
+        // Closing prompt via close button restores focus to the AI toggle button
+        await promptEl.find('[data-tabula-ai-formatting-close]').trigger('click')
+        await flushPromises()
+        expect(modal.find('[data-tabula-ai-formatting-prompt]').exists()).toBe(false)
+        expect(document.activeElement).toBe(toggleBtn.element)
+
+        // Re-open prompt for merge/replace checks
+        await toggleBtn.trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        // Delete saved_rule_1 before submitting merge proposal -> deleted rule must NOT be re-injected
+        await modal.find('[data-tabula-formatting-rule="saved_rule_1"] button[aria-label="Delete rule"]').trigger('click')
+        await nextTick()
+        expect(modal.find('[data-tabula-formatting-rule="saved_rule_1"]').exists()).toBe(false)
+
+        // 2a. Merge proposal appends new AI rule without re-injecting deleted saved_rule_1
+        await modal.find('[data-tabula-ai-formatting-input]').setValue('Highlight review rows')
+        await modal.find('[data-tabula-ai-formatting-prompt] form').trigger('submit')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        expect(
+            modal
+                .findAll('[data-tabula-formatting-rule]')
+                .map((el) => el.attributes('data-tabula-formatting-rule')),
+        ).toEqual(['ai_merged_1'])
+
+        // 2b. Replace proposal resets the modal's draft list
+        await modal.find('[data-tabula-ai-formatting-merge-mode]').trigger('click')
+        await modal.find('[data-tabula-ai-formatting-input]').setValue('Replace with pending rule')
+        await modal.find('[data-tabula-ai-formatting-prompt] form').trigger('submit')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        expect(
+            modal
+                .findAll('[data-tabula-formatting-rule]')
+                .map((el) => el.attributes('data-tabula-formatting-rule')),
+        ).toEqual(['ai_replaced_1'])
+
+        // 3. Closing modal discards the AI proposal and clears draftFormattingRules (setDraftFormattingRules(null))
+        await modal.find('[data-tabula-formatting-close]').trigger('click')
+        await flushPromises()
+        expect(wrapper.find('[data-tabula-formatting-modal]').exists()).toBe(false)
+        expect(wrapper.find('[data-tabula-ai-formatting-preview]').exists()).toBe(false)
+        wrapper.unmount()
+
+        // 4. Direct modal with initialShowAiPrompt=true renders lazy prompt immediately and clears setDraftFormattingRules(null) on close
+        const { table: directTable } = createScopedTable(payload, {
+            transport: createMockTransport(),
+            httpClient: client,
+            syncUrl: false,
+        })
+        const directModal = mount(TableFormattingRulesModal, {
+            props: {
+                table: directTable,
+                open: true,
+                initialShowAiPrompt: true,
+            },
+        })
+        await vi.dynamicImportSettled()
+        await flushPromises()
+
+        expect(directModal.find('[data-tabula-ai-formatting-prompt]').exists()).toBe(true)
+        await directModal.find('[data-tabula-ai-formatting-input]').setValue('Highlight pending')
+        await directModal.find('[data-tabula-ai-formatting-prompt] form').trigger('submit')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+        expect(directTable.ai.formattingProposal.value).not.toBeNull()
+        expect(directTable.draftFormattingRules.value).not.toBeNull()
+
+        await directModal.find('[data-tabula-formatting-cancel]').trigger('click')
+        await flushPromises()
+        expect(directTable.ai.formattingProposal.value).toBeNull()
+        expect(directTable.draftFormattingRules.value).toBeNull()
+        directModal.unmount()
+
+        // 5. #ai-formatting-prompt slot still renders on DataTableContent when supplied
+        const slotted = mount(DataTableContent, {
+            props: {
+                initial: payload,
+                transport,
+                options: { syncUrl: false, httpClient: client },
+            },
+            slots: {
+                'ai-formatting-prompt': ({ ai }) =>
+                    h('div', { 'data-custom-slot-prompt': 'true' }, String(ai.canFormatRules.value)),
+            },
+        })
+        await vi.dynamicImportSettled()
+        await flushPromises()
+        expect(slotted.find('[data-custom-slot-prompt="true"]').text()).toBe('true')
+        slotted.unmount()
     })
 })

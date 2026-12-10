@@ -61,6 +61,12 @@ class AiConfig
 
     protected bool $conditionalFormatting = false;
 
+    protected bool $intentRouting = false;
+
+    protected bool $twoStageSchemas = false;
+
+    protected int $intentRoutingMaxCapabilities = 2;
+
     protected bool $formulaColumns = false;
 
     protected bool $savedViews = false;
@@ -135,6 +141,8 @@ class AiConfig
     protected bool|Closure|null $authorizeBatchEdits = null;
 
     protected bool|Closure|null $authorizeConditionalFormatting = null;
+
+    protected bool|Closure|null $authorizeIntentRouting = null;
 
     protected bool|Closure|null $authorizeFormulaColumns = null;
 
@@ -700,6 +708,25 @@ class AiConfig
     public function conditionalFormatting(bool $enabled = true): static
     {
         $this->conditionalFormatting = $enabled;
+
+        return $this;
+    }
+
+    public function intentRouting(bool $enabled = true, ?int $maxCapabilities = null): static
+    {
+        $this->intentRouting = $enabled;
+
+        if ($maxCapabilities !== null) {
+            $this->intentRoutingMaxCapabilities = max(1, min(4, $maxCapabilities));
+        }
+
+        return $this;
+    }
+
+    /** Server-side stage-2 dispatch. Only meaningful when intentRouting() is enabled. */
+    public function twoStageSchemas(bool $enabled = true): static
+    {
+        $this->twoStageSchemas = $enabled;
 
         return $this;
     }
@@ -1309,6 +1336,13 @@ class AiConfig
     public function authorizeConditionalFormatting(bool|Closure $callback): static
     {
         $this->authorizeConditionalFormatting = $callback;
+
+        return $this;
+    }
+
+    public function authorizeIntentRouting(bool|Closure $callback): static
+    {
+        $this->authorizeIntentRouting = $callback;
 
         return $this;
     }
@@ -2106,6 +2140,21 @@ class AiConfig
         return $this->conditionalFormatting;
     }
 
+    public function allowsIntentRouting(): bool
+    {
+        return $this->intentRouting;
+    }
+
+    public function usesTwoStageSchemas(): bool
+    {
+        return $this->intentRouting && $this->twoStageSchemas;
+    }
+
+    public function getIntentRoutingMaxCapabilities(): int
+    {
+        return max(1, min(4, $this->intentRoutingMaxCapabilities));
+    }
+
     public function allowsFormulaColumns(): bool
     {
         return $this->formulaColumns;
@@ -2336,6 +2385,7 @@ class AiConfig
             'bulk_actions' => $this->allowBulkActions,
             'batch_edits' => $this->batchEdits,
             'conditional_formatting' => $this->conditionalFormatting,
+            'intent_routing' => $this->intentRouting,
             'formula_columns' => $this->formulaColumns,
             'saved_views' => $this->savedViews,
             'quick_create' => $this->quickCreate,
@@ -2830,6 +2880,7 @@ class AiConfig
             'bulk_actions' => $this->authorizeBulkActions,
             'batch_edits' => $this->authorizeBatchEdits,
             'conditional_formatting' => $this->authorizeConditionalFormatting,
+            'intent_routing' => $this->authorizeIntentRouting,
             'formula_columns' => $this->authorizeFormulaColumns,
             'saved_views' => $this->authorizeSavedViews,
             'quick_create' => $this->authorizeQuickCreate,

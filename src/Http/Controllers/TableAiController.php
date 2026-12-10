@@ -10,6 +10,7 @@ use Illuminate\Container\Container;
 use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -72,6 +73,95 @@ final class TableAiController
         private readonly ?AiHistorySanitizer $historySanitizer = null,
         private readonly ?AiPromptLibraryService $promptLibraryService = null,
     ) {}
+
+    public function route(Request $request): Response|Responsable
+    {
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->handleRouteForTable($table, $request),
+            checkContract: true,
+        );
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleRouteForTable(AbstractTable $table, Request $request): JsonResponse
+    {
+        return $this->executeAiAction($request, function () use ($table, $request): JsonResponse {
+            $config = $table->resolveConfig();
+            $aiConfig = $config->getAiConfig();
+
+            if (! $aiConfig instanceof AiConfig || ! $aiConfig->allowsIntentRouting()) {
+                return $this->aiNotFoundResponse();
+            }
+
+            $authorized = $aiConfig->isCapabilityAuthorized('intent_routing', $request)
+                ?? ($aiConfig->hasExplicitAuthorize() ? $aiConfig->isAuthorized($request) : true);
+
+            if (! $authorized) {
+                return $this->aiUnauthorizedResponse();
+            }
+
+            $maxRowKeys = $aiConfig->getDiagnosticsMaxRowKeys();
+            $validator = Validator::make($request->all(), [
+                'prompt' => ['required', 'string'],
+                'state' => ['sometimes', 'array'],
+                'ui_state' => ['sometimes', 'array'],
+                'merge_mode' => ['nullable', 'string', 'in:merge,replace'],
+                'existing_rules' => ['sometimes', 'array', 'max:50'],
+                'selected_row_keys' => ['sometimes', 'array', 'max:500'],
+                'selected_row_keys.*' => ['string', 'max:128'],
+                'context_row_key' => ['nullable', 'string', 'max:128'],
+                'diagnostics' => ['sometimes', 'array'],
+                'diagnostics.mode' => ['nullable', 'string', 'in:missing_record,action_eligibility'],
+                'diagnostics.prompt' => ['nullable', 'string'],
+                'diagnostics.state' => ['sometimes', 'array'],
+                'diagnostics.lookup' => ['sometimes', 'array', 'max:3'],
+                'diagnostics.lookup.*.column' => ['required_with:diagnostics.lookup', 'string', 'max:120'],
+                'diagnostics.lookup.*.operator' => ['required_with:diagnostics.lookup', 'string', 'in:eq,contains,starts_with'],
+                'diagnostics.lookup.*.value' => ['required_with:diagnostics.lookup', 'string', 'max:120'],
+                'diagnostics.row_keys' => ['sometimes', 'array', "max:{$maxRowKeys}"],
+                'diagnostics.row_keys.*' => ['required', 'string', 'max:512'],
+                'diagnostics.action_key' => ['nullable', 'string', 'max:120'],
+                'diagnostics.action_scope' => ['nullable', 'string', 'in:bulk,row,detail,selection'],
+                'diagnostics.select_all_matching' => ['sometimes', 'boolean'],
+                'force_refresh' => ['sometimes', 'boolean'],
+                'active_view_id' => ['nullable', 'string', 'max:128'],
+                'current_views' => ['sometimes', 'array', 'max:50'],
+                'current_views.*.id' => ['required', 'string', 'max:128'],
+                'current_views.*.name' => ['required', 'string', 'max:120'],
+                'current_views.*.group' => ['nullable', 'string', 'max:80'],
+                'history' => ['sometimes', 'array', 'max:10'],
+            ]);
+
+            if ($validator->fails()) {
+                throw new ValidationException($validator);
+            }
+
+            $this->assertNoPrototypePollutionKeys($request->all());
+
+            /** @var array<string, mixed> $validated */
+            $validated = $validator->validated();
+
+            $result = $this->aiService->routeIntent(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                request: $request,
+                rawPrompt: (string) $validated['prompt'],
+                options: Arr::except($validated, ['prompt']),
+            );
+
+            $payload = $result->toArray();
+
+            if ($payload['proposals'] === []) {
+                $payload['proposals'] = new stdClass;
+            }
+
+            return response()->json($payload);
+        });
+    }
 
     public function query(Request $request): Response|Responsable
     {

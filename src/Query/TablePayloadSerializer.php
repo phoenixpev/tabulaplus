@@ -157,6 +157,7 @@ final class TablePayloadSerializer
         $builder = TableBuilder::resolve($table, $config, $request);
 
         $context = $execution->context;
+        $endpoints = $this->routeRegistry->endpointsFor($table, $config, $request);
         $resolvedSchema = $this->resolveSchemaAndHash(
             table: $table,
             config: $config,
@@ -166,6 +167,7 @@ final class TablePayloadSerializer
             visibleColumns: $context->visibleColumns,
             visibleFilters: $context->visibleFilters,
             endpoint: $context->endpoint,
+            endpoints: $endpoints,
         );
         $schema = $resolvedSchema['schema'];
         $schemaHash = $resolvedSchema['hash'];
@@ -186,7 +188,6 @@ final class TablePayloadSerializer
             broadcastEnabled: $schema['broadcast'] !== null,
         );
         $dynamic = $this->buildDynamic($table, $config, $builder, $state, $execution, $context->visibleColumns, $context->visibleFilters, $request, $data, $schema);
-        $endpoints = $this->routeRegistry->endpointsFor($table, $config, $request);
         $meta = $execution->result->toMetaArray();
 
         if (! array_key_exists('date_window', $meta)) {
@@ -236,6 +237,7 @@ final class TablePayloadSerializer
     /**
      * @param  list<Column<mixed>>|null  $visibleColumns
      * @param  list<Filter<Model>>|null  $visibleFilters
+     * @param  array<string, string|null>|null  $endpoints
      * @return array{schema: array<string, mixed>, hash: string}
      */
     private function resolveSchemaAndHash(
@@ -247,6 +249,7 @@ final class TablePayloadSerializer
         ?array $visibleColumns = null,
         ?array $visibleFilters = null,
         ?string $endpoint = null,
+        ?array $endpoints = null,
     ): array {
         self::$schemaCache ??= new WeakMap;
 
@@ -316,7 +319,7 @@ final class TablePayloadSerializer
             ];
         }
 
-        $schema = $this->buildSchema($table, $config, $builder, $state, $visibleColumns, $visibleFilters, $request, $endpoint);
+        $schema = $this->buildSchema($table, $config, $builder, $state, $visibleColumns, $visibleFilters, $request, $endpoint, $endpoints);
         $hash = hash('sha256', json_encode($schema, JSON_THROW_ON_ERROR));
 
         $bucket = self::$schemaCache[$request] ?? [];
@@ -675,6 +678,7 @@ final class TablePayloadSerializer
                     'ai_copyable_brief' => false,
                     'ai_voice_input' => false,
                     'ai_prompt_library' => false,
+                    'ai_intent_routing' => false,
                 ];
 
                 if (array_key_exists('formula_columns_manage', $schema['capabilities'])) {
@@ -886,6 +890,7 @@ final class TablePayloadSerializer
             'row_details' => null,
             'tree_children' => null,
             'scoped' => null,
+            'ai_route' => null,
             'ai_query' => null,
             'ai_chart_resolve' => null,
             'ai_summarize' => null,
@@ -1046,6 +1051,7 @@ final class TablePayloadSerializer
     /**
      * @param  list<Column<mixed>>  $visibleColumns
      * @param  list<Filter<Model>>  $visibleFilters
+     * @param  array<string, string|null>|null  $endpoints
      * @return array<string, mixed>
      */
     private function buildSchema(
@@ -1057,6 +1063,7 @@ final class TablePayloadSerializer
         array $visibleFilters,
         Request $request,
         ?string $endpoint = null,
+        ?array $endpoints = null,
     ): array {
         $searchConfig = $table->search();
         $rowComponent = $table->rowComponent();
@@ -1184,6 +1191,7 @@ final class TablePayloadSerializer
         $aiBulkActionsEnabled = false;
         $aiBatchEditsEnabled = false;
         $aiConditionalFormattingEnabled = false;
+        $aiIntentRoutingEnabled = false;
         $aiFormulaEnabled = false;
         $aiSavedViewsEnabled = false;
         $aiQuickCreateEnabled = false;
@@ -1327,6 +1335,35 @@ final class TablePayloadSerializer
             $aiApprovalTriageEnabled = $approvalTriageContext !== null
                 && PolicyResolver::authorizeAi($aiConfig, 'approval_triage', $table, $config, $request);
 
+            if ($aiConfig->allowsIntentRouting()) {
+                $intentRoutingAuthorized = $aiConfig->isCapabilityAuthorized('intent_routing', $request)
+                    ?? ($aiConfig->hasExplicitAuthorize() ? $aiConfig->isAuthorized($request) : true);
+                $hasRoutableCapability = $aiQueryEnabled
+                    || $aiPinRowsEnabled
+                    || $aiCompareRowsEnabled
+                    || $aiExportPrefillEnabled
+                    || $aiSchedulePrefillEnabled
+                    || $aiAlertPrefillEnabled
+                    || $aiRowDrillDownCapability
+                    || $aiSummarizeEnabled
+                    || $aiActionsEnabled
+                    || $aiBulkActionsEnabled
+                    || $aiBatchEditsEnabled
+                    || $aiConditionalFormattingEnabled
+                    || $aiFormulaEnabled
+                    || $aiSavedViewsEnabled
+                    || $aiQuickCreateEnabled
+                    || $aiOutlierInvestigationEnabled
+                    || $aiWhatIfEnabled
+                    || $aiApprovalTriageEnabled
+                    || $aiDiagnosticsEnabled;
+
+                if ($intentRoutingAuthorized && $hasRoutableCapability) {
+                    $routeEndpoints = $endpoints ?? $this->routeRegistry->endpointsFor($table, $config, $request);
+                    $aiIntentRoutingEnabled = $routeEndpoints === [] || ($routeEndpoints['ai_route'] ?? null) !== null;
+                }
+            }
+
             if ($aiQueryEnabled
                 || $aiSummarizeEnabled
                 || $aiImportAssistEnabled
@@ -1348,6 +1385,7 @@ final class TablePayloadSerializer
                 || $aiApprovalTriageEnabled
                 || $aiDiagnosticsEnabled
                 || $aiChartComposerEnabled
+                || $aiIntentRoutingEnabled
             ) {
                 $aiMultiLanguageEnabled = $aiConfig->allowsMultiLanguage();
                 $aiSchema = [
@@ -1401,6 +1439,9 @@ final class TablePayloadSerializer
                     'multi_turn' => $aiMultiTurnEnabled,
                     'max_turns' => $aiMultiTurnEnabled ? $aiConfig->getMaxTurns() : 0,
                     'row_drill_down' => $rowDrillDownSchema,
+                    'intent_routing' => $aiIntentRoutingEnabled,
+                    'intent_routing_max_capabilities' => $aiIntentRoutingEnabled ? $aiConfig->getIntentRoutingMaxCapabilities() : 0,
+                    'two_stage_schemas' => $aiIntentRoutingEnabled && $aiConfig->usesTwoStageSchemas(),
                 ];
 
                 if ($aiBatchEditsEnabled) {
@@ -1585,6 +1626,7 @@ final class TablePayloadSerializer
             'ai_copyable_brief' => $aiCopyableBriefEnabled,
             'ai_voice_input' => $aiVoiceInputEnabled,
             'ai_prompt_library' => $aiPromptLibraryEnabled,
+            'ai_intent_routing' => $aiIntentRoutingEnabled,
         ];
 
         $formulasSchema = null;
