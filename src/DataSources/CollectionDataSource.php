@@ -23,6 +23,7 @@ use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
 use Tabula\Columns\FormulaColumn;
 use Tabula\Components\Cells\EnumCell;
+use Tabula\Components\Cells\MoneyCell;
 use Tabula\Contracts\DataSource;
 use Tabula\Contracts\DataSourceCapabilities;
 use Tabula\Contracts\DataSourceResult;
@@ -313,6 +314,341 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
             static fn (mixed $col): bool => $col instanceof Column && $col->hasSummarizers(),
         ));
 
+        return $this->aggregateGroupsFromCollection($rows, $queryContext, $group, $summaryColumns);
+    }
+
+    /**
+     * Resolve the scoped collection excluding a single filter key (used by period comparisons).
+     *
+     * @return Collection<int, TRow>
+     */
+    public function resolveScopedCollectionExcludingFilter(
+        TableQueryContext $context,
+        ?string $excludeFilterKey = null,
+    ): Collection {
+        return $this->resolveScopedCollection($context, applyTab: true, excludeFilterKey: $excludeFilterKey);
+    }
+
+    /**
+     * Filter an already-scoped collection to explicit local/UTC period bounds.
+     *
+     * @param  Collection<int, TRow>  $rows
+     * @return Collection<int, TRow>
+     */
+    public function filterCollectionByDateWindow(
+        Collection $rows,
+        string $dateColumn,
+        CarbonImmutable $utcStart,
+        CarbonImmutable $utcEnd,
+        bool $useWhereDate = false,
+        string $timezone = 'UTC',
+        ?string $localStart = null,
+        ?string $localEnd = null,
+    ): Collection {
+        $dotCol = str_replace('->', '.', $dateColumn);
+        $hasJsonPath = str_contains($dateColumn, '->');
+        $segments = SearchQueryApplier::splitDotSegments($dotCol);
+        $startTs = $utcStart->setMicrosecond(0)->utc()->getTimestamp();
+        $endTs = $utcEnd->setMicrosecond(0)->utc()->getTimestamp();
+        $utcTz = new DateTimeZone('UTC');
+        $localStartStr = $localStart ?? $utcStart->setTimezone($timezone)->toDateString();
+        $localEndStr = $localEnd ?? $utcEnd->setTimezone($timezone)->toDateString();
+
+        $matched = [];
+
+        foreach ($rows as $row) {
+            $actual = ScalarNormalizer::enumValue(self::readFilterDotValue($row, $dotCol, $segments, $hasJsonPath));
+
+            if ($actual === null || $actual === '') {
+                continue;
+            }
+
+            if ($useWhereDate) {
+                $parsed = $this->parseCollectionDate($actual);
+
+                if ($parsed === null) {
+                    continue;
+                }
+
+                $localDate = $parsed->setTimezone($timezone)->toDateString();
+
+                if ($localDate < $localStartStr || $localDate > $localEndStr) {
+                    continue;
+                }
+
+                $matched[] = $row;
+
+                continue;
+            }
+
+            $actualTs = SearchQueryApplier::parseUtcTimestamp($actual, $utcTz);
+
+            if ($actualTs < $startTs || $actualTs > $endTs) {
+                continue;
+            }
+
+            $matched[] = $row;
+        }
+
+        /** @var Collection<int, TRow> $result */
+        $result = new Collection($matched);
+
+        return $result;
+    }
+
+    /**
+     * Compute group subtotals over an explicit pre-filtered collection slice.
+     *
+     * @param  Collection<int, TRow>  $rows
+     * @param  list<Column<mixed>>  $summaryColumns
+     * @return list<array<string, mixed>>
+     */
+    public function groupCollectionColumns(
+        Collection $rows,
+        TableQueryContext $context,
+        RowGroup $group,
+        array $summaryColumns,
+    ): array {
+        return $this->aggregateGroupsFromCollection($rows, $context, $group, $summaryColumns);
+    }
+
+    /**
+     * Compute batched summary values (including optional groupByCurrency) over a pre-filtered collection slice.
+     *
+     * @param  Collection<int, TRow>  $rows
+     * @param  list<Column<mixed>>  $summaryColumns
+     * @return array<string, mixed>
+     */
+    public function summarizeCollectionColumns(
+        Collection $rows,
+        array $summaryColumns,
+        TableQueryContext $context,
+    ): array {
+        foreach ($summaryColumns as $col) {
+            if ($col instanceof FormulaColumn) {
+                $col->activateRequest($context->request);
+            }
+        }
+
+        $results = [];
+
+        foreach ($summaryColumns as $col) {
+            $colKey = $col->getKey();
+            $component = $col->getComponent();
+            $currencyCol = $component instanceof MoneyCell ? $component->getCurrencyColumn() : null;
+            $fallbackCurr = $component instanceof MoneyCell ? $component->getCurrency() : 'USD';
+            $dotAttr = $col->hasJsonPath()
+                ? str_replace('->', '.', (string) $col->getJsonPath())
+                : $col->getAttribute();
+            $normalizedCurrencyCol = $currencyCol !== null ? str_replace('->', '.', $currencyCol) : null;
+            $currencySegments = $normalizedCurrencyCol !== null ? SearchQueryApplier::splitDotSegments($normalizedCurrencyCol) : [];
+
+            foreach ($col->getSummarizers() as $idx => $summarizer) {
+                $aggName = $summarizer->aggregateName();
+                $agg = Aggregate::tryFrom($aggName === 'average' ? 'avg' : $aggName);
+
+                if ($agg === null) {
+                    continue;
+                }
+
+                if ($summarizer->isGroupByCurrency() || $normalizedCurrencyCol !== null) {
+                    $buckets = [];
+
+                    foreach ($rows as $row) {
+                        $curr = $normalizedCurrencyCol !== null
+                            ? ScalarNormalizer::toNullableString(ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $normalizedCurrencyCol, $currencySegments)))
+                            : $fallbackCurr;
+                        $currKey = ($curr !== null && $curr !== '') ? $curr : $fallbackCurr;
+                        $buckets[$currKey][] = $row;
+                    }
+
+                    $byCurr = [];
+
+                    foreach ($buckets as $curr => $bucketRows) {
+                        $bucketCol = new Collection($bucketRows);
+                        $byCurr[$curr] = ($col instanceof FormulaColumn && $agg !== Aggregate::Count)
+                            ? $this->aggregateFormulaCollection($bucketCol, $agg, $col)
+                            : $this->aggregateCollection($bucketCol, $agg, $agg === Aggregate::Count ? null : $dotAttr);
+                    }
+
+                    $results["{$colKey}:{$idx}"] = $byCurr;
+
+                    continue;
+                }
+
+                $results["{$colKey}:{$idx}"] = ($col instanceof FormulaColumn && $agg !== Aggregate::Count)
+                    ? $this->aggregateFormulaCollection($rows, $agg, $col)
+                    : $this->aggregateCollection($rows, $agg, $agg === Aggregate::Count ? null : $dotAttr);
+            }
+        }
+
+        return $results;
+    }
+
+    /**
+     * Compute intra-window sparkline bucket series over a collection slice.
+     *
+     * @param  Collection<int, TRow>  $rows
+     * @param  list<array{key: string, column: Column<mixed>, aggregate: string}>  $metrics
+     * @return array<string, list<int|float|null>>
+     */
+    public function bucketCollectionSparklines(
+        Collection $rows,
+        string $dateColumn,
+        CarbonImmutable $utcStart,
+        CarbonImmutable $utcEnd,
+        int $buckets,
+        array $metrics,
+    ): array {
+        $dotDate = str_replace('->', '.', $dateColumn);
+        $hasJsonDate = str_contains($dateColumn, '->');
+        $dateSegments = SearchQueryApplier::splitDotSegments($dotDate);
+        $startUnix = $utcStart->setMicrosecond(0)->utc()->getTimestamp();
+        $endUnix = $utcEnd->setMicrosecond(0)->utc()->getTimestamp();
+        $totalSeconds = max(1, ($endUnix - $startUnix) + 1);
+        $bucketSeconds = max(1.0, $totalSeconds / $buckets);
+        $utcTz = new DateTimeZone('UTC');
+
+        $bucketedRows = array_fill(0, $buckets, []);
+
+        foreach ($rows as $row) {
+            $rawDate = ScalarNormalizer::enumValue(self::readFilterDotValue($row, $dotDate, $dateSegments, $hasJsonDate));
+
+            if ($rawDate === null || $rawDate === '') {
+                continue;
+            }
+
+            $ts = SearchQueryApplier::parseUtcTimestamp($rawDate, $utcTz);
+
+            if ($ts < $startUnix || $ts > $endUnix) {
+                continue;
+            }
+
+            $idx = (int) floor(($ts - $startUnix) / $bucketSeconds);
+            $idx = max(0, min($buckets - 1, $idx));
+            $bucketedRows[$idx][] = $row;
+        }
+
+        $series = [];
+
+        foreach ($metrics as $metric) {
+            $metricKey = $metric['key'];
+            $column = $metric['column'];
+            $aggName = strtolower($metric['aggregate']);
+            $agg = Aggregate::tryFrom($aggName === 'average' ? 'avg' : $aggName) ?? Aggregate::Sum;
+            $dotAttr = $column->hasJsonPath()
+                ? str_replace('->', '.', (string) $column->getJsonPath())
+                : $column->getAttribute();
+            $zeroFill = $agg === Aggregate::Sum || $agg === Aggregate::Count;
+            $values = [];
+
+            for ($b = 0; $b < $buckets; $b++) {
+                $slice = $bucketedRows[$b];
+
+                if ($slice === []) {
+                    $values[] = $zeroFill ? 0 : null;
+
+                    continue;
+                }
+
+                $col = new Collection($slice);
+                $val = ($column instanceof FormulaColumn && $agg !== Aggregate::Count)
+                    ? $this->aggregateFormulaCollection($col, $agg, $column)
+                    : $this->aggregateCollection($col, $agg, $agg === Aggregate::Count ? null : $dotAttr);
+
+                $values[] = $val ?? ($zeroFill ? 0 : null);
+            }
+
+            $series[$metricKey] = $values;
+        }
+
+        return $series;
+    }
+
+    /**
+     * Group a collection slice by entity key and compute per-entity metric values for rowKeyMatcher comparisons.
+     *
+     * @param  Collection<int, TRow>  $rows
+     * @param  list<int|string>  $entityKeys
+     * @param  list<array{col_key: string, column: Column<mixed>, aggregate: string, currency_column: string|null}>  $metricSpecs
+     * @return array{values: array<string, array<string, int|float|null>>, currencies: array<string, list<string>>}
+     */
+    public function summarizeCollectionEntities(
+        Collection $rows,
+        string $entityColumn,
+        array $entityKeys,
+        array $metricSpecs,
+    ): array {
+        $dotEntity = str_replace('->', '.', $entityColumn);
+        $entitySegments = SearchQueryApplier::splitDotSegments($dotEntity);
+        $allowedKeys = array_flip(array_map('strval', $entityKeys));
+        $byEntity = [];
+
+        foreach ($rows as $row) {
+            $rawEntity = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $dotEntity, $entitySegments));
+            $strEntity = ScalarNormalizer::toNullableString($rawEntity);
+
+            if ($strEntity === null || ! isset($allowedKeys[$strEntity])) {
+                continue;
+            }
+
+            $byEntity[$strEntity][] = $row;
+        }
+
+        $values = [];
+        $currencies = [];
+
+        foreach ($byEntity as $entityStr => $entityRows) {
+            $entityCollection = new Collection($entityRows);
+
+            foreach ($metricSpecs as $spec) {
+                $colKey = $spec['col_key'];
+                $column = $spec['column'];
+                $agg = Aggregate::tryFrom(strtolower($spec['aggregate']) === 'average' ? 'avg' : strtolower($spec['aggregate'])) ?? Aggregate::Sum;
+                $dotAttr = $column->hasJsonPath()
+                    ? str_replace('->', '.', (string) $column->getJsonPath())
+                    : $column->getAttribute();
+
+                $values[$entityStr][$colKey] = ($column instanceof FormulaColumn && $agg !== Aggregate::Count)
+                    ? $this->aggregateFormulaCollection($entityCollection, $agg, $column)
+                    : $this->aggregateCollection($entityCollection, $agg, $agg === Aggregate::Count ? null : $dotAttr);
+
+                $currCol = $spec['currency_column'];
+
+                if ($currCol !== null) {
+                    $currSegs = SearchQueryApplier::splitDotSegments($currCol);
+                    $foundCurrs = [];
+
+                    foreach ($entityRows as $eRow) {
+                        $c = ScalarNormalizer::toNullableString(ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($eRow, $currCol, $currSegs)));
+
+                        if ($c !== null && $c !== '') {
+                            $foundCurrs[$c] = true;
+                        }
+                    }
+
+                    $currencies[$entityStr] = array_keys($foundCurrs);
+                }
+            }
+        }
+
+        return [
+            'values' => $values,
+            'currencies' => $currencies,
+        ];
+    }
+
+    /**
+     * @param  Collection<int, TRow>  $rows
+     * @param  list<Column<mixed>>  $summaryColumns
+     * @return list<array<string, mixed>>
+     */
+    private function aggregateGroupsFromCollection(
+        Collection $rows,
+        TableQueryContext $queryContext,
+        RowGroup $group,
+        array $summaryColumns,
+    ): array {
         $buckets = [];
         $tz = $queryContext->state->timezone !== '' ? $queryContext->state->timezone : 'UTC';
         $dotPath = $group->getJsonPath() !== null
@@ -1459,8 +1795,11 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
     /**
      * @return Collection<int, TRow>
      */
-    protected function resolveScopedCollection(TableQueryContext $context, bool $applyTab = true): Collection
-    {
+    protected function resolveScopedCollection(
+        TableQueryContext $context,
+        bool $applyTab = true,
+        ?string $excludeFilterKey = null,
+    ): Collection {
         $effectiveApplyTab = $applyTab && $context->state->tab !== null && $context->state->tab !== '';
         $applyTabFlag = $effectiveApplyTab ? '1' : '0';
 
@@ -1472,6 +1811,7 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
             $effectiveApplyTab ? $context->state->tab : null,
             $context->state->now,
             $context->state->timezone,
+            $excludeFilterKey,
             array_map(static fn (Column $c): string => $c->getKey(), $context->visibleColumns),
             array_map(static fn (Filter $f): string => $f->getKey(), $context->visibleFilters),
         ];
@@ -1541,6 +1881,10 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
 
         foreach ($context->visibleFilters as $filter) {
             $key = $filter->getKey();
+
+            if ($excludeFilterKey !== null && $key === $excludeFilterKey) {
+                continue;
+            }
 
             if (! array_key_exists($key, $context->state->filters)) {
                 continue;

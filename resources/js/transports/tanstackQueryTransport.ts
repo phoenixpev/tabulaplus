@@ -35,6 +35,20 @@ export function normalizeQueryStateForKey(state: TableQueryState): TableQuerySta
     }
 
     const viewOptions = sanitizeViewOptions(state.view_options)
+    const compare =
+        typeof state.compare === 'string' && state.compare.length > 0 ? state.compare : undefined
+    const compareStart =
+        compare === 'custom' &&
+        typeof state.compare_start === 'string' &&
+        state.compare_start !== ''
+            ? state.compare_start
+            : undefined
+    const compareEnd =
+        compare === 'custom' &&
+        typeof state.compare_end === 'string' &&
+        state.compare_end !== ''
+            ? state.compare_end
+            : undefined
 
     return {
         page: state.page,
@@ -56,6 +70,9 @@ export function normalizeQueryStateForKey(state: TableQueryState): TableQuerySta
         ...(state.date_start ? { date_start: state.date_start } : {}),
         ...(state.date_end ? { date_end: state.date_end } : {}),
         ...(state.date_period ? { date_period: state.date_period } : {}),
+        ...(compare !== undefined ? { compare } : {}),
+        ...(compareStart !== undefined ? { compare_start: compareStart } : {}),
+        ...(compareEnd !== undefined ? { compare_end: compareEnd } : {}),
         ...(viewOptions !== undefined ? { view_options: viewOptions } : {}),
     }
 }

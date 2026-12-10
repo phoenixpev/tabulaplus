@@ -119,6 +119,7 @@ export interface TableCapabilities {
     frozen_snapshots?: boolean | undefined
     break_glass_reveal?: boolean | undefined
     comments?: boolean | undefined
+    period_comparison?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -363,6 +364,7 @@ export interface ColumnSchema {
     mobile_badge?: boolean | undefined
     mobile_hidden?: boolean | undefined
     priority?: number | undefined
+    comparison?: ColumnComparisonSchema | null | undefined
     component: ColumnComponentSchema
     meta: Record<string, unknown>
 }
@@ -1027,6 +1029,46 @@ export interface TableCommentsSchema {
     commentable_columns: readonly string[]
 }
 
+export type ComparisonMode =
+    | 'off'
+    | 'previous_period'
+    | 'mom'
+    | 'qoq'
+    | 'yoy'
+    | 'custom'
+
+export type ComparisonPolarity = 'higher_is_better' | 'lower_is_better' | 'neutral'
+
+export type ComparisonFormat = 'delta_and_percent' | 'percent_only' | 'delta_only'
+
+export type ZeroBaselineBehavior = 'na' | 'new' | 'infinity_cap'
+
+export interface PeriodComparisonSchema {
+    enabled: true
+    date_column: string | null
+    date_filter_key: string | null
+    allowed_modes: readonly Exclude<ComparisonMode, 'off'>[]
+    default_mode: ComparisonMode
+    default_polarity: ComparisonPolarity
+    default_format: ComparisonFormat
+    zero_baseline_behavior: ZeroBaselineBehavior
+    infinity_cap_percent: number
+    compare_summaries: boolean
+    compare_groups: boolean
+    row_comparison_enabled: boolean
+    sparkline_buckets: number
+    max_window_days: number
+    allow_custom_range: boolean
+}
+
+export interface ColumnComparisonSchema {
+    enabled: boolean
+    polarity: ComparisonPolarity
+    format: ComparisonFormat
+    zero_baseline: ZeroBaselineBehavior
+    sparkline: boolean
+}
+
 export interface TableSchema {
     name: string
     schema_version: number
@@ -1091,4 +1133,5 @@ export interface TableSchema {
     ai?: TableAiSchema | null | undefined
     change_history?: TableChangeHistorySchema | null | undefined
     comments?: TableCommentsSchema | null | undefined
+    period_comparison?: PeriodComparisonSchema | null | undefined
 }

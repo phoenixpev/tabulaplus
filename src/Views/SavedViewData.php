@@ -10,6 +10,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
+use Tabula\Enums\ComparisonMode;
 use Tabula\Filters\Filter;
 use Tabula\Formatting\ConditionalFormattingSanitizer;
 use Tabula\Query\DateWindowResolver;
@@ -301,6 +302,37 @@ final readonly class SavedViewData
                 builder: $resolvedBuilder,
                 request: $resolvedRequest,
             );
+        }
+
+        $comparisonConfig = $config->getPeriodComparisonConfig();
+        $resolvedComparisonRequest = $request ?? $builder?->request() ?? Request::create('/');
+
+        if ($comparisonConfig !== null && $comparisonConfig->isAuthorized($resolvedComparisonRequest)) {
+            if (isset($state['compare']) && is_string($state['compare'])) {
+                $compareMode = strtolower(trim($state['compare']));
+
+                if ($compareMode !== '' && ($compareMode === ComparisonMode::Off->value || $comparisonConfig->allowsMode($compareMode))) {
+                    $sanitized['compare'] = $compareMode;
+                }
+            }
+
+            if (($sanitized['compare'] ?? null) === ComparisonMode::Custom->value) {
+                $tz = self::resolveTimezone($config, $resolvedComparisonRequest);
+                $rawCompareStart = is_string($state['compare_start'] ?? null) ? trim($state['compare_start']) : null;
+                $rawCompareEnd = is_string($state['compare_end'] ?? null) ? trim($state['compare_end']) : null;
+                $parsedStart = $rawCompareStart !== null ? DateWindowResolver::parseStrictIsoDate($rawCompareStart, $tz) : null;
+                $parsedEnd = $rawCompareEnd !== null ? DateWindowResolver::parseStrictIsoDate($rawCompareEnd, $tz) : null;
+
+                if (
+                    $parsedStart !== null
+                    && $parsedEnd !== null
+                    && ! $parsedEnd->lt($parsedStart)
+                    && DateWindowResolver::countInclusiveCalendarDays($parsedStart, $parsedEnd) <= $comparisonConfig->getMaxWindowDays()
+                ) {
+                    $sanitized['compare_start'] = $parsedStart->toDateString();
+                    $sanitized['compare_end'] = $parsedEnd->toDateString();
+                }
+            }
         }
 
         return $sanitized;

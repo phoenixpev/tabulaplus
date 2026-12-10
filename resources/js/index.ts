@@ -80,6 +80,15 @@ export { default as TableBulkBar } from '@tabula/components/TableBulkBar.vue'
 export const TableColumnCustomizer = defineAsyncComponent(
     () => import('@tabula/components/TableColumnCustomizer.vue'),
 )
+export const TableComparisonControl = defineAsyncComponent(
+    () => import('@tabula/components/TableComparisonControl.vue'),
+)
+export const TableComparisonSparkline = defineAsyncComponent(
+    () => import('@tabula/components/TableComparisonSparkline.vue'),
+)
+export const TableVarianceBadge = defineAsyncComponent(
+    () => import('@tabula/components/TableVarianceBadge.vue'),
+)
 export { default as TableDebugFooter } from '@tabula/components/TableDebugFooter.vue'
 export { default as TableErrorBanner } from '@tabula/components/TableErrorBanner.vue'
 export const TableExpandableRow = defineAsyncComponent(

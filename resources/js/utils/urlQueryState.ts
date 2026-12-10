@@ -1,8 +1,13 @@
-import type { DatePeriod, TableSchema } from '../types/schema'
+import type { ComparisonMode, DatePeriod, TableSchema } from '../types/schema'
 import type { FilterValue, SortClause, TableQueryState } from '../types/state'
 import { resolveDefaultViewModeKey, resolveModePerPageConfig } from './gridPagination'
 import { isPlainRecord } from './guards'
-import { appendSerializedQueryEntry, areSortsEqual, sanitizeViewOptions } from './queryState'
+import {
+    appendSerializedQueryEntry,
+    areSortsEqual,
+    isValidCalendarIsoDate,
+    sanitizeViewOptions,
+} from './queryState'
 
 export const UNPREFIXED_TABLE_KEYS = new Set([
     'page',
@@ -21,6 +26,9 @@ export const UNPREFIXED_TABLE_KEYS = new Set([
     'date_start',
     'date_end',
     'date_period',
+    'compare',
+    'compare_start',
+    'compare_end',
     'view_options',
 ])
 
@@ -270,6 +278,32 @@ export function serializeUrlQueryParams(
         preserved.set(scopedKey(prefix, ['date_period']), state.date_period)
     }
 
+    const comparisonSchema =
+        schema.capabilities.period_comparison === true && schema.period_comparison?.enabled === true
+            ? schema.period_comparison
+            : null
+    if (comparisonSchema !== null) {
+        const defaultComparisonMode = comparisonSchema.default_mode
+        const compareVal = state.compare
+        if (compareVal !== undefined && compareVal !== null) {
+            if (compareVal === 'off') {
+                if (defaultComparisonMode !== 'off') {
+                    preserved.set(scopedKey(prefix, ['compare']), 'off')
+                }
+            } else if (compareVal === 'custom' || compareVal !== defaultComparisonMode) {
+                preserved.set(scopedKey(prefix, ['compare']), compareVal)
+            }
+        }
+        if (compareVal === 'custom' && comparisonSchema.allow_custom_range) {
+            if (isValidCalendarIsoDate(state.compare_start)) {
+                preserved.set(scopedKey(prefix, ['compare_start']), state.compare_start)
+            }
+            if (isValidCalendarIsoDate(state.compare_end)) {
+                preserved.set(scopedKey(prefix, ['compare_end']), state.compare_end)
+            }
+        }
+    }
+
     const sanitizedViewOptions = sanitizeViewOptions(state.view_options)
     if (sanitizedViewOptions !== undefined) {
         for (const [optKey, optVal] of Object.entries(sanitizedViewOptions)) {
@@ -442,6 +476,49 @@ export function parseUrlQueryState(
             ? (rawDatePeriod as DatePeriod)
             : undefined
 
+    const comparisonSchema =
+        schema.capabilities.period_comparison === true && schema.period_comparison?.enabled === true
+            ? schema.period_comparison
+            : null
+    let parsedCompare: ComparisonMode | undefined
+    let parsedCompareStart: string | undefined
+    let parsedCompareEnd: string | undefined
+
+    if (comparisonSchema !== null) {
+        const rawCompare = parsedBag['compare']
+        const defaultComparisonMode = comparisonSchema.default_mode
+        const allowedModes = new Set<string>(comparisonSchema.allowed_modes)
+        const isExplicitValid =
+            typeof rawCompare === 'string' &&
+            (rawCompare === 'off' ||
+                (allowedModes.has(rawCompare) &&
+                    (rawCompare !== 'custom' || comparisonSchema.allow_custom_range)))
+        const resolvedCompare = isExplicitValid
+            ? (rawCompare as ComparisonMode)
+            : defaultComparisonMode
+
+        if (resolvedCompare === 'off') {
+            if (rawCompare === 'off' && defaultComparisonMode !== 'off') {
+                parsedCompare = 'off'
+            }
+        } else {
+            parsedCompare = resolvedCompare
+        }
+
+        if (parsedCompare === 'custom' && comparisonSchema.allow_custom_range) {
+            const rawCompareStart = parsedBag['compare_start']
+            const rawCompareEnd = parsedBag['compare_end']
+            if (
+                isValidCalendarIsoDate(rawCompareStart) &&
+                isValidCalendarIsoDate(rawCompareEnd) &&
+                rawCompareEnd >= rawCompareStart
+            ) {
+                parsedCompareStart = rawCompareStart
+                parsedCompareEnd = rawCompareEnd
+            }
+        }
+    }
+
     const parsedViewOptions: Record<string, string | number | boolean | null> = {}
     const rawViewOptions = Object.hasOwn(parsedBag, 'view_options')
         ? parsedBag['view_options']
@@ -474,6 +551,9 @@ export function parseUrlQueryState(
         ...(parsedDateStart !== undefined ? { date_start: parsedDateStart } : {}),
         ...(parsedDateEnd !== undefined ? { date_end: parsedDateEnd } : {}),
         ...(parsedDatePeriod !== undefined ? { date_period: parsedDatePeriod } : {}),
+        ...(parsedCompare !== undefined ? { compare: parsedCompare } : {}),
+        ...(parsedCompareStart !== undefined ? { compare_start: parsedCompareStart } : {}),
+        ...(parsedCompareEnd !== undefined ? { compare_end: parsedCompareEnd } : {}),
         ...(Object.keys(parsedViewOptions).length > 0 ? { view_options: parsedViewOptions } : {}),
     }
 }

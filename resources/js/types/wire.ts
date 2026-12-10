@@ -10,6 +10,9 @@ import type {
     ActionSchema,
     ActionVariant,
     ColumnAlignment,
+    ComparisonFormat,
+    ComparisonMode,
+    ComparisonPolarity,
     CuratedPaletteToken,
     DatePeriod,
     FormattingEmphasis,
@@ -62,6 +65,69 @@ export interface TreePaginationMeta {
     matched_count?: number | null | undefined
 }
 
+export type ComparisonDirection = 'up' | 'down' | 'flat' | 'none'
+
+export type ComparisonSentiment = 'positive' | 'negative' | 'neutral'
+
+export type ComparisonMetricStatus =
+    | 'ok'
+    | 'zero_baseline'
+    | 'new'
+    | 'capped'
+    | 'missing_current'
+    | 'currency_mismatch'
+
+export interface ComparisonSparklinePayload {
+    buckets: number
+    values: readonly (number | null)[]
+    labels?: readonly string[] | undefined
+    min: number | null
+    max: number | null
+    trend: ComparisonDirection
+}
+
+export interface ComparisonMetricPayload {
+    current: number | null
+    prior: number | null
+    delta: number | null
+    delta_percent: number | null
+    direction: ComparisonDirection
+    sentiment: ComparisonSentiment
+    status: ComparisonMetricStatus
+    polarity?: ComparisonPolarity | undefined
+    format?: ComparisonFormat | undefined
+    sparkline?: ComparisonSparklinePayload | null | undefined
+}
+
+export interface MultiCurrencyComparisonPayload {
+    by_currency: Record<string, ComparisonMetricPayload>
+    polarity?: ComparisonPolarity | undefined
+    format?: ComparisonFormat | undefined
+    sparkline_omitted_reason?: 'multi_currency' | null | undefined
+}
+
+export type SummaryComparisonPayload = ComparisonMetricPayload | MultiCurrencyComparisonPayload
+
+export interface ComparisonMeta {
+    active: boolean
+    mode: ComparisonMode
+    inactive_reason?:
+        | 'off'
+        | 'no_active_date_range'
+        | 'open_ended_date_range'
+        | 'unsupported_datasource'
+        | null
+        | undefined
+    source?: 'date_filter' | 'date_window' | 'default_window' | null | undefined
+    current_start?: string | null | undefined
+    current_end?: string | null | undefined
+    current_label?: string | null | undefined
+    compare_start?: string | null | undefined
+    compare_end?: string | null | undefined
+    compare_label?: string | null | undefined
+    span_days?: number | null | undefined
+}
+
 export interface OffsetPaginationMeta {
     mode: 'offset'
     current_page: number
@@ -79,6 +145,7 @@ export interface OffsetPaginationMeta {
     date_window?: DateWindowMeta | null | undefined
     grid_pagination?: GridPaginationMeta | null | undefined
     tree?: TreePaginationMeta | null | undefined
+    comparison?: ComparisonMeta | null | undefined
 }
 
 export interface SimplePaginationMeta {
@@ -98,6 +165,7 @@ export interface SimplePaginationMeta {
     date_window?: DateWindowMeta | null | undefined
     grid_pagination?: GridPaginationMeta | null | undefined
     tree?: TreePaginationMeta | null | undefined
+    comparison?: ComparisonMeta | null | undefined
 }
 
 export interface CursorPaginationMeta {
@@ -117,6 +185,7 @@ export interface CursorPaginationMeta {
     date_window?: DateWindowMeta | null | undefined
     grid_pagination?: GridPaginationMeta | null | undefined
     tree?: TreePaginationMeta | null | undefined
+    comparison?: ComparisonMeta | null | undefined
 }
 
 export interface VirtualRangeMeta {
@@ -143,6 +212,7 @@ export interface NonePaginationMeta {
     date_window?: DateWindowMeta | null | undefined
     grid_pagination?: GridPaginationMeta | null | undefined
     tree?: TreePaginationMeta | null | undefined
+    comparison?: ComparisonMeta | null | undefined
 }
 
 export type PaginationMeta =
@@ -240,6 +310,9 @@ export interface SavedViewStateSchema {
         widths?: Record<string, number> | undefined
     } | undefined
     formatting_rules?: ConditionalFormattingRule[] | undefined
+    compare?: ComparisonMode | null | undefined
+    compare_start?: string | null | undefined
+    compare_end?: string | null | undefined
 }
 
 export interface SavedViewSchema {
@@ -364,6 +437,7 @@ export interface RowActionMeta {
 export interface CellMetaEntry {
     tone?: SemanticTone | null | undefined
     tooltip?: string | null | undefined
+    comparison?: ComparisonMetricPayload | null | undefined
 }
 
 export interface GanttRowMeta {
@@ -450,6 +524,7 @@ export interface TableSummaryItem {
     value: number | string | Record<string, number> | null
     formatted?: string | null | undefined
     scope: 'filtered' | 'page'
+    comparison?: SummaryComparisonPayload | null | undefined
 }
 
 export type TableSummaries = Record<string, TableSummaryItem[]>
@@ -461,6 +536,7 @@ export interface TableGroupItem {
     subtotals?: Record<string, number | string> | undefined
     summaries?: TableSummaries | undefined
     rows?: TableRow[] | undefined
+    comparison?: { count?: ComparisonMetricPayload | null | undefined } | null | undefined
 }
 
 export interface TableChartPoint {
@@ -1042,6 +1118,9 @@ export interface SavePreferencesResponse {
     density: TableDensity
     per_page: number
     formatting_rules?: ConditionalFormattingRule[] | undefined
+    compare?: ComparisonMode | null | undefined
+    compare_start?: string | null | undefined
+    compare_end?: string | null | undefined
 }
 
 export interface SaveViewResponse {

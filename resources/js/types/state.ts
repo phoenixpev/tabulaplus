@@ -1,4 +1,4 @@
-import type { DatePeriod } from './schema'
+import type { ComparisonMode, DatePeriod } from './schema'
 
 export type SortDirection = 'asc' | 'desc'
 
@@ -92,6 +92,9 @@ export interface TableQueryState {
     date_end?: string | null | undefined
     date_period?: DatePeriod | null | undefined
     view_options?: Record<string, string | number | boolean | null> | undefined
+    compare?: ComparisonMode | null | undefined
+    compare_start?: string | null | undefined
+    compare_end?: string | null | undefined
 }
 
 export type NonPaginatedTableQueryState = Omit<TableQueryState, 'page' | 'cursor' | 'per_page'>

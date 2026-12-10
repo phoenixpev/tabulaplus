@@ -4,7 +4,11 @@ declare(strict_types=1);
 
 namespace Tabula\Summaries;
 
+use Tabula\Comparison\ColumnComparisonRule;
+use Tabula\Enums\ComparisonFormat;
+use Tabula\Enums\ComparisonPolarity;
 use Tabula\Enums\SummaryScope;
+use Tabula\Enums\ZeroBaselineBehavior;
 
 /**
  * Base declarative summary metric definition for column footers and selection totals.
@@ -18,6 +22,10 @@ abstract class Summarizer
     protected SummaryScope $scope = SummaryScope::Filtered;
 
     protected bool $groupByCurrency = false;
+
+    protected ?ColumnComparisonRule $comparisonRule = null;
+
+    protected bool $comparisonExcluded = false;
 
     public function __construct(?string $label = null)
     {
@@ -71,5 +79,48 @@ abstract class Summarizer
     public function isGroupByCurrency(): bool
     {
         return $this->groupByCurrency;
+    }
+
+    public function comparison(
+        bool|ColumnComparisonRule $enabled = true,
+        ComparisonPolarity|string|null $polarity = null,
+        ComparisonFormat|string|null $format = null,
+        ZeroBaselineBehavior|string|null $zeroBaseline = null,
+        ?bool $sparkline = null,
+    ): static {
+        if ($enabled === false) {
+            $this->comparisonRule = null;
+            $this->comparisonExcluded = true;
+
+            return $this;
+        }
+
+        if ($enabled instanceof ColumnComparisonRule) {
+            $this->comparisonRule = $enabled;
+            $this->comparisonExcluded = ! $enabled->isEnabled();
+
+            return $this;
+        }
+
+        $this->comparisonRule = ColumnComparisonRule::make(
+            enabled: true,
+            polarity: $polarity,
+            format: $format,
+            zeroBaseline: $zeroBaseline,
+            sparkline: $sparkline,
+        );
+        $this->comparisonExcluded = false;
+
+        return $this;
+    }
+
+    public function getComparisonRule(): ?ColumnComparisonRule
+    {
+        return $this->comparisonRule;
+    }
+
+    public function isComparisonExcluded(): bool
+    {
+        return $this->comparisonExcluded;
     }
 }
