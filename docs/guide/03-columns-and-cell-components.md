@@ -127,7 +127,7 @@ Assign any `CellComponent` via `$column->component(...)`. Tabula ships **25 PHP 
 - **`EnumCell`** (`enum(BackedEnum::class)`)
 - **`StatusDotCell`** (`colors`, `labels`, `defaultTone`, `pulse(array|Closure)`)
 - **`TagListCell`** (`maxVisible`, `separator`, `labelAttribute`, `valueAttribute`, `colors`)
-- **`MaskedTextCell`** (`maskUsing(Closure)`, `revealable(authorize: ..., autoHideSeconds: 15, auditEvent: true)`, `revealAuthorizeMany(Closure)`, `exportUnmasked(bool|Closure)`) — unrevealed values never leave the server; authorized clicks fire `reveal` on `/set` and optionally dispatch `TableSensitiveValueRevealed`.
+- **`MaskedTextCell`** (`maskUsing(Closure)`, `revealable(authorize: ..., autoHideSeconds: 15, auditEvent: true)`, `revealAuthorizeMany(Closure)`, `exportUnmasked(bool|Closure)`, `breakGlassReveal(Closure|BreakGlassRevealConfig)`) — unrevealed values never leave the server; legacy `revealable()` clicks fire `reveal` on `/set`, whereas opt-in `breakGlassReveal()` suppresses `/set` `reveal` and routes through the break-glass justification, TTL, quota, and audit pipeline (`POST {uri}/reveal`).
 - **`ApprovalStatusCell`** (`make(?ApprovalChain $chain)`, `chain()`, `showSlaBadge()`, `showQuorumCount()`, `compact()`) — renders multi-stage approval status, quorum progress, SLA countdown/overdue badge, and external reference link (`tabula:approval-status`; see [Multi-Stage Approvals](05-actions-selection-and-prefill.md#multi-stage-approvals-maker-checker--submission-drivers)).
 
 ### Interactive & Editable Cells (8)
@@ -211,6 +211,49 @@ Every single-cell interaction (`POST {uri}/set` with `operation: 'component_inte
 9. **Events, Undo Token & Wire Response:** Dispatches `TableSensitiveValueRevealed` (for audited `MaskedTextCell` reveals) and `TableComponentInteracted`, issues any short-lived undo token via `UndoTokenStore`, re-serializes `'row'` if refreshed, and returns JSON.
 
 > For multi-cell batch staging (`batch_component_interaction`), authorization runs across **every** targeted row before **any** `_version` check or mutation executes.
+
+---
+
+## Break-Glass PII Unmasking (`MaskedTextCell::breakGlassReveal`)
+
+When plain masked secrets require mandatory operator justification, automatic re-masking timers, step-up authentication, per-user rate limits, and a fail-closed audit trail, configure `->breakGlassReveal(...)` with `Tabula\Security\BreakGlass\BreakGlassRevealConfig`:
+
+```php
+use Illuminate\Http\Request;
+use Illuminate\Support\Collection;
+use Tabula\Columns\TextColumn;
+use Tabula\Components\Cells\MaskedTextCell;
+use Tabula\Security\BreakGlass\BreakGlassReasonCode;
+use Tabula\Security\BreakGlass\BreakGlassRevealConfig;
+
+TextColumn::make('ssn', 'Tax / SSN')
+    ->component(
+        MaskedTextCell::make()
+            ->maskUsing(static fn (string $raw): string => '•••-••-'.substr($raw, -4))
+            ->breakGlassReveal(
+                static fn (BreakGlassRevealConfig $bg): BreakGlassRevealConfig => $bg
+                    ->authorize(static fn (Request $request, Order $row): bool => $request->user()?->can('viewPii', $row) === true)
+                    ->authorizeMany(static fn (Request $request, Collection $rows): array => $rows->mapWithKeys(
+                        static fn (Order $row): array => [$row->getKey() => $request->user()?->can('viewPii', $row) === true]
+                    )->all())
+                    ->ttlSeconds(30)
+                    ->reasonCodes([
+                        BreakGlassReasonCode::make('support_ticket', 'Support ticket', requiresNote: true),
+                        'fraud_review' => ['label' => 'Fraud review', 'requires_note' => true],
+                    ])
+                    ->allowCopy(allow: true, auditCopy: true)
+                    ->requireRecentAuth(require: true, maxAgeSeconds: 900, reauthUrl: '/confirm-password')
+                    ->rateLimit(maxReveals: 20, decaySeconds: 3600, scope: 'user_table')
+                    ->blurOnWindowLoseFocus()
+                    ->remaskOnPrint(),
+            ),
+    );
+```
+
+- **Double opt-in & fail-closed default:** Enabling `breakGlassReveal()` without an explicit `authorize()`/`authorizeMany()` callback or `$config->usePolicy(...)` with a `revealMaskedValue` Policy/Gate rule fails closed (`false`) at both schema serialization and runtime.
+- **Legacy `/set` bypass prevention:** Whenever `breakGlassReveal()` is active on a `MaskedTextCell`, legacy `revealable()` and `copyable()` props are forced `false`, `interactions()` returns `[]`, and `POST {uri}/set` `reveal` rejects requests (`404`).
+- **Fluent `BreakGlassRevealConfig` helpers:** `authorize()`, `authorizeMany()`, `policyAbility()` *(default `'revealMaskedValue'`)*, `ttlSeconds()` *(clamped to `1..tabula.security.break_glass.max_ttl_seconds`)*, `reasonRequired()`, `reasonMinLength()`, `reasonMaxLength()`, `reasonCodes()`, `allowCustomNote()`, `allowCopy()`, `auditCopy()`, `requireRecentAuth()`, `stepUpMaxAgeSeconds()`, `reauthUrl()`, `confirmedAtResolver()`, `rateLimit()`, `withoutRateLimit()`, `exemptFromRateLimit()`, `blurOnWindowLoseFocus()`, `remaskOnPrint()`, `auditStore()`, `failClosedOnAuditFailure()`, and `maskDeniedAsNotFound()`.
+- **HTTP pipeline, audit stores, quotas & client RAM hygiene:** See [Security: Break-Glass PII Unmasking](09-security-datasources-cli-and-testing.md#break-glass-pii-unmasking-audit-trail--rate-limiting) and [Frontend Architecture & Break-Glass Modal](08-frontend-transports-and-theming.md).
 
 ---
 

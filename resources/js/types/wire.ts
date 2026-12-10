@@ -299,6 +299,8 @@ export interface TableEndpoints {
     import: string | null
     filter_options: string | null
     row_details: string | null
+    reveal?: string | null | undefined
+    reveal_copy?: string | null | undefined
     tree_children?: string | null | undefined
     scoped: string | null
     ai_query?: string | null | undefined
@@ -2748,6 +2750,38 @@ export type AiTokenBudgetScope =
     | 'tenant_daily'
     | 'tenant_monthly'
 
+export interface BreakGlassRevealRequestPayload {
+    row_key: string
+    column: string
+    reason_code?: string | null | undefined
+    reason_note?: string | null | undefined
+}
+
+export interface BreakGlassQuotaStatus {
+    limit: number | null
+    remaining: number | null
+    reset_at: string | null
+    scope: string
+}
+
+export interface BreakGlassRevealResponse {
+    ok: true
+    audit_id: string
+    column: string
+    row_key: string
+    value: string | null
+    ttl_seconds: number
+    expires_at: string
+    allow_copy: boolean
+    quota: BreakGlassQuotaStatus | null
+}
+
+export interface BreakGlassAuditCopyRequestPayload {
+    row_key: string
+    column: string
+    audit_id: string
+}
+
 export interface TabulaErrorPayload {
     message?: string | undefined
     error?: string | undefined
@@ -2757,8 +2791,11 @@ export interface TabulaErrorPayload {
     reason?: string | null | undefined
     detail?: string | null | undefined
     retry_after?: number | undefined
-    scope?: AiTokenBudgetScope | null | undefined
+    scope?: AiTokenBudgetScope | (string & {}) | null | undefined
     reset_at?: string | null | undefined
+    reauth_url?: string | null | undefined
+    limit?: number | null | undefined
+    remaining?: number | null | undefined
     errors?: Record<string, string[]> | undefined
     formula_diagnostic?: FormulaDiagnosticSchema | undefined
     row?: TableRow | undefined

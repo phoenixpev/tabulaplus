@@ -47,6 +47,12 @@ class TabulaManager
     private array $exportAuditStoreExtensions = [];
 
     /** @var array<string, Closure> */
+    private array $piiRevealAuditStoreExtensions = [];
+
+    /** @var array<string, Closure> */
+    private array $piiRevealRateLimiterExtensions = [];
+
+    /** @var array<string, Closure> */
     private array $approvalStoreExtensions = [];
 
     /** @var array<string, Closure> */
@@ -185,6 +191,36 @@ class TabulaManager
     public function exportAuditStoreExtensions(): array
     {
         return $this->exportAuditStoreExtensions;
+    }
+
+    public function extendPiiRevealAuditStore(string $driver, Closure $callback): static
+    {
+        $this->piiRevealAuditStoreExtensions[strtolower(trim($driver))] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function piiRevealAuditStoreExtensions(): array
+    {
+        return $this->piiRevealAuditStoreExtensions;
+    }
+
+    public function extendPiiRevealRateLimiter(string $driver, Closure $callback): static
+    {
+        $this->piiRevealRateLimiterExtensions[strtolower(trim($driver))] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function piiRevealRateLimiterExtensions(): array
+    {
+        return $this->piiRevealRateLimiterExtensions;
     }
 
     public function extendApprovalStore(string $driver, Closure $callback): static
