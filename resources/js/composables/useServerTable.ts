@@ -4798,6 +4798,7 @@ export function useServerTable<
             tableActions.pendingActionDialog.value !== null ||
             ai.actionProposal.value !== null ||
             tableActions.managedModal.value !== null ||
+            tableActions.merge?.isOpen.value === true ||
             activeDrawerRowKey.value !== null ||
             changeHistory.activeRowKey.value !== null ||
             attachments.attachmentDrawer.value !== null ||
@@ -4956,6 +4957,7 @@ export function useServerTable<
             tableActions.pendingActionDialog.value !== null ||
             ai.actionProposal.value !== null ||
             tableActions.managedModal.value !== null ||
+            tableActions.merge?.isOpen.value === true ||
             interactions.pendingInteractionConfirm.value !== null ||
             breakGlass.pendingRequest.value !== null ||
             activeDrawerRowKey.value !== null ||
@@ -6411,6 +6413,11 @@ export function useServerTable<
         compareModalOptions: tableActions.compareModalOptions,
         openCompareModal: tableActions.openCompareModal,
         closeCompareModal: tableActions.closeCompareModal,
+        merge: tableActions.merge,
+        mergeModal: tableActions.mergeModal,
+        mergeModalState: tableActions.mergeModalState,
+        openMergeModal: tableActions.openMergeModal,
+        closeMergeModal: tableActions.closeMergeModal,
         detailFocusTarget: detailFocusTarget as Readonly<Ref<RowDrillDownFocusTarget | null>>,
         drillDownRowCache: drillDownRowCache as Readonly<Ref<Record<string, TableRow<TCells>>>>,
         virtualWindow,

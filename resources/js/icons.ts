@@ -101,7 +101,8 @@ export const defaultIcons: Record<
     | 'film'
     | 'music'
     | 'fileArchive'
-    | 'file',
+    | 'file'
+    | 'gitMerge',
     Component
 > = {
     sortAsc: /*#__PURE__*/ createSvgIcon('SortAsc', [{ tag: 'path', attrs: { d: 'M10 15V5m0 0l-4 4m4-4l4 4' } }]),
@@ -372,6 +373,17 @@ export const defaultIcons: Record<
         },
         { tag: 'path', attrs: { d: 'M9 3.5v2M9 7.5v2M9 11.5v2' } },
     ]),
+    gitMerge: /*#__PURE__*/ createSvgIcon('GitMerge', [
+        { tag: 'circle', attrs: { cx: '6', cy: '5.5', r: '1.75' } },
+        { tag: 'circle', attrs: { cx: '6', cy: '14.5', r: '1.75' } },
+        { tag: 'circle', attrs: { cx: '14.5', cy: '10', r: '1.75' } },
+        { tag: 'path', attrs: { d: 'M6 7.25v5.5' } },
+        { tag: 'path', attrs: { d: 'M6 7.25c0 2 2 2.75 6.75 2.75' } },
+    ]),
+}
+
+const ICON_ALIASES: Record<string, keyof typeof defaultIcons> = {
+    'git-merge': 'gitMerge',
 }
 
 export function resolveIcon(
@@ -383,8 +395,14 @@ export function resolveIcon(
         return overridden
     }
 
-    if (name in defaultIcons) {
-        return defaultIcons[name as keyof typeof defaultIcons]
+    const mappedName = ICON_ALIASES[name] ?? name
+    const aliasedOverride = mappedName !== name ? overrides?.[mappedName] : undefined
+    if (aliasedOverride) {
+        return aliasedOverride
+    }
+
+    if (mappedName in defaultIcons) {
+        return defaultIcons[mappedName as keyof typeof defaultIcons]
     }
 
     return defaultIcons.info

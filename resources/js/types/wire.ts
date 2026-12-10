@@ -15,6 +15,7 @@ import type {
     ComparisonPolarity,
     CuratedPaletteToken,
     DatePeriod,
+    DuplicateDisposition,
     FormattingEmphasis,
     FormattingFontWeight,
     FormattingIndicatorIcon,
@@ -26,6 +27,7 @@ import type {
     ImportMappingProfile,
     ImportMatchMode,
     ImportTransformRule,
+    MergeFieldStrategy,
     SemanticTone,
     TableDensity,
     TableSchema,
@@ -1032,6 +1034,103 @@ export interface BulkActionDryRunResponse {
     impact_token: string
     expires_at: string
     state_hash: string
+}
+
+export interface MergeFieldChoicePayload {
+    source: 'row' | 'strategy' | 'custom'
+    row_key?: string | null | undefined
+    value?: unknown
+}
+
+export interface MergeRecordsPreviewPayload {
+    scope: 'bulk'
+    action: string
+    keys: string[]
+    master_key?: string | null | undefined
+    field_choices?: Record<string, MergeFieldChoicePayload> | undefined
+    row_versions?: Record<string, string | null> | undefined
+}
+
+export interface MergePreviewRecord {
+    _key: string
+    _version: string | null
+    display_label: string
+    is_master: boolean
+    is_recommended_master: boolean
+    lock_holder: RowLockInfo | null
+}
+
+export interface MergePreviewFieldValue {
+    raw: unknown
+    display: string
+    is_empty: boolean
+}
+
+export interface MergePreviewField {
+    key: string
+    label: string
+    strategy: MergeFieldStrategy
+    allow_custom_input: boolean
+    has_difference: boolean
+    values_by_row: Record<string, MergePreviewFieldValue>
+    resolved_value: unknown
+    resolved_display: string
+    selected_source: 'row' | 'strategy' | 'custom'
+    selected_row_key: string | null
+    validation_errors: string[]
+}
+
+export interface MergePreviewRelationImpact {
+    relation: string
+    label: string
+    count: number
+    overlap_count: number
+    description: string | null
+    counts_by_row: Record<string, number>
+}
+
+export interface MergePreviewConflict {
+    code: string
+    severity: 'blocker' | 'warning'
+    message: string
+    field: string | null
+    row_keys: string[]
+}
+
+export interface MergeRecordsPreviewResponse {
+    ok: true
+    kind: 'record_merge'
+    action: string
+    merge_token: string
+    expires_at: string
+    recommended_master_key: string
+    master_key: string
+    duplicate_keys: string[]
+    records: MergePreviewRecord[]
+    fields: MergePreviewField[]
+    relation_impacts: MergePreviewRelationImpact[]
+    disposition: {
+        mode: DuplicateDisposition
+        summary: string
+    }
+    conflicts: MergePreviewConflict[]
+    locks: Array<{
+        row_key: string
+        display_label: string
+        locked_by: RowLockInfo
+    }>
+    requires_approval: boolean
+    approval_chain: {
+        key: string
+        stages_count: number
+        maker_checker: boolean
+    } | null
+    danger_confirm: {
+        phrase: string
+        title: string
+        message: string
+    } | null
+    can_commit: boolean
 }
 
 export type ActionExecutionPayload =
@@ -3185,6 +3284,9 @@ export interface TabulaErrorPayload {
     preview_required?: boolean | undefined
     refresh_required?: boolean | undefined
     locked_by?: RowLockInfo | null | undefined
+    conflict_keys?: string[] | undefined
+    rows?: TableRow[] | undefined
+    locks?: MergeRecordsPreviewResponse['locks'] | undefined
     ambiguities?: string[] | undefined
     dropped_fields?: string[] | undefined
 }

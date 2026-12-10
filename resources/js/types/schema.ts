@@ -71,6 +71,7 @@ export interface TableCapabilities {
     shareable_snapshots: boolean
     clipboard_copy?: boolean | undefined
     wrap_toggle?: boolean | undefined
+    record_merge?: boolean | undefined
     scheduled_reports?: boolean | undefined
     table_alerts?: boolean | undefined
     conditional_formatting?: boolean | undefined
@@ -202,6 +203,22 @@ export interface ActionDryRunSchema {
     preview_label?: string | null | undefined
 }
 
+export type MergeFieldStrategy = 'pick' | 'concat_unique' | 'max' | 'min' | 'custom'
+
+export type DuplicateDisposition = 'soft_delete' | 'archive' | 'delete' | 'custom'
+
+export interface ActionMergeConfigSchema {
+    min_rows: number
+    max_rows: number
+    differences_only_default: boolean
+    disposition: DuplicateDisposition
+    has_danger_confirm: boolean
+    danger_confirm_phrase?: string | null | undefined
+    danger_confirm_title?: string | null | undefined
+    danger_confirm_message?: string | null | undefined
+    has_approval_gate: boolean
+}
+
 interface ActionSchemaBase {
     key: string
     label: string
@@ -212,9 +229,12 @@ interface ActionSchemaBase {
     match_columns?: string[] | undefined
     match_reason?: string | null | undefined
     max_records?: number | undefined
+    min_rows?: number | undefined
+    max_rows?: number | undefined
     bulk_edit?: boolean | undefined
     icon_only?: boolean | undefined
     dry_run?: ActionDryRunSchema | null | undefined
+    merge_config?: ActionMergeConfigSchema | null | undefined
     allow_partial_failures?: boolean | undefined
     ai_callable?: boolean | undefined
 }

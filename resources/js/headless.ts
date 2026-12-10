@@ -56,6 +56,13 @@ export type {
     UseTableActionsOptions,
     UseTableActionsReturn,
 } from './composables/useTableActions'
+export { useTableMerge } from './composables/useTableMerge'
+export type {
+    MergeConflictState,
+    MergeModalState,
+    UseTableMergeOptions,
+    UseTableMergeReturn,
+} from './composables/useTableMerge'
 export {
     UrlStateCoordinator,
     formatQueryString,
