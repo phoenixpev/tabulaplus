@@ -103,6 +103,7 @@ export interface TableCapabilities {
     ai_copyable_brief?: boolean | undefined
     ai_voice_input?: boolean | undefined
     ai_prompt_library?: boolean | undefined
+    change_history?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -893,6 +894,30 @@ export interface TableAiSchema {
     approval_triage_handoff_mode?: 'feat14_confirm_modal' | 'feat03_filter_and_select' | null | undefined
     approval_triage_example_prompts?: string[] | undefined
 }
+export interface ChangeHistoryTrackedColumnSchema {
+    key: string
+    label: string
+    revertible: boolean
+    redacted: boolean
+}
+
+export interface TableChangeHistorySchema {
+    enabled: true
+    per_page: number
+    drawer_width: 'md' | 'lg' | 'xl' | '2xl'
+    point_in_time_diff: boolean
+    show_ip: boolean
+    show_user_agent: boolean
+    show_in_row_actions_menu: boolean
+    show_in_context_menu: boolean
+    can_revert_field: boolean
+    can_restore_version: boolean
+    require_revert_reason: boolean
+    revert_reason_min_length: number
+    revert_uses_approval: boolean
+    tracked_columns: ChangeHistoryTrackedColumnSchema[]
+}
+
 export interface TableSchema {
     name: string
     schema_version: number
@@ -954,4 +979,5 @@ export interface TableSchema {
     conditional_formatting?: ConditionalFormattingConfigSchema | null | undefined
     formulas?: TableFormulasSchema | null | undefined
     ai?: TableAiSchema | null | undefined
+    change_history?: TableChangeHistorySchema | null | undefined
 }

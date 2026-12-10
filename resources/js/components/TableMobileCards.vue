@@ -30,6 +30,7 @@ import {
     buildRowCellProps,
     getVisibleRowActions as filterVisibleRowActions,
     handleRowSurfaceClick,
+    isRowHistoryActionVisible,
     openRowDetail,
     resolveRowActionDisabledReason,
     resolveRowActionLabel,
@@ -80,6 +81,7 @@ const slots = defineSlots<{
 const plugin = useTabulaContext()
 const chevronRightIcon = computed(() => resolveIcon('chevronRight', plugin.icons))
 const chevronDownIcon = computed(() => resolveIcon('chevronDown', plugin.icons))
+const clockIcon = computed(() => resolveIcon('clock', plugin.icons))
 
 const selectionEnabled = computed(
     () =>
@@ -95,6 +97,14 @@ const expandingEnabled = computed(
 
 const isSlideOverDetail = computed(
     () => tableState.schema.value.row_component?.presentation === 'slide_over',
+)
+
+const rowHistoryActionEnabled = computed(() =>
+    isRowHistoryActionVisible(
+        tableState.schema.value,
+        tableState.endpoints.value,
+        'row_actions',
+    ),
 )
 
 const orderedVisibleColumns = computed<readonly ColumnSchema[]>(() => {
@@ -544,6 +554,7 @@ function onDiagnoseRowSelection(row: TableRow<TCells>): void {
                 <div
                     v-if="
                         getVisibleRowActions(row).length > 0 ||
+                        rowHistoryActionEnabled ||
                         (expandingEnabled && row._expandable !== false)
                     "
                     class="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-tabula-border pt-2.5"
@@ -596,6 +607,17 @@ function onDiagnoseRowSelection(row: TableRow<TCells>): void {
                                 @click.stop="triggerRowAction(action, row)"
                             >
                                 {{ resolveRowActionLabel(action, row) }}
+                            </button>
+                            <button
+                                v-if="rowHistoryActionEnabled"
+                                type="button"
+                                data-tabula-stop-row-click
+                                data-tabula-row-history="true"
+                                class="inline-flex min-h-8 items-center gap-1 rounded border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                @click.stop="void tableState.changeHistory.openDrawer(row._key)"
+                            >
+                                <component :is="clockIcon" class="h-3.5 w-3.5 shrink-0" />
+                                <span>{{ translate(tableState.schema.value, plugin.t, 'history.view_history') }}</span>
                             </button>
                         </template>
                     </div>

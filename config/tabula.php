@@ -557,6 +557,8 @@ return [
         'ai_action_propose_throttle' => 20,
         'ai_action_items_throttle' => 60,
         'ai_approval_triage_throttle' => null,
+        'history_throttle' => '60,1',
+        'history_revert_throttle' => '30,1',
     ],
 
     /*
@@ -627,5 +629,51 @@ return [
         'connection' => null,
         'cache_store' => null,
         'cache_ttl_seconds' => 0,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Field-Level Change History, Row Diff & Optional Field Revert (Opt-In)
+    |--------------------------------------------------------------------------
+    | Supported drivers: "null", "array", "database", "spatie", "owen_it", or custom
+    */
+    'change_history' => [
+        'enabled' => env('TABULA_CHANGE_HISTORY_ENABLED', false),
+        'driver' => env('TABULA_CHANGE_HISTORY_DRIVER', 'null'),
+        'per_page' => 20,
+        'retention_days' => null, // null = retain indefinitely; integer >= 1 pruned by tabula:prune
+        'store_ip' => true,
+        'store_user_agent' => false,
+        'show_ip' => false,
+        'show_user_agent' => false,
+        'anonymize_ip' => false,
+        'store_redacted_for_sensitive' => true,
+        'max_snapshot_walk_entries' => 500,
+        'default_excluded_attributes' => [
+            'password',
+            'remember_token',
+            'two_factor_secret',
+            'two_factor_recovery_codes',
+            'api_token',
+            'secret',
+            'created_at',
+            'updated_at',
+            'deleted_at',
+        ],
+        'drivers' => [
+            'database' => [
+                'connection' => null,
+                'table' => 'tabula_change_history',
+                'scope_resolver' => null,
+            ],
+            'spatie' => [
+                'log_name' => null,
+                'model' => null,
+                'record_tabula_writes' => false,
+            ],
+            'owen_it' => [
+                'model' => null,
+            ],
+        ],
     ],
 ];

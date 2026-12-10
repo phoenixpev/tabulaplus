@@ -31,6 +31,7 @@ final class TableSubTableController
         private readonly ?TableLockController $lockController = null,
         private readonly ?TableTreeChildrenController $treeChildrenController = null,
         private readonly ?TableAiController $aiController = null,
+        private readonly ?TableChangeHistoryController $changeHistoryController = null,
     ) {}
 
     public function get(Request $request): Response
@@ -133,6 +134,21 @@ final class TableSubTableController
     public function rowDetails(Request $request): Response
     {
         return $this->dispatch($request, fn (AbstractTable $table): JsonResponse => $this->rowDetailController->handleForTable($table, $request));
+    }
+
+    public function rowHistory(Request $request): Response
+    {
+        return $this->dispatch($request, fn (AbstractTable $table): JsonResponse => $this->resolveChangeHistoryController()->handleIndexForTable($table, $request));
+    }
+
+    public function rowHistorySnapshot(Request $request): Response
+    {
+        return $this->dispatch($request, fn (AbstractTable $table): JsonResponse => $this->resolveChangeHistoryController()->handleSnapshotForTable($table, $request));
+    }
+
+    public function rowHistoryRevert(Request $request): Response
+    {
+        return $this->dispatch($request, fn (AbstractTable $table): Response => $this->resolveChangeHistoryController()->handleRevertForTable($table, $request));
     }
 
     public function treeChildren(Request $request): Response
@@ -315,6 +331,11 @@ final class TableSubTableController
     private function resolveAiController(): TableAiController
     {
         return $this->aiController ?? Container::getInstance()->make(TableAiController::class);
+    }
+
+    private function resolveChangeHistoryController(): TableChangeHistoryController
+    {
+        return $this->changeHistoryController ?? Container::getInstance()->make(TableChangeHistoryController::class);
     }
 
     /**

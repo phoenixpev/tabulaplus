@@ -26,6 +26,7 @@ use Tabula\Ai\AiSchemaSanitizer;
 use Tabula\Ai\ConditionalFormattingBridge;
 use Tabula\Components\ExpandableRow;
 use Tabula\Exceptions\AmbiguousTableRouteException;
+use Tabula\History\ChangeHistoryConfig;
 use Tabula\Query\TablePrefill;
 use Tabula\Security\PolicyResolver;
 use Tabula\Support\ScalarNormalizer;
@@ -188,6 +189,9 @@ final class TableRouteRegistry
                 'import.preview' => 'import_preview',
                 'filter.options' => 'filter_options',
                 'row.details' => 'row_details',
+                'row.history' => 'row_history',
+                'row.history.snapshot' => 'row_history_snapshot',
+                'row.history.revert' => 'row_history_revert',
                 'tree.children' => 'tree_children',
                 'ai.query' => 'ai_query',
                 'ai.chart_resolve' => 'ai_chart_resolve',
@@ -215,6 +219,7 @@ final class TableRouteRegistry
 
         $hasTreeView = $this->hasAuthorizedTreeView($table, $config, $request);
         $aiUrls = $this->resolveAiEndpointUrls($table, $config, $request, $urls);
+        $historyUrls = $this->resolveChangeHistoryEndpointUrls($table, $config, $request, $urls);
 
         return [
             'page' => $urls['page'] ?? null,
@@ -249,6 +254,9 @@ final class TableRouteRegistry
             'ai_diagnose' => $aiUrls['ai_diagnose'],
             'ai_prompts' => $aiUrls['ai_prompts'],
             'ai_prompt_item' => $aiUrls['ai_prompt_item'],
+            'row_history' => $historyUrls['row_history'],
+            'row_history_snapshot' => $historyUrls['row_history_snapshot'],
+            'row_history_revert' => $historyUrls['row_history_revert'],
         ];
     }
 
@@ -290,6 +298,9 @@ final class TableRouteRegistry
                 'import.preview' => 'import_preview',
                 'filter.options' => 'filter_options',
                 'row.details' => 'row_details',
+                'row.history' => 'row_history',
+                'row.history.snapshot' => 'row_history_snapshot',
+                'row.history.revert' => 'row_history_revert',
                 'tree.children' => 'tree_children',
                 'ai.query' => 'ai_query',
                 'ai.chart_resolve' => 'ai_chart_resolve',
@@ -319,6 +330,7 @@ final class TableRouteRegistry
             : null;
         $hasTreeView = $this->hasAuthorizedTreeView($table, $config, $request);
         $aiUrls = $this->resolveAiEndpointUrls($table, $config, $request, $urls);
+        $historyUrls = $this->resolveChangeHistoryEndpointUrls($table, $config, $request, $urls);
 
         return [
             'page' => null,
@@ -353,6 +365,9 @@ final class TableRouteRegistry
             'ai_diagnose' => $aiUrls['ai_diagnose'],
             'ai_prompts' => $aiUrls['ai_prompts'],
             'ai_prompt_item' => $aiUrls['ai_prompt_item'],
+            'row_history' => $historyUrls['row_history'],
+            'row_history_snapshot' => $historyUrls['row_history_snapshot'],
+            'row_history_revert' => $historyUrls['row_history_revert'],
         ];
     }
 
@@ -534,6 +549,57 @@ final class TableRouteRegistry
             'ai_diagnose' => $canDiagnose ? $urls['ai_diagnose'] : null,
             'ai_prompts' => ($canPromptLibrary && isset($urls['ai_prompts'])) ? $urls['ai_prompts'] : null,
             'ai_prompt_item' => ($canPromptLibrary && isset($urls['ai_prompt_item'])) ? $urls['ai_prompt_item'] : null,
+        ];
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, string>  $urls
+     * @return array{row_history: string|null, row_history_snapshot: string|null, row_history_revert: string|null}
+     */
+    private function resolveChangeHistoryEndpointUrls(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        array $urls,
+    ): array {
+        $history = $config->getChangeHistoryConfig();
+
+        if (! $history instanceof ChangeHistoryConfig) {
+            return [
+                'row_history' => null,
+                'row_history_snapshot' => null,
+                'row_history_revert' => null,
+            ];
+        }
+
+        if (! PolicyResolver::authorizeChangeHistoryView($history, $table, $config, $request)) {
+            return [
+                'row_history' => null,
+                'row_history_snapshot' => null,
+                'row_history_revert' => null,
+            ];
+        }
+
+        $rowHistory = $urls['row_history'] ?? null;
+
+        if ($rowHistory === null) {
+            return [
+                'row_history' => null,
+                'row_history_snapshot' => null,
+                'row_history_revert' => null,
+            ];
+        }
+
+        $snapshot = $history->allowsPointInTimeDiff() ? ($urls['row_history_snapshot'] ?? null) : null;
+        $canRevert = ($history->allowsFieldRevert() || $history->allowsVersionRestore())
+            && PolicyResolver::authorizeChangeHistoryRevert($history, $table, $config, $request);
+        $revert = $canRevert ? ($urls['row_history_revert'] ?? null) : null;
+
+        return [
+            'row_history' => $rowHistory,
+            'row_history_snapshot' => $snapshot,
+            'row_history_revert' => $revert,
         ];
     }
 
@@ -913,6 +979,12 @@ final class TableRouteRegistry
         } elseif (in_array($routeName, [
             $definition->endpoints['row.details'] ?? null,
             $definition->endpoints['scoped.row.details'] ?? null,
+            $definition->endpoints['row.history'] ?? null,
+            $definition->endpoints['row.history.snapshot'] ?? null,
+            $definition->endpoints['row.history.revert'] ?? null,
+            $definition->endpoints['scoped.row.history'] ?? null,
+            $definition->endpoints['scoped.row.history.snapshot'] ?? null,
+            $definition->endpoints['scoped.row.history.revert'] ?? null,
             $definition->endpoints['tree.children'] ?? null,
             $definition->endpoints['scoped.tree.children'] ?? null,
         ], true)) {

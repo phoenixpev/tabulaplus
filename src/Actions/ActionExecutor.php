@@ -25,6 +25,7 @@ use Tabula\Ai\AiActionResolver;
 use Tabula\Ai\AiActionTokenCodec;
 use Tabula\Ai\AiConfig;
 use Tabula\Approvals\ApprovalEngine;
+use Tabula\Columns\Column;
 use Tabula\Components\ComponentInteractionResult;
 use Tabula\Components\ExpandableRow;
 use Tabula\Drivers\Preferences\PreferenceManager;
@@ -38,7 +39,11 @@ use Tabula\Exceptions\InvalidDryRunTokenException;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Exceptions\InvalidUndoTokenException;
 use Tabula\Exceptions\MakerCheckerViolationException;
+use Tabula\Exports\ExportValueExtractor;
 use Tabula\Filters\Filter;
+use Tabula\History\ChangeHistoryConfig;
+use Tabula\History\ChangeHistoryContext;
+use Tabula\History\ChangeHistoryRecorder;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Jobs\RunBulkActionJob;
 use Tabula\Query\TableExecutionContext;
@@ -82,6 +87,7 @@ final class ActionExecutor
         private readonly ?AiActionResolver $aiActionResolver = null,
         private readonly ?RowLockManager $rowLockManager = null,
         private readonly ?PreferenceManager $preferenceManager = null,
+        private readonly ?ChangeHistoryRecorder $changeHistoryRecorder = null,
     ) {}
 
     public function executeRequest(AbstractTable $table, TableConfig $config, Request $request): Response
@@ -182,6 +188,8 @@ final class ActionExecutor
             return $this->precognitionSuccessResponse();
         }
 
+        $request->attributes->set('tabula.table', $table);
+        $request->attributes->set('tabula.config', $config);
         $context = new ActionContext($table, $config, $request, $this->rowKeyEncoders);
         $outcome = $this->runTransactional(
             $action->isTransactional(),
@@ -304,10 +312,17 @@ final class ActionExecutor
             ) {
                 ApprovalEngine::resolveInstance()->invalidateRequestCache($request);
 
+                $eagerLoads = $this->resolveHistoryEagerLoads($table, TableBuilder::resolve($table, $config, $request));
+
                 return response()->json([
                     'message' => $failure['message'],
                     'code' => 'approval_state_conflict',
-                    'row' => $this->serializeResultRow($table, $config, $model->fresh() ?? $model, $request),
+                    'row' => $this->serializeResultRow(
+                        $table,
+                        $config,
+                        ($eagerLoads !== [] ? $model->fresh($eagerLoads) : $model->fresh()) ?? $model,
+                        $request,
+                    ),
                 ], 409);
             }
 
@@ -334,21 +349,35 @@ final class ActionExecutor
             return $this->precognitionSuccessResponse();
         }
 
+        $request->attributes->set('tabula.table', $table);
+        $request->attributes->set('tabula.config', $config);
         $context = new ActionContext($table, $config, $request, $this->rowKeyEncoders);
+        $historyPrep = $this->prepareActionHistorySnapshots($table, $config, [$model], $request);
+        $connName = $query->getConnection()->getName();
 
         try {
-            $outcome = $this->runTransactional(
-                $action->isTransactional(),
-                static fn (): mixed => $action->execute($model, $validatedInput, $request, $context),
-                $query->getConnection()->getName(),
+            $outcome = ChangeHistoryContext::suppressingObserver(
+                $request,
+                fn (): mixed => $this->runTransactional(
+                    $action->isTransactional(),
+                    static fn (): mixed => $action->execute($model, $validatedInput, $request, $context),
+                    $connName,
+                ),
             );
         } catch (ApprovalConflictException $e) {
             ApprovalEngine::resolveInstance()->invalidateRequestCache($request);
 
+            $freshConflict = $e->freshModel;
+
+            if ($freshConflict === null) {
+                $eagerLoads = $this->resolveHistoryEagerLoads($table, TableBuilder::resolve($table, $config, $request));
+                $freshConflict = ($eagerLoads !== [] ? $model->fresh($eagerLoads) : $model->fresh()) ?? $model;
+            }
+
             return response()->json([
                 'message' => $e->getMessage(),
                 'code' => $e->errorCode,
-                'row' => $this->serializeResultRow($table, $config, $e->freshModel ?? ($model->fresh() ?? $model), $request),
+                'row' => $this->serializeResultRow($table, $config, $freshConflict, $request),
             ], 409);
         } catch (ApprovalSubmissionException $e) {
             return response()->json([
@@ -363,6 +392,27 @@ final class ActionExecutor
         }
 
         TableQueryEngine::markFreshWriteSession($request, $table, $config);
+
+        if ($historyPrep !== null) {
+            $snap = $historyPrep['snapshots'][(string) $model->getKey()] ?? null;
+
+            if ($snap !== null) {
+                $this->recordExecutedModelHistory(
+                    recorder: $historyPrep['recorder'],
+                    table: $table,
+                    config: $config,
+                    builder: $historyPrep['builder'],
+                    action: $action,
+                    model: $model,
+                    beforeSnapshot: $snap,
+                    event: 'action',
+                    validatedInput: $validatedInput,
+                    request: $request,
+                    meta: ['scope' => $scope],
+                    outcome: $outcome,
+                );
+            }
+        }
 
         if ($outcome instanceof Response) {
             $this->dispatchActionExecuted($table, $action->getKey(), $scope, 1, [$rowKey], [], $request);
@@ -753,7 +803,10 @@ final class ActionExecutor
                 : $context->encodeRowKey($model);
         }
 
+        $request->attributes->set('tabula.table', $table);
+        $request->attributes->set('tabula.config', $config);
         $connectionName = $query->getConnection()->getName();
+        $batchId = (string) Str::ulid();
 
         if ($action->getType() === ActionType::Download) {
             $outcome = $this->runTransactional(
@@ -779,6 +832,7 @@ final class ActionExecutor
                 request: $request,
                 context: $context,
                 connectionName: $connectionName,
+                batchId: $batchId,
             );
             $result = $this->synthesizePartialFailureResult($summary);
 
@@ -789,14 +843,33 @@ final class ActionExecutor
             return $this->serializeActionResult($table, $config, $action, $result, $request);
         }
 
-        $outcome = $this->runTransactional(
-            $action->isTransactional(),
-            static fn (): mixed => $action->execute($models, $validatedInput, $request, $context),
-            $connectionName,
+        $historyPrep = $this->prepareActionHistorySnapshots($table, $config, $models, $request);
+        $outcome = ChangeHistoryContext::suppressingObserver(
+            $request,
+            fn (): mixed => $this->runTransactional(
+                $action->isTransactional(),
+                static fn (): mixed => $action->execute($models, $validatedInput, $request, $context),
+                $connectionName,
+            ),
         );
         $result = $outcome instanceof ActionResult ? $outcome : ActionResult::success();
 
         TableQueryEngine::markFreshWriteSession($request, $table, $config);
+
+        if ($historyPrep !== null) {
+            $this->recordExecutedBatchHistory(
+                historyPrep: $historyPrep,
+                table: $table,
+                config: $config,
+                action: $action,
+                models: $models,
+                event: 'bulk_action',
+                validatedInput: $validatedInput,
+                request: $request,
+                batchId: $batchId,
+                outcome: $outcome,
+            );
+        }
 
         $this->dispatchActionExecuted($table, $action->getKey(), 'bulk', $totalRows, $affectedKeys, $changedFields, $request);
 
@@ -1052,7 +1125,10 @@ final class ActionExecutor
                 : $this->buildBulkTargetQuery($table, $config, $queryContext, $this->engine, $action, false, $eligibleIds, [], null))
             : $query;
 
+        $request->attributes->set('tabula.table', $table);
+        $request->attributes->set('tabula.config', $config);
         $connectionName = $this->resolveTransactionConnectionName($table);
+        $batchId = (string) Str::ulid();
 
         if ($action->getType() === ActionType::Download) {
             /** @var EloquentCollection<int, Model> $allModels */
@@ -1097,6 +1173,7 @@ final class ActionExecutor
                 $validatedInput,
                 $context,
                 $connectionName,
+                $batchId,
                 &$aggregate,
             ): void {
                 $table->afterPaginate($chunk, $queryContext);
@@ -1112,6 +1189,7 @@ final class ActionExecutor
                     context: $context,
                     connectionName: $connectionName,
                     inlineFailureLimit: max(0, 100 - count($aggregate['failures'])),
+                    batchId: $batchId,
                 );
 
                 $aggregate = $this->mergePartialFailureSummaries($aggregate, $chunkSummary);
@@ -1134,20 +1212,40 @@ final class ActionExecutor
             $validatedInput,
             $context,
             $connectionName,
+            $batchId,
             &$processed,
             &$affectedKeys,
             &$lastResult,
         ): void {
             $this->authorizeBulkModels($table, $config, $queryContext, $action, $chunk, $request);
+            $historyPrep = $this->prepareActionHistorySnapshots($table, $config, $chunk, $request);
 
-            $outcome = $this->runTransactional(
-                $action->isTransactional(),
-                static fn (): mixed => $action->execute($chunk, $validatedInput, $request, $context),
-                $connectionName,
+            $outcome = ChangeHistoryContext::suppressingObserver(
+                $request,
+                fn (): mixed => $this->runTransactional(
+                    $action->isTransactional(),
+                    static fn (): mixed => $action->execute($chunk, $validatedInput, $request, $context),
+                    $connectionName,
+                ),
             );
 
             if ($outcome instanceof ActionResult) {
                 $lastResult = $outcome;
+            }
+
+            if ($historyPrep !== null) {
+                $this->recordExecutedBatchHistory(
+                    historyPrep: $historyPrep,
+                    table: $table,
+                    config: $config,
+                    action: $action,
+                    models: $chunk,
+                    event: 'bulk_action',
+                    validatedInput: $validatedInput,
+                    request: $request,
+                    batchId: $batchId,
+                    outcome: $outcome,
+                );
             }
 
             foreach ($chunk as $model) {
@@ -1532,13 +1630,31 @@ final class ActionExecutor
         ActionContext $context,
         ?string $connectionName,
         int $inlineFailureLimit = 100,
+        ?string $batchId = null,
     ): array {
+        $request->attributes->set('tabula.table', $table);
+        $request->attributes->set('tabula.config', $config);
         $succeeded = 0;
         $failed = 0;
         $total = 0;
         $affectedKeys = [];
         $failures = [];
         $truncated = 0;
+        $effectiveBatchId = $batchId ?? (string) Str::ulid();
+        $historyConfig = $config->getChangeHistoryConfig();
+        $historyRecorder = ($historyConfig instanceof ChangeHistoryConfig && $historyConfig->shouldRecordTabulaWrites())
+            ? $this->resolveChangeHistoryRecorder()
+            : null;
+        $shouldRecordHistory = $historyRecorder !== null && $historyRecorder->shouldRecord($table, $config);
+        $historyBuilder = $shouldRecordHistory ? TableBuilder::resolve($table, $config, $request) : null;
+
+        if ($historyBuilder !== null) {
+            $eagerLoads = $this->resolveHistoryEagerLoads($table, $historyBuilder);
+            $this->ensureModelsHaveRelations($models, $eagerLoads);
+        }
+
+        /** @var list<array{model: Model, beforeSnapshot: array<string, mixed>, rowInput: array<string, mixed>, outcome: mixed}> $pendingHistory */
+        $pendingHistory = [];
 
         $pushFailure = static function (string $rowKey, string $label, string $code, string $message) use (
             &$failed,
@@ -1576,14 +1692,30 @@ final class ActionExecutor
                 continue;
             }
 
+            $beforeSnapshot = ($shouldRecordHistory && $historyConfig !== null && $historyRecorder !== null && $historyBuilder !== null)
+                ? $historyRecorder->snapshotModel($table, $config, $historyConfig, $model, $request, $historyBuilder)
+                : null;
+
             try {
                 $rowInput = $action->validateInputForRow($validatedInput, $request, $model);
 
-                $this->runTransactional(
-                    $action->isTransactional(),
-                    static fn (): mixed => $action->execute($model, $rowInput, $request, $context),
-                    $connectionName,
+                $outcome = ChangeHistoryContext::suppressingObserver(
+                    $request,
+                    fn (): mixed => $this->runTransactional(
+                        $action->isTransactional(),
+                        static fn (): mixed => $action->execute($model, $rowInput, $request, $context),
+                        $connectionName,
+                    ),
                 );
+
+                if ($beforeSnapshot !== null) {
+                    $pendingHistory[] = [
+                        'model' => $model,
+                        'beforeSnapshot' => $beforeSnapshot,
+                        'rowInput' => $rowInput,
+                        'outcome' => $outcome,
+                    ];
+                }
 
                 $succeeded++;
                 $affectedKeys[] = $encodedKey;
@@ -1603,6 +1735,35 @@ final class ActionExecutor
                     ? 'external_driver_error'
                     : 'conflict';
                 $pushFailure($encodedKey, $label, $code, $e->getMessage());
+            }
+        }
+
+        if ($pendingHistory !== [] && $historyRecorder !== null && $historyBuilder !== null) {
+            $reloadedById = $this->reloadModelsForHistory(
+                $table,
+                $historyBuilder,
+                array_column($pendingHistory, 'model'),
+                $request,
+                $action,
+            );
+
+            foreach ($pendingHistory as $entry) {
+                $idKey = (string) $entry['model']->getKey();
+                $this->recordExecutedModelHistory(
+                    recorder: $historyRecorder,
+                    table: $table,
+                    config: $config,
+                    builder: $historyBuilder,
+                    action: $action,
+                    model: $entry['model'],
+                    beforeSnapshot: $entry['beforeSnapshot'],
+                    event: 'bulk_action',
+                    validatedInput: $entry['rowInput'],
+                    request: $request,
+                    batchId: $effectiveBatchId,
+                    outcome: $entry['outcome'],
+                    afterModel: $reloadedById[$idKey] ?? false,
+                );
             }
         }
 
@@ -2460,11 +2621,18 @@ final class ActionExecutor
 
         $validatedInput = $action->validateInput($rawInput, $request);
 
+        $request->attributes->set('tabula.table', $table);
+        $request->attributes->set('tabula.config', $config);
         $context = new ActionContext($table, $config, $request, $this->rowKeyEncoders);
-        $outcome = $this->runTransactional(
-            $action->isTransactional(),
-            static fn (): mixed => $action->execute($model, $validatedInput, $request, $context),
-            $query->getConnection()->getName(),
+        $historyPrep = $this->prepareActionHistorySnapshots($table, $config, [$model], $request);
+        $connName = $query->getConnection()->getName();
+        $outcome = ChangeHistoryContext::suppressingObserver(
+            $request,
+            fn (): mixed => $this->runTransactional(
+                $action->isTransactional(),
+                static fn (): mixed => $action->execute($model, $validatedInput, $request, $context),
+                $connName,
+            ),
         );
 
         TableQueryEngine::markFreshWriteSession($request, $table, $config);
@@ -2474,6 +2642,27 @@ final class ActionExecutor
             'ai_prompt_hash' => (string) ($tokenPayload['prompt_hash'] ?? ''),
             'ai_scope' => 'row',
         ];
+
+        if ($historyPrep !== null) {
+            $snap = $historyPrep['snapshots'][(string) $model->getKey()] ?? null;
+
+            if ($snap !== null) {
+                $this->recordExecutedModelHistory(
+                    recorder: $historyPrep['recorder'],
+                    table: $table,
+                    config: $config,
+                    builder: $historyPrep['builder'],
+                    action: $action,
+                    model: $model,
+                    beforeSnapshot: $snap,
+                    event: 'action',
+                    validatedInput: $validatedInput,
+                    request: $request,
+                    meta: $aiMeta,
+                    outcome: $outcome,
+                );
+            }
+        }
 
         if ($outcome instanceof Response) {
             $this->dispatchActionExecuted($table, $action->getKey(), 'row', 1, [$rowKey], [], $request, $aiMeta);
@@ -2869,9 +3058,12 @@ final class ActionExecutor
             }
         }
 
+        $request->attributes->set('tabula.table', $table);
+        $request->attributes->set('tabula.config', $config);
         $processed = 0;
         $affectedKeys = [];
         $lastResult = ActionResult::success();
+        $batchId = (string) Str::ulid();
 
         $executionQuery->chunkById(max(1, $action->getChunkSize()), function (EloquentCollection $chunk) use (
             $table,
@@ -2884,6 +3076,8 @@ final class ActionExecutor
             $validatedInput,
             $context,
             $connectionName,
+            $batchId,
+            $aiMeta,
             &$processed,
             &$affectedKeys,
             &$lastResult,
@@ -2904,14 +3098,35 @@ final class ActionExecutor
                 return;
             }
 
-            $outcome = $this->runTransactional(
-                $action->isTransactional(),
-                static fn (): mixed => $action->execute($eligible, $validatedInput, $request, $context),
-                $connectionName,
+            $historyPrep = $this->prepareActionHistorySnapshots($table, $config, $eligible, $request);
+
+            $outcome = ChangeHistoryContext::suppressingObserver(
+                $request,
+                fn (): mixed => $this->runTransactional(
+                    $action->isTransactional(),
+                    static fn (): mixed => $action->execute($eligible, $validatedInput, $request, $context),
+                    $connectionName,
+                ),
             );
 
             if ($outcome instanceof ActionResult) {
                 $lastResult = $outcome;
+            }
+
+            if ($historyPrep !== null) {
+                $this->recordExecutedBatchHistory(
+                    historyPrep: $historyPrep,
+                    table: $table,
+                    config: $config,
+                    action: $action,
+                    models: $eligible,
+                    event: 'bulk_action',
+                    validatedInput: $validatedInput,
+                    request: $request,
+                    batchId: $batchId,
+                    meta: $aiMeta,
+                    outcome: $outcome,
+                );
             }
 
             foreach ($eligible as $model) {
@@ -3013,6 +3228,280 @@ final class ActionExecutor
             if ($expectedInputHash === '' || ! hash_equals($expectedInputHash, $currentInputHash)) {
                 throw AiProposalException::previewStale();
             }
+        }
+    }
+
+    /**
+     * @param  iterable<int, Model>  $models
+     * @return array{recorder: ChangeHistoryRecorder, builder: TableBuilder, snapshots: array<string, array<string, mixed>>}|null
+     */
+    public function prepareActionHistorySnapshots(
+        AbstractTable $table,
+        TableConfig $config,
+        iterable $models,
+        Request $request,
+    ): ?array {
+        $historyConfig = $config->getChangeHistoryConfig();
+
+        if (! $historyConfig instanceof ChangeHistoryConfig || ! $historyConfig->shouldRecordTabulaWrites()) {
+            return null;
+        }
+
+        $recorder = $this->resolveChangeHistoryRecorder();
+
+        if (! $recorder->shouldRecord($table, $config)) {
+            return null;
+        }
+
+        $builder = TableBuilder::resolve($table, $config, $request);
+        $this->ensureModelsHaveRelations($models, $this->resolveHistoryEagerLoads($table, $builder));
+        $snapshots = [];
+
+        foreach ($models as $model) {
+            if (! $model instanceof Model) {
+                continue;
+            }
+
+            $snapshots[(string) $model->getKey()] = $recorder->snapshotModel($table, $config, $historyConfig, $model, $request, $builder);
+        }
+
+        return [
+            'recorder' => $recorder,
+            'builder' => $builder,
+            'snapshots' => $snapshots,
+        ];
+    }
+
+    /**
+     * Batch-reload models in bulk with table query and column eager loads for post-mutation history diffing.
+     *
+     * @param  iterable<int|string, mixed>  $models
+     * @return array<string, Model>
+     */
+    public function reloadModelsForHistory(
+        AbstractTable $table,
+        TableBuilder $builder,
+        iterable $models,
+        Request $request,
+        ?Action $action = null,
+    ): array {
+        $first = null;
+        $keyValues = [];
+
+        foreach ($models as $model) {
+            if (! $model instanceof Model) {
+                continue;
+            }
+
+            $first ??= $model;
+            $key = $model->getKey();
+
+            if ($key !== null && (is_string($key) || is_int($key))) {
+                $keyValues[(string) $key] = $key;
+            }
+        }
+
+        if ($first === null || $keyValues === []) {
+            return [];
+        }
+
+        $eagerLoads = $this->resolveHistoryEagerLoads($table, $builder);
+        $keyName = $first->getQualifiedKeyName();
+        $reloaded = [];
+
+        foreach (array_chunk(array_values($keyValues), 500) as $idChunk) {
+            $query = $first->newQueryWithoutScopes()->useWritePdo();
+
+            if ($eagerLoads !== []) {
+                $query->with($eagerLoads);
+            }
+
+            $rows = $query->whereIn($keyName, $idChunk)->get();
+
+            foreach ($rows as $row) {
+                $reloaded[(string) $row->getKey()] = $row;
+            }
+        }
+
+        return $reloaded;
+    }
+
+    /**
+     * Batch-reload mutated models once with eager loads and record diffs for each snapshot.
+     *
+     * @param  array{recorder: ChangeHistoryRecorder, builder: TableBuilder, snapshots: array<string, array<string, mixed>>}  $historyPrep
+     * @param  iterable<int, Model>  $models
+     * @param  array<string, mixed>  $validatedInput
+     * @param  array<string, mixed>  $meta
+     */
+    public function recordExecutedBatchHistory(
+        array $historyPrep,
+        AbstractTable $table,
+        TableConfig $config,
+        Action $action,
+        iterable $models,
+        string $event,
+        array $validatedInput,
+        Request $request,
+        ?string $batchId = null,
+        array $meta = [],
+        mixed $outcome = null,
+    ): void {
+        $reloadedById = $this->reloadModelsForHistory($table, $historyPrep['builder'], $models, $request, $action);
+
+        foreach ($models as $model) {
+            if (! $model instanceof Model) {
+                continue;
+            }
+
+            $idKey = (string) $model->getKey();
+            $snap = $historyPrep['snapshots'][$idKey] ?? null;
+
+            if ($snap !== null) {
+                $this->recordExecutedModelHistory(
+                    recorder: $historyPrep['recorder'],
+                    table: $table,
+                    config: $config,
+                    builder: $historyPrep['builder'],
+                    action: $action,
+                    model: $model,
+                    beforeSnapshot: $snap,
+                    event: $event,
+                    validatedInput: $validatedInput,
+                    request: $request,
+                    batchId: $batchId,
+                    meta: $meta,
+                    outcome: $outcome,
+                    afterModel: $reloadedById[$idKey] ?? false,
+                );
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $beforeSnapshot
+     * @param  array<string, mixed>  $validatedInput
+     * @param  array<string, mixed>  $meta
+     */
+    public function recordExecutedModelHistory(
+        ChangeHistoryRecorder $recorder,
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Action $action,
+        Model $model,
+        array $beforeSnapshot,
+        string $event,
+        array $validatedInput,
+        Request $request,
+        ?string $batchId = null,
+        array $meta = [],
+        mixed $outcome = null,
+        Model|false|null $afterModel = null,
+    ): void {
+        $consumed = ChangeHistoryContext::consumeApprovalRecorded($request, $model->getMorphClass(), (string) $model->getKey());
+
+        if ($consumed['revert_applied'] || $afterModel === false) {
+            return;
+        }
+
+        if ($afterModel === null) {
+            $eagerLoads = $this->resolveHistoryEagerLoads($table, $builder);
+            $afterModel = $eagerLoads !== [] ? $model->fresh($eagerLoads) : $model->fresh();
+
+            if (! $afterModel instanceof Model) {
+                return;
+            }
+        }
+
+        $reason = null;
+
+        foreach (['reason', 'note'] as $reasonKey) {
+            if (is_string($validatedInput[$reasonKey] ?? null) && trim($validatedInput[$reasonKey]) !== '') {
+                $reason = trim($validatedInput[$reasonKey]);
+
+                break;
+            }
+        }
+
+        $ticketId = is_string($validatedInput['ticket_id'] ?? null) && trim($validatedInput['ticket_id']) !== ''
+            ? trim($validatedInput['ticket_id'])
+            : null;
+
+        $approvalRequestId = $consumed['approval_request_id'];
+        $approvalChainKey = $consumed['approval_chain_key'];
+
+        if ($approvalRequestId === null && $outcome instanceof ActionResult) {
+            $submissionMeta = $outcome->getMeta()['approval_submission'] ?? null;
+
+            if (is_array($submissionMeta)) {
+                $approvalRequestId = is_string($submissionMeta['request_id'] ?? null) && $submissionMeta['request_id'] !== ''
+                    ? $submissionMeta['request_id']
+                    : null;
+                $approvalChainKey ??= is_string($submissionMeta['chain_key'] ?? null) && $submissionMeta['chain_key'] !== ''
+                    ? $submissionMeta['chain_key']
+                    : null;
+            }
+        }
+
+        $recorder->recordDiff(
+            table: $table,
+            config: $config,
+            event: $event,
+            beforeSnapshot: $beforeSnapshot,
+            afterModel: $afterModel,
+            request: $request,
+            meta: array_merge(['action_key' => $action->getKey()], $meta),
+            reason: $reason,
+            ticketId: $ticketId,
+            approvalRequestId: $approvalRequestId,
+            approvalChainKey: $approvalChainKey,
+            batchId: $batchId,
+            builder: $builder,
+            skipFields: $consumed['fields'],
+        );
+    }
+
+    private function resolveChangeHistoryRecorder(): ChangeHistoryRecorder
+    {
+        return $this->changeHistoryRecorder ?? ChangeHistoryRecorder::resolveInstance();
+    }
+
+    /**
+     * @return array<int|string, mixed>
+     */
+    private function resolveHistoryEagerLoads(AbstractTable $table, TableBuilder $builder): array
+    {
+        $query = $table->query();
+        $columns = array_values(array_filter(
+            $builder->columns(),
+            static fn (mixed $col): bool => $col instanceof Column,
+        ));
+        ExportValueExtractor::applyColumnEagerLoads($query, $columns, autoLoadDotRelations: true);
+
+        return $query->getEagerLoads();
+    }
+
+    /**
+     * @param  iterable<int|string, mixed>  $models
+     * @param  array<int|string, mixed>  $eagerLoads
+     */
+    private function ensureModelsHaveRelations(iterable $models, array $eagerLoads): void
+    {
+        if ($eagerLoads === []) {
+            return;
+        }
+
+        $items = [];
+
+        foreach ($models as $model) {
+            if ($model instanceof Model) {
+                $items[] = $model;
+            }
+        }
+
+        if ($items !== []) {
+            (new EloquentCollection($items))->loadMissing($eagerLoads);
         }
     }
 
