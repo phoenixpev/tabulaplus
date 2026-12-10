@@ -22,6 +22,7 @@ use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Columns\BooleanColumn;
 use Tabula\Columns\Column;
 use Tabula\Components\CellComponent;
+use Tabula\Components\Cells\AttachmentCell;
 use Tabula\Components\Cells\CheckboxCell;
 use Tabula\Components\Cells\EditableDateCell;
 use Tabula\Components\Cells\EditableMoneyCell;
@@ -1078,6 +1079,7 @@ final class AiBatchEditStager
             $component = $column->getComponent();
 
             if ($component instanceof MaskedTextCell
+                || $component instanceof AttachmentCell
                 || $column instanceof BooleanColumn
                 || $component instanceof ToggleCell
                 || $component instanceof CheckboxCell

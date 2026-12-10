@@ -30,6 +30,7 @@ export { default as ActionButtonCell } from './cells/ActionButtonCell.vue'
 export const ApprovalStatusCell = defineAsyncComponent(
     () => import('./cells/ApprovalStatusCell.vue'),
 )
+export const AttachmentCell = defineAsyncComponent(() => import('./cells/AttachmentCell.vue'))
 export { default as AvatarCell } from './cells/AvatarCell.vue'
 export { default as BadgeCell } from './cells/BadgeCell.vue'
 export { default as BooleanCell } from './cells/BooleanCell.vue'
@@ -105,6 +106,9 @@ export const TableQuickCreateRow = defineAsyncComponent(
 export { default as TableSkeleton } from '@tabula/components/TableSkeleton.vue'
 export const TableSlideOverDrawer = defineAsyncComponent(
     () => import('@tabula/components/TableSlideOverDrawer.vue'),
+)
+export const TableDocumentPreviewDrawer = defineAsyncComponent(
+    () => import('@tabula/components/TableDocumentPreviewDrawer.vue'),
 )
 export { default as TableTabsBar } from '@tabula/components/TableTabsBar.vue'
 export { default as TableToolbar } from '@tabula/components/TableToolbar.vue'

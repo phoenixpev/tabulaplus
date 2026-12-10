@@ -4,7 +4,7 @@ Separating formatting, SQL projection, eager loading, inline validation, and aut
 
 ---
 
-## The 12 Column Classes & Structural Helpers
+## The 13 Column Classes & Structural Helpers
 
 Every subclass inherits from `Tabula\Columns\Column`:
 
@@ -22,6 +22,7 @@ Every subclass inherits from `Tabula\Columns\Column`:
 | `SumColumn` | `relation('items', 'amount_cents', ?Closure $constraint)`, `money(currency, inCents, currencyColumn)` — compiles `withSum()`, sortable |
 | `ExistsColumn` | `relation('notes', ?Closure $constraint)` — compiles `withExists()`, sortable |
 | `FormulaColumn` | `expression(string)`, `formatNumber()`, `formatMoney()`, `formatText()`, `formatBoolean()`, `formatDate()`, `compileToSql()` — safe zero-`eval` formula column evaluated over visible non-masked columns with opt-in parameterized SQL compilation |
+| `AttachmentColumn` | `jsonColumn()`, `relation()`, `spatieMediaLibrary()`, `arrayProvider()`, `disk()`, `directory()`, `maxFiles()`, `maxFileSizeKb()`, `acceptedMimes()`, `allowUpload()`, `allowDelete()`, `allowDownload()`, `allowPreview()`, `allowPublicEmbedPreview()`, `signedUrlTtlSeconds()`, `scanner()`, `blockUnscanned()`, `showThumbnails()` — opt-in document/attachment column (`sortable=false`, `searchable=false`) |
 
 ### Computed Columns, JSON Paths & Grouping
 
@@ -106,9 +107,9 @@ public function configure(TableConfig $config): void
 
 ---
 
-## All 25 Built-In Cell Components
+## All 26 Built-In Cell Components
 
-Assign any `CellComponent` via `$column->component(...)`. Tabula ships **25 PHP classes** in `Tabula\Components\Cells` (mapping to 24 Vue components; `EnumCell` reuses `tabula:badge`):
+Assign any `CellComponent` via `$column->component(...)`. Tabula ships **26 PHP classes** in `Tabula\Components\Cells` (mapping to 25 Vue components; `EnumCell` reuses `tabula:badge`):
 
 ### Display Cells (17)
 
@@ -130,7 +131,7 @@ Assign any `CellComponent` via `$column->component(...)`. Tabula ships **25 PHP 
 - **`MaskedTextCell`** (`maskUsing(Closure)`, `revealable(authorize: ..., autoHideSeconds: 15, auditEvent: true)`, `revealAuthorizeMany(Closure)`, `exportUnmasked(bool|Closure)`) — unrevealed values never leave the server; authorized clicks fire `reveal` on `/set` and optionally dispatch `TableSensitiveValueRevealed`.
 - **`ApprovalStatusCell`** (`make(?ApprovalChain $chain)`, `chain()`, `showSlaBadge()`, `showQuorumCount()`, `compact()`) — renders multi-stage approval status, quorum progress, SLA countdown/overdue badge, and external reference link (`tabula:approval-status`; see [Multi-Stage Approvals](05-actions-selection-and-prefill.md#multi-stage-approvals-maker-checker--submission-drivers)).
 
-### Interactive & Editable Cells (8)
+### Interactive, Editable & Media Cells (9)
 
 - **`EditableTextCell`** (`placeholder`, `multiline`, `nullable`)
 - **`EditableNumberCell`** (`min`, `max`, `step`, `nullable`)
@@ -140,6 +141,7 @@ Assign any `CellComponent` via `$column->component(...)`. Tabula ships **25 PHP 
 - **`CheckboxCell`** (`label`)
 - **`SelectCell`** (`options(array|Closure|BackedEnum::class)`, `optionsForRow(Closure $resolver)` *(per-row `rowProps['options']` + per-row `Rule::in()` validation)*, `multiple(bool $multiple = true)`, `maxVisibleTags(?int $max)` *(defaults to `3` when `multiple(true)` unless set explicitly; overflows open `<SelectCellOverflowModal>` with live search when > 6 options or selected items)*, `modalTitle(?string $title)`, `nullable`, `placeholder`)
 - **`ActionButtonCell`** (`label`, `icon`, `variant`, `fallbackText`, `hiddenWhen`, `confirm`, `authorize`, `authorizeMany`, `transactional`, `handle`, `undo`)
+- **`AttachmentCell`** (`tabula:attachment`) — opt-in multi-file preview strip, slide-over drawer preview (`image`, `pdf`, `video`, `audio`, `text`, card metadata), and drag-and-drop row/cell uploads; supports pluggable `AttachmentProvider` drivers (`JsonColumnAttachmentProvider` with zero migrations, `RelationAttachmentProvider` with `getRelationEagerLoads()`, zero-hard-dependency `SpatieMediaLibraryAttachmentProvider`, and `ArrayAttachmentProvider`) and `AttachmentScanner` drivers (`NullAttachmentScanner`, `ClosureAttachmentScanner`, `ClamAvSocketAttachmentScanner`, `ArrayFakeAttachmentScanner`). Uploads, deletes, and streaming honor `authorizeView()`, `authorizeDownload()`, `authorizeUpload()`, `authorizeDelete()`, `RowLockManager`, `IdempotencyStore`, and `AttachmentColumn::allowConditionalFormatting()` throws `InvalidArgumentException` (`isConditionallyFormattable() === false`). CSV/XLSX exports emit safe comma-separated filenames only (zero server disk paths or signed URLs). See [Attachment Security & Scanning](09-security-datasources-cli-and-testing.md#attachment-security-malware-scanning--signed-proxy-urls).
 
 All `InteractsWithModelAttribute` cells support `rules()`, `messages()` (alias `validationMessages()`), `validationAttributes()`, `authorize()`, `authorizeMany()`, `confirm()`, `saveUsing()`, `transactional()`, and `undo(string $name, Closure $handler)`. Tabula uses plain-English default validation messages and automatically passes the column label as `:attribute` unless overridden.
 

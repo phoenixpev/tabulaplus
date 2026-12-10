@@ -2306,6 +2306,8 @@ describe('Row Virtualization and Chunked Range Loading', () => {
 
         // Expand row 1 -> async detail fetch resolves -> switch detail tab -> triggers remeasure
         const expandPromise = dtTable.toggleRowExpanded('row-1')
+        await nextTick()
+        await vi.dynamicImportSettled()
         await waitForRaf()
         expect(wrapper.find('tr[data-tabula-expanded-row="row-1"]').exists()).toBe(true)
 
@@ -2332,6 +2334,8 @@ describe('Row Virtualization and Chunked Range Loading', () => {
             actions: [],
         })
         await expandPromise
+        await nextTick()
+        await vi.dynamicImportSettled()
         await waitForRaf()
 
         const visibleAfterExpand = dtTable.virtualWindow.value.end - dtTable.virtualWindow.value.start

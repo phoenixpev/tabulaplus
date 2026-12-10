@@ -30,7 +30,9 @@ use Tabula\Ai\Formulas\AiFormulaBridge;
 use Tabula\Ai\Prompts\AiPromptLibraryManager;
 use Tabula\Ai\Prompts\AiPromptTemplateData;
 use Tabula\Alerts\AlertConfig;
+use Tabula\Attachments\AttachmentRecord;
 use Tabula\Columns\Column;
+use Tabula\Components\Cells\AttachmentCell;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ExpandableRow;
 use Tabula\Exports\ExportConfig;
@@ -504,6 +506,189 @@ final class PolicyResolver
         }
 
         return self::allows($request, $config, $table, 'view', $row);
+    }
+
+    /**
+     * Authorize an AttachmentCell action ('view', 'preview', 'download', 'upload', 'delete') with WeakMap memoization.
+     */
+    public static function authorizeAttachmentAction(
+        string $action,
+        AttachmentCell $cell,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $row = null,
+        ?AttachmentRecord $record = null,
+    ): bool {
+        if (! in_array($action, ['view', 'preview', 'download', 'upload', 'delete'], true)) {
+            return false;
+        }
+
+        $tableAttConfig = $config->getAttachmentConfig();
+
+        if ($tableAttConfig !== null && ! $tableAttConfig->isEnabled()) {
+            return false;
+        }
+
+        if ($action === 'upload' && ! $cell->isUploadConfigured($tableAttConfig)) {
+            return false;
+        }
+
+        if ($action === 'delete' && ! $cell->isDeleteConfigured($tableAttConfig)) {
+            return false;
+        }
+
+        if ($action === 'download' && ! $cell->isDownloadConfigured($tableAttConfig)) {
+            return false;
+        }
+
+        if ($action === 'preview' && ! $cell->isPreviewConfigured()) {
+            return false;
+        }
+
+        $user = $request->user();
+        $userId = $user !== null && method_exists($user, 'getAuthIdentifier')
+            ? (string) $user->getAuthIdentifier()
+            : 'guest';
+        $rowKeyPart = match (true) {
+            $row instanceof Model => $row::class.':'.(string) ($row->getKey() ?? spl_object_id($row)),
+            is_object($row) => $row::class.':'.spl_object_id($row),
+            $row !== null => 'val:'.hash('sha256', (string) json_encode($row, JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR)),
+            default => 'null',
+        };
+        $recordPart = $record !== null ? $record->id : 'null';
+        $cacheKey = 'att|'.spl_object_id($table).'|'.spl_object_id($config).'|'.spl_object_id($cell)."|{$userId}|{$action}|{$rowKeyPart}|{$recordPart}";
+
+        self::$memo ??= new WeakMap;
+        $bucket = self::$memo[$request] ?? [];
+
+        if (array_key_exists($cacheKey, $bucket)) {
+            return $bucket[$cacheKey];
+        }
+
+        $allowed = self::evaluateAttachmentAuthorization($action, $cell, $table, $config, $request, $row, $record);
+        $bucket[$cacheKey] = $allowed;
+        self::$memo[$request] = $bucket;
+
+        return $allowed;
+    }
+
+    private static function evaluateAttachmentAuthorization(
+        string $action,
+        AttachmentCell $cell,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $row,
+        ?AttachmentRecord $record,
+    ): bool {
+        if ($action === 'preview') {
+            if (! self::authorizeAttachmentAction('view', $cell, $table, $config, $request, $row, $record)) {
+                return false;
+            }
+
+            return $cell->evaluatesAllowPreview($request, $row, $record);
+        }
+
+        if ($action === 'download') {
+            if ($cell->hasExplicitAuthorization('download')) {
+                return $cell->evaluateExplicitAuthorization('download', $request, $row, $record);
+            }
+
+            if (! self::authorizeAttachmentAction('view', $cell, $table, $config, $request, $row, $record)) {
+                return false;
+            }
+
+            if ($config->usesPolicy()) {
+                return self::evaluateAttachmentPolicyAbility($request, $config, $table, ['downloadAttachment', 'view'], $row);
+            }
+
+            return true;
+        }
+
+        if ($cell->hasExplicitAuthorization($action)) {
+            return $cell->evaluateExplicitAuthorization($action, $request, $row, $record);
+        }
+
+        if ($config->usesPolicy()) {
+            $abilities = match ($action) {
+                'view' => ['viewAttachments', 'view'],
+                'upload' => ['uploadAttachment', 'update'],
+                'delete' => ['deleteAttachment', 'update'],
+                default => ['view'],
+            };
+
+            return self::evaluateAttachmentPolicyAbility($request, $config, $table, $abilities, $row);
+        }
+
+        return true;
+    }
+
+    /**
+     * @param  list<string>  $abilities
+     */
+    private static function evaluateAttachmentPolicyAbility(
+        Request $request,
+        TableConfig $config,
+        AbstractTable $table,
+        array $abilities,
+        mixed $row,
+    ): bool {
+        if ($row instanceof Model) {
+            $modelClass = $row::class;
+        } else {
+            [$modelClass, $failed] = self::resolveModelClass($table);
+
+            if ($failed) {
+                return false;
+            }
+        }
+
+        $policy = self::resolvePolicyInstance($request, $config, $modelClass);
+
+        if ($policy !== null) {
+            if (self::resolvePolicyBeforeMeta($policy::class)['exists']) {
+                $before = self::invokePolicyBefore($policy, $request->user(), $abilities[0]);
+
+                if (is_bool($before)) {
+                    return $before;
+                }
+
+                if ($before instanceof AccessResponse) {
+                    return $before->allowed();
+                }
+            }
+
+            foreach ($abilities as $ability) {
+                if (self::resolvePolicyMethodMeta($policy::class, $ability)['exists'] || Gate::has($ability)) {
+                    return $row === null
+                        ? self::allowsSchemaLevel($request, $config, $table, $ability)
+                        : self::allows($request, $config, $table, $ability, $row);
+                }
+            }
+
+            if ($abilities[1] === 'view') {
+                return self::authorizeTable($table, $config, $request);
+            }
+
+            return $row === null
+                ? self::allowsSchemaLevel($request, $config, $table, $abilities[1])
+                : self::allows($request, $config, $table, $abilities[1], $row);
+        }
+
+        foreach ($abilities as $ability) {
+            if (Gate::has($ability)) {
+                return $row === null
+                    ? self::allowsSchemaLevel($request, $config, $table, $ability)
+                    : self::allows($request, $config, $table, $ability, $row);
+            }
+        }
+
+        if ($abilities[1] === 'view') {
+            return self::authorizeTable($table, $config, $request);
+        }
+
+        return false;
     }
 
     public static function authorizeQuickCreate(

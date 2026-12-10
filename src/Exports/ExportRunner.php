@@ -22,6 +22,7 @@ use SplQueue;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
 use Tabula\Columns\FormulaColumn;
+use Tabula\Components\Cells\AttachmentCell;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\Cells\SelectCell;
 use Tabula\Components\Cells\TagListCell;
@@ -40,6 +41,7 @@ use Tabula\Formatting\ExportFormattingContext;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
+use Tabula\Security\PolicyResolver;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
@@ -87,7 +89,7 @@ final class ExportRunner
             return $resolved['strategy'] === RedactionStrategy::Omit->value || $resolved['all_children_omitted'];
         };
 
-        $isColumnPermitted = static function (Column $col, string $key) use ($request, $redactionPlan, $isChildRedactedToOmit): bool {
+        $isColumnPermitted = static function (Column $col, string $key) use ($builder, $config, $request, $redactionPlan, $isChildRedactedToOmit): bool {
             if (! $col->isExportable()) {
                 return false;
             }
@@ -100,6 +102,10 @@ final class ExportRunner
 
             if ($component instanceof MaskedTextCell && ! $component->allowsExportUnmasked($request)) {
                 return $redactionPlan !== null && $redactionPlan->allowsMaskedCell($key);
+            }
+
+            if ($component instanceof AttachmentCell && ! PolicyResolver::authorizeAttachmentAction('view', $component, $builder->table(), $config, $request)) {
+                return false;
             }
 
             return true;
@@ -201,6 +207,12 @@ final class ExportRunner
                         'columns' => ["Sensitive column [{$key}] cannot be exported without unmasked opt-in."],
                     ]);
                 }
+            }
+
+            if ($component instanceof AttachmentCell && ! PolicyResolver::authorizeAttachmentAction('view', $component, $builder->table(), $config, $request)) {
+                throw ValidationException::withMessages([
+                    'columns' => ["Attachment column [{$key}] cannot be exported without view authorization."],
+                ]);
             }
 
             $selected[] = $col;
@@ -410,7 +422,7 @@ final class ExportRunner
                     );
                 }
 
-                yield self::extractRow($row, $columns, $effectiveRequest, $redactionPlan, $redactionProfile);
+                yield self::extractRow($row, $columns, $effectiveRequest, $redactionPlan, $redactionProfile, $table, $config);
             }
 
             if ($onChunk !== null) {
@@ -460,7 +472,7 @@ final class ExportRunner
                     );
                 }
 
-                yield self::extractRow($row, $columns, $effectiveRequest, $redactionPlan, $redactionProfile);
+                yield self::extractRow($row, $columns, $effectiveRequest, $redactionPlan, $redactionProfile, $table, $config);
                 $lastId = $row->getAttribute($rowKey);
             }
 
@@ -553,9 +565,15 @@ final class ExportRunner
         ?SplQueue $formattingRowBuffer = null,
         ?TableBuilder $builder = null,
     ): Generator {
-        $extractor = $extractRow ?? ($redactionPlan !== null
-            ? static fn (mixed $row, array $cols, Request $req): array => self::extractRow($row, $cols, $req, $redactionPlan, $redactionProfile)
-            : self::extractRow(...));
+        $extractor = $extractRow ?? static fn (mixed $row, array $cols, Request $req): array => self::extractRow(
+            $row,
+            $cols,
+            $req,
+            $redactionPlan,
+            $redactionProfile,
+            $table,
+            $config,
+        );
         $effectiveBuilder = ($formattingContext !== null && $formattingRowBuffer !== null)
             ? ($builder ?? TableBuilder::resolve($table, $config, $request))
             : null;
@@ -1292,6 +1310,8 @@ final class ExportRunner
                             $observedMaxSlots,
                             $redactionPlan,
                             $redactionProfile,
+                            $table,
+                            $config,
                         );
                         $primarySpool->append($extracted);
 
@@ -1306,6 +1326,8 @@ final class ExportRunner
                             redactionPlan: $redactionPlan,
                             redactionProfile: $redactionProfile,
                             allColumnsByKey: $allColumnsByKey,
+                            table: $table,
+                            config: $config,
                         );
                     }
 
@@ -1402,6 +1424,8 @@ final class ExportRunner
                                 $dummyMax,
                                 $redactionPlan,
                                 $redactionProfile,
+                                $table,
+                                $config,
                             );
                             self::appendCompanionRowsForParent(
                                 row: $row,
@@ -1414,6 +1438,8 @@ final class ExportRunner
                                 redactionPlan: $redactionPlan,
                                 redactionProfile: $redactionProfile,
                                 allColumnsByKey: $allColumnsByKey,
+                                table: $table,
+                                config: $config,
                             );
 
                             yield $planner->expandPrimaryRow($extracted, $slotCounts);
@@ -1694,6 +1720,7 @@ final class ExportRunner
 
     /**
      * @param  array<string, int>  $observedMaxSlots
+     * @param  AbstractTable<mixed>|null  $table
      * @return list<mixed>
      */
     private static function extractWorkbookPrimaryRow(
@@ -1703,6 +1730,8 @@ final class ExportRunner
         array &$observedMaxSlots,
         ?ExportRedactionPlan $redactionPlan = null,
         ?ExportRedactionProfile $redactionProfile = null,
+        ?AbstractTable $table = null,
+        ?TableConfig $config = null,
     ): array {
         $extracted = [];
 
@@ -1711,7 +1740,7 @@ final class ExportRunner
             $column = $entry['column'];
 
             if ($entry['mode'] === XlsxMultiSelectMode::Slots && $entry['slot_config'] !== null) {
-                $vals = self::extractSlotValues($row, $column, $request, $redactionPlan, $redactionProfile);
+                $vals = self::extractSlotValues($row, $column, $request, $redactionPlan, $redactionProfile, $table, $config);
 
                 if (! $entry['slot_config']->allowDuplicates) {
                     $vals = array_values(array_unique($vals));
@@ -1724,7 +1753,7 @@ final class ExportRunner
                 continue;
             }
 
-            $extracted[] = self::extractColumnValue($row, $column, $request, $redactionPlan, $redactionProfile);
+            $extracted[] = self::extractColumnValue($row, $column, $request, $redactionPlan, $redactionProfile, $table, $config);
         }
 
         return $extracted;
@@ -1840,6 +1869,7 @@ final class ExportRunner
      * @param  array<int, XlsxSpoolBuffer>  $matrixSpools
      * @param  array<int, array<string, array<string, scalar|null>>>  $prefetchedChildLookups
      * @param  array<string, Column<mixed>>  $allColumnsByKey
+     * @param  AbstractTable<mixed>|null  $table
      */
     private static function appendCompanionRowsForParent(
         mixed $row,
@@ -1852,6 +1882,8 @@ final class ExportRunner
         ?ExportRedactionPlan $redactionPlan = null,
         ?ExportRedactionProfile $redactionProfile = null,
         array $allColumnsByKey = [],
+        ?AbstractTable $table = null,
+        ?TableConfig $config = null,
     ): void {
         foreach ($planner->getChildSheetPlans() as $plan) {
             $sheetIdx = $plan['sheet_index'];
@@ -1864,6 +1896,8 @@ final class ExportRunner
                 redactionPlan: $redactionPlan,
                 redactionProfile: $redactionProfile,
                 allColumnsByKey: $allColumnsByKey,
+                table: $table,
+                config: $config,
             );
             $children = self::readParentRelationChildren($row, $childSheet->getRelation());
 
@@ -1971,8 +2005,10 @@ final class ExportRunner
                 redactionPlan: $redactionPlan,
                 redactionProfile: $redactionProfile,
                 allColumnsByKey: $allColumnsByKey,
+                table: $table,
+                config: $config,
             );
-            $selected = array_flip($column->extractExportValues($row, $request));
+            $selected = array_flip($column->extractExportValues($row, $request, $table, $config));
 
             $rowOut = [$parentKeyVal];
 
@@ -1987,6 +2023,7 @@ final class ExportRunner
     /**
      * @param  array<string, Column<mixed>>  $primaryColumnsByKey
      * @param  array<string, Column<mixed>>  $allColumnsByKey
+     * @param  AbstractTable<mixed>|null  $table
      */
     private static function extractParentKeyValue(
         mixed $row,
@@ -1996,6 +2033,8 @@ final class ExportRunner
         ?ExportRedactionPlan $redactionPlan = null,
         ?ExportRedactionProfile $redactionProfile = null,
         array $allColumnsByKey = [],
+        ?AbstractTable $table = null,
+        ?TableConfig $config = null,
     ): string|int|float|bool|null {
         if ($parentKeyColumn === '' || ($redactionPlan !== null && $redactionPlan->isOmitted($parentKeyColumn))) {
             return null;
@@ -2025,7 +2064,7 @@ final class ExportRunner
                 return null;
             }
 
-            return self::extractColumnValue($row, $column, $request, $effectivePlan, $redactionProfile);
+            return self::extractColumnValue($row, $column, $request, $effectivePlan, $redactionProfile, $table, $config);
         }
 
         $raw = ScalarNormalizer::enumValue(data_get($row, $parentKeyColumn));
@@ -2605,6 +2644,10 @@ final class ExportRunner
         $rawCache = [];
 
         foreach ($safeColumns as $column) {
+            if ($column->getComponent() instanceof AttachmentCell) {
+                continue;
+            }
+
             if ($column instanceof FormulaColumn && $request !== null) {
                 $column->activateRequest($request);
             }
@@ -2654,6 +2697,7 @@ final class ExportRunner
 
     /**
      * @param  list<Column<mixed>>  $columns
+     * @param  AbstractTable<mixed>|null  $table
      * @return list<scalar|null>
      */
     public static function extractRow(
@@ -2662,6 +2706,8 @@ final class ExportRunner
         Request $request,
         ?ExportRedactionPlan $redactionPlan = null,
         ?ExportRedactionProfile $redactionProfile = null,
+        ?AbstractTable $table = null,
+        ?TableConfig $config = null,
     ): array {
         $values = [];
 
@@ -2670,7 +2716,7 @@ final class ExportRunner
                 $column->activateRequest($request);
             }
 
-            $values[] = self::extractColumnValue($row, $column, $request, $redactionPlan, $redactionProfile);
+            $values[] = self::extractColumnValue($row, $column, $request, $redactionPlan, $redactionProfile, $table, $config);
         }
 
         return $values;
@@ -2766,6 +2812,7 @@ final class ExportRunner
 
     /**
      * @param  Column<mixed>  $column
+     * @param  AbstractTable<mixed>|null  $table
      */
     private static function extractColumnValue(
         mixed $row,
@@ -2773,13 +2820,21 @@ final class ExportRunner
         Request $request,
         ?ExportRedactionPlan $redactionPlan,
         ?ExportRedactionProfile $redactionProfile,
+        ?AbstractTable $table = null,
+        ?TableConfig $config = null,
     ): string|int|float|bool|null {
         if ($column instanceof FormulaColumn) {
             $column->activateRequest($request);
         }
 
+        $rawComponent = $column->getComponent();
+
+        if ($rawComponent instanceof AttachmentCell && ! $rawComponent->canViewForExport($request, $row, $table, $config)) {
+            return null;
+        }
+
         if ($redactionPlan === null) {
-            $val = $column->formatForExport($row, $request);
+            $val = $column->formatForExport($row, $request, $table, $config);
 
             return is_scalar($val) || $val === null ? $val : json_encode($val, JSON_THROW_ON_ERROR);
         }
@@ -2798,11 +2853,15 @@ final class ExportRunner
 
         $component = $effectiveColumn->getComponent();
 
+        if ($component instanceof AttachmentCell && ! $component->canViewForExport($request, $row, $table, $config)) {
+            return null;
+        }
+
         if ($strategy === RedactionStrategy::Allow->value) {
             if ($component instanceof MaskedTextCell && ! $component->allowsExportUnmasked($request) && $redactionPlan->allowsMaskedCell($key)) {
                 $val = ExportValueExtractor::normalize($effectiveColumn->extractValue($row));
             } else {
-                $val = $effectiveColumn->formatForExport($row, $request);
+                $val = $effectiveColumn->formatForExport($row, $request, $table, $config);
             }
         } elseif ($component instanceof MaskedTextCell) {
             $raw = $effectiveColumn->extractValue($row);
@@ -2817,11 +2876,11 @@ final class ExportRunner
                 $val = ExportValueRedactor::apply($raw, $strategy, $row, $effectiveColumn, $request, $redactionPlan, $redactionProfile, $ruleKey);
             }
         } elseif (self::isMultiValueExportColumn($effectiveColumn)) {
-            $items = $effectiveColumn->extractExportValues($row, $request);
+            $items = $effectiveColumn->extractExportValues($row, $request, $table, $config);
             $redacted = self::redactSlotItems($items, $strategy, $row, $effectiveColumn, $request, $redactionPlan, $redactionProfile, $ruleKey);
             $val = implode($effectiveColumn->getExportSeparator(), $redacted);
         } else {
-            $raw = $effectiveColumn->formatForExport($row, $request);
+            $raw = $effectiveColumn->formatForExport($row, $request, $table, $config);
             $val = ExportValueRedactor::apply($raw, $strategy, $row, $effectiveColumn, $request, $redactionPlan, $redactionProfile, $ruleKey);
         }
 
@@ -2848,6 +2907,7 @@ final class ExportRunner
 
     /**
      * @param  Column<mixed>  $column
+     * @param  AbstractTable<mixed>|null  $table
      * @return list<string>
      */
     private static function extractSlotValues(
@@ -2856,13 +2916,21 @@ final class ExportRunner
         Request $request,
         ?ExportRedactionPlan $redactionPlan,
         ?ExportRedactionProfile $redactionProfile,
+        ?AbstractTable $table = null,
+        ?TableConfig $config = null,
     ): array {
         if ($column instanceof FormulaColumn) {
             $column->activateRequest($request);
         }
 
+        $rawComponent = $column->getComponent();
+
+        if ($rawComponent instanceof AttachmentCell && ! $rawComponent->canViewForExport($request, $row, $table, $config)) {
+            return [];
+        }
+
         if ($redactionPlan === null) {
-            return $column->extractExportValues($row, $request);
+            return $column->extractExportValues($row, $request, $table, $config);
         }
 
         $key = $column->getKey();
@@ -2879,6 +2947,10 @@ final class ExportRunner
 
         $component = $effectiveColumn->getComponent();
 
+        if ($component instanceof AttachmentCell && ! $component->canViewForExport($request, $row, $table, $config)) {
+            return [];
+        }
+
         if ($component instanceof MaskedTextCell) {
             $raw = $effectiveColumn->extractValue($row);
 
@@ -2887,7 +2959,7 @@ final class ExportRunner
                     return self::normalizeSlotValues(ExportValueExtractor::normalize($raw));
                 }
 
-                return $effectiveColumn->extractExportValues($row, $request);
+                return $effectiveColumn->extractExportValues($row, $request, $table, $config);
             }
 
             if ($strategy === RedactionStrategy::Mask->value) {
@@ -2903,7 +2975,7 @@ final class ExportRunner
             return self::redactSlotItems($rawItems, $strategy, $row, $effectiveColumn, $request, $redactionPlan, $redactionProfile, $ruleKey);
         }
 
-        $vals = $effectiveColumn->extractExportValues($row, $request);
+        $vals = $effectiveColumn->extractExportValues($row, $request, $table, $config);
 
         if ($strategy === RedactionStrategy::Allow->value) {
             return $vals;

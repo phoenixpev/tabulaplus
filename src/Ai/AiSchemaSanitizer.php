@@ -40,6 +40,7 @@ use Tabula\Columns\SumColumn;
 use Tabula\Columns\TextColumn;
 use Tabula\Components\CellComponent;
 use Tabula\Components\Cells\ActionButtonCell;
+use Tabula\Components\Cells\AttachmentCell;
 use Tabula\Components\Cells\AvatarCell;
 use Tabula\Components\Cells\BooleanCell;
 use Tabula\Components\Cells\CheckboxCell;
@@ -1643,7 +1644,13 @@ final class AiSchemaSanitizer
                 continue;
             }
 
-            if ($column->getComponent() instanceof MaskedTextCell) {
+            $component = $column->getComponent();
+
+            if ($component instanceof MaskedTextCell) {
+                continue;
+            }
+
+            if ($component instanceof AttachmentCell && ! PolicyResolver::authorizeAttachmentAction('view', $component, $table, $config, $request)) {
                 continue;
             }
 
@@ -1674,7 +1681,11 @@ final class AiSchemaSanitizer
                     continue;
                 }
 
-                $sample[$colKey] = $this->sanitizeSampleCellValue($column->extractValue($row));
+                $rawOrFormatted = $column->getComponent() instanceof AttachmentCell
+                    ? $column->formatForExport($row, $request, $table, $config)
+                    : $column->extractValue($row);
+
+                $sample[$colKey] = $this->sanitizeSampleCellValue($rawOrFormatted);
             }
 
             if ($redactHook !== null) {

@@ -5,6 +5,9 @@ import type { TableQueryState } from './state'
 import type {
     ActionExecutionPayload,
     ActionExecutionResponse,
+    AttachmentDeleteResponse,
+    AttachmentListResponse,
+    AttachmentUploadResponse,
     BulkActionDryRunPayload,
     BulkActionDryRunResponse,
     AiActionItemsRequestPayload,
@@ -67,6 +70,10 @@ export interface WriteRequestOptions {
     idempotencyKey?: string | undefined
     precognition?: { validateOnly?: string[] | undefined } | undefined
     signal?: AbortSignal | undefined
+}
+
+export interface AttachmentUploadOptions extends WriteRequestOptions {
+    onProgress?: ((percent: number) => void) | undefined
 }
 
 export interface TanStackQueryTransportOptions {
@@ -211,6 +218,22 @@ export interface TableTransport<TRow extends TableRow = TableRow> {
         payload: AiActionItemsRequestPayload,
         options?: Pick<WriteRequestOptions, 'signal'>,
     ): Promise<AiActionItemsResponse>
+
+    listAttachments?(
+        endpoint: string,
+        signal?: AbortSignal,
+    ): Promise<AttachmentListResponse>
+
+    uploadAttachment?(
+        endpoint: string,
+        formData: FormData,
+        options?: AttachmentUploadOptions,
+    ): Promise<AttachmentUploadResponse>
+
+    deleteAttachment?(
+        endpoint: string,
+        options?: WriteRequestOptions,
+    ): Promise<AttachmentDeleteResponse>
 
     refresh(options?: {
         forceWriteConnection?: boolean | undefined

@@ -6,13 +6,18 @@ namespace Tabula\Routing;
 
 use Closure;
 use Illuminate\Container\Container;
+use Illuminate\Http\Request;
 use Illuminate\Routing\Route;
 use Illuminate\Routing\RouteGroup;
 use Illuminate\Routing\Router;
 use Illuminate\Support\Str;
 use Tabula\AbstractTable;
+use Tabula\Columns\Column;
+use Tabula\Columns\ColumnGroup;
+use Tabula\Components\Cells\AttachmentCell;
 use Tabula\Http\Controllers\TableActionController;
 use Tabula\Http\Controllers\TableAiController;
+use Tabula\Http\Controllers\TableAttachmentController;
 use Tabula\Http\Controllers\TableEmbedController;
 use Tabula\Http\Controllers\TableExportController;
 use Tabula\Http\Controllers\TableFilterOptionsController;
@@ -26,6 +31,8 @@ use Tabula\Http\Controllers\TableSubTableController;
 use Tabula\Http\Controllers\TableTreeChildrenController;
 use Tabula\Query\TablePrefill;
 use Tabula\Support\ContainerConfig;
+use Tabula\TableConfig;
+use Throwable;
 
 /**
  * Fluent route builder returned by Route::table() supporting Mode A (API-only) and Mode B (Inertia page + data).
@@ -62,6 +69,14 @@ final class PendingTableRoute
     private ?string $inertiaPropKey = null;
 
     private TablePrefill|Closure|null $prefill = null;
+
+    private bool $withAttachmentsCalled = false;
+
+    private bool $withAttachmentUpload = true;
+
+    private bool $withAttachmentDelete = true;
+
+    private bool $withoutAttachmentsCalled = false;
 
     private bool $registered = false;
 
@@ -217,6 +232,23 @@ final class PendingTableRoute
         return $this->except(['ai']);
     }
 
+    public function withAttachments(bool $upload = true, bool $delete = true): self
+    {
+        $this->withAttachmentsCalled = true;
+        $this->withAttachmentUpload = $upload;
+        $this->withAttachmentDelete = $delete;
+        $this->withoutAttachmentsCalled = false;
+
+        return $this;
+    }
+
+    public function withoutAttachments(): self
+    {
+        $this->withoutAttachmentsCalled = true;
+
+        return $this->except(['attachments']);
+    }
+
     public function register(): void
     {
         if ($this->registered) {
@@ -256,6 +288,10 @@ final class PendingTableRoute
         $filterOptionsUri = $baseUri === '' ? 'filters/{filter}/options' : "{$baseUri}/filters/{filter}/options";
         $rowDetailsUri = $baseUri === '' ? 'row/{rowKey}/details' : "{$baseUri}/row/{rowKey}/details";
         $treeChildrenUri = $baseUri === '' ? 'tree/{rowKey}/children' : "{$baseUri}/tree/{rowKey}/children";
+        $attachmentsRowColUri = $baseUri === '' ? 'attachments/{rowKey}/{column}' : "{$baseUri}/attachments/{rowKey}/{column}";
+        $attachmentsItemUri = "{$attachmentsRowColUri}/{attachmentId}";
+        $attachmentsPreviewUri = "{$attachmentsItemUri}/preview";
+        $attachmentsDownloadUri = "{$attachmentsItemUri}/download";
         $aiQueryUri = $baseUri === '' ? 'ai/query' : "{$baseUri}/ai/query";
         $aiChartResolveUri = $baseUri === '' ? 'ai/chart-resolve' : "{$baseUri}/ai/chart-resolve";
         $aiSummarizeUri = $baseUri === '' ? 'ai/summarize' : "{$baseUri}/ai/summarize";
@@ -275,7 +311,7 @@ final class PendingTableRoute
         $aiPromptItemUri = "{$aiPromptsUri}/{promptId}";
         $scopedUri = $baseUri === '' ? 'scoped/{scope}' : "{$baseUri}/scoped/{scope}";
 
-        $enabled = $this->resolveEnabledEndpoints();
+        $enabled = $this->resolveEnabledEndpoints($table, $tableConfig);
         $ownAttributes = $this->buildOwnGroupAttributes($localName);
 
         $groupAttributes = $this->router->getGroupStack() === $this->capturedGroupStack || $this->capturedLastGroup === []
@@ -308,6 +344,10 @@ final class PendingTableRoute
             $filterOptionsUri,
             $rowDetailsUri,
             $treeChildrenUri,
+            $attachmentsRowColUri,
+            $attachmentsPreviewUri,
+            $attachmentsDownloadUri,
+            $attachmentsItemUri,
             $aiQueryUri,
             $aiChartResolveUri,
             $aiSummarizeUri,
@@ -462,6 +502,36 @@ final class PendingTableRoute
                 $treeChildrenRoute = $this->router->get($treeChildrenUri, TableTreeChildrenController::class)->name('tree.children');
                 $this->applyRouteOptions($treeChildrenRoute, 'tree.children', $getThrottle);
                 $endpoints['tree.children'] = (string) $treeChildrenRoute->getName();
+            }
+
+            if ($enabled['attachment.index']) {
+                $attachmentIndexRoute = $this->router->get($attachmentsRowColUri, [TableAttachmentController::class, 'index'])->name('attachment.index');
+                $this->applyRouteOptions($attachmentIndexRoute, 'attachment.index', $getThrottle);
+                $endpoints['attachment.index'] = (string) $attachmentIndexRoute->getName();
+            }
+
+            if ($enabled['attachment.preview']) {
+                $attachmentPreviewRoute = $this->router->get($attachmentsPreviewUri, [TableAttachmentController::class, 'preview'])->name('attachment.preview');
+                $this->applyRouteOptions($attachmentPreviewRoute, 'attachment.preview', $getThrottle);
+                $endpoints['attachment.preview'] = (string) $attachmentPreviewRoute->getName();
+            }
+
+            if ($enabled['attachment.download']) {
+                $attachmentDownloadRoute = $this->router->get($attachmentsDownloadUri, [TableAttachmentController::class, 'download'])->name('attachment.download');
+                $this->applyRouteOptions($attachmentDownloadRoute, 'attachment.download', $getThrottle);
+                $endpoints['attachment.download'] = (string) $attachmentDownloadRoute->getName();
+            }
+
+            if ($enabled['attachment.upload']) {
+                $attachmentUploadRoute = $this->router->post($attachmentsRowColUri, [TableAttachmentController::class, 'upload'])->name('attachment.upload');
+                $this->applyRouteOptions($attachmentUploadRoute, 'attachment.upload', $getThrottle);
+                $endpoints['attachment.upload'] = (string) $attachmentUploadRoute->getName();
+            }
+
+            if ($enabled['attachment.delete']) {
+                $attachmentDeleteRoute = $this->router->delete($attachmentsItemUri, [TableAttachmentController::class, 'delete'])->name('attachment.delete');
+                $this->applyRouteOptions($attachmentDeleteRoute, 'attachment.delete', $getThrottle);
+                $endpoints['attachment.delete'] = (string) $attachmentDeleteRoute->getName();
             }
 
             if ($enabled['ai.query']) {
@@ -634,6 +704,11 @@ final class PendingTableRoute
             'scoped.filter.options' => ['get', "{$scopedUri}/filters/{filter}/options", 'filterOptions'],
             'scoped.row.details' => ['get', "{$scopedUri}/row/{rowKey}/details", 'rowDetails'],
             'scoped.tree.children' => ['get', "{$scopedUri}/tree/{rowKey}/children", 'treeChildren'],
+            'scoped.attachment.index' => ['get', "{$scopedUri}/attachments/{rowKey}/{column}", 'attachmentsIndex'],
+            'scoped.attachment.preview' => ['get', "{$scopedUri}/attachments/{rowKey}/{column}/{attachmentId}/preview", 'attachmentPreview'],
+            'scoped.attachment.download' => ['get', "{$scopedUri}/attachments/{rowKey}/{column}/{attachmentId}/download", 'attachmentDownload'],
+            'scoped.attachment.upload' => ['post', "{$scopedUri}/attachments/{rowKey}/{column}", 'attachmentUpload'],
+            'scoped.attachment.delete' => ['delete', "{$scopedUri}/attachments/{rowKey}/{column}/{attachmentId}", 'attachmentDelete'],
             'scoped.ai.query' => ['post', "{$scopedUri}/ai/query", 'aiQuery'],
             'scoped.ai.chart_resolve' => ['post', "{$scopedUri}/ai/chart-resolve", 'aiChartResolve'],
             'scoped.ai.summarize' => ['post', "{$scopedUri}/ai/summarize", 'aiSummarize'],
@@ -670,10 +745,13 @@ final class PendingTableRoute
     }
 
     /**
+     * @param  AbstractTable<mixed>  $table
      * @return array<string, bool>
      */
-    private function resolveEnabledEndpoints(): array
+    private function resolveEnabledEndpoints(AbstractTable $table, TableConfig $tableConfig): array
     {
+        $attachmentCaps = $this->resolveAttachmentRouteCapabilities($table, $tableConfig);
+
         $enabled = [
             'page' => $this->hasPage,
             'get' => true,
@@ -697,6 +775,11 @@ final class PendingTableRoute
             'filter.options' => true,
             'row.details' => true,
             'tree.children' => true,
+            'attachment.index' => $attachmentCaps['read'],
+            'attachment.preview' => $attachmentCaps['read'],
+            'attachment.download' => $attachmentCaps['read'],
+            'attachment.upload' => $attachmentCaps['upload'],
+            'attachment.delete' => $attachmentCaps['delete'],
             'ai.query' => true,
             'ai.chart_resolve' => true,
             'ai.summarize' => true,
@@ -736,6 +819,11 @@ final class PendingTableRoute
             'scoped.filter.options' => true,
             'scoped.row.details' => true,
             'scoped.tree.children' => true,
+            'scoped.attachment.index' => $attachmentCaps['read'],
+            'scoped.attachment.preview' => $attachmentCaps['read'],
+            'scoped.attachment.download' => $attachmentCaps['read'],
+            'scoped.attachment.upload' => $attachmentCaps['upload'],
+            'scoped.attachment.delete' => $attachmentCaps['delete'],
             'scoped.ai.query' => true,
             'scoped.ai.chart_resolve' => true,
             'scoped.ai.summarize' => true,
@@ -766,6 +854,15 @@ final class PendingTableRoute
             $enabled['filter.options'] = in_array('filter.options', $this->only, true);
             $enabled['row.details'] = in_array('row.details', $this->only, true);
             $enabled['tree.children'] = in_array('tree.children', $this->only, true);
+
+            $attachmentGroupEnabled = in_array('attachments', $this->only, true) || in_array('attachment', $this->only, true);
+            $enabled['attachment.index'] = $attachmentGroupEnabled || in_array('attachment.index', $this->only, true);
+            $enabled['attachment.preview'] = $attachmentGroupEnabled || in_array('attachment.preview', $this->only, true);
+            $enabled['attachment.download'] = $attachmentGroupEnabled || in_array('attachment.download', $this->only, true);
+            $enabled['attachment.upload'] = ($attachmentGroupEnabled && ($attachmentCaps['upload'] || ! $attachmentCaps['read']))
+                || in_array('attachment.upload', $this->only, true);
+            $enabled['attachment.delete'] = ($attachmentGroupEnabled && ($attachmentCaps['delete'] || ! $attachmentCaps['read']))
+                || in_array('attachment.delete', $this->only, true);
 
             $actionGroupEnabled = in_array('action', $this->only, true);
             $enabled['action'] = $actionGroupEnabled;
@@ -811,9 +908,16 @@ final class PendingTableRoute
 
             $scopedEnabled = in_array('scoped', $this->only, true);
             $scopedAiWildcard = in_array('scoped.ai.*', $this->only, true);
+            $scopedAttachmentWildcard = in_array('scoped.attachments', $this->only, true)
+                || in_array('scoped.attachment.*', $this->only, true);
 
             foreach (array_keys($enabled) as $ep) {
-                if (str_starts_with($ep, 'scoped.')) {
+                if (str_starts_with($ep, 'scoped.attachment.')) {
+                    $shortEp = substr($ep, strlen('scoped.'));
+                    $enabled[$ep] = ($scopedEnabled && ($enabled[$shortEp] ?? false))
+                        || $scopedAttachmentWildcard
+                        || in_array($ep, $this->only, true);
+                } elseif (str_starts_with($ep, 'scoped.')) {
                     $enabled[$ep] = $scopedEnabled
                         || ($scopedAiWildcard && str_starts_with($ep, 'scoped.ai.'))
                         || in_array($ep, $this->only, true);
@@ -909,6 +1013,23 @@ final class PendingTableRoute
             $enabled['scoped.import.status'] = false;
         }
 
+        if (in_array('attachments', $this->except, true) || in_array('attachment', $this->except, true)) {
+            foreach ([
+                'attachment.index',
+                'attachment.preview',
+                'attachment.download',
+                'attachment.upload',
+                'attachment.delete',
+                'scoped.attachment.index',
+                'scoped.attachment.preview',
+                'scoped.attachment.download',
+                'scoped.attachment.upload',
+                'scoped.attachment.delete',
+            ] as $attEp) {
+                $enabled[$attEp] = false;
+            }
+        }
+
         foreach ([
             'import.template',
             'import.preview',
@@ -917,6 +1038,11 @@ final class PendingTableRoute
             'filter.options',
             'row.details',
             'tree.children',
+            'attachment.index',
+            'attachment.preview',
+            'attachment.download',
+            'attachment.upload',
+            'attachment.delete',
             'ai.query',
             'ai.chart_resolve',
             'ai.summarize',
@@ -1082,8 +1208,32 @@ final class PendingTableRoute
             $route->scopeBindings();
         }
 
-        if (in_array($endpoint, ['get', 'scoped.get', 'tree.children', 'scoped.tree.children'], true) && $getThrottle !== null) {
+        if (in_array($endpoint, ['get', 'scoped.get', 'tree.children', 'scoped.tree.children', 'attachment.index', 'scoped.attachment.index'], true) && $getThrottle !== null) {
             $route->middleware("throttle:{$getThrottle}");
+        }
+
+        if (in_array($endpoint, ['attachment.preview', 'attachment.download', 'scoped.attachment.preview', 'scoped.attachment.download'], true)) {
+            $throttle = $this->resolveConfiguredThrottle('tabula.attachments.throttle_download', '120,1');
+
+            if ($throttle !== null) {
+                $route->middleware("throttle:{$throttle}");
+            }
+        }
+
+        if (in_array($endpoint, ['attachment.upload', 'scoped.attachment.upload'], true)) {
+            $throttle = $this->resolveConfiguredThrottle('tabula.attachments.throttle_upload', '30,1');
+
+            if ($throttle !== null) {
+                $route->middleware("throttle:{$throttle}");
+            }
+        }
+
+        if (in_array($endpoint, ['attachment.delete', 'scoped.attachment.delete'], true)) {
+            $throttle = $this->resolveConfiguredThrottle('tabula.attachments.throttle_delete', '30,1');
+
+            if ($throttle !== null) {
+                $route->middleware("throttle:{$throttle}");
+            }
         }
 
         if (in_array($endpoint, ['action.preview', 'scoped.action.preview'], true)) {
@@ -1220,5 +1370,76 @@ final class PendingTableRoute
         }
 
         return ctype_digit($trimmed) ? "{$trimmed},1" : $trimmed;
+    }
+
+    /**
+     * Determine whether opt-in attachment routes should be registered for this table (0 routes when unused).
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @return array{read: bool, upload: bool, delete: bool}
+     */
+    private function resolveAttachmentRouteCapabilities(AbstractTable $table, TableConfig $tableConfig): array
+    {
+        if ($this->withoutAttachmentsCalled) {
+            return ['read' => false, 'upload' => false, 'delete' => false];
+        }
+
+        $attachmentConfig = $tableConfig->getAttachmentConfig();
+
+        if ($attachmentConfig !== null && ! $attachmentConfig->isEnabled() && ! $this->withAttachmentsCalled) {
+            return ['read' => false, 'upload' => false, 'delete' => false];
+        }
+
+        $read = false;
+        $upload = false;
+        $delete = false;
+
+        if ($attachmentConfig !== null && $attachmentConfig->isEnabled()) {
+            $read = true;
+            $upload = $attachmentConfig->allowsUpload();
+            $delete = $attachmentConfig->allowsDelete();
+        }
+
+        try {
+            $probeRequest = new Request;
+
+            foreach ($table->columns() as $item) {
+                $columns = $item instanceof ColumnGroup
+                    ? $item->flattenColumns($probeRequest)
+                    : ($item instanceof Column ? [$item] : []);
+
+                foreach ($columns as $column) {
+                    $component = $column->getComponent();
+
+                    if (! $component instanceof AttachmentCell) {
+                        continue;
+                    }
+
+                    $read = true;
+
+                    if ($component->isUploadConfigured($attachmentConfig)) {
+                        $upload = true;
+                    }
+
+                    if ($component->isDeleteConfigured($attachmentConfig)) {
+                        $delete = true;
+                    }
+                }
+            }
+        } catch (Throwable) {
+            // Preserve route:cache safety when dynamic table columns cannot be evaluated during route registration.
+        }
+
+        if ($this->withAttachmentsCalled) {
+            $read = true;
+            $upload = $upload || $this->withAttachmentUpload;
+            $delete = $delete || $this->withAttachmentDelete;
+        }
+
+        return [
+            'read' => $read,
+            'upload' => $upload,
+            'delete' => $delete,
+        ];
     }
 }

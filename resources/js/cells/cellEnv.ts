@@ -10,12 +10,17 @@ import {
 } from 'vue'
 import { useTabulaContext } from '../plugin'
 import type {
+    DataTableUiClasses,
     DirtyCellChange,
     StageCellChangeOptions,
     TableIconName,
     TabulaFormatters,
     TabulaIconEntry,
 } from '../types/components'
+import type {
+    AttachmentUploadResponse,
+    TableRow,
+} from '../types/wire'
 import type { TableSchema } from '../types/schema'
 
 export interface SearchHighlightSpec {
@@ -59,6 +64,7 @@ export interface TabulaCellEnvironment {
     precognitionEnabled: ComputedRef<boolean>
     formatters: TabulaFormatters
     icons: Partial<Record<TableIconName, TabulaIconEntry>>
+    ui?: ComputedRef<DataTableUiClasses | undefined> | undefined
     schema?: ComputedRef<TableSchema> | undefined
     isBatchEditMode: Readonly<Ref<boolean>>
     dirtyCells: Readonly<Ref<ReadonlyMap<string, DirtyCellChange>>>
@@ -80,6 +86,19 @@ export interface TabulaCellEnvironment {
               validateOnly?: string[],
           ) => Promise<boolean>)
         | undefined
+    openAttachmentDrawer?:
+        | ((rowKey: string, columnKey: string, initialIndex?: number) => Promise<void>)
+        | undefined
+    uploadAttachments?:
+        | ((
+              rowKey: string,
+              columnKey: string,
+              files: FileList | File[],
+          ) => Promise<AttachmentUploadResponse | null>)
+        | undefined
+    uploadingAttachmentKeys?: Readonly<Ref<ReadonlySet<string>>> | undefined
+    attachmentErrors?: Readonly<Ref<Record<string, string>>> | undefined
+    isRowLockedByOther?: ((row: TableRow<Record<string, unknown>>) => boolean) | undefined
 }
 
 export type TabulaCellEnvironmentInput = Omit<

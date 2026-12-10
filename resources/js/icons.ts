@@ -90,7 +90,14 @@ export const defaultIcons: Record<
     | 'bell'
     | 'scale'
     | 'microphone'
-    | 'stop',
+    | 'stop'
+    | 'paperclip'
+    | 'fileText'
+    | 'image'
+    | 'film'
+    | 'music'
+    | 'fileArchive'
+    | 'file',
     Component
 > = {
     sortAsc: /*#__PURE__*/ createSvgIcon('SortAsc', [{ tag: 'path', attrs: { d: 'M10 15V5m0 0l-4 4m4-4l4 4' } }]),
@@ -287,6 +294,55 @@ export const defaultIcons: Record<
     ]),
     stop: /*#__PURE__*/ createSvgIcon('Stop', [
         { tag: 'rect', attrs: { x: '5.5', y: '5.5', width: '9', height: '9', rx: '1.5' } },
+    ]),
+    paperclip: /*#__PURE__*/ createSvgIcon('Paperclip', [
+        {
+            tag: 'path',
+            attrs: {
+                d: 'M14.5 9.25l-5.8 5.8a3.25 3.25 0 01-4.6-4.6l6.5-6.5a2.1 2.1 0 013 3l-6.5 6.5a1 1 0 01-1.4-1.4l5.8-5.8',
+            },
+        },
+    ]),
+    file: /*#__PURE__*/ createSvgIcon('File', [
+        {
+            tag: 'path',
+            attrs: {
+                d: 'M5.5 3.5h6l3.5 3.5V16a1.5 1.5 0 01-1.5 1.5h-8A1.5 1.5 0 014 16V5a1.5 1.5 0 011.5-1.5z',
+            },
+        },
+        { tag: 'path', attrs: { d: 'M11.5 3.5V7H15' } },
+    ]),
+    fileText: /*#__PURE__*/ createSvgIcon('FileText', [
+        {
+            tag: 'path',
+            attrs: {
+                d: 'M5.5 3.5h6l3.5 3.5V16a1.5 1.5 0 01-1.5 1.5h-8A1.5 1.5 0 014 16V5a1.5 1.5 0 011.5-1.5z',
+            },
+        },
+        { tag: 'path', attrs: { d: 'M11.5 3.5V7H15M7 10.5h6M7 13.5h4.5' } },
+    ]),
+    image: /*#__PURE__*/ createSvgIcon('Image', [
+        { tag: 'rect', attrs: { x: '3.5', y: '4', width: '13', height: '12', rx: '1.5' } },
+        { tag: 'circle', attrs: { cx: '7.5', cy: '8', r: '1', fill: 'currentColor' } },
+        { tag: 'path', attrs: { d: 'M4 14l4-4 3 3 2-2 3 3' } },
+    ]),
+    film: /*#__PURE__*/ createSvgIcon('Film', [
+        { tag: 'rect', attrs: { x: '3.5', y: '4.5', width: '13', height: '11', rx: '1.5' } },
+        { tag: 'path', attrs: { d: 'M6.5 4.5v11M13.5 4.5v11M3.5 8h3M3.5 12h3M13.5 8h3M13.5 12h3' } },
+    ]),
+    music: /*#__PURE__*/ createSvgIcon('Music', [
+        { tag: 'path', attrs: { d: 'M8 14.5V5.5l8-1.5v9' } },
+        { tag: 'circle', attrs: { cx: '6', cy: '14.5', r: '2' } },
+        { tag: 'circle', attrs: { cx: '14', cy: '13', r: '2' } },
+    ]),
+    fileArchive: /*#__PURE__*/ createSvgIcon('FileArchive', [
+        {
+            tag: 'path',
+            attrs: {
+                d: 'M5.5 3.5h6l3.5 3.5V16a1.5 1.5 0 01-1.5 1.5h-8A1.5 1.5 0 014 16V5a1.5 1.5 0 011.5-1.5z',
+            },
+        },
+        { tag: 'path', attrs: { d: 'M9 3.5v2M9 7.5v2M9 11.5v2' } },
     ]),
 }
 

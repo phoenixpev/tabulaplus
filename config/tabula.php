@@ -628,4 +628,64 @@ return [
         'cache_store' => null,
         'cache_ttl_seconds' => 0,
     ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Inline Document / Attachment Preview & Row Uploads (Opt-In)
+    |--------------------------------------------------------------------------
+    */
+    'attachments' => [
+        'enabled' => false,
+        'disk' => env('TABULA_ATTACHMENT_DISK', 'local'),
+        'directory' => 'tabula/attachments',
+        'visibility' => 'private',
+        'default_provider' => 'json_column',
+        'url_strategy' => 'proxy',
+        'allowed_mimes' => [
+            'image/jpeg',
+            'image/png',
+            'image/gif',
+            'image/webp',
+            'image/avif',
+            'application/pdf',
+            'text/plain',
+            'text/csv',
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+            'application/msword',
+            'application/vnd.ms-excel',
+            'application/vnd.ms-powerpoint',
+            'application/zip',
+        ],
+        'max_file_size_kb' => 10240,
+        'hard_max_file_size_kb' => 51200,
+        'max_files_per_row' => 20,
+        'signed_url_ttl_seconds' => 300,
+        'max_image_pixels' => 25000000,
+        'max_zip_entries' => 1000,
+        'max_zip_uncompressed_bytes' => 52428800,
+        'max_text_preview_bytes' => 524288,
+        'throttle_upload' => '30,1',
+        'throttle_delete' => '30,1',
+        'throttle_download' => '120,1',
+        'scan' => [
+            'driver' => env('TABULA_ATTACHMENT_SCAN_DRIVER', 'null'),
+            'strict' => true,
+            'timeout_ms' => 5000,
+            'clamav' => [
+                'socket' => env('TABULA_CLAMAV_SOCKET', 'unix:///var/run/clamav/clamd.ctl'),
+                'host' => env('TABULA_CLAMAV_HOST', '127.0.0.1'),
+                'port' => (int) env('TABULA_CLAMAV_PORT', 3310),
+                'chunk_bytes' => 8192,
+            ],
+        ],
+        'thumbnails' => [
+            'enabled' => true,
+            'width' => 128,
+            'height' => 128,
+            'max_source_bytes' => 10485760,
+            'cache_ttl_seconds' => 300,
+        ],
+    ],
 ];

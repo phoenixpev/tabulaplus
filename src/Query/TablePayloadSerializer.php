@@ -29,6 +29,7 @@ use Tabula\Ai\Prompts\Stores\DatabaseAiPromptLibraryStore;
 use Tabula\Ai\Prompts\Stores\PromptStoreSupport;
 use Tabula\Alerts\AlertManager;
 use Tabula\Approvals\ApprovalEngine;
+use Tabula\Attachments\AttachmentService;
 use Tabula\Automations\DeliveryChannelManager;
 use Tabula\Broadcasting\TableBroadcastHelper;
 use Tabula\Charts\ChartSeries;
@@ -39,6 +40,7 @@ use Tabula\Columns\ComputedColumn;
 use Tabula\Columns\FormulaColumn;
 use Tabula\Components\CellComponent;
 use Tabula\Components\Cells\ApprovalStatusCell;
+use Tabula\Components\Cells\AttachmentCell;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ExpandableRow;
@@ -113,6 +115,7 @@ final class TablePayloadSerializer
         private readonly ?ConditionalFormattingBridge $formattingBridge = null,
         private readonly ?SnapshotManager $snapshotManager = null,
         private readonly ?AiPromptLibraryManager $promptLibraryManager = null,
+        private readonly ?AttachmentService $attachmentService = null,
     ) {}
 
     public static function flushRequestCache(?Request $request = null): void
@@ -351,6 +354,22 @@ final class TablePayloadSerializer
         $sensitiveAttributes = [];
         $sensitiveChartKeys = [];
         $sensitiveRollupKeys = [];
+        $embeddableAttachmentColumns = [];
+        $nonEmbedAttachmentColumns = [];
+
+        foreach ($builder->columns() as $col) {
+            $comp = $col->getComponent();
+
+            if (! $comp instanceof AttachmentCell) {
+                continue;
+            }
+
+            if ($col->isVisible($request) && ! $col->isSensitive() && $comp->allowsPublicEmbedPreview() && $config->allowsPublicEmbed()) {
+                $embeddableAttachmentColumns[$col->getKey()] = ['column' => $col, 'cell' => $comp];
+            } else {
+                $nonEmbedAttachmentColumns[$col->getKey()] = ['column' => $col, 'cell' => $comp];
+            }
+        }
 
         $treeView = null;
 
@@ -366,6 +385,15 @@ final class TablePayloadSerializer
             $targets = TableQueryEngine::resolveSensitiveColumnTargets($builder);
             $sensitiveKeys = $targets['keys'];
             $sensitiveAttributes = $targets['attributes'];
+
+            foreach ($builder->columns() as $col) {
+                if ($col->getComponent() instanceof AttachmentCell && $col->isSensitive()) {
+                    $sensitiveKeys[$col->getKey()] = true;
+                    $sensitiveAttributes[$col->getKey()] = true;
+                    $sensitiveAttributes[$col->getAttribute()] = true;
+                }
+            }
+
             $sensitiveRollupKeys = $sensitiveKeys;
 
             if ($sensitiveAttributes !== []) {
@@ -559,6 +587,31 @@ final class TablePayloadSerializer
                 $schema['charts_enabled'] = $hasNonSensitiveChart;
             }
 
+            if (is_array($schema['columns'] ?? null) && ($embeddableAttachmentColumns !== [] || $nonEmbedAttachmentColumns !== [])) {
+                foreach ($schema['columns'] as &$colSchema) {
+                    if (! is_array($colSchema)) {
+                        continue;
+                    }
+
+                    $colKey = (string) ($colSchema['key'] ?? '');
+
+                    if (($colSchema['component']['name'] ?? null) !== 'tabula:attachment') {
+                        continue;
+                    }
+
+                    if (is_array($colSchema['component']['props'] ?? null)) {
+                        $colSchema['component']['props']['allow_upload'] = false;
+                        $colSchema['component']['props']['allow_delete'] = false;
+
+                        if (! isset($embeddableAttachmentColumns[$colKey])) {
+                            $colSchema['component']['props']['allow_download'] = false;
+                            $colSchema['component']['props']['show_thumbnails'] = false;
+                        }
+                    }
+                }
+                unset($colSchema);
+            }
+
             $schema['row_actions'] = [];
             $schema['row_actions_menu'] = [
                 'enabled' => false,
@@ -646,6 +699,9 @@ final class TablePayloadSerializer
                     'reorderable' => false,
                     'shareable_snapshots' => false,
                     'embed_read_only' => true,
+                    'attachments' => $embeddableAttachmentColumns !== [],
+                    'attachments_upload' => false,
+                    'attachments_delete' => false,
                     'ai_query' => false,
                     'ai_summarize' => false,
                     'ai_import_assist' => false,
@@ -706,6 +762,55 @@ final class TablePayloadSerializer
                             $row['_interactions'][$sKey],
                             $row['_component_props'][$sKey],
                         );
+                    }
+                }
+
+                if ($embeddableAttachmentColumns !== [] || $nonEmbedAttachmentColumns !== []) {
+                    $encodedRowKey = (string) ($row['_key'] ?? '');
+                    $attService = $this->resolveAttachmentService();
+
+                    foreach ($embeddableAttachmentColumns as $colKey => $meta) {
+                        if (is_array($row['cells'][$colKey] ?? null)) {
+                            $row['cells'][$colKey] = $attService->hardenCellValueForEmbed(
+                                $row['cells'][$colKey],
+                                $meta['column'],
+                                $meta['cell'],
+                                $config,
+                                $table,
+                                $encodedRowKey,
+                                $request,
+                            );
+                        }
+                    }
+
+                    foreach ($nonEmbedAttachmentColumns as $colKey => $_) {
+                        if (! is_array($row['cells'][$colKey] ?? null)) {
+                            continue;
+                        }
+
+                        $cellVal = $row['cells'][$colKey];
+                        $cellVal['can_upload'] = false;
+                        $cellVal['can_delete'] = false;
+                        $items = [];
+
+                        if (is_array($cellVal['items'] ?? null)) {
+                            foreach ($cellVal['items'] as $item) {
+                                if (! is_array($item)) {
+                                    continue;
+                                }
+
+                                $item['thumbnail_url'] = null;
+                                $item['preview_url'] = null;
+                                $item['download_url'] = null;
+                                $item['can_preview'] = false;
+                                $item['can_download'] = false;
+                                $item['can_delete'] = false;
+                                $items[] = $item;
+                            }
+                        }
+
+                        $cellVal['items'] = $items;
+                        $row['cells'][$colKey] = $cellVal;
                     }
                 }
 
@@ -886,6 +991,9 @@ final class TablePayloadSerializer
             'row_details' => null,
             'tree_children' => null,
             'scoped' => null,
+            'attachments' => null,
+            'attachments_upload' => null,
+            'attachments_delete' => null,
             'ai_query' => null,
             'ai_chart_resolve' => null,
             'ai_summarize' => null,
@@ -1064,12 +1172,56 @@ final class TablePayloadSerializer
         $hasInteractions = $rowComponent !== null && $rowComponent->interactions() !== [];
         $columnSchemas = [];
         $visibleColumnKeys = [];
+        $attachmentsEnabled = false;
+        $attachmentsUploadEnabled = false;
+        $attachmentsDeleteEnabled = false;
+        $tableAttachmentConfig = $config->getAttachmentConfig();
+        $attachmentConfigEnabled = $tableAttachmentConfig === null || $tableAttachmentConfig->isEnabled();
+        $attachmentRouteCaps = null;
 
         foreach ($visibleColumns as $column) {
             $visibleColumnKeys[] = $column->getKey();
-            $columnSchemas[] = $column->toSchema($request);
+            $colSchema = $column->toSchema($request);
+            $component = $column->getComponent();
 
-            if ($column->getComponent()->interactions() !== []) {
+            if ($component instanceof AttachmentCell) {
+                $attachmentRouteCaps ??= $this->resolveAttachmentRouteCapabilities($table, $config);
+                $schemaProps = $component->schemaProps($request, $tableAttachmentConfig);
+
+                $canViewCol = $attachmentConfigEnabled
+                    && (! $attachmentRouteCaps['has_definition'] || $attachmentRouteCaps['index'])
+                    && PolicyResolver::authorizeAttachmentAction('view', $component, $table, $config, $request);
+                $canUploadCol = $attachmentConfigEnabled
+                    && (! $attachmentRouteCaps['has_definition'] || $attachmentRouteCaps['upload'])
+                    && PolicyResolver::authorizeAttachmentAction('upload', $component, $table, $config, $request);
+                $canDeleteCol = $attachmentConfigEnabled
+                    && (! $attachmentRouteCaps['has_definition'] || $attachmentRouteCaps['delete'])
+                    && PolicyResolver::authorizeAttachmentAction('delete', $component, $table, $config, $request);
+                $canDownloadCol = $attachmentConfigEnabled
+                    && (! $attachmentRouteCaps['has_definition'] || $attachmentRouteCaps['index'])
+                    && PolicyResolver::authorizeAttachmentAction('download', $component, $table, $config, $request);
+
+                $schemaProps['allow_upload'] = $canUploadCol;
+                $schemaProps['allow_delete'] = $canDeleteCol;
+                $schemaProps['allow_download'] = $canDownloadCol;
+                $colSchema['component']['props'] = $schemaProps;
+
+                if ($canViewCol) {
+                    $attachmentsEnabled = true;
+                }
+
+                if ($canUploadCol) {
+                    $attachmentsUploadEnabled = true;
+                }
+
+                if ($canDeleteCol) {
+                    $attachmentsDeleteEnabled = true;
+                }
+            }
+
+            $columnSchemas[] = $colSchema;
+
+            if ($component->interactions() !== []) {
                 $hasInteractions = true;
             }
         }
@@ -1556,6 +1708,9 @@ final class TablePayloadSerializer
             'reorderable' => $config->isReorderable() && PolicyResolver::authorizeReorder($table, $config, $request),
             'shareable_snapshots' => $shareableSnapshotsEnabled,
             'conditional_formatting' => $config->allowsConditionalFormatting(),
+            'attachments' => $attachmentsEnabled,
+            'attachments_upload' => $attachmentsUploadEnabled,
+            'attachments_delete' => $attachmentsDeleteEnabled,
             'ai_query' => $aiQueryEnabled,
             'ai_summarize' => $aiSummarizeEnabled,
             'ai_import_assist' => $aiImportAssistEnabled,
@@ -2503,6 +2658,7 @@ final class TablePayloadSerializer
      *     treeState: TreeExecutionState|null,
      *     ganttView: GanttView|null,
      *     ganttResourceLabels: array<string, string>,
+     *     attachmentService: AttachmentService|null,
      * }
      */
     private function buildRowContext(
@@ -2522,6 +2678,7 @@ final class TablePayloadSerializer
         bool $includeEagerDetails = true,
     ): array {
         $columns = [];
+        $hasAttachmentColumns = false;
 
         foreach ($context->visibleColumns as $column) {
             if ($column instanceof FormulaColumn) {
@@ -2530,6 +2687,11 @@ final class TablePayloadSerializer
 
             $colKey = $column->getKey();
             $component = $column->getComponent();
+
+            if ($component instanceof AttachmentCell) {
+                $hasAttachmentColumns = true;
+            }
+
             $colInteractions = [];
 
             foreach ($component->interactions() as $interaction) {
@@ -2627,6 +2789,7 @@ final class TablePayloadSerializer
             'treeState' => $treeState,
             'ganttView' => $ganttView,
             'ganttResourceLabels' => $ganttResourceLabels,
+            'attachmentService' => $hasAttachmentColumns ? $this->resolveAttachmentService() : null,
         ];
     }
 
@@ -2666,6 +2829,7 @@ final class TablePayloadSerializer
      *     treeState: TreeExecutionState|null,
      *     ganttView: GanttView|null,
      *     ganttResourceLabels: array<string, string>,
+     *     attachmentService: AttachmentService|null,
      * }  $rowCtx
      * @return array<string, mixed>
      */
@@ -2704,7 +2868,21 @@ final class TablePayloadSerializer
             $component = $colMeta['component'];
             $rawValue = $column->extractValue($row);
 
-            $cells[$colKey] = $component->serializeValue($rawValue, $row);
+            if ($component instanceof AttachmentCell && $rowCtx['attachmentService'] !== null) {
+                $cells[$colKey] = $rowCtx['attachmentService']->buildCellValue(
+                    table: $table,
+                    config: $config,
+                    column: $column,
+                    cell: $component,
+                    row: $row,
+                    encodedRowKey: $encodedKey,
+                    request: $request,
+                    isEmbed: $rowCtx['endpoint'] === 'embed',
+                );
+            } else {
+                $cells[$colKey] = $component->serializeValue($rawValue, $row);
+            }
+
             $rowProps = $component->rowProps($row, $rawValue, $request);
 
             if ($component instanceof ApprovalStatusCell) {
@@ -3437,6 +3615,45 @@ final class TablePayloadSerializer
         return $container->bound(ExportQuotaManager::class)
             ? $container->make(ExportQuotaManager::class)
             : new ExportQuotaManager;
+    }
+
+    private function resolveAttachmentService(): AttachmentService
+    {
+        if ($this->attachmentService !== null) {
+            return $this->attachmentService;
+        }
+
+        return Container::getInstance()->make(AttachmentService::class);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @return array{has_definition: bool, index: bool, upload: bool, delete: bool}
+     */
+    private function resolveAttachmentRouteCapabilities(AbstractTable $table, TableConfig $config): array
+    {
+        $scopeToken = $table->context()->scopeToken();
+        $isScoped = $scopeToken !== null && $scopeToken !== '';
+
+        $definition = $isScoped
+            ? $this->routeRegistry->resolveForTable(
+                $table->context()->rootTableClass() ?? $table::class,
+                $table->context()->rootRoutePrefix() ?? $config->getRouteNamePrefix(),
+            )
+            : $this->routeRegistry->resolveForTable($table::class, $config->getRouteNamePrefix());
+
+        if ($definition === null) {
+            return ['has_definition' => false, 'index' => true, 'upload' => true, 'delete' => true];
+        }
+
+        $prefix = $isScoped ? 'scoped.' : '';
+
+        return [
+            'has_definition' => true,
+            'index' => isset($definition->endpoints[$prefix.'attachment.index']),
+            'upload' => isset($definition->endpoints[$prefix.'attachment.upload']),
+            'delete' => isset($definition->endpoints[$prefix.'attachment.delete']),
+        ];
     }
 
     private function resolveActorResolver(): ActorResolver

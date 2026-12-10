@@ -16,6 +16,7 @@ use ReflectionEnum;
 use ReflectionNamedType;
 use Tabula\Actions\SelectionConfig;
 use Tabula\Ai\AiConfig;
+use Tabula\Attachments\AttachmentConfig;
 use Tabula\Columns\ColumnSet;
 use Tabula\Contracts\CustomFieldProvider;
 use Tabula\Contracts\TablePlugin;
@@ -304,6 +305,8 @@ class TableConfig
     private bool|Closure $formattingAuthorize = true;
 
     private ?AiConfig $aiConfig = null;
+
+    private ?AttachmentConfig $attachmentConfig = null;
 
     private bool $rowComparison = false;
 
@@ -1759,6 +1762,43 @@ class TableConfig
     public function getAiConfig(): ?AiConfig
     {
         return $this->aiConfig;
+    }
+
+    public function attachments(AttachmentConfig|Closure|bool $config = true): self
+    {
+        if ($config === false) {
+            $this->attachmentConfig = null;
+
+            return $this;
+        }
+
+        if ($config === true) {
+            $this->attachmentConfig = $this->attachmentConfig ?? AttachmentConfig::make();
+
+            return $this;
+        }
+
+        if ($config instanceof Closure) {
+            $attachmentConfig = $this->attachmentConfig ?? AttachmentConfig::make();
+            $config($attachmentConfig);
+            $this->attachmentConfig = $attachmentConfig;
+
+            return $this;
+        }
+
+        $this->attachmentConfig = $config;
+
+        return $this;
+    }
+
+    public function getAttachmentConfig(): ?AttachmentConfig
+    {
+        return $this->attachmentConfig;
+    }
+
+    public function hasAttachments(): bool
+    {
+        return $this->attachmentConfig !== null && $this->attachmentConfig->isEnabled();
     }
 
     /**

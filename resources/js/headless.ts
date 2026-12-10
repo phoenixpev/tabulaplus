@@ -16,6 +16,7 @@ export { useTableExport } from './composables/useTableExport'
 export type { UseTableExportOptions, UseTableExportReturn } from './composables/useTableExport'
 export { useTableImport } from './composables/useTableImport'
 export type { UseTableImportOptions, UseTableImportReturn } from './composables/useTableImport'
+export { useTableAttachments } from './composables/useTableAttachments'
 export { buildAppliedUiSnapshot, buildProposalChipKey, useTableAi } from './composables/useTableAi'
 export {
     combineVoicePrompt,
@@ -68,6 +69,8 @@ export type { TabulaCellEnvironment, TabulaCellEnvironmentInput } from './cells/
 export {
     TableHttpError,
     buildActionModalUrl,
+    buildAttachmentDeleteUrl,
+    buildAttachmentsUrl,
     buildFilterOptionsUrl,
     buildFlatQueryParams,
     buildRowDetailsUrl,
@@ -177,4 +180,19 @@ export type {
     AiExecutiveBriefInput,
     CopyAiBriefResult,
 } from './utils/aiBriefFormatter'
+export {
+    buildAttachmentAcceptAttribute,
+    coerceAttachmentCellValue,
+    formatFileSize,
+    hasExternalFileDrag,
+    isActiveContentMime,
+    isAttachmentCellValue,
+    resolveAttachmentIconName,
+    resolvePreviewKind,
+    validateAttachmentFileClient,
+} from './utils/attachments'
+export type {
+    AttachmentClientValidationOptions,
+    AttachmentClientValidationResult,
+} from './utils/attachments'
 export type * from './types/index'
