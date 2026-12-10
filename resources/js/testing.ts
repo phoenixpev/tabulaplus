@@ -1,6 +1,7 @@
 export {
     createColumnSchema,
     createFilterSchema,
+    createMergeAction,
     createTablePayload,
     createTableRow,
 } from './testing/createTablePayload'
@@ -20,6 +21,8 @@ export type {
     MockActionPreviewHandler,
     MockGetCall,
     MockGetHandler,
+    MockMergePreviewCall,
+    MockMergePreviewHandler,
     MockPrefetchCall,
     MockRefreshCall,
     MockSetCall,

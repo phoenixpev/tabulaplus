@@ -25,6 +25,7 @@ import { isAbortError } from '../utils/http'
 import { toNonPaginatedQueryState } from '../utils/queryState'
 import { isSameOriginSafeUrl, sanitizeSafeUrl } from '../utils/url'
 import { useStatusPoller } from './useStatusPoller'
+import { useTableMerge } from './useTableMerge'
 import type {
     ActionDryRunState,
     ActionToastItem,
@@ -32,9 +33,11 @@ import type {
     CompareModalOpenOptions,
     FrontendActionEvent,
     ManagedModalState,
+    MergeModalState,
     PendingActionDialogState,
     TabulaTranslator,
     UndoToastItem,
+    UseTableMergeReturn,
 } from '../types/components'
 import type {
     ActionSchema,
@@ -247,6 +250,13 @@ export interface UseTableActionsReturn<
         options?: CompareModalOpenOptions,
     ) => void
     closeCompareModal: () => void
+    merge?: UseTableMergeReturn<TCells> | undefined
+    mergeModal?: Readonly<Ref<MergeModalState<TCells> | null>> | undefined
+    mergeModalState?: Readonly<Ref<MergeModalState<TCells> | null>> | undefined
+    openMergeModal?:
+        | ((action: ActionSchema, rows?: readonly TableRow<TCells>[]) => Promise<void>)
+        | undefined
+    closeMergeModal?: (() => void) | undefined
 }
 
 export {
@@ -1101,6 +1111,27 @@ export function useTableActions<
             return 'Select at least one row.'
         }
 
+        if (
+            (action.merge_config != null ||
+                (action.type === 'modal' && action.modal.component === 'tabula:merge-records')) &&
+            selectAllMatching.value === true
+        ) {
+            return translate(
+                options.schema.value,
+                options.pluginTranslator,
+                'merge.errors.select_explicit_rows',
+            )
+        }
+
+        if (action.min_rows !== undefined && selectedCount.value < action.min_rows) {
+            return translate(
+                options.schema.value,
+                options.pluginTranslator,
+                'selection.min_rows',
+                { min: action.min_rows },
+            )
+        }
+
         if (action.max_records !== undefined && selectedCount.value > action.max_records) {
             return `Maximum ${action.max_records} records allowed.`
         }
@@ -1370,6 +1401,51 @@ export function useTableActions<
     function closeCompareModal(): void {
         compareModalRows.value = null
         compareModalOptions.value = null
+    }
+
+    const merge = useTableMerge<TCells>({
+        schema: options.schema,
+        endpoints: options.endpoints,
+        transport: options.transport,
+        connection: options.connection,
+        pluginTranslator: options.pluginTranslator,
+        clearSelection,
+        onActionResult: options.onActionResult,
+        pushActionToast,
+        onError: options.onError,
+    })
+
+    function collectSelectedMergeRows(): TableRow<TCells>[] {
+        const rowByKey = new Map<string, TableRow<TCells>>()
+        for (const pageRow of options.rows.value) {
+            rowByKey.set(pageRow._key, pageRow)
+        }
+        const collected: TableRow<TCells>[] = []
+        for (const key of selectedKeys.value) {
+            const resolved = rowByKey.get(key) ?? selectedRowCache.value[key]
+            if (resolved !== undefined) {
+                collected.push(resolved)
+            } else {
+                collected.push({ _key: key, cells: {} as TCells, meta: {} })
+            }
+        }
+        return collected
+    }
+
+    async function openMergeModal(
+        action: ActionSchema,
+        targetRows?: readonly TableRow<TCells>[],
+    ): Promise<void> {
+        if (action.type !== 'modal') {
+            return
+        }
+        const rowsToMerge =
+            targetRows !== undefined ? [...targetRows] : collectSelectedMergeRows()
+        await merge.open(action, rowsToMerge)
+    }
+
+    function closeMergeModal(): void {
+        merge.close()
     }
 
     function openCompareFromPayload(
@@ -1676,6 +1752,10 @@ export function useTableActions<
         }
         if (action.modal.component === 'tabula:compare-rows') {
             openCompareFromPayload(selectedRowsOnPage.value, baseProps)
+            return
+        }
+        if (action.modal.component === 'tabula:merge-records' && scope === 'bulk') {
+            await openMergeModal(action)
             return
         }
         const presentation = action.modal.presentation ?? 'modal'
@@ -2779,5 +2859,10 @@ export function useTableActions<
         compareModalOptions: compareModalOptions as Readonly<Ref<CompareModalOpenOptions | null>>,
         openCompareModal,
         closeCompareModal,
+        merge,
+        mergeModal: merge.modalState,
+        mergeModalState: merge.modalState,
+        openMergeModal,
+        closeMergeModal,
     }
 }

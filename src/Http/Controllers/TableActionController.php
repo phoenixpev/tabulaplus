@@ -16,6 +16,8 @@ use Tabula\Actions\Action;
 use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\ActionGroup;
 use Tabula\Actions\DryRun\ActionDryRunExecutor;
+use Tabula\Actions\Merge\MergeRecordsExecutor;
+use Tabula\Actions\MergeRecordsAction;
 use Tabula\Components\ExpandableRow;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Exceptions\InvalidScopeTokenException;
@@ -59,6 +61,19 @@ final class TableActionController
     {
         $config = $table->resolveConfig();
         TableBuilder::resolve($table, $config, $request);
+
+        $scope = $request->input('scope');
+        $actionKey = $request->input('action');
+
+        if (($scope === null || $scope === 'bulk') && is_string($actionKey) && $actionKey !== '') {
+            $action = ActionExecutor::resolveAction($table, $actionKey, 'bulk', $request);
+
+            if ($action instanceof MergeRecordsAction) {
+                $mergeExecutor = Container::getInstance()->make(MergeRecordsExecutor::class);
+
+                return $mergeExecutor->preview($table, $config, $action, $request);
+            }
+        }
 
         $dryRunExecutor = $this->dryRunExecutor ?? Container::getInstance()->make(ActionDryRunExecutor::class);
 

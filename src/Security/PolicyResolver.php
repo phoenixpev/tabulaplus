@@ -20,6 +20,8 @@ use ReflectionType;
 use ReflectionUnionType;
 use Tabula\AbstractTable;
 use Tabula\Actions\Action;
+use Tabula\Actions\Merge\DuplicateDisposition;
+use Tabula\Actions\MergeRecordsAction;
 use Tabula\Actions\QuickCreateConfig;
 use Tabula\Actions\TransitionAction;
 use Tabula\Ai\AiCompareRowsSettingsResolver;
@@ -119,10 +121,14 @@ final class PolicyResolver
         $ability = $action->getPolicyAbility();
 
         if ($ability === null) {
+            if ($action instanceof MergeRecordsAction) {
+                return self::authorizeMergeSchemaLevel($action, $table, $config, $request);
+            }
+
             return true;
         }
 
-        if (in_array($ability, ['view', 'update', 'delete', 'restore', 'forceDelete'], true)) {
+        if ($action instanceof MergeRecordsAction || in_array($ability, ['view', 'update', 'delete', 'restore', 'forceDelete'], true)) {
             return self::allowsSchemaLevel($request, $config, $table, $ability);
         }
 
@@ -147,10 +153,21 @@ final class PolicyResolver
         $ability = $action->getPolicyAbility();
 
         if ($ability === null) {
+            if ($action instanceof MergeRecordsAction) {
+                if ($row === null) {
+                    return self::authorizeMergeSchemaLevel($action, $table, $config, $request);
+                }
+
+                $dupAbility = self::mergeDuplicatePolicyAbility($action);
+
+                return self::allows($request, $config, $table, 'update', $row)
+                    || ($dupAbility !== 'update' && self::allows($request, $config, $table, $dupAbility, $row));
+            }
+
             return true;
         }
 
-        if ($row === null && in_array($ability, ['view', 'update', 'delete', 'restore', 'forceDelete'], true)) {
+        if ($row === null && ($action instanceof MergeRecordsAction || in_array($ability, ['view', 'update', 'delete', 'restore', 'forceDelete'], true))) {
             return self::allowsSchemaLevel($request, $config, $table, $ability);
         }
 
@@ -200,6 +217,33 @@ final class PolicyResolver
         }
 
         return Gate::has($ability);
+    }
+
+    public static function mergeDuplicatePolicyAbility(MergeRecordsAction $action): string
+    {
+        return match ($action->getDisposition()) {
+            DuplicateDisposition::SoftDelete, DuplicateDisposition::Delete => 'delete',
+            DuplicateDisposition::Archive, DuplicateDisposition::Custom => 'update',
+        };
+    }
+
+    private static function authorizeMergeSchemaLevel(
+        MergeRecordsAction $action,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        if (! self::allowsSchemaLevel($request, $config, $table, 'update')) {
+            return false;
+        }
+
+        $dupAbility = self::mergeDuplicatePolicyAbility($action);
+
+        if ($dupAbility !== 'update' && ! self::allowsSchemaLevel($request, $config, $table, $dupAbility)) {
+            return false;
+        }
+
+        return true;
     }
 
     /**
@@ -271,10 +315,30 @@ final class PolicyResolver
         $ability = $action->getPolicyAbility();
 
         if ($ability === null) {
+            if ($action instanceof MergeRecordsAction) {
+                if ($row === null) {
+                    return [
+                        'allowed' => self::authorizeMergeSchemaLevel($action, $table, $config, $request),
+                        'message' => null,
+                    ];
+                }
+
+                $dupAbility = self::mergeDuplicatePolicyAbility($action);
+                $updateCheck = self::inspectAbility($request, $config, $table, 'update', $row);
+
+                if ($updateCheck['allowed']) {
+                    return $updateCheck;
+                }
+
+                return $dupAbility !== 'update'
+                    ? self::inspectAbility($request, $config, $table, $dupAbility, $row)
+                    : $updateCheck;
+            }
+
             return ['allowed' => true, 'message' => null];
         }
 
-        if ($row === null && in_array($ability, ['view', 'update', 'delete', 'restore', 'forceDelete'], true)) {
+        if ($row === null && ($action instanceof MergeRecordsAction || in_array($ability, ['view', 'update', 'delete', 'restore', 'forceDelete'], true))) {
             return [
                 'allowed' => self::allowsSchemaLevel($request, $config, $table, $ability),
                 'message' => null,

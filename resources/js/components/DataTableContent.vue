@@ -65,6 +65,9 @@ const TableCommandPalette = defineAsyncComponent(() => import('@tabula/component
 const TableRealtimeBanner = defineAsyncComponent(() => import('@tabula/components/TableRealtimeBanner.vue'))
 const TableRowContextMenu = defineAsyncComponent(() => import('@tabula/components/TableRowContextMenu.vue'))
 const TableCompareRowsModal = defineAsyncComponent(() => import('@tabula/components/TableCompareRowsModal.vue'))
+const TableRecordMergeModal = defineAsyncComponent(
+    () => import('@tabula/components/TableRecordMergeModal.vue'),
+)
 const TableScheduleModal = defineAsyncComponent(() => import('@tabula/components/TableScheduleModal.vue'))
 const TableAlertsModal = defineAsyncComponent(() => import('@tabula/components/TableAlertsModal.vue'))
 const TableFormattingRulesModal = defineAsyncComponent(
@@ -201,6 +204,7 @@ const alertsModalPrefill = shallowRef<{
 } | null>(null)
 const hasOpenedCommandPalette = shallowRef(false)
 const hasOpenedCompareModal = shallowRef(false)
+const hasOpenedMergeModal = shallowRef(tableState.merge?.isOpen.value === true)
 const hasOpenedContextMenu = shallowRef(false)
 const contextMenuState = shallowRef<{
     row: TableRow<TCells>
@@ -267,6 +271,16 @@ watch(
     (nextRows) => {
         if (nextRows !== null && nextRows.length >= 2) {
             hasOpenedCompareModal.value = true
+        }
+    },
+    { flush: 'sync' },
+)
+
+watch(
+    () => tableState.merge?.isOpen.value === true,
+    (nextOpen) => {
+        if (nextOpen) {
+            hasOpenedMergeModal.value = true
         }
     },
     { flush: 'sync' },
@@ -1798,6 +1812,20 @@ function onRootKeydown(event: KeyboardEvent): void {
         />
         <TableCompareRowsModal
             v-if="hasOpenedCompareModal"
+            :table="tableState"
+            :ui="effectiveUi"
+        />
+        <template v-if="slots['record-merge-modal']">
+            <slot
+                v-if="tableState.merge && tableState.merge.isOpen.value"
+                name="record-merge-modal"
+                :table="tableState"
+                :merge="tableState.merge"
+                :close="() => tableState.closeMergeModal?.()"
+            />
+        </template>
+        <TableRecordMergeModal
+            v-else-if="hasOpenedMergeModal"
             :table="tableState"
             :ui="effectiveUi"
         />

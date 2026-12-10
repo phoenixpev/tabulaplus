@@ -120,6 +120,8 @@ import type {
     FormulaDiagnosticSchema,
     FormulaSaveSetPayload,
     ImportPreviewResponse,
+    MergeFieldChoicePayload,
+    MergeRecordsPreviewResponse,
     PaginationMeta,
     RowDetailPayload,
     RowLockInfo,
@@ -215,6 +217,8 @@ export type TableIconName =
     | 'scale'
     | 'microphone'
     | 'stop'
+    | 'gitMerge'
+    | 'git-merge'
     | (string & {})
 
 export type TabulaIconEntry = Component
@@ -281,6 +285,7 @@ export interface DataTableUiClasses {
     realtimeBanner?: string | undefined
     globalSearch?: string | undefined
     compareModal?: string | undefined
+    mergeModal?: string | undefined
     scheduleModal?: string | undefined
     alertsModal?: string | undefined
     dryRunPreview?: string | undefined
@@ -718,6 +723,67 @@ export interface LastAppliedAiCompare<
 > {
     rows: readonly TableRow<TCells>[]
     options: CompareModalOpenOptions
+}
+
+export interface MergeConflictState {
+    code: string
+    message: string
+    conflictKeys: string[]
+    rows?: TableRow[] | undefined
+    locks?: MergeRecordsPreviewResponse['locks'] | undefined
+}
+
+export interface MergeModalState<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    action: ModalActionSchema
+    selectedRows: readonly TableRow<TCells>[]
+    preview: MergeRecordsPreviewResponse | null
+    isLoadingPreview: boolean
+    isCommitting: boolean
+    previewError: string | null
+    commitError: string | null
+    fieldErrors: Record<string, string[]>
+    conflictState: MergeConflictState | null
+    masterKey: string | null
+    fieldChoices: Record<string, MergeFieldChoicePayload>
+    confirmPhrase: string
+    approvalNote: string
+    differencesOnly: boolean
+}
+
+export interface UseTableMergeReturn<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    isOpen: ComputedRef<boolean>
+    action: Readonly<Ref<ModalActionSchema | null>>
+    selectedRows: Readonly<Ref<readonly TableRow<TCells>[]>>
+    preview: Readonly<Ref<MergeRecordsPreviewResponse | null>>
+    isLoadingPreview: Readonly<Ref<boolean>>
+    isCommitting: Readonly<Ref<boolean>>
+    previewError: Readonly<Ref<string | null>>
+    commitError: Readonly<Ref<string | null>>
+    fieldErrors: Readonly<Ref<Record<string, string[]>>>
+    conflictState: Readonly<Ref<MergeConflictState | null>>
+    masterKey: Readonly<Ref<string | null>>
+    fieldChoices: Readonly<Ref<Record<string, MergeFieldChoicePayload>>>
+    confirmPhrase: Ref<string>
+    approvalNote: Ref<string>
+    differencesOnly: Ref<boolean>
+    modalState: ComputedRef<MergeModalState<TCells> | null>
+    dangerConfirmPhrase: ComputedRef<string | null>
+    canSubmitCommit: ComputedRef<boolean>
+    open: (action: ModalActionSchema, rows: readonly TableRow<TCells>[]) => Promise<void>
+    close: () => void
+    selectMaster: (rowKey: string) => void
+    pickFieldFromRow: (fieldKey: string, rowKey: string) => void
+    useFieldStrategy: (fieldKey: string) => void
+    setCustomFieldValue: (fieldKey: string, value: unknown) => void
+    setConfirmPhrase: (value: string) => void
+    setApprovalNote: (value: string) => void
+    setDifferencesOnly: (value: boolean) => void
+    refreshPreviewNow: () => Promise<MergeRecordsPreviewResponse | null>
+    commitMerge: () => Promise<ActionResult | null>
 }
 
 export type AiAssistantMode =
@@ -1578,6 +1644,13 @@ export interface UseServerTableReturn<
         options?: CompareModalOpenOptions,
     ) => void
     closeCompareModal: () => void
+    merge?: UseTableMergeReturn<TCells> | undefined
+    mergeModal?: Readonly<Ref<MergeModalState<TCells> | null>> | undefined
+    mergeModalState?: Readonly<Ref<MergeModalState<TCells> | null>> | undefined
+    openMergeModal?:
+        | ((action: ActionSchema, rows?: readonly TableRow<TCells>[]) => Promise<void>)
+        | undefined
+    closeMergeModal?: (() => void) | undefined
     detailFocusTarget: Readonly<Ref<RowDrillDownFocusTarget | null>>
     drillDownRowCache: Readonly<Ref<Record<string, TableRow<TCells>>>>
     virtualWindow: ComputedRef<VirtualWindowState>
@@ -1874,6 +1947,13 @@ export type DataTableNamedSlots<
         | ((props: {
               table: UseServerTableReturn<TCells>
               ai: UseTableAiReturn<TCells>
+          }) => unknown)
+        | undefined
+    'record-merge-modal'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              merge: UseTableMergeReturn<TCells>
+              close: () => void
           }) => unknown)
         | undefined
 }
