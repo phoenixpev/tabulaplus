@@ -37,8 +37,9 @@ final class FormulaReferenceResolver
         TableBuilder $builder,
         Request $request,
         ?FormulaColumnsConfig $config = null,
+        bool $excludeFlaggedSensitive = true,
     ): FormulaReferenceContext {
-        $sensitiveTargets = TableQueryEngine::resolveSensitiveColumnTargets($builder);
+        $sensitiveTargets = TableQueryEngine::resolveSensitiveColumnTargets($builder, $excludeFlaggedSensitive);
         $sensitiveAttributes = $sensitiveTargets['attributes'];
 
         $allowedOverride = $config?->getAllowedReferenceColumns();
@@ -58,7 +59,7 @@ final class FormulaReferenceResolver
                 continue;
             }
 
-            if ($column->getComponent() instanceof MaskedTextCell) {
+            if (($excludeFlaggedSensitive && $column->isSensitive()) || $column->getComponent() instanceof MaskedTextCell) {
                 continue;
             }
 

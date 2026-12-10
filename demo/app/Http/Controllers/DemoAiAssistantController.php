@@ -43,12 +43,8 @@ final class DemoAiAssistantController extends Controller
     public function tokenUsageSummary(Request $request): array
     {
         $user = $request->user();
-        $fallbackUser = $user instanceof User
-            ? $user
-            : User::query()->where('email', 'admin@tabula.test')->first();
-
-        $tenantScope = $fallbackUser?->team_id ? 'team:'.$fallbackUser->team_id : 'demo-public';
-        $actorId = $fallbackUser instanceof User ? 'user:'.$fallbackUser->id : 'guest';
+        $tenantScope = $user instanceof User && $user->team_id ? 'team:'.$user->team_id : 'demo-public';
+        $actorId = $user instanceof User ? 'user:'.$user->id : 'guest';
 
         $userDailyUsed = 0;
         $tenantDailyUsed = 0;

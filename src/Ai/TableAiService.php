@@ -769,11 +769,13 @@ final class TableAiService
         $driver = $this->resolveNonNullDriver($driverName, $table, $initialCapability, $actorId, $promptHash, $start, $request, historyTurnCount: $historyTurnCount, promptTemplateId: $promptTemplateId, aiConfig: $aiConfig);
         $this->enforceDailyLimit($table, $aiConfig, $initialCapability, $driverName, $actorId, $promptHash, $start, $request, historyTurnCount: $historyTurnCount, promptTemplateId: $promptTemplateId);
 
+        $aiCurrentState = $this->sanitizer->sanitizeStateForAi($currentState, $schema, redactSearch: false);
+
         $aiRequest = new AiQueryRequest(
             tableName: $table->name(),
             prompt: $prompt,
             schema: $schema,
-            currentState: $currentState,
+            currentState: $aiCurrentState,
             mergeMode: $effectiveMergeMode,
             maxOutputTokens: $aiConfig->getMaxOutputTokens(),
             currentUiState: $currentUiState,
@@ -1024,11 +1026,13 @@ final class TableAiService
 
         $this->enforceDailyLimit($table, $aiConfig, 'saved_views', $driverName, $actorId, $promptHash, $start, $request);
 
+        $aiCurrentState = $this->sanitizer->sanitizeStateForAi($currentState, $schema, redactSearch: false);
+
         $aiRequest = new AiSavedViewRequest(
             tableName: $table->name(),
             prompt: $prompt,
             schema: $schema,
-            currentState: $currentState,
+            currentState: $aiCurrentState,
             currentUiState: $sanitizedUiState,
             viewContext: $viewContext,
             maxOutputTokens: $aiConfig->getMaxOutputTokens(),
@@ -1508,11 +1512,13 @@ final class TableAiService
 
         $this->enforceDailyLimit($table, $aiConfig, 'summarize', $driverName, $actorId, $promptHash, $start, $request, promptTemplateId: $promptTemplateId);
 
+        $aiActiveState = $this->sanitizer->sanitizeStateForAi($state->toArray(), $schema, redactSearch: true);
+
         $summaryRequest = new AiSummaryRequest(
             tableName: $table->name(),
             prompt: $prompt,
             schema: $schema,
-            activeState: $state->toArray(),
+            activeState: $aiActiveState,
             aggregates: $snapshot,
             sampleRows: $sampleRows,
             maxOutputTokens: $aiConfig->getMaxOutputTokens(),
@@ -2018,11 +2024,14 @@ final class TableAiService
 
         $this->enforceDailyLimit($table, $aiConfig, 'outlier_investigation', $driverName, $actorId, $promptHash, $start, $request);
 
+        $aiActiveState = $this->sanitizer->sanitizeStateForAi($activeState, $schema, redactSearch: true);
+        unset($aiActiveState['page'], $aiActiveState['per_page']);
+
         $investigationRequest = new AiOutlierInvestigationRequest(
             tableName: $table->name(),
             prompt: $prompt,
             schema: $schema,
-            activeState: $activeState,
+            activeState: $aiActiveState,
             profile: $profile,
             maxCards: $aiConfig->getOutlierMaxCards(),
             maxOutputTokens: $aiConfig->getMaxOutputTokens(),
@@ -2267,12 +2276,14 @@ final class TableAiService
 
         $this->enforceDailyLimit($table, $aiConfig, 'what_if_simulation', $driverName, $actorId, $promptHash, $start, $request);
 
+        $aiCurrentState = $this->sanitizer->sanitizeStateForAi($currentState, $schema, redactSearch: false);
+
         $simRequest = new AiWhatIfSimulationRequest(
             tableName: $table->name(),
             prompt: $prompt,
             schema: $schema,
             catalog: $catalog,
-            currentState: $currentState,
+            currentState: $aiCurrentState,
             maxOutputTokens: $aiConfig->getMaxOutputTokens(),
         );
 
@@ -2549,6 +2560,11 @@ final class TableAiService
             ]);
         }
 
+        // Scrub high-risk credential/token/SSN/card patterns while preserving emails and names needed for field extraction.
+        $clean = (string) preg_replace(AiSchemaSanitizer::PII_TOKEN_REGEX, '[REDACTED_TOKEN]', $clean);
+        $clean = (string) preg_replace(AiSchemaSanitizer::PII_SSN_REGEX, '[REDACTED_SSN]', $clean);
+        $clean = (string) preg_replace(AiSchemaSanitizer::PII_CARD_REGEX, '[REDACTED_CARD]', $clean);
+
         return $clean;
     }
 
@@ -2663,12 +2679,14 @@ final class TableAiService
 
         $this->enforceDailyLimit($table, $aiConfig, 'action_propose', $driverName, $actorId, $promptHash, $start, $request);
 
+        $aiCurrentState = $this->sanitizer->sanitizeStateForAi($currentState, $schema, redactSearch: false);
+
         $aiRequest = new AiActionRequest(
             tableName: $table->name(),
             prompt: $prompt,
             schema: $schema,
             catalog: $catalog,
-            currentState: $currentState,
+            currentState: $aiCurrentState,
             hasActiveSelection: $hasSelection,
             activeSelectionCount: $activeSelectionCount,
             hasContextRow: $contextRowId !== null,
@@ -2926,7 +2944,19 @@ final class TableAiService
         $existingSummaries = [];
 
         if ($effectiveMergeMode === 'merge') {
+            $allowedFieldKeys = [];
+
+            foreach ($schema->fields as $field) {
+                if (is_array($field) && is_string($field['key'] ?? null) && $field['key'] !== '') {
+                    $allowedFieldKeys[$field['key']] = true;
+                }
+            }
+
             foreach ($existingRules as $rule) {
+                if (! $this->formattingRuleReferencesOnlyAllowedFields($rule, $allowedFieldKeys)) {
+                    continue;
+                }
+
                 $existingSummaries[] = [
                     'name' => is_string($rule['name'] ?? null) ? $rule['name'] : '',
                     'scope' => is_string($rule['scope'] ?? null) ? $rule['scope'] : 'cell',
@@ -3147,6 +3177,7 @@ final class TableAiService
         $this->enforceDailyLimit($table, $aiConfig, 'batch_edits', $driverName, $actorId, $promptHash, $start, $request);
 
         $currentState = $this->normalizeContextState($table, $config, $rawCurrentState, $request);
+        $aiCurrentState = $this->sanitizer->sanitizeStateForAi($currentState, $schema, redactSearch: false);
         $effectiveMaxChanges = max(
             1,
             min(
@@ -3160,7 +3191,7 @@ final class TableAiService
             prompt: $prompt,
             schema: $schema,
             editableColumns: $editableColumns,
-            currentState: $currentState,
+            currentState: $aiCurrentState,
             selectedRowCount: count($selectedRowKeys),
             maxChanges: $effectiveMaxChanges,
             maxOutputTokens: $aiConfig->getMaxOutputTokens(),
@@ -3833,6 +3864,8 @@ final class TableAiService
         if ($driverIntent === null) {
             $this->enforceDailyLimit($table, $aiConfig, 'diagnostics', $driverName, $actorId, $promptHash, $start, $request);
 
+            $aiCurrentState = $this->sanitizer->sanitizeStateForAi($currentState, $schema, redactSearch: false);
+
             $intentRequest = new AiDiagnosticIntentRequest(
                 tableName: $table->name(),
                 prompt: $prompt,
@@ -3841,7 +3874,7 @@ final class TableAiService
                 lookupColumns: $lookupColumns,
                 authorizedActions: $authorizedActions,
                 hasSelectedRows: $rowKeys !== [],
-                activeState: $currentState,
+                activeState: $aiCurrentState,
                 maxOutputTokens: $aiConfig->getMaxOutputTokens(),
             );
 
@@ -6823,39 +6856,77 @@ final class TableAiService
      */
     private function buildSafeActiveStateSummary(TableQueryState $state, AiTableSchema $schema): array
     {
-        $allowedFilterKeys = [];
+        $sanitized = $this->sanitizer->sanitizeStateForAi($state->toArray(), $schema, redactSearch: true);
+        unset($sanitized['page'], $sanitized['per_page']);
 
-        foreach ($schema->filters as $filter) {
-            if (is_string($filter['key'] ?? null)) {
-                $allowedFilterKeys[$filter['key']] = true;
+        return $sanitized;
+    }
+
+    /**
+     * @param  array<string, mixed>  $rule
+     * @param  array<string, true>  $allowedFieldKeys
+     */
+    private function formattingRuleReferencesOnlyAllowedFields(array $rule, array $allowedFieldKeys): bool
+    {
+        $targetColumn = $rule['target_column'] ?? null;
+
+        if (is_string($targetColumn) && $targetColumn !== '' && ! isset($allowedFieldKeys[$targetColumn])) {
+            return false;
+        }
+
+        $condition = $rule['condition'] ?? null;
+
+        if (! is_array($condition)) {
+            return false;
+        }
+
+        return $this->formattingConditionReferencesOnlyAllowedFields($condition, $allowedFieldKeys);
+    }
+
+    /**
+     * @param  array<string, mixed>  $node
+     * @param  array<string, true>  $allowedFieldKeys
+     */
+    private function formattingConditionReferencesOnlyAllowedFields(array $node, array $allowedFieldKeys): bool
+    {
+        $rules = $node['rules'] ?? null;
+
+        if (! is_array($rules)) {
+            return false;
+        }
+
+        foreach ($rules as $child) {
+            if (! is_array($child)) {
+                continue;
+            }
+
+            if (array_key_exists('rules', $child) || (array_key_exists('combinator', $child) && ! array_key_exists('field', $child))) {
+                if (! $this->formattingConditionReferencesOnlyAllowedFields($child, $allowedFieldKeys)) {
+                    return false;
+                }
+
+                continue;
+            }
+
+            $field = $child['field'] ?? null;
+
+            if (! is_string($field) || $field === '' || ! isset($allowedFieldKeys[$field])) {
+                return false;
+            }
+
+            $valueType = is_string($child['value_type'] ?? null)
+                ? strtolower(trim($child['value_type']))
+                : 'literal';
+            $compareColumn = $child['compare_column'] ?? null;
+
+            if ($valueType === 'column' || (is_string($compareColumn) && $compareColumn !== '')) {
+                if (! is_string($compareColumn) || $compareColumn === '' || ! isset($allowedFieldKeys[$compareColumn])) {
+                    return false;
+                }
             }
         }
 
-        $safeFilters = [];
-
-        foreach ($state->filters as $fKey => $fVal) {
-            if (isset($allowedFilterKeys[(string) $fKey])) {
-                $safeFilters[(string) $fKey] = $fVal;
-            }
-        }
-
-        return [
-            'filters' => $safeFilters,
-            'tab' => $state->tab,
-            'filter_presets' => $state->filterPresets,
-            'sort' => array_map(
-                static fn (SortClause $clause): array => $clause->toArray(),
-                $state->sort,
-            ),
-            'group_by' => $state->groupBy,
-            'view' => $state->view,
-            'mode' => $state->mode,
-            'date_start' => $state->dateStart,
-            'date_end' => $state->dateEnd,
-            'date_period' => $state->datePeriod,
-            'timezone' => $state->timezone,
-            'has_active_search' => trim($state->search) !== '',
-        ];
+        return true;
     }
 
     /**

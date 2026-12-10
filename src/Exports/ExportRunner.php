@@ -2269,7 +2269,8 @@ final class ExportRunner
         array $exportColumns = [],
     ): array {
         if ($builder !== null) {
-            $sensitive = TableQueryEngine::resolveSensitiveColumnTargets($builder);
+            // Export DLP evaluates ->sensitive() per-actor via ExportRedactionPlan below; keep MaskedTextCell targets strictly blocked.
+            $sensitive = TableQueryEngine::resolveSensitiveColumnTargets($builder, includeFlaggedSensitive: false);
             $sensitiveKeys = $sensitive['keys'];
             $sensitiveAttributes = $sensitive['attributes'];
             $allColumnsByKey = XlsxWorkbookPlanner::indexColumnsByKey($builder->columns(), $exportColumns);

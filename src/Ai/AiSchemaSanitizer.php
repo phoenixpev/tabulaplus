@@ -99,6 +99,12 @@ use WeakMap;
  */
 final class AiSchemaSanitizer
 {
+    public const string PII_TOKEN_REGEX = '/\b(?:Bearer\s+[A-Za-z0-9._~+\/-]+=*(?![A-Za-z0-9._~+\/=-])|(?:sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,}|gh[pousr]_[A-Za-z0-9]{12,}|xox[baprs]-[A-Za-z0-9-]{8,})\b)/i';
+
+    public const string PII_SSN_REGEX = '/\b\d{3}-\d{2}-\d{4}\b/';
+
+    public const string PII_CARD_REGEX = '/(?<!\d)(?:\d[ \-]*?){13,19}(?!\d)/';
+
     /** @var WeakMap<Request, array<string, AiTableSchema>>|null */
     private static ?WeakMap $requestSchemaCache = null;
 
@@ -333,7 +339,7 @@ final class AiSchemaSanitizer
                 continue;
             }
 
-            if ($column->getComponent() instanceof MaskedTextCell) {
+            if ($column->isSensitive() || $column->getComponent() instanceof MaskedTextCell) {
                 continue;
             }
 
@@ -999,7 +1005,7 @@ final class AiSchemaSanitizer
 
             $component = $column->getComponent();
 
-            if ($component instanceof MaskedTextCell) {
+            if ($column->isSensitive() || $component instanceof MaskedTextCell) {
                 continue;
             }
 
@@ -1335,7 +1341,7 @@ final class AiSchemaSanitizer
 
             $component = $column->getComponent();
 
-            if ($component instanceof MaskedTextCell) {
+            if ($column->isSensitive() || $component instanceof MaskedTextCell) {
                 continue;
             }
 
@@ -1469,7 +1475,7 @@ final class AiSchemaSanitizer
 
                 $component = $column->getComponent();
 
-                if ($component instanceof MaskedTextCell) {
+                if ($column->isSensitive() || $component instanceof MaskedTextCell) {
                     continue;
                 }
 
@@ -1579,6 +1585,13 @@ final class AiSchemaSanitizer
             || isset($excludedColumns[$key])
             || TableQueryEngine::matchesSensitiveTarget($key, $sensitiveAttributes);
 
+        /** @var array<string, Column<mixed>> $columnsByKey */
+        $columnsByKey = [];
+
+        foreach ($builder->columns() as $col) {
+            $columnsByKey[$col->getKey()] = $col;
+        }
+
         $summaries = [];
 
         foreach ($execution->summaries as $colKey => $entry) {
@@ -1588,7 +1601,11 @@ final class AiSchemaSanitizer
                 continue;
             }
 
-            $summaries[$strKey] = $entry;
+            $sanitizedEntry = $this->sanitizeSummaryEntryForAi($strKey, $entry, $columnsByKey);
+
+            if ($sanitizedEntry !== null) {
+                $summaries[$strKey] = $sanitizedEntry;
+            }
         }
 
         $activeGroupKey = $execution->context->state->groupBy;
@@ -1628,7 +1645,11 @@ final class AiSchemaSanitizer
                         $strKey = (string) $colKey;
 
                         if (! $isSensitiveCol($strKey)) {
-                            $groupSummaries[$strKey] = $entry;
+                            $sanitizedEntry = $this->sanitizeSummaryEntryForAi($strKey, $entry, $columnsByKey);
+
+                            if ($sanitizedEntry !== null) {
+                                $groupSummaries[$strKey] = $sanitizedEntry;
+                            }
                         }
                     }
                 }
@@ -1640,14 +1661,14 @@ final class AiSchemaSanitizer
                         $strKey = (string) $colKey;
 
                         if (! $isSensitiveCol($strKey)) {
-                            $groupSubtotals[$strKey] = $val;
+                            $groupSubtotals[$strKey] = $this->scrubPiiRecursive($val);
                         }
                     }
                 }
 
                 $groups[] = [
-                    'key' => (string) ($groupEntry['key'] ?? ''),
-                    'label' => (string) ($groupEntry['label'] ?? ''),
+                    'key' => $this->scrubPii((string) ($groupEntry['key'] ?? '')),
+                    'label' => $this->scrubPii((string) ($groupEntry['label'] ?? '')),
                     'count' => (int) ($groupEntry['count'] ?? 0),
                     'summaries' => $groupSummaries,
                     'subtotals' => $groupSubtotals,
@@ -1690,7 +1711,7 @@ final class AiSchemaSanitizer
                 continue;
             }
 
-            $charts[$strKey] = $chartData;
+            $charts[$strKey] = $this->scrubPiiRecursive($chartData);
         }
 
         $allowedTabKeys = [];
@@ -1759,7 +1780,7 @@ final class AiSchemaSanitizer
                 continue;
             }
 
-            if ($column->getComponent() instanceof MaskedTextCell) {
+            if ($column->isSensitive() || $column->getComponent() instanceof MaskedTextCell) {
                 continue;
             }
 
@@ -1831,16 +1852,20 @@ final class AiSchemaSanitizer
     ): AiImportAssistRequest {
         $rawHeaders = is_array($metadata['headers'] ?? null) ? $metadata['headers'] : [];
         $headers = [];
+        /** @var array<string, string> $rawToCleanHeader */
+        $rawToCleanHeader = [];
 
         foreach (array_slice($rawHeaders, 0, 100) as $rawHeader) {
             if (! is_scalar($rawHeader)) {
                 continue;
             }
 
-            $clean = mb_substr(trim($this->stripControlBytes((string) $rawHeader)), 0, 128);
+            $rawStr = (string) $rawHeader;
+            $clean = mb_substr(trim($this->scrubPii($this->stripControlBytes($rawStr))), 0, 128);
 
             if ($clean !== '') {
                 $headers[] = $clean;
+                $rawToCleanHeader[$rawStr] = $clean;
             }
         }
 
@@ -1865,11 +1890,10 @@ final class AiSchemaSanitizer
 
         $heuristicMapping = [];
         $rawMapping = is_array($metadata['detected_mapping'] ?? null) ? $metadata['detected_mapping'] : [];
-        $headerSet = array_flip($headers);
 
         foreach ($rawMapping as $colKey => $mappedHeader) {
-            if (is_string($colKey) && is_string($mappedHeader) && isset($headerSet[$mappedHeader])) {
-                $heuristicMapping[$colKey] = $mappedHeader;
+            if (is_string($colKey) && is_string($mappedHeader) && isset($rawToCleanHeader[$mappedHeader])) {
+                $heuristicMapping[$colKey] = $rawToCleanHeader[$mappedHeader];
             }
         }
 
@@ -1879,15 +1903,19 @@ final class AiSchemaSanitizer
             $rawRows = is_array($metadata['raw_rows'] ?? null) ? $metadata['raw_rows'] : [];
             $maxValues = $aiConfig->getMaxImportSampleValues();
 
-            foreach ($headers as $header) {
-                $distinct = [];
+            foreach ($rawToCleanHeader as $rawHeaderKey => $cleanHeader) {
+                $distinct = $sampleValuesByHeader[$cleanHeader] ?? [];
+
+                if (count($distinct) >= $maxValues) {
+                    continue;
+                }
 
                 foreach ($rawRows as $row) {
-                    if (! is_array($row) || ! array_key_exists($header, $row)) {
+                    if (! is_array($row) || ! array_key_exists($rawHeaderKey, $row)) {
                         continue;
                     }
 
-                    $val = $row[$header];
+                    $val = $row[$rawHeaderKey];
 
                     if (! is_scalar($val)) {
                         continue;
@@ -1911,7 +1939,7 @@ final class AiSchemaSanitizer
                 }
 
                 if ($distinct !== []) {
-                    $sampleValuesByHeader[$header] = $distinct;
+                    $sampleValuesByHeader[$cleanHeader] = $distinct;
                 }
             }
         }
@@ -2210,7 +2238,7 @@ final class AiSchemaSanitizer
 
             $visibleColumns[] = $column;
 
-            if ($column->getComponent() instanceof MaskedTextCell) {
+            if ($column->isSensitive() || $column->getComponent() instanceof MaskedTextCell) {
                 continue;
             }
 
@@ -2247,16 +2275,15 @@ final class AiSchemaSanitizer
     }
 
     /**
+     * Sanitize validated query state against the actor-exposed AI schema before AI driver egress.
+     *
      * @param  array<string, mixed>  $state
-     * @param  array<string, true>  $allowedColumnSet
-     * @param  array<string, true>  $pinnableColumnSet
      * @return array<string, mixed>
      */
-    private function sanitizeViewStateForAi(
+    public function sanitizeStateForAi(
         array $state,
         AiTableSchema $schema,
-        array $allowedColumnSet,
-        array $pinnableColumnSet,
+        bool $redactSearch = false,
     ): array {
         $allowedFilters = [];
         $qbAllowedFields = [];
@@ -2301,19 +2328,27 @@ final class AiSchemaSanitizer
                 }
 
                 if (($allowedFilters[$strKey]['type'] ?? null) === 'query_builder' && is_array($fVal)) {
-                    if ($this->queryBuilderStateHasDisallowedField($fVal, $qbAllowedFields[$strKey] ?? [])) {
+                    $sanitizedQb = $this->sanitizeQueryBuilderNodeForAi($fVal, $qbAllowedFields[$strKey] ?? []);
+
+                    if ($sanitizedQb === null) {
                         continue;
                     }
+
+                    $filters[$strKey] = $sanitizedQb;
+
+                    continue;
                 }
 
-                $filters[$strKey] = $fVal;
+                $filters[$strKey] = $this->scrubPiiRecursive($fVal);
             }
 
             $sanitized['filters'] = $filters;
         }
 
-        if ($schema->searchEnabled && array_key_exists('search', $state) && is_string($state['search'])) {
-            $sanitized['search'] = $state['search'];
+        if ($redactSearch) {
+            $sanitized['has_active_search'] = is_string($state['search'] ?? null) && trim($state['search']) !== '';
+        } elseif ($schema->searchEnabled && array_key_exists('search', $state) && is_string($state['search'])) {
+            $sanitized['search'] = $this->scrubPii($state['search']);
         }
 
         if (isset($state['sort']) && is_array($state['sort'])) {
@@ -2333,6 +2368,10 @@ final class AiSchemaSanitizer
             }
 
             $sanitized['sort'] = $sorts;
+        }
+
+        if (isset($state['page']) && is_int($state['page']) && $state['page'] >= 1) {
+            $sanitized['page'] = $state['page'];
         }
 
         if (isset($state['per_page']) && is_int($state['per_page']) && ($schema->perPageOptions === [] || in_array($state['per_page'], $schema->perPageOptions, true))) {
@@ -2358,6 +2397,46 @@ final class AiSchemaSanitizer
             $sanitized['mode'] = $state['mode'];
         }
 
+        foreach (['date_start', 'date_end', 'date_period'] as $dateKey) {
+            if (array_key_exists($dateKey, $state) && ($state[$dateKey] === null || is_string($state[$dateKey]))) {
+                $sanitized[$dateKey] = is_string($state[$dateKey]) ? $this->stripControlBytes($state[$dateKey]) : null;
+            }
+        }
+
+        if (isset($state['timezone']) && is_string($state['timezone'])) {
+            $sanitized['timezone'] = $this->stripControlBytes($state['timezone']);
+        }
+
+        if (isset($state['view_options']) && is_array($state['view_options'])) {
+            $cleanViewOptions = $this->sanitizeViewOptionsForAi(
+                $state['view_options'],
+                $schema,
+                is_string($sanitized['mode'] ?? null) ? $sanitized['mode'] : null,
+            );
+
+            if ($cleanViewOptions !== []) {
+                $sanitized['view_options'] = $cleanViewOptions;
+            }
+        }
+
+        return $sanitized;
+    }
+
+    /**
+     * @param  array<string, mixed>  $state
+     * @param  array<string, true>  $allowedColumnSet
+     * @param  array<string, true>  $pinnableColumnSet
+     * @return array<string, mixed>
+     */
+    private function sanitizeViewStateForAi(
+        array $state,
+        AiTableSchema $schema,
+        array $allowedColumnSet,
+        array $pinnableColumnSet,
+    ): array {
+        $sanitized = $this->sanitizeStateForAi($state, $schema, redactSearch: false);
+        unset($sanitized['page'], $sanitized['date_start'], $sanitized['date_end'], $sanitized['date_period'], $sanitized['timezone']);
+
         if (isset($state['columns']) && is_array($state['columns'])) {
             $cols = $this->sanitizeColumnsArrayForAi($state['columns'], $allowedColumnSet, $pinnableColumnSet);
 
@@ -2367,6 +2446,101 @@ final class AiSchemaSanitizer
         }
 
         return $sanitized;
+    }
+
+    /**
+     * Recursively strip QueryBuilderFilter rules/groups referencing disallowed fields.
+     *
+     * @param  array<string, mixed>  $node
+     * @param  array<string, true>  $allowedFieldKeys
+     * @return array<string, mixed>|null
+     */
+    private function sanitizeQueryBuilderNodeForAi(array $node, array $allowedFieldKeys): ?array
+    {
+        $rules = $node['rules'] ?? null;
+
+        if (! is_array($rules)) {
+            return null;
+        }
+
+        $cleanRules = [];
+
+        foreach ($rules as $child) {
+            if (! is_array($child)) {
+                continue;
+            }
+
+            if (array_key_exists('rules', $child) || (array_key_exists('combinator', $child) && ! array_key_exists('field', $child))) {
+                $cleanChild = $this->sanitizeQueryBuilderNodeForAi($child, $allowedFieldKeys);
+
+                if ($cleanChild !== null) {
+                    $cleanRules[] = $cleanChild;
+                }
+
+                continue;
+            }
+
+            $fieldKey = $child['field'] ?? null;
+
+            if (is_string($fieldKey) && isset($allowedFieldKeys[$fieldKey])) {
+                if (array_key_exists('value', $child)) {
+                    $child['value'] = $this->scrubPiiRecursive($child['value']);
+                }
+
+                $cleanRules[] = $child;
+            }
+        }
+
+        if ($cleanRules === []) {
+            return null;
+        }
+
+        $cleanNode = $node;
+        $cleanNode['rules'] = $cleanRules;
+
+        return $cleanNode;
+    }
+
+    /**
+     * @param  array<mixed>  $rawViewOptions
+     * @return array<string, mixed>
+     */
+    private function sanitizeViewOptionsForAi(
+        array $rawViewOptions,
+        AiTableSchema $schema,
+        ?string $effectiveMode,
+    ): array {
+        if (! $schema->viewNavigationEnabled || $schema->viewOptionSchemas === []) {
+            return [];
+        }
+
+        $allowedOptSchemas = $effectiveMode !== null
+            ? ($schema->viewOptionSchemas[$effectiveMode] ?? [])
+            : array_merge(...array_values($schema->viewOptionSchemas));
+
+        if (! is_array($allowedOptSchemas) || $allowedOptSchemas === []) {
+            return [];
+        }
+
+        $clean = [];
+
+        foreach ($rawViewOptions as $optKey => $optVal) {
+            $strKey = (string) $optKey;
+
+            if (! isset($allowedOptSchemas[$strKey])) {
+                continue;
+            }
+
+            $optSchema = $allowedOptSchemas[$strKey];
+
+            if (is_array($optSchema['enum'] ?? null) && ! in_array($optVal, $optSchema['enum'], true)) {
+                continue;
+            }
+
+            $clean[$strKey] = is_string($optVal) ? $this->scrubPii($this->stripControlBytes($optVal)) : $optVal;
+        }
+
+        return $clean;
     }
 
     /**
@@ -2447,41 +2621,6 @@ final class AiSchemaSanitizer
         return $clean;
     }
 
-    /**
-     * @param  array<string, mixed>  $node
-     * @param  array<string, true>  $allowedFieldKeys
-     */
-    private function queryBuilderStateHasDisallowedField(array $node, array $allowedFieldKeys): bool
-    {
-        $rules = $node['rules'] ?? null;
-
-        if (! is_array($rules)) {
-            return false;
-        }
-
-        foreach ($rules as $child) {
-            if (! is_array($child)) {
-                continue;
-            }
-
-            if (array_key_exists('rules', $child) || (array_key_exists('combinator', $child) && ! array_key_exists('field', $child))) {
-                if ($this->queryBuilderStateHasDisallowedField($child, $allowedFieldKeys)) {
-                    return true;
-                }
-
-                continue;
-            }
-
-            $fieldKey = $child['field'] ?? null;
-
-            if (! is_string($fieldKey) || ! isset($allowedFieldKeys[$fieldKey])) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
     private function sanitizeNullableGroup(?string $group): ?string
     {
         if ($group === null) {
@@ -2544,7 +2683,10 @@ final class AiSchemaSanitizer
 
         if (TableQueryEngine::matchesSensitiveTarget($filter->getKey(), $sensitiveAttributes)
             || TableQueryEngine::matchesSensitiveTarget($filter->getColumn(), $sensitiveAttributes)
-            || TableQueryEngine::matchesSensitiveTarget($filter->getJsonPath(), $sensitiveAttributes)) {
+            || TableQueryEngine::matchesSensitiveTarget($filter->getJsonPath(), $sensitiveAttributes)
+            || isset($excludedColumns[$filter->getKey()])
+            || isset($excludedColumns[$filter->getColumn()])
+            || ($filter->getJsonPath() !== null && isset($excludedColumns[(string) $filter->getJsonPath()]))) {
             return null;
         }
 
@@ -2655,18 +2797,86 @@ final class AiSchemaSanitizer
         }
 
         if (is_string($value)) {
-            return mb_substr($this->stripControlBytes($value), 0, 120);
+            return mb_substr($this->scrubPii($this->stripControlBytes($value)), 0, 120);
         }
 
         if (is_array($value)) {
             $encoded = json_encode($value, JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR);
 
-            return is_string($encoded) ? mb_substr($this->stripControlBytes($encoded), 0, 120) : null;
+            return is_string($encoded) ? mb_substr($this->scrubPii($this->stripControlBytes($encoded)), 0, 120) : null;
         }
 
         $str = ScalarNormalizer::toNullableString($value);
 
-        return $str !== null ? mb_substr($this->stripControlBytes($str), 0, 120) : null;
+        return $str !== null ? mb_substr($this->scrubPii($this->stripControlBytes($str)), 0, 120) : null;
+    }
+
+    /**
+     * Omit Min/Max summary values on non-numeric/non-date columns and scrub PII from string summary values.
+     *
+     * @param  array<string, Column<mixed>>  $columnsByKey
+     */
+    private function sanitizeSummaryEntryForAi(string $colKey, mixed $entry, array $columnsByKey): mixed
+    {
+        $column = $columnsByKey[$colKey] ?? null;
+        $allowsMinMax = $column instanceof Column && (
+            in_array($this->resolveColumnType($column), ['number', 'money', 'date'], true)
+            || $column->getComponent() instanceof NumberCell
+        );
+
+        if (is_array($entry)) {
+            if ($entry === []) {
+                return [];
+            }
+
+            if (array_is_list($entry)) {
+                $filtered = [];
+
+                foreach ($entry as $item) {
+                    if (is_array($item)) {
+                        $aggKey = is_string($item['key'] ?? null) ? strtolower(trim($item['key'])) : '';
+
+                        if (! $allowsMinMax && in_array($aggKey, ['min', 'max'], true)) {
+                            continue;
+                        }
+                    }
+
+                    $filtered[] = $this->scrubPiiRecursive($item);
+                }
+
+                return $filtered !== [] ? $filtered : null;
+            }
+
+            $aggKey = is_string($entry['key'] ?? null) ? strtolower(trim($entry['key'])) : '';
+
+            if (! $allowsMinMax && in_array($aggKey, ['min', 'max'], true)) {
+                return null;
+            }
+
+            return $this->scrubPiiRecursive($entry);
+        }
+
+        return $this->scrubPiiRecursive($entry);
+    }
+
+    private function scrubPiiRecursive(mixed $value): mixed
+    {
+        if (is_string($value)) {
+            return $this->scrubPii($value);
+        }
+
+        if (is_array($value)) {
+            $cleaned = [];
+
+            foreach ($value as $k => $v) {
+                $cleanKey = is_string($k) ? $this->scrubPii($k) : $k;
+                $cleaned[$cleanKey] = $this->scrubPiiRecursive($v);
+            }
+
+            return $cleaned;
+        }
+
+        return $value;
     }
 
     /**
@@ -2753,12 +2963,24 @@ final class AiSchemaSanitizer
         return Bcp47Locale::stripUnsafeBidiAndControl($value);
     }
 
-    private function scrubPii(string $value): string
+    public function scrubPii(string $value): string
     {
-        $value = (string) preg_replace('/\b(?:Bearer\s+[A-Za-z0-9._~+\/-]+=*|sk-[A-Za-z0-9_-]{8,}|AIza[0-9A-Za-z_-]{16,}|gh[pousr]_[A-Za-z0-9]{12,}|xox[baprs]-[A-Za-z0-9-]{8,})\b/i', '[REDACTED_TOKEN]', $value);
+        $value = (string) preg_replace(self::PII_TOKEN_REGEX, '[REDACTED_TOKEN]', $value);
         $value = (string) preg_replace('/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/i', '[REDACTED_EMAIL]', $value);
-        $value = (string) preg_replace('/\b\d{3}-\d{2}-\d{4}\b/', '[REDACTED_SSN]', $value);
-        $value = (string) preg_replace('/(?<!\d)(?:\d[ \-]*?){13,19}(?!\d)/', '[REDACTED_CARD]', $value);
+        $value = (string) preg_replace(self::PII_SSN_REGEX, '[REDACTED_SSN]', $value);
+        $value = (string) preg_replace(self::PII_CARD_REGEX, '[REDACTED_CARD]', $value);
+        $value = (string) preg_replace('/(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\d.])/', '[REDACTED_IP]', $value);
+        $value = (string) preg_replace('/(?<![:\w])(?:[0-9a-f]{1,4}:){5,7}[0-9a-f]{1,4}(?![:\w])/i', '[REDACTED_IP]', $value);
+        $value = (string) preg_replace_callback(
+            '/(?<!\w)\+\d{1,3}(?:[\s.\-]?\(?\d{1,4}\)?){2,5}(?!\w)/',
+            static function (array $matches): string {
+                $digitCount = strlen((string) preg_replace('/\D/', '', $matches[0]));
+
+                return ($digitCount >= 7 && $digitCount <= 15) ? '[REDACTED_PHONE]' : $matches[0];
+            },
+            $value,
+        );
+        $value = (string) preg_replace('/(?<!\d)(?:\(\d{3}\)\s*\d{3}[\s.\-]\d{4}|\d{3}[\s.]\d{3}[\s.]\d{4}|\d{3}-\d{3}-\d{4})(?!\d)/', '[REDACTED_PHONE]', $value);
 
         return $value;
     }

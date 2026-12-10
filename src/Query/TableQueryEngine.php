@@ -35,6 +35,7 @@ use Tabula\Enums\SummaryScope;
 use Tabula\Enums\TreeLoadStrategy;
 use Tabula\Enums\TreeStorage;
 use Tabula\Events\TableQueryExecuted;
+use Tabula\Exceptions\FormulaSyntaxException;
 use Tabula\Exceptions\UnsupportedCursorSortException;
 use Tabula\Exports\ExportValueExtractor;
 use Tabula\Filters\Filter;
@@ -106,7 +107,7 @@ final class TableQueryEngine
         $visibleColumns = [];
 
         foreach ($builder->columns() as $column) {
-            if ($stripSensitiveForEmbed && $column->getComponent() instanceof MaskedTextCell) {
+            if ($stripSensitiveForEmbed && $column->isSensitive()) {
                 continue;
             }
 
@@ -2512,23 +2513,76 @@ final class TableQueryEngine
     }
 
     /**
-     * Collect keys, attributes, and jsonPaths of MaskedTextCell columns for embed stripping/hardening.
+     * Collect keys, attributes, and jsonPaths of sensitive (including MaskedTextCell) columns for stripping/hardening.
      *
      * @return array{keys: array<string, true>, attributes: array<string, true>}
      */
-    public static function resolveSensitiveColumnTargets(TableBuilder $builder): array
+    public static function resolveSensitiveColumnTargets(TableBuilder $builder, bool $includeFlaggedSensitive = true): array
     {
         $keys = [];
         $attributes = [];
 
         foreach ($builder->columns() as $col) {
-            if ($col instanceof Column && $col->getComponent() instanceof MaskedTextCell) {
+            $isSensitive = $includeFlaggedSensitive
+                ? $col->isSensitive()
+                : $col->getComponent() instanceof MaskedTextCell;
+
+            if ($col instanceof Column && $isSensitive) {
                 $keys[$col->getKey()] = true;
                 $attributes[$col->getKey()] = true;
                 $attributes[$col->getAttribute()] = true;
 
                 if ($col->getJsonPath() !== null) {
                     $attributes[(string) $col->getJsonPath()] = true;
+                }
+            }
+        }
+
+        if ($includeFlaggedSensitive) {
+            $formulaColumns = [];
+
+            foreach ($builder->columns() as $col) {
+                if ($col instanceof FormulaColumn) {
+                    $formulaColumns[] = $col;
+                }
+            }
+
+            if ($formulaColumns !== []) {
+                $changed = true;
+
+                while ($changed) {
+                    $changed = false;
+
+                    foreach ($formulaColumns as $col) {
+                        $colKey = $col->getKey();
+
+                        if (isset($keys[$colKey])) {
+                            continue;
+                        }
+
+                        try {
+                            $referenced = $col->parsedAst()->referencedColumns;
+                        } catch (FormulaSyntaxException) {
+                            // Fail closed: unparsable formulas cannot be verified free of sensitive references.
+                            $keys[$colKey] = true;
+                            $attributes[$colKey] = true;
+                            $attributes[$col->getAttribute()] = true;
+                            $changed = true;
+
+                            continue;
+                        }
+
+                        foreach ($referenced as $refKey) {
+                            if (isset($keys[$refKey]) || self::matchesSensitiveTarget($refKey, $attributes)) {
+                                $keys[$colKey] = true;
+                                $attributes[$colKey] = true;
+                                $attributes[$col->getAttribute()] = true;
+                                $changed = true;
+
+                                break;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -2583,7 +2637,7 @@ final class TableQueryEngine
         $hidden = [];
 
         foreach ($builder->columns() as $column) {
-            $isSensitiveMasked = $stripSensitiveForEmbed && $column->getComponent() instanceof MaskedTextCell;
+            $isSensitiveMasked = $stripSensitiveForEmbed && $column->isSensitive();
 
             if ($isSensitiveMasked) {
                 $hidden[] = $column->getKey();

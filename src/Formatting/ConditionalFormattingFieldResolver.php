@@ -149,7 +149,7 @@ final class ConditionalFormattingFieldResolver
         $attributes = [];
 
         foreach ($visibleColumns as $col) {
-            if ($col->getComponent() instanceof MaskedTextCell) {
+            if ($col->isSensitive()) {
                 $keys[$col->getKey()] = true;
                 $attributes[$col->getKey()] = true;
                 $attributes[$col->getAttribute()] = true;
@@ -201,7 +201,8 @@ final class ConditionalFormattingFieldResolver
     private static function inferFieldType(Column $column, CellComponent $component): ?string
     {
         if (
-            $component instanceof MaskedTextCell
+            $column->isSensitive()
+            || $component instanceof MaskedTextCell
             || $component instanceof TagListCell
             || ($component instanceof SelectCell && $component->isMultiple())
         ) {
