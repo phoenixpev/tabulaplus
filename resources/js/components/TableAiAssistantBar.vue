@@ -16,6 +16,7 @@ import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import {
+    buildClarificationChoiceKey,
     buildProposalChipKey,
     countExtractedQuickCreateFields,
     findExcludedModeChip,
@@ -42,7 +43,13 @@ import type {
     UseServerTableReturn,
 } from '../types/components'
 import type { AiVoiceInsertMode, UseAiVoiceInputReturn } from '../types/speech'
-import type { AiFormulaProposalResponse, AiPromptTemplateSchema, AiProposedChip } from '../types/wire'
+import type {
+    AiClarificationOption,
+    AiClarificationPrompt,
+    AiFormulaProposalResponse,
+    AiPromptTemplateSchema,
+    AiProposedChip,
+} from '../types/wire'
 
 const TableAiRowPinPreview = defineAsyncComponent(
     () => import('@tabula/components/TableAiRowPinPreview.vue'),
@@ -131,6 +138,9 @@ const threadListId = useId()
 const promptInputRef = useTemplateRef<HTMLInputElement>('promptInputEl')
 const modeTablistRef = useTemplateRef<HTMLElement>('modeTablistEl')
 const promptsTriggerRef = useTemplateRef<HTMLButtonElement>('promptsTriggerEl')
+const clarificationGroupRef = useTemplateRef<HTMLDivElement>('clarificationGroupEl')
+const applyBtnRef = useTemplateRef<HTMLButtonElement>('applyBtnEl')
+const applyPrefillBtnRef = useTemplateRef<HTMLButtonElement>('applyPrefillBtnEl')
 const queryTabId = useId()
 const actionTabId = useId()
 const batchTabId = useId()
@@ -642,7 +652,72 @@ const canSubmitDiagnose = computed<boolean>(
 )
 
 const activeProposal = computed(() => props.table.ai.proposal.value)
+const pendingClarifications = computed(() => props.table.ai.pendingClarifications.value)
+const chosenClarificationIds = computed(() => props.table.ai.chosenClarificationOptionIds.value)
 const activeBatchResult = computed(() => props.table.ai.batchEditResult.value)
+
+function isClarificationOptionChosen(
+    clarPrompt: AiClarificationPrompt,
+    option: AiClarificationOption,
+): boolean {
+    return chosenClarificationIds.value.has(
+        buildClarificationChoiceKey(clarPrompt.question, option.id),
+    )
+}
+
+let shouldRestoreFocusAfterClarification = false
+
+watch(
+    [
+        () => props.table.ai.queryStatus.value,
+        () => activeProposal.value?.proposal_id,
+        () => pendingClarifications.value.length,
+    ],
+    async ([status, proposalId, count], [prevStatus, prevProposalId, prevCount]) => {
+        if ((prevCount ?? 0) > 0 && count === 0) {
+            shouldRestoreFocusAfterClarification = true
+        }
+
+        if (status === 'proposal' && count > 0) {
+            const appearedOrUpdated =
+                (prevCount ?? 0) === 0 ||
+                proposalId !== prevProposalId ||
+                prevStatus !== 'proposal'
+            if (appearedOrUpdated) {
+                shouldRestoreFocusAfterClarification = false
+                await nextTick()
+                clarificationGroupRef.value
+                    ?.querySelector<HTMLButtonElement>('button:not(:disabled)')
+                    ?.focus()
+            }
+            return
+        }
+
+        if (status === 'proposal' && count === 0 && shouldRestoreFocusAfterClarification) {
+            shouldRestoreFocusAfterClarification = false
+            await nextTick()
+            const primaryApply =
+                activePrefill.value !== null ? applyPrefillBtnRef.value : applyBtnRef.value
+            if (primaryApply && !primaryApply.disabled) {
+                primaryApply.focus()
+            } else {
+                promptInputRef.value?.focus()
+            }
+            return
+        }
+
+        if (status === 'error' && shouldRestoreFocusAfterClarification) {
+            shouldRestoreFocusAfterClarification = false
+            await nextTick()
+            promptInputRef.value?.focus()
+            return
+        }
+
+        if (status === 'idle' || status === 'applied') {
+            shouldRestoreFocusAfterClarification = false
+        }
+    },
+)
 const activeQuickCreateProposal = computed(() => props.table.ai.quickCreateProposal.value)
 const quickCreateMissingFields = computed(() => props.table.ai.quickCreateMissingFields.value)
 const quickCreateExtractedCount = computed<number>(() =>
@@ -1499,20 +1574,27 @@ const queryAnnouncement = computed<string>(() => {
         return translate(s, plugin.t, 'ai.investigate_outliers_loading')
     }
     if (status === 'proposal' && activeProposal.value !== null) {
+        let baseAnnouncement: string
         if (activePrefill.value !== null) {
-            return `${activeProposal.value.explanation} ${prefillKindLabel.value}. ${translate(s, plugin.t, 'ai.prefill_review_notice')}`
+            baseAnnouncement = `${activeProposal.value.explanation} ${prefillKindLabel.value}. ${translate(s, plugin.t, 'ai.prefill_review_notice')}`
+        } else {
+            const matchedTarget =
+                activeProposal.value.row_drill_down?.matched
+                    ? activeProposal.value.row_drill_down.target
+                    : null
+            if (matchedTarget !== null) {
+                baseAnnouncement = `Matched ${matchedTarget.primary_label}. ${activeProposal.value.explanation}`
+            } else if (compareProposal.value?.status === 'ready') {
+                baseAnnouncement = `${activeProposal.value.explanation} Found ${selectedCompareCount.value} rows to compare. Review and open comparison.`
+            } else {
+                baseAnnouncement = activeProposal.value.explanation
+            }
         }
-        const matchedTarget =
-            activeProposal.value.row_drill_down?.matched
-                ? activeProposal.value.row_drill_down.target
-                : null
-        if (matchedTarget !== null) {
-            return `Matched ${matchedTarget.primary_label}. ${activeProposal.value.explanation}`
+        if (pendingClarifications.value.length > 0) {
+            const clarNotice = translate(s, plugin.t, 'ai.clarification_ready')
+            return baseAnnouncement ? `${baseAnnouncement} ${clarNotice}` : clarNotice
         }
-        if (compareProposal.value?.status === 'ready') {
-            return `${activeProposal.value.explanation} Found ${selectedCompareCount.value} rows to compare. Review and open comparison.`
-        }
-        return activeProposal.value.explanation
+        return baseAnnouncement
     }
     if (transitionAnnouncement.value !== '') {
         return transitionAnnouncement.value
@@ -1660,6 +1742,31 @@ function onToggleChip(chip: AiProposedChip): void {
         return
     }
     props.table.ai.toggleProposalChip(buildProposalChipKey(chip))
+}
+
+function onClarificationKeydown(event: KeyboardEvent): void {
+    const target = event.currentTarget
+    if (!(target instanceof HTMLButtonElement)) {
+        return
+    }
+    const row = target.parentElement
+    if (!row) {
+        return
+    }
+    const buttons = Array.from(row.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'))
+    const currentIndex = buttons.indexOf(target)
+    if (currentIndex < 0) {
+        return
+    }
+    const nextIndex = computeRovingIndex(event.key, currentIndex, buttons.length, {
+        orientation: 'horizontal',
+        rtl: proposalTextMeta.value.dir === 'rtl',
+    })
+    if (nextIndex === null) {
+        return
+    }
+    event.preventDefault()
+    buttons[nextIndex]?.focus()
 }
 
 function startVoiceWithController(ctrl: UseAiVoiceInputReturn): void {
@@ -3099,9 +3206,61 @@ async function onEscape(): Promise<void> {
                     </ul>
                 </div>
 
+                <div
+                    v-if="pendingClarifications.length > 0 && activeProposal !== null"
+                    ref="clarificationGroupEl"
+                    data-tabula-ai-clarifications
+                    :dir="proposalTextMeta.dir"
+                    :lang="proposalTextMeta.lang"
+                    role="group"
+                    :aria-label="
+                        translate(props.table.schema.value, plugin.t, 'ai.clarification_group_label')
+                    "
+                    class="mt-2.5 space-y-2 rounded-tabula border border-tabula-accent/60 bg-tabula-surface-subtle p-3 text-start"
+                >
+                    <div
+                        v-for="clarPrompt in pendingClarifications"
+                        :key="clarPrompt.id"
+                        :data-tabula-ai-clarification-prompt="clarPrompt.id"
+                        role="group"
+                        :aria-label="clarPrompt.question"
+                    >
+                        <p class="text-sm font-medium text-tabula-text">
+                            {{ clarPrompt.question }}
+                        </p>
+                        <div class="mt-1 flex flex-wrap gap-1.5">
+                            <button
+                                v-for="option in clarPrompt.options"
+                                :key="option.id"
+                                type="button"
+                                :data-tabula-ai-clarification-option="option.id"
+                                :disabled="isLoading || isClarificationOptionChosen(clarPrompt, option)"
+                                :aria-pressed="isClarificationOptionChosen(clarPrompt, option)"
+                                class="inline-flex min-h-7 max-w-full items-center gap-1 rounded-full border border-tabula-accent px-2.5 py-1 text-xs text-tabula-text whitespace-normal text-start break-words transition-colors hover:bg-tabula-accent/10 focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed"
+                                :class="
+                                    isClarificationOptionChosen(clarPrompt, option)
+                                        ? 'bg-tabula-accent/15 font-medium opacity-85'
+                                        : 'bg-tabula-surface disabled:opacity-60'
+                                "
+                                @click="void props.table.ai.resolveClarification(option, clarPrompt.question)"
+                                @keydown="onClarificationKeydown"
+                            >
+                                <component
+                                    :is="checkIcon"
+                                    v-if="isClarificationOptionChosen(clarPrompt, option)"
+                                    aria-hidden="true"
+                                    class="h-3.5 w-3.5 shrink-0 text-tabula-accent"
+                                />
+                                <span class="whitespace-normal text-start break-words">{{ option.label }}</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+
                 <div class="mt-3 flex flex-wrap items-center gap-2">
                     <template v-if="activePrefill !== null">
                         <button
+                            ref="applyPrefillBtnEl"
                             type="button"
                             :data-tabula-ai-apply-prefill="activePrefill.kind"
                             class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 focus-visible:outline-2 focus-visible:outline-tabula-accent"
@@ -3124,6 +3283,7 @@ async function onEscape(): Promise<void> {
                     </template>
                     <button
                         v-else
+                        ref="applyBtnEl"
                         type="button"
                         data-tabula-ai-apply
                         :disabled="isApplyDisabled"

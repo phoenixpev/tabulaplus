@@ -130,8 +130,14 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
 
     public function translateQuery(AiQueryRequest $request): AiQueryDriverResponse
     {
+        $rule1 = '1. Every filter, numeric/date range, sort clause, search term, tab, or group mentioned in explanation MUST be explicitly populated inside proposed_state (proposed_state.filters, proposed_state.sort, proposed_state.tab, proposed_state.group_by, proposed_state.search).';
+
+        if ($request->schema->unitGroundingEnabled) {
+            $rule1 .= ' When a column declares minor_unit_scale > 1, treat numeric bounds as display units and emit the stored (scaled) value, or raise the ambiguity in ambiguities/clarifications.';
+        }
+
         $rules = [
-            '1. Every filter, numeric/date range, sort clause, search term, tab, or group mentioned in explanation MUST be explicitly populated inside proposed_state (proposed_state.filters, proposed_state.sort, proposed_state.tab, proposed_state.group_by, proposed_state.search).',
+            $rule1,
             '2. Obey merge_mode ("merge" patches only requested changes onto current_state; "replace" produces the full target state). In merge mode, include ONLY fields that the user explicitly asked to set or change — do NOT copy unchanged mode or per_page from current_state.',
             '3. Exact value formats: select/enum filter uses the exact option value string (e.g. "USD"), number_range uses {"min": 500, "max": null} (respecting schema.system_context / multiplier), date_range uses {"preset": "last_30_days"} or {"from": "YYYY-MM-DD", "to": "YYYY-MM-DD"}, and sort uses [{"column": "<sortable_column>", "direction": "asc"|"desc"}].',
             '4. Resolve relative dates using schema.current_date and schema.timezone. Never invent unknown keys or values; if the prompt is ambiguous, explain what was unclear in ambiguities.',
@@ -191,6 +197,12 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
         if ($supportsChartComposer) {
             $chartRuleNum = count($rules) + 1;
             $rules[] = "{$chartRuleNum}. When the user asks to chart, plot, visualize, graph, or show a visual breakdown, populate chart_proposal using ONLY keys from schema.chart_dimensions (x_column and optional series_column), schema.chart_metrics (metric_column), and schema.allowed_chart_types (or \"pie\" when \"donut\" is allowed). Use date_bucket (\"day\"|\"week\"|\"month\"|\"quarter\"|\"year\") when x_column has kind=\"date\", and null for non-date dimensions; use aggregate=\"count\" with metric_column=null for row volume. Pair with proposed_state.filters, date_*, or group_by (preferring matching_row_group_key when available) if requested in the same prompt, or leave proposed_state={} for chart-only prompts.";
+        }
+
+        if ($request->schema->clarificationChipsEnabled) {
+            $clarRuleNum = count($rules) + 1;
+            $maxClarifications = max(1, min(3, $request->schema->maxClarifications));
+            $rules[] = "{$clarRuleNum}. Clarification chips (clarifications): Emit at most {$maxClarifications} short questions ONLY when the prompt is genuinely ambiguous (for example whether a money amount is in minor or major units, which of two similarly labeled columns, or the unit of a bare number). Each question MUST offer 2..4 mutually exclusive options with a short imperative label; use state_patch with schema-allowed filter/sort keys for a concrete interpretation and/or prompt_patch (<=120 chars) to add resolution detail. Leave clarifications as [] when the request is unambiguous. NEVER ask for data already present in schema.";
         }
 
         $priorContents = [];
@@ -341,6 +353,11 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
             ? $data['row_drill_down']
             : null;
 
+        /** @var list<array<string, mixed>>|null $proposedClarifications */
+        $proposedClarifications = array_key_exists('clarifications', $data) && is_array($data['clarifications'])
+            ? array_values(array_filter($data['clarifications'], 'is_array'))
+            : null;
+
         return new AiQueryDriverResponse(
             proposedState: $proposedState,
             explanation: $data['explanation'],
@@ -355,6 +372,7 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
             proposedPrefill: $proposedPrefill,
             proposedRowDrillDown: $proposedRowDrillDown,
             chartProposal: $chartProposal,
+            proposedClarifications: $proposedClarifications,
         );
     }
 
@@ -1761,6 +1779,18 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
                 'filter_state',
             );
             $properties[$featureKey] = $featureSchema;
+        }
+
+        $clarificationsSchema = $properties['clarifications'] ?? null;
+
+        if (is_array($clarificationsSchema)
+            && is_array($clarificationsSchema['items']['properties']['options']['items']['properties']['state_patch']['properties'] ?? null)
+        ) {
+            $clarificationsSchema['items']['properties']['options']['items']['properties']['state_patch']['properties'] = $this->collapseDuplicatedStateFilterProps(
+                $clarificationsSchema['items']['properties']['options']['items']['properties']['state_patch']['properties'],
+                'filters',
+            );
+            $properties['clarifications'] = $clarificationsSchema;
         }
 
         $uiPatchSchema = $properties['ui_patch'] ?? null;

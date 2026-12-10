@@ -3188,6 +3188,129 @@ final class GeminiAiDriverTest extends TestCase
         $this->assertArrayNotHasKey('responseJsonSchema', $recorded[14][0]->data()['generationConfig'] ?? []);
     }
 
+    public function test_query_schema_simplification_collapses_clarifications_state_patch_filter_trees(): void
+    {
+        Http::fake([
+            '*' => Http::response([
+                'candidates' => [[
+                    'finishReason' => 'STOP',
+                    'content' => ['parts' => [[
+                        'text' => json_encode([
+                            'explanation' => 'Filtered paid orders.',
+                            'proposed_state' => ['filters' => ['status' => 'paid']],
+                            'confidence' => 0.9,
+                            'ambiguities' => [],
+                            'clarifications' => [],
+                        ], JSON_THROW_ON_ERROR),
+                    ]]],
+                ]],
+            ], 200),
+        ]);
+
+        $wideClarificationSchema = new AiTableSchema(
+            tableName: 'orders',
+            schemaHash: 'clar_wide_hash',
+            locale: 'en',
+            timezone: 'UTC',
+            currentDate: '2026-12-10',
+            searchEnabled: true,
+            structuredSearch: false,
+            searchMaxLength: 100,
+            columns: [
+                ['key' => 'order_number', 'label' => 'Order #', 'type' => 'text'],
+                ['key' => 'amount_cents', 'label' => 'Amount', 'type' => 'money'],
+            ],
+            sortableColumns: ['order_number', 'amount_cents'],
+            maxSortColumns: 2,
+            filters: [
+                [
+                    'key' => 'status',
+                    'label' => 'Status',
+                    'type' => 'select',
+                    'options' => [
+                        ['value' => 'pending', 'label' => 'Pending'],
+                        ['value' => 'paid', 'label' => 'Paid'],
+                    ],
+                ],
+                [
+                    'key' => 'amount_cents',
+                    'label' => 'Amount',
+                    'type' => 'number_range',
+                ],
+                [
+                    'key' => 'qb',
+                    'label' => 'Advanced',
+                    'type' => 'query_builder',
+                    'fields' => [['key' => 'order_number'], ['key' => 'amount_cents']],
+                ],
+            ],
+            tabs: [['key' => 'all', 'label' => 'All']],
+            filterPresets: [['key' => 'vip', 'label' => 'VIP']],
+            groupByOptions: [],
+            viewModes: [],
+            perPageOptions: [10, 25],
+            queryEnabled: true,
+            clarificationChipsEnabled: true,
+        );
+
+        $emptyClarificationSchema = new AiTableSchema(
+            tableName: 'empty_clar',
+            schemaHash: 'clar_empty_hash',
+            locale: 'en',
+            timezone: 'UTC',
+            currentDate: '2026-12-10',
+            searchEnabled: false,
+            structuredSearch: false,
+            searchMaxLength: 100,
+            columns: [],
+            sortableColumns: [],
+            maxSortColumns: 1,
+            filters: [],
+            tabs: [],
+            filterPresets: [],
+            groupByOptions: [],
+            viewModes: [],
+            perPageOptions: [10],
+            queryEnabled: false,
+            clarificationChipsEnabled: true,
+        );
+
+        $driver = new GeminiAiDriver(apiKey: 'secret-clar-fsm-key');
+        $driver->translateQuery(new AiQueryRequest(
+            tableName: 'orders',
+            prompt: 'orders over 500',
+            schema: $wideClarificationSchema,
+            currentState: [],
+            mergeMode: 'merge',
+            maxOutputTokens: 1024,
+        ));
+        $driver->translateQuery(new AiQueryRequest(
+            tableName: 'empty_clar',
+            prompt: 'orders',
+            schema: $emptyClarificationSchema,
+            currentState: [],
+            mergeMode: 'merge',
+            maxOutputTokens: 512,
+        ));
+
+        $recorded = Http::recorded();
+        $this->assertCount(2, $recorded);
+
+        $sentSchema = $recorded[0][0]->data()['generationConfig']['responseJsonSchema'] ?? [];
+        $this->assertSchemaHasNoPrunedKeywords($sentSchema);
+
+        $statePatchProps = $sentSchema['properties']['clarifications']['items']['properties']['options']['items']['properties']['state_patch']['properties'] ?? [];
+        $this->assertSame(['type' => 'object'], $statePatchProps['filters'] ?? null);
+        $this->assertSame(['type' => 'array'], $statePatchProps['sort'] ?? null);
+        $this->assertSame(['type' => 'array', 'items' => ['type' => 'string']], $statePatchProps['filter_presets'] ?? null);
+        $this->assertArrayHasKey('search', $statePatchProps);
+        $this->assertArrayHasKey('tab', $statePatchProps);
+
+        $emptyBodyJson = $recorded[1][0]->body();
+        $this->assertStringContainsString('"properties":{}', $emptyBodyJson);
+        $this->assertStringNotContainsString('"properties":[]', $emptyBodyJson);
+    }
+
     /**
      * @param  array<string, mixed>  $schema
      */

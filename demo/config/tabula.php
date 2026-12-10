@@ -440,6 +440,14 @@ return [
             'read_only_transaction' => true,
         ],
         'voice_max_duration_seconds' => 30,
+        'value_hints' => [
+            'max_values' => 12,
+            'ttl_seconds' => 900,
+            'min_occurrences' => 2,
+        ],
+        'clarification_chips' => [
+            'confidence_threshold' => 0.6,
+        ],
         'prompt_library' => [
             'driver' => env('TABULA_AI_PROMPT_LIBRARY_DRIVER', 'database'),
             'allow_shared_prompts' => true,

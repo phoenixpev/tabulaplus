@@ -80,6 +80,7 @@ use Tabula\Imports\ImportColumn;
 use Tabula\Imports\ImportConfig;
 use Tabula\Query\TableExecutionResult;
 use Tabula\Query\TableQueryEngine;
+use Tabula\Search\SearchQueryApplier;
 use Tabula\Security\PolicyResolver;
 use Tabula\Support\Bcp47Locale;
 use Tabula\Support\ContainerConfig;
@@ -113,10 +114,14 @@ final class AiSchemaSanitizer
     public function __construct(
         private readonly ?AiCompareRowsSettingsResolver $compareSettingsResolver = null,
         private readonly ?AiPrefillSchemaBuilder $prefillSchemaBuilder = null,
+        private readonly ?AiUnitGroundingResolver $unitGroundingResolver = null,
+        private readonly ?AiValueHintResolver $valueHintResolver = null,
     ) {}
 
     public static function flushRequestCache(?Request $request = null): void
     {
+        AiValueHintResolver::flushRequestCache($request);
+
         if ($request === null) {
             self::$requestSchemaCache = null;
             self::$requestEditableColumnsCache = null;
@@ -248,6 +253,14 @@ final class AiSchemaSanitizer
 
         $viewNavigationEnabled = $resolvedQueryEnabled && $aiConfig->allowsViewNavigation();
 
+        $unitGroundingEnabled = $aiConfig->allowsUnitGrounding()
+            && PolicyResolver::authorizeAi($aiConfig, 'unit_grounding', $table, $config, $request);
+        $valueHintsEnabled = $aiConfig->allowsValueHints()
+            && PolicyResolver::authorizeAi($aiConfig, 'value_hints', $table, $config, $request);
+        $clarificationChipsEnabled = $resolvedQueryEnabled
+            && $aiConfig->allowsClarificationChips()
+            && PolicyResolver::authorizeAi($aiConfig, 'clarification_chips', $table, $config, $request);
+
         $cacheKey = implode("\0", [
             $baseCacheKey,
             $currentDate,
@@ -271,6 +284,13 @@ final class AiSchemaSanitizer
             json_encode($linkedTables, JSON_THROW_ON_ERROR),
             implode(',', $sanitizedClientLinkedTables),
             (string) ContainerConfig::int('tabula.charts.max_buckets', 60, min: 1),
+            $unitGroundingEnabled ? 'ug1' : 'ug0',
+            $valueHintsEnabled ? 'vh1' : 'vh0',
+            $clarificationChipsEnabled ? 'cc1' : 'cc0',
+            (string) $aiConfig->getMaxValueHints(),
+            (string) $aiConfig->getValueHintMinOccurrences(),
+            (string) $aiConfig->getValueHintCacheTtlSeconds(),
+            (string) $aiConfig->getClarificationConfidenceThreshold(),
         ]);
 
         $bucket = self::$requestSchemaCache[$request] ?? [];
@@ -297,6 +317,8 @@ final class AiSchemaSanitizer
         $visibleColumnMap = [];
         /** @var list<Column<mixed>> $chartCandidateColumns */
         $chartCandidateColumns = [];
+        /** @var list<Column<mixed>> $hintCandidates */
+        $hintCandidates = [];
 
         foreach ($builder->columns() as $column) {
             if (! $column->isVisible($request)) {
@@ -333,6 +355,23 @@ final class AiSchemaSanitizer
 
             if ($column->getUnit() !== null) {
                 $entry['unit'] = $column->getUnit();
+            }
+
+            if ($unitGroundingEnabled) {
+                $grounding = $this->unitGroundingResolver()->resolve($column);
+                if ($grounding !== null) {
+                    $cc = $grounding['currency_column'] ?? null;
+
+                    if (is_string($cc) && (
+                        isset($excludedColumns[$cc])
+                        || isset($sensitiveKeys[$cc])
+                        || TableQueryEngine::matchesSensitiveTarget($cc, $sensitiveAttributes)
+                    )) {
+                        unset($grounding['currency_column']);
+                    }
+
+                    $entry = array_merge($entry, $grounding);
+                }
             }
 
             if ($columnVisibilityEnabled) {
@@ -394,6 +433,24 @@ final class AiSchemaSanitizer
             if ($chartComposerEnabled) {
                 $chartCandidateColumns[] = $column;
             }
+
+            if ($valueHintsEnabled
+                && count($hintCandidates) < AiValueHintResolver::HARD_MAX_COLUMNS
+                && AiValueHintResolver::isEligibleColumn($column, $sensitiveKeys, $sensitiveAttributes, $excludedColumns, $request)
+            ) {
+                $hintCandidates[] = $column;
+            }
+        }
+
+        if ($valueHintsEnabled && $hintCandidates !== []) {
+            $hints = $this->valueHintResolver()->resolve($table, $config, $aiConfig, $hintCandidates, $builder, $request);
+
+            foreach ($columns as &$entry) {
+                if (isset($hints[$entry['key']])) {
+                    $entry['value_hints'] = $hints[$entry['key']];
+                }
+            }
+            unset($entry);
         }
 
         $columnSets = [];
@@ -773,6 +830,20 @@ final class AiSchemaSanitizer
             $hashPayload['allow_series_breakdown'] = $allowSeriesBreakdown;
         }
 
+        if ($unitGroundingEnabled) {
+            $hashPayload['unit_grounding_enabled'] = true;
+        }
+
+        if ($valueHintsEnabled) {
+            $hashPayload['value_hints_enabled'] = true;
+        }
+
+        if ($clarificationChipsEnabled) {
+            $hashPayload['clarification_chips_enabled'] = true;
+            $hashPayload['max_clarifications'] = AiClarificationResolver::MAX_QUESTIONS;
+            $hashPayload['clarification_confidence_threshold'] = $aiConfig->getClarificationConfidenceThreshold();
+        }
+
         $schemaHash = hash('sha256', json_encode($hashPayload, JSON_THROW_ON_ERROR));
 
         $schema = new AiTableSchema(
@@ -833,6 +904,11 @@ final class AiSchemaSanitizer
             allowedChartTypes: $allowedChartTypes,
             maxChartBuckets: $maxChartBuckets,
             allowSeriesBreakdown: $allowSeriesBreakdown,
+            unitGroundingEnabled: $unitGroundingEnabled,
+            valueHintsEnabled: $valueHintsEnabled,
+            clarificationChipsEnabled: $clarificationChipsEnabled,
+            maxClarifications: AiClarificationResolver::MAX_QUESTIONS,
+            clarificationConfidenceThreshold: $aiConfig->getClarificationConfidenceThreshold(),
         );
 
         $bucket = self::$requestSchemaCache[$request] ?? [];
@@ -840,6 +916,30 @@ final class AiSchemaSanitizer
         self::$requestSchemaCache[$request] = $bucket;
 
         return $schema;
+    }
+
+    private function unitGroundingResolver(): AiUnitGroundingResolver
+    {
+        return $this->unitGroundingResolver ?? new AiUnitGroundingResolver;
+    }
+
+    private function valueHintResolver(): AiValueHintResolver
+    {
+        if ($this->valueHintResolver !== null) {
+            return $this->valueHintResolver;
+        }
+
+        $container = Container::getInstance();
+
+        if ($container->bound(AiValueHintResolver::class)) {
+            return $container->make(AiValueHintResolver::class);
+        }
+
+        $engine = $container->bound(TableQueryEngine::class)
+            ? $container->make(TableQueryEngine::class)
+            : new TableQueryEngine(new SearchQueryApplier);
+
+        return new AiValueHintResolver($engine);
     }
 
     /**
@@ -2464,6 +2564,12 @@ final class AiSchemaSanitizer
             $entry['min'] = $schema['min'] ?? null;
             $entry['max'] = $schema['max'] ?? null;
             $entry['step'] = $schema['step'] ?? null;
+
+            $multiplier = $filter->getMultiplier();
+
+            if ($multiplier !== 1 && $multiplier !== 1.0) {
+                $entry['multiplier'] = $multiplier;
+            }
         } elseif ($filter instanceof DateRangeFilter) {
             $entry['presets'] = is_array($schema['presets'] ?? null) ? $schema['presets'] : [];
         } elseif ($filter instanceof HasRelationFilter) {

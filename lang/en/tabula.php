@@ -1103,6 +1103,8 @@ return [
         'prompts_share_with_team' => 'Share with team',
         'prompts_saved_notice' => 'Prompt saved to library.',
         'prompts_deleted_notice' => 'Prompt removed from library.',
+        'clarification_group_label' => 'Clarify your request',
+        'clarification_ready' => 'Clarification options available.',
     ],
 
     'compare' => [
