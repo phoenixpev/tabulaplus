@@ -136,7 +136,7 @@ Route::table('/demo/teams/{team:slug}/orders', OrdersTable::class)
 - `name(string $prefix)` — overrides default prefix `"tables.{$table->name()}"`.
 - `middleware(array|string $middleware)` — appends route middleware on top of `config('tabula.routing.middleware', ['web'])`.
 - `endpointMiddleware(string $endpoint, array|string $middleware)` — adds middleware to a single named endpoint (e.g., `'export'`).
-- `only(array $endpoints)` / `except(array $endpoints)` — restrict registered endpoints; shorthand helpers: `withoutSet()`, `withoutActions()`, `withoutExports()`, `withoutImports()`, `withoutAi()`, `withoutChangeHistory()`, `withoutFrozenSnapshots()`.
+- `only(array $endpoints)` / `except(array $endpoints)` — restrict registered endpoints; shorthand helpers: `withoutSet()`, `withoutActions()`, `withoutExports()`, `withoutImports()`, `withoutReveal()`, `withoutAi()`, `withoutChangeHistory()`, `withoutFrozenSnapshots()`.
 - `where(array|string $name, ?string $expression = null)`, `domain(?string $domain)`, `scopeBindings(bool $enabled = true)`.
 - `withPage(string $component, ?Closure $props = null, ?string $propKey = null)` — switches to Mode B and merges extra Inertia props alongside the serialized table payload (`propKey` defaults to `TableConfig::inertiaPropName()`, or `"{$table->name()}Table"`).
 - `prefill(TablePrefill|Closure $prefill)` — binds route-level initial query/row/draft state (see [Pre-Filled Tables](05-actions-selection-and-prefill.md#pre-filled-tables-tableprefill)).
@@ -154,6 +154,8 @@ Every mounted `Route::table('/orders', OrdersTable::class)` registers the follow
 | `get` | `GET {uri}` (Mode A) or `GET {uri}/data` (Mode B) | `TableGetController` (throttled via `guardrails()->throttle()`) |
 | `embed` | `GET {uri}/embed` | `TableEmbedController` (signed public read-only embeds) |
 | `set` | `POST {uri}/set` | `TableSetController` (mutations, views, snapshots, brief copy audit, locks, reorder, summaries) |
+| `reveal` | `POST {uri}/reveal` | `TableRevealController@reveal` (break-glass PII unmasking with justification, step-up auth, quota & audit; `tabula.routing.reveal_throttle`; disabled via `withoutReveal()`) |
+| `reveal.copy` | `POST {uri}/reveal/copy` | `TableRevealController@copy` (audited break-glass copy logging via `TableSensitiveValueCopied`; `tabula.routing.reveal_copy_throttle`; disabled via `withoutReveal()`) |
 | `lock.release` | `POST {uri}/lock/release` | `TableLockController@release` (CSRF-stripped for `navigator.sendBeacon` + signed URL) |
 | `action` | `POST {uri}/action` | `TableActionController@store` (row/bulk/table/detail/undo actions) |
 | `action.preview` | `POST {uri}/action/preview` | `TableActionController@preview` (read-only bulk dry-run impact preview; `tabula.routing.action_preview_throttle`) |
@@ -202,7 +204,7 @@ Every mounted `Route::table('/orders', OrdersTable::class)` registers the follow
 | `frozen_snapshots.export` | `POST {uri}/frozen-snapshots/{snapshotId}/export` | `TableFrozenSnapshotController@export` (stream CSV/XLSX/PDF of verified snapshot; `export_throttle`) |
 | `frozen_snapshots.diff` | `GET {uri}/frozen-snapshots/{snapshotId}/diff` | `TableFrozenSnapshotController@diff` (frozen-vs-live row & summary delta; `frozen_snapshot_read_throttle`) |
 | `frozen_snapshots.destroy` | `DELETE {uri}/frozen-snapshots/{snapshotId}` | `TableFrozenSnapshotController@destroy` (`423 Locked` while under retention hold; `frozen_snapshot_capture_throttle`) |
-| `scoped.*` | `{uri}/scoped/{scope}/...` | `TableSubTableController` mirrors `get`, `set`, `lock.release`, `tree.children`, `action`, `action.preview`, `action.modal`, `action.status`, `export*`, `import*`, `filter.options`, `row.details`, `row.history`, `row.history.snapshot`, `row.history.revert`, `ai.query`, `ai.chart_resolve`, `ai.summarize`, `ai.import_assist`, `ai.action.propose`, `ai.action.items`, `ai.batch_edits`, `ai.conditional_formatting`, `ai.formula`, `ai.saved_views`, `ai.quick_create`, `ai.investigate`, `ai.what_if`, `ai.approval_triage`, `ai.diagnose`, `ai.prompts.*`, `frozen_snapshots.*` |
+| `scoped.*` | `{uri}/scoped/{scope}/...` | `TableSubTableController` mirrors `get`, `set`, `reveal`, `reveal.copy`, `lock.release`, `tree.children`, `action`, `action.preview`, `action.modal`, `action.status`, `export*`, `import*`, `filter.options`, `row.details`, `row.history`, `row.history.snapshot`, `row.history.revert`, `ai.query`, `ai.chart_resolve`, `ai.summarize`, `ai.import_assist`, `ai.action.propose`, `ai.action.items`, `ai.batch_edits`, `ai.conditional_formatting`, `ai.formula`, `ai.saved_views`, `ai.quick_create`, `ai.investigate`, `ai.what_if`, `ai.approval_triage`, `ai.diagnose`, `ai.prompts.*`, `frozen_snapshots.*` |
 
 </details>
 

@@ -69,6 +69,9 @@ export { default as DataTableContent } from '@tabula/components/DataTableContent
 export const TableActionModal = defineAsyncComponent(
     () => import('@tabula/components/TableActionModal.vue'),
 )
+export const TableBreakGlassRevealModal = defineAsyncComponent(
+    () => import('@tabula/components/TableBreakGlassRevealModal.vue'),
+)
 export const TableActionDryRunPreview = defineAsyncComponent(
     () => import('@tabula/components/TableActionDryRunPreview.vue'),
 )

@@ -73,6 +73,7 @@ use Tabula\History\ChangeHistorySerializer;
 use Tabula\Routing\SubTableScopeToken;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
+use Tabula\Security\BreakGlass\BreakGlassRevealConfig;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Security\RowLockManager;
@@ -270,9 +271,18 @@ final class TablePayloadSerializer
         ));
 
         $colSig = '';
+        $breakGlassSig = '';
 
         foreach ($visibleColumns as $col) {
             $colSig .= spl_object_id($col).',';
+            $comp = $col->getComponent();
+
+            if ($comp instanceof MaskedTextCell && $comp->isBreakGlassEnabled()) {
+                $bgConfig = $comp->getBreakGlassConfig();
+                $bgAllowed = $bgConfig !== null
+                    && PolicyResolver::authorizeBreakGlassRevealForSchema($bgConfig, $table, $config, $request, $col);
+                $breakGlassSig .= $col->getKey().':'.($bgAllowed ? '1' : '0').',';
+            }
         }
 
         $filterSig = '';
@@ -339,6 +349,7 @@ final class TablePayloadSerializer
             $state->timezone,
             app()->getLocale(),
             $colSig,
+            $breakGlassSig,
             $filterSig,
             $asyncFilterHash,
             $endpoint === 'embed' ? 'embed' : '',
@@ -465,6 +476,15 @@ final class TablePayloadSerializer
                     $schema['columns'],
                     static fn (mixed $col): bool => is_array($col) && ! isset($sensitiveKeys[(string) ($col['key'] ?? '')]),
                 ));
+            }
+
+            if (is_array($schema['columns'] ?? null)) {
+                foreach ($schema['columns'] as &$colSchema) {
+                    if (is_array($colSchema) && is_array($colSchema['component']['props'] ?? null)) {
+                        unset($colSchema['component']['props']['break_glass']);
+                    }
+                }
+                unset($colSchema);
             }
 
             if ($sensitiveKeys !== [] && is_array($schema['column_groups'] ?? null)) {
@@ -678,6 +698,7 @@ final class TablePayloadSerializer
                     'saved_views' => false,
                     'shared_views' => false,
                     'component_interactions' => false,
+                    'break_glass_reveal' => false,
                     'precognition' => false,
                     'batch_cell_editing' => false,
                     'context_menu' => false,
@@ -944,6 +965,8 @@ final class TablePayloadSerializer
             'filter_options' => null,
             'row_details' => null,
             'tree_children' => null,
+            'reveal' => null,
+            'reveal_copy' => null,
             'scoped' => null,
             'ai_route' => null,
             'ai_query' => null,
@@ -1131,14 +1154,28 @@ final class TablePayloadSerializer
         $rowComponent = $table->rowComponent();
 
         $hasInteractions = $rowComponent !== null && $rowComponent->interactions() !== [];
+        $hasBreakGlassReveal = false;
         $columnSchemas = [];
         $visibleColumnKeys = [];
 
         foreach ($visibleColumns as $column) {
             $visibleColumnKeys[] = $column->getKey();
-            $columnSchemas[] = $column->toSchema($request);
+            $colSchema = $column->toSchema($request);
+            $comp = $column->getComponent();
 
-            if ($column->getComponent()->interactions() !== []) {
+            if ($comp instanceof MaskedTextCell && $comp->isBreakGlassEnabled()) {
+                $bgConfig = $comp->getBreakGlassConfig();
+
+                if ($bgConfig !== null && PolicyResolver::authorizeBreakGlassRevealForSchema($bgConfig, $table, $config, $request, $column)) {
+                    $hasBreakGlassReveal = true;
+                } elseif (is_array($colSchema['component']['props'] ?? null)) {
+                    unset($colSchema['component']['props']['break_glass']);
+                }
+            }
+
+            $columnSchemas[] = $colSchema;
+
+            if ($comp->interactions() !== []) {
                 $hasInteractions = true;
             }
         }
@@ -1709,6 +1746,7 @@ final class TablePayloadSerializer
             'saved_views' => $savedViewsEnabled,
             'shared_views' => $sharedViewsEnabled,
             'component_interactions' => $hasInteractions,
+            'break_glass_reveal' => $hasBreakGlassReveal,
             'precognition' => true,
             'batch_cell_editing' => $config->allowsBatchCellEditing(),
             'row_pinning' => $config->allowsRowPinning(),
@@ -2575,6 +2613,7 @@ final class TablePayloadSerializer
         }
 
         $interactionAuthManyMaps = [];
+        $breakGlassAuthManyMaps = [];
 
         foreach ($context->visibleColumns as $column) {
             if ($column instanceof FormulaColumn) {
@@ -2582,8 +2621,17 @@ final class TablePayloadSerializer
             }
 
             $colKey = $column->getKey();
+            $component = $column->getComponent();
 
-            foreach ($column->getComponent()->interactions() as $interaction) {
+            if ($component instanceof MaskedTextCell && $component->isBreakGlassEnabled()) {
+                $bgConfig = $component->getBreakGlassConfig();
+
+                if ($bgConfig !== null && $bgConfig->hasAuthorizeMany()) {
+                    $breakGlassAuthManyMaps[$colKey] = $bgConfig->evaluateAuthorizeMany($request, $pageModels);
+                }
+            }
+
+            foreach ($component->interactions() as $interaction) {
                 if ($interaction->hasAuthorizeMany()) {
                     $interactionAuthManyMaps[$colKey][$interaction->getName()] = $interaction->evaluateAuthorizeMany($request, $pageModels);
                 }
@@ -2625,6 +2673,7 @@ final class TablePayloadSerializer
             bulkActions: $bulkActions,
             actionAuthManyMaps: $actionAuthManyMaps,
             interactionAuthManyMaps: $interactionAuthManyMaps,
+            breakGlassAuthManyMaps: $breakGlassAuthManyMaps,
             rowComponent: $rowComponent,
             rowLockMap: $rowLockMap,
             broadcastEnabled: $broadcastEnabled,
@@ -2653,6 +2702,7 @@ final class TablePayloadSerializer
      * @param  list<Action<mixed>>  $bulkActions
      * @param  array<string, array<string|int, bool>>  $actionAuthManyMaps
      * @param  array<string, array<string, array<string|int, bool>>>  $interactionAuthManyMaps
+     * @param  array<string, array<string|int, bool>>  $breakGlassAuthManyMaps
      * @param  RowComponent<mixed>|null  $rowComponent
      * @param  array<string, array{user_id: string|int, name: string, expires_at: string}|null>|null  $rowLockMap
      * @return array{
@@ -2674,6 +2724,8 @@ final class TablePayloadSerializer
      *         key: string,
      *         component: CellComponent<mixed>,
      *         interactions: list<array{interaction: ComponentInteraction<mixed>, name: string, batchMap: array<string|int, bool>|null}>,
+     *         breakGlass: BreakGlassRevealConfig|null,
+     *         breakGlassBatchMap: array<string|int, bool>|null,
      *     }>,
      *     selectionConfig: SelectionConfig|null,
      *     rowSelectionEnabled: bool,
@@ -2707,6 +2759,7 @@ final class TablePayloadSerializer
         ?bool $broadcastEnabled = null,
         ?TreeExecutionState $treeState = null,
         bool $includeEagerDetails = true,
+        array $breakGlassAuthManyMaps = [],
     ): array {
         $columns = [];
 
@@ -2733,6 +2786,10 @@ final class TablePayloadSerializer
                 'key' => $colKey,
                 'component' => $component,
                 'interactions' => $colInteractions,
+                'breakGlass' => ($component instanceof MaskedTextCell && $component->isBreakGlassEnabled())
+                    ? $component->getBreakGlassConfig()
+                    : null,
+                'breakGlassBatchMap' => $breakGlassAuthManyMaps[$colKey] ?? null,
             ];
         }
 
@@ -2837,6 +2894,8 @@ final class TablePayloadSerializer
      *         key: string,
      *         component: CellComponent<mixed>,
      *         interactions: list<array{interaction: ComponentInteraction<mixed>, name: string, batchMap: array<string|int, bool>|null}>,
+     *         breakGlass: BreakGlassRevealConfig|null,
+     *         breakGlassBatchMap: array<string|int, bool>|null,
      *     }>,
      *     selectionConfig: SelectionConfig|null,
      *     rowSelectionEnabled: bool,
@@ -2916,6 +2975,15 @@ final class TablePayloadSerializer
 
                 if ($authorized) {
                     $allowedColInteractions[] = $intMeta['name'];
+                }
+            }
+
+            if ($colMeta['breakGlass'] instanceof BreakGlassRevealConfig) {
+                $bgAuthorized = $this->resolveBatchAuthorization($colMeta['breakGlassBatchMap'], $rawKey, $encodedKey)
+                    ?? PolicyResolver::authorizeBreakGlassReveal($colMeta['breakGlass'], $table, $config, $request, $row, $column);
+
+                if ($bgAuthorized) {
+                    $allowedColInteractions[] = 'break_glass_reveal';
                 }
             }
 

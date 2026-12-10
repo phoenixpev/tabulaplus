@@ -51,6 +51,9 @@ import TableToolbar from '@tabula/components/TableToolbar.vue'
 import TableUndoToast from '@tabula/components/TableUndoToast.vue'
 
 const TableActionModal = defineAsyncComponent(() => import('@tabula/components/TableActionModal.vue'))
+const TableBreakGlassRevealModal = defineAsyncComponent(
+    () => import('@tabula/components/TableBreakGlassRevealModal.vue'),
+)
 const TableBatchEditBar = defineAsyncComponent(() => import('@tabula/components/TableBatchEditBar.vue'))
 const TableFilters = defineAsyncComponent(() => import('@tabula/components/TableFilters.vue'))
 const TableManagedModal = defineAsyncComponent(() => import('@tabula/components/TableManagedModal.vue'))
@@ -159,6 +162,7 @@ provideTabulaCellEnv({
     dirtyCells: tableState.dirtyCells,
     stageCellChange: tableState.stageCellChange,
     revertCellChange: tableState.revertCellChange,
+    breakGlass: tableState.breakGlass,
 })
 
 const rootRef = useTemplateRef<HTMLElement>('rootEl')
@@ -203,6 +207,9 @@ const hasOpenedChangeHistoryDrawer = shallowRef(tableState.changeHistory.activeR
 const hasOpenedActionModal = shallowRef(
     tableState.pendingInteractionConfirm.value !== null ||
         tableState.pendingActionDialog.value !== null,
+)
+const hasOpenedBreakGlassModal = shallowRef(
+    tableState.breakGlass.pendingRequest.value !== null,
 )
 const hasOpenedAiActionConfirm = shallowRef(tableState.ai.actionProposal.value !== null)
 const hasOpenedManagedModal = shallowRef(tableState.managedModal.value !== null)
@@ -256,6 +263,16 @@ watch(
     (isOpen) => {
         if (isOpen) {
             hasOpenedActionModal.value = true
+        }
+    },
+    { flush: 'sync' },
+)
+
+watch(
+    () => tableState.breakGlass.pendingRequest.value !== null,
+    (isOpen) => {
+        if (isOpen) {
+            hasOpenedBreakGlassModal.value = true
         }
     },
     { flush: 'sync' },
@@ -1721,6 +1738,11 @@ function onRootKeydown(event: KeyboardEvent): void {
                 <slot name="action-dry-run-preview" v-bind="slotProps" />
             </template>
         </TableActionModal>
+        <TableBreakGlassRevealModal
+            v-if="hasOpenedBreakGlassModal"
+            :table="tableState"
+            :ui="effectiveUi"
+        />
         <slot
             v-if="slots['ai-action-confirm-modal']"
             name="ai-action-confirm-modal"

@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Tabula\Http\Controllers;
 
+use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
 use Tabula\Exceptions\InvalidScopeTokenException;
 use Tabula\Routing\ScopedTableResolver;
@@ -34,6 +36,7 @@ final class TableSubTableController
         private readonly ?TableAiCompoundController $aiCompoundController = null,
         private readonly ?TableChangeHistoryController $changeHistoryController = null,
         private readonly ?TableFrozenSnapshotController $frozenSnapshotController = null,
+        private readonly ?TableRevealController $revealController = null,
     ) {}
 
     public function get(Request $request): Response
@@ -163,6 +166,44 @@ final class TableSubTableController
                 return $controller->handleForTable($table, $request);
             },
         );
+    }
+
+    public function reveal(Request $request): Response
+    {
+        return $this->dispatchReveal(
+            $request,
+            fn (AbstractTable $table): Response => $this->resolveRevealController()->handleRevealForTable($table, $request),
+        );
+    }
+
+    public function revealCopy(Request $request): Response
+    {
+        return $this->dispatchReveal(
+            $request,
+            fn (AbstractTable $table): Response => $this->resolveRevealController()->handleCopyForTable($table, $request),
+        );
+    }
+
+    /**
+     * @param  callable(AbstractTable<mixed>): Response  $handler
+     */
+    private function dispatchReveal(Request $request, callable $handler): Response
+    {
+        try {
+            $response = $this->dispatch($request, $handler);
+        } catch (AuthorizationException) {
+            $response = response()->json([
+                'message' => trans('tabula::tabula.errors.unauthorized'),
+                'code' => 'unauthorized',
+            ], 403);
+        } catch (NotFoundHttpException) {
+            $response = response()->json([
+                'message' => trans('tabula::tabula.errors.not_found'),
+                'code' => 'not_found',
+            ], 404);
+        }
+
+        return TableRevealController::applyNoStoreHeaders($response);
     }
 
     public function lockRelease(Request $request): Response
@@ -444,6 +485,11 @@ final class TableSubTableController
     private function resolveFrozenSnapshotController(): TableFrozenSnapshotController
     {
         return $this->frozenSnapshotController ?? Container::getInstance()->make(TableFrozenSnapshotController::class);
+    }
+
+    private function resolveRevealController(): TableRevealController
+    {
+        return $this->revealController ?? Container::getInstance()->make(TableRevealController::class);
     }
 
     /**

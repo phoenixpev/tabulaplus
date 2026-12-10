@@ -15,6 +15,7 @@ import type {
     TableIconName,
     TabulaFormatters,
     TabulaIconEntry,
+    UseBreakGlassRevealReturn,
 } from '../types/components'
 import type { TableSchema } from '../types/schema'
 
@@ -80,6 +81,7 @@ export interface TabulaCellEnvironment {
               validateOnly?: string[],
           ) => Promise<boolean>)
         | undefined
+    breakGlass?: UseBreakGlassRevealReturn | undefined
 }
 
 export type TabulaCellEnvironmentInput = Omit<
