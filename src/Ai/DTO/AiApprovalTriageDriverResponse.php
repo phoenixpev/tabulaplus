@@ -21,6 +21,7 @@ final readonly class AiApprovalTriageDriverResponse
         public array $filterChips = [],
         public ?AiTokenUsage $usage = null,
         public ?string $model = null,
+        public bool $schemaFallback = false,
     ) {}
 
     /**

@@ -22,6 +22,7 @@ final readonly class AiQuickCreateDriverResponse
         public array $warnings = [],
         public ?AiTokenUsage $usage = null,
         public ?string $model = null,
+        public bool $schemaFallback = false,
     ) {}
 
     /**

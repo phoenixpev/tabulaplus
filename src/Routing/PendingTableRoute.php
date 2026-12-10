@@ -274,6 +274,7 @@ final class PendingTableRoute
         $aiDiagnoseUri = $baseUri === '' ? 'ai/diagnose' : "{$baseUri}/ai/diagnose";
         $aiPromptsUri = $baseUri === '' ? 'ai/prompts' : "{$baseUri}/ai/prompts";
         $aiPromptItemUri = "{$aiPromptsUri}/{promptId}";
+        $aiFeedbackUri = $baseUri === '' ? 'ai/feedback' : "{$baseUri}/ai/feedback";
         $scopedUri = $baseUri === '' ? 'scoped/{scope}' : "{$baseUri}/scoped/{scope}";
 
         $enabled = $this->resolveEnabledEndpoints();
@@ -327,6 +328,7 @@ final class PendingTableRoute
             $aiDiagnoseUri,
             $aiPromptsUri,
             $aiPromptItemUri,
+            $aiFeedbackUri,
             $scopedUri,
             $getThrottle,
             $aiThrottle,
@@ -586,6 +588,12 @@ final class PendingTableRoute
                 $endpoints['ai.prompts.destroy'] = (string) $aiPromptsDestroyRoute->getName();
             }
 
+            if ($enabled['ai.feedback']) {
+                $aiFeedbackRoute = $this->router->post($aiFeedbackUri, [TableAiController::class, 'feedback'])->name('ai.feedback');
+                $this->applyRouteOptions($aiFeedbackRoute, 'ai.feedback', $getThrottle, $aiThrottle);
+                $endpoints['ai.feedback'] = (string) $aiFeedbackRoute->getName();
+            }
+
             $this->registerScopedRoutes($scopedUri, $enabled, $getThrottle, $aiThrottle, $endpoints);
         });
 
@@ -662,6 +670,7 @@ final class PendingTableRoute
             'scoped.ai.prompts.store' => ['post', "{$scopedUri}/ai/prompts", 'aiPromptsStore'],
             'scoped.ai.prompts.update' => ['patch', "{$scopedUri}/ai/prompts/{promptId}", 'aiPromptsUpdate'],
             'scoped.ai.prompts.destroy' => ['delete', "{$scopedUri}/ai/prompts/{promptId}", 'aiPromptsDestroy'],
+            'scoped.ai.feedback' => ['post', "{$scopedUri}/ai/feedback", 'aiFeedback'],
         ];
 
         foreach ($definitions as $key => [$method, $uri, $actionMethod]) {
@@ -726,6 +735,7 @@ final class PendingTableRoute
             'ai.prompts.store' => true,
             'ai.prompts.update' => true,
             'ai.prompts.destroy' => true,
+            'ai.feedback' => true,
             'scoped.get' => true,
             'scoped.set' => true,
             'scoped.lock.release' => true,
@@ -766,6 +776,7 @@ final class PendingTableRoute
             'scoped.ai.prompts.store' => true,
             'scoped.ai.prompts.update' => true,
             'scoped.ai.prompts.destroy' => true,
+            'scoped.ai.feedback' => true,
         ];
 
         if ($this->only !== null) {
@@ -820,6 +831,7 @@ final class PendingTableRoute
             $enabled['ai.prompts.store'] = $aiPromptsGroupEnabled || in_array('ai.prompts.store', $this->only, true);
             $enabled['ai.prompts.update'] = $aiPromptsGroupEnabled || in_array('ai.prompts.update', $this->only, true);
             $enabled['ai.prompts.destroy'] = $aiPromptsGroupEnabled || in_array('ai.prompts.destroy', $this->only, true);
+            $enabled['ai.feedback'] = $aiGroupEnabled || in_array('ai.feedback', $this->only, true);
 
             $scopedEnabled = in_array('scoped', $this->only, true);
             $scopedAiWildcard = in_array('scoped.ai.*', $this->only, true);
@@ -949,6 +961,7 @@ final class PendingTableRoute
             'ai.prompts.store',
             'ai.prompts.update',
             'ai.prompts.destroy',
+            'ai.feedback',
         ] as $sub) {
             if (in_array($sub, $this->except, true)) {
                 $enabled[$sub] = false;
@@ -987,6 +1000,7 @@ final class PendingTableRoute
             $enabled['ai.prompts.store'] = false;
             $enabled['ai.prompts.update'] = false;
             $enabled['ai.prompts.destroy'] = false;
+            $enabled['ai.feedback'] = false;
             $enabled['scoped.ai.query'] = false;
             $enabled['scoped.ai.chart_resolve'] = false;
             $enabled['scoped.ai.summarize'] = false;
@@ -1007,6 +1021,7 @@ final class PendingTableRoute
             $enabled['scoped.ai.prompts.store'] = false;
             $enabled['scoped.ai.prompts.update'] = false;
             $enabled['scoped.ai.prompts.destroy'] = false;
+            $enabled['scoped.ai.feedback'] = false;
         }
 
         if (in_array('scoped.ai.*', $this->except, true)) {
@@ -1030,6 +1045,7 @@ final class PendingTableRoute
             $enabled['scoped.ai.prompts.store'] = false;
             $enabled['scoped.ai.prompts.update'] = false;
             $enabled['scoped.ai.prompts.destroy'] = false;
+            $enabled['scoped.ai.feedback'] = false;
         }
 
         if (in_array('scoped', $this->except, true)) {
@@ -1191,6 +1207,14 @@ final class PendingTableRoute
 
         if (in_array($endpoint, ['ai.action.items', 'scoped.ai.action.items'], true)) {
             $throttle = $this->resolveConfiguredThrottle('tabula.routing.ai_action_items_throttle', '60,1');
+
+            if ($throttle !== null) {
+                $route->middleware("throttle:{$throttle}");
+            }
+        }
+
+        if (in_array($endpoint, ['ai.feedback', 'scoped.ai.feedback'], true)) {
+            $throttle = $this->resolveConfiguredThrottle('tabula.routing.ai_feedback_throttle', '60,1');
 
             if ($throttle !== null) {
                 $route->middleware("throttle:{$throttle}");

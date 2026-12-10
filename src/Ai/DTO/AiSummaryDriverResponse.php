@@ -22,6 +22,7 @@ final readonly class AiSummaryDriverResponse
         public ?AiTokenUsage $usage = null,
         public ?string $model = null,
         public ?string $responseLocale = null,
+        public bool $schemaFallback = false,
     ) {}
 
     /**

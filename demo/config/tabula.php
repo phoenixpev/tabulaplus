@@ -533,6 +533,49 @@ return [
                 ],
             ],
         ],
+        /*
+        |----------------------------------------------------------------------
+        | Per-Capability Model Tiering (FEAT-48) — inert when all null/[]
+        |----------------------------------------------------------------------
+        */
+        'model_tiers' => [
+            'default' => env('TABULA_AI_MODEL_DEFAULT'),
+            'tiers' => [
+                'routing' => env('TABULA_AI_MODEL_ROUTING'),
+                'fast' => env('TABULA_AI_MODEL_FAST'),
+                'reasoning' => env('TABULA_AI_MODEL_REASONING'),
+            ],
+            'capabilities' => [],
+        ],
+        /*
+        |----------------------------------------------------------------------
+        | Telemetry Events & Optional Outcome Feedback (FEAT-48)
+        |----------------------------------------------------------------------
+        */
+        'telemetry' => [
+            'enabled' => (bool) env('TABULA_AI_TELEMETRY_ENABLED', false),
+            'feedback' => (bool) env('TABULA_AI_FEEDBACK_ENABLED', false),
+            'feedback_ttl_minutes' => 30,
+            'cache_store' => null,
+            'redact_prompts' => true,
+        ],
+        /*
+        |----------------------------------------------------------------------
+        | Golden Prompt Eval Harness (FEAT-48) — console only
+        |----------------------------------------------------------------------
+        */
+        'eval' => [
+            'path' => base_path('tabula/ai-evals'),
+            'default_dataset' => 'golden',
+            'max_cases' => 200,
+            'fail_on_regression' => true,
+            'thresholds' => [
+                'min_accuracy' => null,
+                'max_schema_fallback_rate' => null,
+                'max_p95_latency_ms' => null,
+                'max_total_tokens' => null,
+            ],
+        ],
         'drivers' => [
             'null' => [],
             'array' => [],
@@ -565,6 +608,7 @@ return [
         'ai_action_propose_throttle' => 20,
         'ai_action_items_throttle' => 60,
         'ai_approval_triage_throttle' => null,
+        'ai_feedback_throttle' => '60,1',
     ],
 
     /*

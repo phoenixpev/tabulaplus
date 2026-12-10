@@ -49,6 +49,7 @@ final readonly class AiQueryDriverResponse
         public ?array $proposedRowDrillDown = null,
         public ?array $chartProposal = null,
         public ?array $proposedClarifications = null,
+        public bool $schemaFallback = false,
     ) {
         if (is_string($uiPatch)) {
             $this->uiPatch = [];

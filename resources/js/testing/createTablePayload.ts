@@ -174,6 +174,7 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_value_hints: false,
         ai_clarification_chips: false,
         ai_dry_run_preview: false,
+        ai_feedback: false,
     }
 }
 
@@ -855,6 +856,7 @@ export function createTablePayload(
         ai_chart_resolve: '/tabula/test-table/ai/chart-resolve',
         ai_prompts: '/tabula/test-table/ai/prompts',
         ai_prompt_item: '/tabula/test-table/ai/prompts/{promptId}',
+        ai_feedback: null,
         ...(overrides.endpoints ?? {}),
     }
 

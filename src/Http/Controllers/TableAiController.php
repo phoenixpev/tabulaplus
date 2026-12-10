@@ -23,6 +23,7 @@ use Tabula\Ai\AiCompareRowsSettingsResolver;
 use Tabula\Ai\AiConfig;
 use Tabula\Ai\AiHistorySanitizer;
 use Tabula\Ai\AiImpactPreviewResolver;
+use Tabula\Ai\AiProposalFeedbackService;
 use Tabula\Ai\AiQueryProposalValidator;
 use Tabula\Ai\AiWhatIfSimulationValidator;
 use Tabula\Ai\Bridges\AiApprovalBridge;
@@ -76,6 +77,7 @@ final class TableAiController
         private readonly ?AiHistorySanitizer $historySanitizer = null,
         private readonly ?AiPromptLibraryService $promptLibraryService = null,
         private readonly ?AiImpactPreviewResolver $impactPreviewResolver = null,
+        private readonly ?AiProposalFeedbackService $proposalFeedback = null,
     ) {}
 
     public function query(Request $request): Response|Responsable
@@ -1739,6 +1741,70 @@ final class TableAiController
         } catch (AuthorizationException) {
             return $this->aiUnauthorizedResponse();
         }
+    }
+
+    public function feedback(Request $request): Response|Responsable
+    {
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->handleFeedbackForTable($table, $request),
+            checkContract: true,
+        );
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleFeedbackForTable(AbstractTable $table, Request $request): JsonResponse
+    {
+        return $this->executeAiAction($request, function () use ($table, $request): JsonResponse {
+            $config = $table->resolveConfig();
+            $aiConfig = $config->getAiConfig();
+            $service = $this->resolveProposalFeedbackService();
+
+            if (! $aiConfig instanceof AiConfig
+                || $service === null
+                || ! $service->isEnabled()) {
+                return $this->aiNotFoundResponse();
+            }
+
+            $validated = Validator::make($request->all(), [
+                'proposal_id' => ['required', 'string', 'ulid'],
+                'outcome' => ['required', 'string', Rule::in(['applied', 'undone', 'discarded'])],
+            ])->validate();
+
+            /** @var 'applied'|'undone'|'discarded' $outcome */
+            $outcome = (string) $validated['outcome'];
+
+            if (! $service->recordOutcome(
+                table: $table,
+                aiConfig: $aiConfig,
+                request: $request,
+                proposalId: (string) $validated['proposal_id'],
+                outcome: $outcome,
+            )) {
+                return $this->aiNotFoundResponse();
+            }
+
+            return response()->json(null, 204);
+        });
+    }
+
+    private function resolveProposalFeedbackService(): ?AiProposalFeedbackService
+    {
+        if ($this->proposalFeedback !== null) {
+            return $this->proposalFeedback;
+        }
+
+        $container = Container::getInstance();
+
+        if ($container->bound(AiProposalFeedbackService::class)) {
+            $resolved = $container->make(AiProposalFeedbackService::class);
+
+            return $resolved instanceof AiProposalFeedbackService ? $resolved : null;
+        }
+
+        return new AiProposalFeedbackService;
     }
 
     private function resolveHistorySanitizer(): AiHistorySanitizer

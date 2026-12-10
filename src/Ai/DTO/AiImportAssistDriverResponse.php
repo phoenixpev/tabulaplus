@@ -20,6 +20,7 @@ final readonly class AiImportAssistDriverResponse
         public array $warnings = [],
         public ?AiTokenUsage $usage = null,
         public ?string $model = null,
+        public bool $schemaFallback = false,
     ) {}
 
     /**

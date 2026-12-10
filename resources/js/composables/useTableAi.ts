@@ -109,6 +109,7 @@ import type {
     AiPromptSavePayload,
     AiPromptTemplateSchema,
     AiProposalImpactPreview,
+    AiProposalOutcome,
     AiProposedChip,
     AiQueryIntent,
     AiQueryPatch,
@@ -1958,6 +1959,7 @@ export function useTableAi<
     const conversationHistory = shallowRef<readonly AiConversationTurnEntry[]>([])
     const lastAppliedLocale = shallowRef<string | null>(null)
     const lastAppliedDir = shallowRef<'ltr' | 'rtl' | null>(null)
+    const lastAppliedProposalId = shallowRef<string | null>(null)
     const queryError = shallowRef<string | null>(null)
     const queryErrorDetail = shallowRef<string | null>(null)
     const queryBudgetExceeded = shallowRef<AiBudgetExceededInfo | null>(null)
@@ -2028,6 +2030,7 @@ export function useTableAi<
     const previousFormattingRulesSnapshot = shallowRef<readonly ConditionalFormattingRule[] | null>(
         null,
     )
+    const lastSavedFormattingProposalId = shallowRef<string | null>(null)
     const lastFormattingExplanation = shallowRef<string | null>(null)
     const formattingError = shallowRef<string | null>(null)
     const formattingErrorDetail = shallowRef<string | null>(null)
@@ -3420,6 +3423,7 @@ export function useTableAi<
         triageHandoffNotice.value = null
         lastAppliedLocale.value = null
         lastAppliedDir.value = null
+        lastAppliedProposalId.value = null
         proposal.value = null
         chartPreviewOverride.value = null
         chartPreviewStatus.value = 'idle'
@@ -3913,6 +3917,9 @@ export function useTableAi<
     }
 
     function clearProposalUiState(nextStatus: AiQueryStatus): void {
+        if (nextStatus === 'idle') {
+            lastAppliedProposalId.value = null
+        }
         proposal.value = null
         chartPreviewOverride.value = null
         chartPreviewStatus.value = 'idle'
@@ -4192,6 +4199,11 @@ export function useTableAi<
         triageHandoffNotice.value = null
         lastAppliedLocale.value = currentProposal.response_locale ?? null
         lastAppliedDir.value = currentProposal.response_dir ?? null
+        lastAppliedProposalId.value =
+            typeof currentProposal.proposal_id === 'string' &&
+            currentProposal.proposal_id.trim() !== ''
+                ? currentProposal.proposal_id
+                : null
         clearProposalUiState('applied')
 
         if (nextUiSnapshot !== null && options.applyUiSnapshot) {
@@ -4328,7 +4340,11 @@ export function useTableAi<
         queryError.value = null
         queryErrorDetail.value = null
         queryBudgetExceeded.value = null
-        queryStatus.value = hasAppliedUndoSnapshot() ? 'applied' : 'idle'
+        const nextStatus: AiQueryStatus = hasAppliedUndoSnapshot() ? 'applied' : 'idle'
+        if (nextStatus === 'idle') {
+            lastAppliedProposalId.value = null
+        }
+        queryStatus.value = nextStatus
     }
 
     function stepBackToTurn(turnIndex: number): void {
@@ -4366,6 +4382,7 @@ export function useTableAi<
         lastAppliedExplanation.value = newTail ? newTail.applied_explanation : null
         lastAppliedLocale.value = newTail ? (newTail.response_locale ?? null) : null
         lastAppliedDir.value = newTail ? (newTail.response_dir ?? null) : null
+        lastAppliedProposalId.value = null
         compareDifferencesOnly.value = false
         lastProposalMergeMode = null
         clearProposalUiState(newTail ? 'applied' : 'idle')
@@ -4410,6 +4427,7 @@ export function useTableAi<
             drillDownSnapshot === null &&
             chartSnapshot === null
         ) {
+            lastAppliedProposalId.value = null
             return
         }
 
@@ -4462,6 +4480,7 @@ export function useTableAi<
         lastAppliedCompare.value = null
         lastAppliedLocale.value = priorTurn ? (priorTurn.response_locale ?? null) : null
         lastAppliedDir.value = priorTurn ? (priorTurn.response_dir ?? null) : null
+        lastAppliedProposalId.value = null
         compareDifferencesOnly.value = false
         clearProposalUiState(priorTurn ? 'applied' : 'idle')
 
@@ -4512,6 +4531,7 @@ export function useTableAi<
         lastAppliedExplanation.value = null
         lastAppliedLocale.value = null
         lastAppliedDir.value = null
+        lastAppliedProposalId.value = null
         compareDifferencesOnly.value = false
         prompt.value = ''
         lastSubmittedPrompt = ''
@@ -5456,6 +5476,7 @@ export function useTableAi<
         lastAppliedExplanation.value = card.title
         lastAppliedLocale.value = null
         lastAppliedDir.value = null
+        lastAppliedProposalId.value = null
         compareDifferencesOnly.value = false
         clearProposalUiState('applied')
 
@@ -5489,6 +5510,7 @@ export function useTableAi<
         formattingErrorDetail.value = null
         if (!keepUndoSnapshot) {
             previousFormattingRulesSnapshot.value = null
+            lastSavedFormattingProposalId.value = null
             lastFormattingExplanation.value = null
         }
         options.setDraftFormattingRules?.(null)
@@ -5498,6 +5520,7 @@ export function useTableAi<
         formattingEpoch++
         abortFormattingRequest()
         lastFormattingMergeMode = null
+        lastSavedFormattingProposalId.value = null
         clearFormattingDraftState(false)
         formattingStatus.value = 'idle'
     }
@@ -5668,6 +5691,7 @@ export function useTableAi<
         const committedSnapshot = cloneFormattingRules(options.getFormattingRules?.() ?? [])
         const rulesToSave = cloneFormattingRules(formattingPreviewRules.value)
         const priorUndoSnapshot = previousFormattingRulesSnapshot.value
+        const priorSavedProposalId = lastSavedFormattingProposalId.value
         const epoch = formattingEpoch
 
         formattingStatus.value = 'saving'
@@ -5680,6 +5704,11 @@ export function useTableAi<
                 return false
             }
             previousFormattingRulesSnapshot.value = committedSnapshot
+            lastSavedFormattingProposalId.value =
+                typeof currentProposal.proposal_id === 'string' &&
+                currentProposal.proposal_id.trim() !== ''
+                    ? currentProposal.proposal_id
+                    : null
             lastFormattingExplanation.value = currentProposal.explanation
             resetFormattingImpactRecount()
             formattingProposal.value = null
@@ -5694,6 +5723,7 @@ export function useTableAi<
                 return false
             }
             previousFormattingRulesSnapshot.value = priorUndoSnapshot
+            lastSavedFormattingProposalId.value = priorSavedProposalId
             const errObj = err instanceof Error ? err : new Error(String(err))
             const primaryMessage = formatAiError(err, 'ai.formatting.proposal_empty')
             formattingError.value = primaryMessage
@@ -6032,6 +6062,7 @@ export function useTableAi<
                   : null
         lastAppliedLocale.value = null
         lastAppliedDir.value = null
+        lastAppliedProposalId.value = null
         compareDifferencesOnly.value = false
         clearProposalUiState('applied')
 
@@ -6317,6 +6348,7 @@ export function useTableAi<
             triageHandoffNotice.value = null
             lastAppliedLocale.value = null
             lastAppliedDir.value = null
+            lastAppliedProposalId.value = null
             compareDifferencesOnly.value = false
             clearProposalUiState('applied')
 
@@ -6694,6 +6726,30 @@ export function useTableAi<
             promptLibraryError.value = formatAiError(err)
             options.onError?.(errObj)
             return false
+        }
+    }
+
+    function sendAiFeedback(
+        proposalId: string | null | undefined,
+        outcome: AiProposalOutcome,
+    ): void {
+        const endpoint = options.endpoints.value.ai_feedback ?? null
+        const trimmedId = typeof proposalId === 'string' ? proposalId.trim() : ''
+        if (!options.schema.value.capabilities?.ai_feedback || !endpoint || trimmedId === '') {
+            return
+        }
+
+        // Fire-and-forget: never blocks apply/undo/discard, never surfaces an error toast.
+        try {
+            void Promise.resolve(
+                options.httpClient.request({
+                    url: endpoint,
+                    method: 'POST',
+                    body: { proposal_id: trimmedId, outcome },
+                }),
+            ).catch(() => undefined)
+        } catch {
+            // Swallow synchronous client throws so feedback never interrupts user actions.
         }
     }
 
@@ -7355,6 +7411,7 @@ export function useTableAi<
         turnCount,
         lastAppliedLocale: lastAppliedLocale as Readonly<Ref<string | null>>,
         lastAppliedDir: lastAppliedDir as Readonly<Ref<'ltr' | 'rtl' | null>>,
+        lastAppliedProposalId: lastAppliedProposalId as Readonly<Ref<string | null>>,
         queryError: queryError as Readonly<Ref<string | null>>,
         queryErrorDetail: queryErrorDetail as Readonly<Ref<string | null>>,
         queryBudgetExceeded: queryBudgetExceeded as Readonly<Ref<AiBudgetExceededInfo | null>>,
@@ -7424,6 +7481,8 @@ export function useTableAi<
             previousFormattingRulesSnapshot as Readonly<
                 Ref<readonly ConditionalFormattingRule[] | null>
             >,
+        lastSavedFormattingProposalId:
+            lastSavedFormattingProposalId as Readonly<Ref<string | null>>,
         lastFormattingExplanation: lastFormattingExplanation as Readonly<Ref<string | null>>,
         formattingError: formattingError as Readonly<Ref<string | null>>,
         formattingErrorDetail: formattingErrorDetail as Readonly<Ref<string | null>>,
@@ -7542,6 +7601,7 @@ export function useTableAi<
         savePromptTemplate,
         updatePromptTemplate,
         deletePromptTemplate,
+        sendAiFeedback,
         cancelAiRequests,
     }
 }

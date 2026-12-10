@@ -1,0 +1,179 @@
+{
+    "name": "golden",
+    "version": 1,
+    "cases": [
+        {
+            "id": "query-pending-over-3k",
+            "table": "OrdersTable",
+            "capability": "query",
+            "prompt": "Show pending orders over $3,000 sorted by newest",
+            "fake": {
+                "response": {
+                    "proposed_state": {
+                        "filters": {
+                            "status": "pending",
+                            "amount_cents": { "min": 3000, "max": null }
+                        },
+                        "sort": [
+                            { "column": "created_at", "direction": "desc" }
+                        ]
+                    },
+                    "explanation": "Filtered to pending orders above $3,000.",
+                    "confidence": 0.95,
+                    "ambiguities": []
+                }
+            },
+            "expect": {
+                "status": "ok",
+                "capability": "query",
+                "patch": {
+                    "filters": {
+                        "status": "pending"
+                    },
+                    "sort": [
+                        { "column": "created_at", "direction": "desc" }
+                    ]
+                },
+                "must_exclude_keys": ["patch.filters.internal_secret"],
+                "dropped_fields": []
+            }
+        },
+        {
+            "id": "fmt-pending-amber",
+            "table": "OrdersTable",
+            "capability": "conditional_formatting",
+            "prompt": "Highlight pending orders over $3,000 with an amber badge",
+            "fake": {
+                "response": {
+                    "proposed_rules": [
+                        {
+                            "name": "Pending over 3k",
+                            "enabled": true,
+                            "scope": "cell",
+                            "target_column": "status",
+                            "condition": {
+                                "combinator": "and",
+                                "rules": [
+                                    { "field": "status", "operator": "equals", "value_type": "literal", "value": "pending" },
+                                    { "field": "amount_cents", "operator": "gt", "value_type": "literal", "value": 300000 }
+                                ]
+                            },
+                            "style": {
+                                "tone": null,
+                                "palette": "amber",
+                                "emphasis": "subtle",
+                                "indicator": { "type": "badge", "label": "Pending > $3k" }
+                            }
+                        }
+                    ],
+                    "explanation": "Highlights pending orders above $3,000.",
+                    "confidence": 0.93
+                }
+            },
+            "expect": {
+                "status": "ok",
+                "capability": "conditional_formatting",
+                "must_include_keys": [
+                    "proposed_rules.0.condition.rules.0.field",
+                    "proposed_rules.0.style.palette",
+                    "proposed_rules.0.style.indicator.type"
+                ],
+                "must_exclude_keys": ["proposed_rules.0.condition.rules.0.internal_secret"],
+                "dropped_fields": []
+            }
+        },
+        {
+            "id": "formula-tax-10pct",
+            "table": "OrdersTable",
+            "capability": "formula_columns",
+            "prompt": "Add a 10% tax column in USD based on amount",
+            "fake": {
+                "response": {
+                    "label": "Estimated Tax",
+                    "expression": "ROUND(amount_cents * 0.1, 0)",
+                    "format": "money",
+                    "decimals": 2,
+                    "currency_code": "USD",
+                    "sql_sortable": true,
+                    "explanation": "Calculates 10% estimated tax from amount_cents.",
+                    "confidence": 0.94,
+                    "ambiguities": []
+                }
+            },
+            "expect": {
+                "status": "ok",
+                "capability": "formula_columns",
+                "must_include_keys": ["label", "expression", "format"],
+                "dropped_fields": []
+            }
+        },
+        {
+            "id": "what-if-discount-15",
+            "table": "OrdersTable",
+            "capability": "what_if_simulation",
+            "prompt": "Simulate a 15% discount on pending orders",
+            "fake": {
+                "response": {
+                    "target_column": "amount_cents",
+                    "operation": "discount_percent",
+                    "value": 15,
+                    "scope_application": "active_view",
+                    "scope_patch": {
+                        "filters": { "status": "pending" }
+                    },
+                    "scenario_label": "15% Pending Discount",
+                    "explanation": "Applies a 15% discount to pending orders.",
+                    "confidence": 0.91,
+                    "ambiguities": []
+                }
+            },
+            "expect": {
+                "status": "ok",
+                "capability": "what_if_simulation",
+                "must_include_keys": ["scenario_label", "target_column", "spec.operation"],
+                "dropped_fields": []
+            }
+        },
+        {
+            "id": "summarize-orders",
+            "table": "OrdersTable",
+            "capability": "summarize",
+            "prompt": "Summarize current order totals",
+            "fake": {
+                "response": {
+                    "headline": "Orders Summary",
+                    "bullets": ["2 total orders across pending and paid statuses."],
+                    "anomalies": [],
+                    "suggested_follow_ups": ["Show pending orders"]
+                }
+            },
+            "expect": {
+                "status": "ok",
+                "capability": "summarize",
+                "must_include_keys": ["headline", "bullets"],
+                "dropped_fields": []
+            }
+        },
+        {
+            "id": "diagnostics-missing-order",
+            "table": "OrdersTable",
+            "capability": "diagnostics",
+            "prompt": "Why is order ORD-1001 missing?",
+            "fake": {
+                "response": {
+                    "mode": "missing_record",
+                    "lookup": [
+                        { "column": "order_number", "operator": "eq", "value": "ORD-1001" }
+                    ],
+                    "confidence": 0.92
+                }
+            },
+            "expect": {
+                "status": "ok",
+                "capability": "diagnostics",
+                "must_include_keys": ["status", "mode"],
+                "dropped_fields": []
+            }
+        }
+    ]
+}

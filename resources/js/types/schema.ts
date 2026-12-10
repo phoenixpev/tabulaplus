@@ -107,6 +107,7 @@ export interface TableCapabilities {
     ai_value_hints?: boolean | undefined
     ai_clarification_chips?: boolean | undefined
     ai_dry_run_preview?: boolean | undefined
+    ai_feedback?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
