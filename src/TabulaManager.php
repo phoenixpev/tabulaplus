@@ -17,6 +17,10 @@ use Tabula\Contracts\AiPromptLibraryStore;
 use Tabula\Contracts\AiTokenBudgetStore;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Exports\ScheduledExport;
+use Tabula\Imports\Ingestion\ImportIngestionPipeline;
+use Tabula\Imports\Profiles\ImportMappingProfileData;
+use Tabula\Imports\Profiles\ImportMappingProfileManager;
+use Tabula\Imports\Profiles\Stores\ArrayImportMappingProfileStore;
 
 /**
  * Central package manager for contract versioning, configuration lookup, and custom driver extensions.
@@ -77,6 +81,17 @@ class TabulaManager
 
     /** @var array<string, TableAlert> */
     private array $registeredAlerts = [];
+
+    /** @var array<string, Closure> */
+    private array $importProfileStoreExtensions = [];
+
+    private ?ArrayImportMappingProfileStore $fakeImportProfileStore = null;
+
+    /** @var array<string, Closure> */
+    private array $importIngestionSourceExtensions = [];
+
+    /** @var array<string, ImportIngestionPipeline> */
+    private array $registeredImportIngestions = [];
 
     public function __construct(
         private readonly Container $app,
@@ -418,6 +433,89 @@ class TabulaManager
     public function clearRegisteredAlerts(): static
     {
         $this->registeredAlerts = [];
+
+        return $this;
+    }
+
+    public function extendImportProfileStore(string $driver, Closure $callback): static
+    {
+        $this->importProfileStoreExtensions[strtolower(trim($driver))] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function importProfileStoreExtensions(): array
+    {
+        return $this->importProfileStoreExtensions;
+    }
+
+    /**
+     * @param  list<ImportMappingProfileData>  $profiles
+     */
+    public function fakeImportProfiles(array $profiles = []): ArrayImportMappingProfileStore
+    {
+        $this->fakeImportProfileStore = new ArrayImportMappingProfileStore(
+            seedProfiles: $profiles,
+            scopeResolver: function (Request $request): ?string {
+                if ($this->app->bound(ImportMappingProfileManager::class)) {
+                    return $this->app->make(ImportMappingProfileManager::class)->resolveTenantScope($request);
+                }
+
+                return (new ImportMappingProfileManager($this))->resolveTenantScope($request);
+            },
+        );
+
+        return $this->fakeImportProfileStore;
+    }
+
+    public function fakeImportProfileStore(): ?ArrayImportMappingProfileStore
+    {
+        return $this->fakeImportProfileStore;
+    }
+
+    public function clearFakeImportProfiles(): static
+    {
+        $this->fakeImportProfileStore = null;
+
+        return $this;
+    }
+
+    public function extendImportIngestionSource(string $driver, Closure $callback): static
+    {
+        $this->importIngestionSourceExtensions[strtolower(trim($driver))] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function importIngestionSourceExtensions(): array
+    {
+        return $this->importIngestionSourceExtensions;
+    }
+
+    public function registerImportIngestion(ImportIngestionPipeline $pipeline): static
+    {
+        $this->registeredImportIngestions[$pipeline->getKey()] = $pipeline;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, ImportIngestionPipeline>
+     */
+    public function registeredImportIngestions(): array
+    {
+        return $this->registeredImportIngestions;
+    }
+
+    public function clearRegisteredImportIngestions(): static
+    {
+        $this->registeredImportIngestions = [];
 
         return $this;
     }

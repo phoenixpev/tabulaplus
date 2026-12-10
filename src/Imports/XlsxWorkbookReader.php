@@ -107,6 +107,7 @@ final class XlsxWorkbookReader
     /**
      * Parse Sheet 1 plus configured Rel_* and Matrix_* companion worksheets from an uploaded XLSX file.
      *
+     * @param  array<string, string>|null  $sheetMappings  sheet_name => child/matrix key
      * @return array{
      *     headers: list<string>,
      *     rows: list<array<string, mixed>>,
@@ -124,15 +125,20 @@ final class XlsxWorkbookReader
      *     detected_delimiter: string,
      * }
      */
-    public function read(UploadedFile $file, ImportConfig $importConfig, Request $request): array
-    {
+    public function read(
+        UploadedFile|string $file,
+        ImportConfig $importConfig,
+        Request $request,
+        ?array $sheetMappings = null,
+        bool $captureUnmappedSheets = false,
+    ): array {
         if (! class_exists(Reader::class)) {
             throw MissingExportDependencyException::forXlsx();
         }
 
-        $path = $file->getRealPath();
+        $path = $file instanceof UploadedFile ? $file->getRealPath() : $file;
 
-        if (! is_string($path) || $path === '') {
+        if (! is_string($path) || $path === '' || ! is_file($path)) {
             throw ValidationException::withMessages([
                 'file' => ['Unable to read uploaded XLSX file.'],
             ]);
@@ -144,20 +150,40 @@ final class XlsxWorkbookReader
         $maxChildRows = min(self::HARD_MAX_CHILD_ROWS, ContainerConfig::int('tabula.imports.xlsx.max_child_rows', 100000, 1));
         $maxMatrixCells = min(self::HARD_MAX_MATRIX_CELLS, ContainerConfig::int('tabula.imports.xlsx.max_matrix_cells', 500000, 1));
 
+        $childSheetsByKey = [];
         $childSheetsByName = [];
 
         foreach ($importConfig->resolveChildSheets($request) as $childSheet) {
+            $childSheetsByKey[$childSheet->getKey()] = $childSheet;
             $childSheetsByName[mb_strtolower($childSheet->getSheetName(), 'UTF-8')] = $childSheet;
             $fallbackRelName = mb_strtolower(XlsxChildSheet::sanitizeSheetName('Rel_'.Str::studly($childSheet->getKey())), 'UTF-8');
             $childSheetsByName[$fallbackRelName] ??= $childSheet;
         }
 
+        $matrixByKey = [];
         $matrixByName = [];
 
         foreach ($importConfig->getMatrixConfigs() as $matrixConfig) {
+            $matrixByKey[$matrixConfig->columnKey] = $matrixConfig;
             $matrixByName[mb_strtolower($matrixConfig->sheetName, 'UTF-8')] = $matrixConfig;
             $fallbackMatrixName = mb_strtolower(XlsxMatrixConfig::sanitizeSheetName('Matrix_'.Str::studly($matrixConfig->columnKey)), 'UTF-8');
             $matrixByName[$fallbackMatrixName] ??= $matrixConfig;
+        }
+
+        if ($sheetMappings !== null) {
+            foreach ($sheetMappings as $mappedSheetName => $targetKey) {
+                $normSheet = mb_strtolower(trim((string) $mappedSheetName), 'UTF-8');
+
+                if ($normSheet === '') {
+                    continue;
+                }
+
+                if (isset($childSheetsByKey[$targetKey])) {
+                    $childSheetsByName[$normSheet] = $childSheetsByKey[$targetKey];
+                } elseif (isset($matrixByKey[$targetKey])) {
+                    $matrixByName[$normSheet] = $matrixByKey[$targetKey];
+                }
+            }
         }
 
         $readerClass = Reader::class;
@@ -171,6 +197,8 @@ final class XlsxWorkbookReader
         $childData = [];
         /** @var array<string, array{sheet_name: string, column_key: string, headers: list<string>, rows: list<array{row_number: int, raw: array<string, mixed>}>}> $matrixData */
         $matrixData = [];
+        /** @var array<string, array{sheet_name: string, headers: list<string>, rows: list<array{row_number: int, raw: array<string, mixed>}>}> $unmappedData */
+        $unmappedData = [];
         $detectedSheets = [];
         $totalChildRows = 0;
         $totalMatrixCells = 0;
@@ -373,6 +401,60 @@ final class XlsxWorkbookReader
                     continue;
                 }
 
+                if ($captureUnmappedSheets && ($childSheetsByKey !== [] || $matrixByKey !== [])) {
+                    $sheetHeaders = [];
+                    $sheetRows = [];
+
+                    foreach ($sheet->getRowIterator() as $rowIndex => $row) {
+                        $cells = $row->toArray();
+
+                        if ($rowIndex === 1) {
+                            $sheetHeaders = array_values(array_map(
+                                static fn (mixed $h): string => trim(self::stringifyCell($h)),
+                                $cells,
+                            ));
+
+                            continue;
+                        }
+
+                        [$assoc, $hasValue] = $this->extractRowAssoc($sheetHeaders, $cells);
+
+                        if (! $hasValue) {
+                            continue;
+                        }
+
+                        $totalChildRows++;
+
+                        if ($totalChildRows > $maxChildRows) {
+                            throw ValidationException::withMessages([
+                                'file' => ["Companion child sheet row count exceeds maximum allowed ({$maxChildRows})."],
+                            ]);
+                        }
+
+                        $sheetRows[] = [
+                            'row_number' => (int) $rowIndex,
+                            'raw' => $assoc,
+                        ];
+                    }
+
+                    $unmappedData[$sheetName] = [
+                        'sheet_name' => $sheetName,
+                        'headers' => $sheetHeaders,
+                        'rows' => $sheetRows,
+                    ];
+
+                    $detectedSheets[] = [
+                        'name' => $sheetName,
+                        'role' => 'ignored',
+                        'target_key' => null,
+                        'total_rows' => count($sheetRows),
+                        'valid_rows' => 0,
+                        'invalid_rows' => 0,
+                    ];
+
+                    continue;
+                }
+
                 $detectedSheets[] = [
                     'name' => $sheetName,
                     'role' => 'ignored',
@@ -388,13 +470,17 @@ final class XlsxWorkbookReader
 
         $companionSheets = [];
 
-        if ($childData !== [] || $matrixData !== [] || count($detectedSheets) > 1) {
+        if ($childData !== [] || $matrixData !== [] || $unmappedData !== [] || count($detectedSheets) > 1) {
             $companionSheets = [
                 'primary_sheet_name' => $primarySheetName,
                 'child' => $childData,
                 'matrix' => $matrixData,
                 'detected_sheets' => $detectedSheets,
             ];
+
+            if ($unmappedData !== []) {
+                $companionSheets['unmapped'] = $unmappedData;
+            }
         }
 
         return [

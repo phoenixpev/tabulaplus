@@ -11,6 +11,7 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use RuntimeException;
+use Tabula\Enums\ImportMatchMode;
 use Tabula\Imports\ImportConfig;
 use Tabula\Imports\ImportExecutor;
 use Tabula\Imports\ImportPreviewService;
@@ -40,6 +41,8 @@ final class ImportTableRowsJob implements ShouldQueue
         public readonly bool $skipInvalidRows = false,
         public readonly int $chunkSize = 200,
         public readonly array $slotMappings = [],
+        public readonly string $matchMode = 'upsert',
+        public readonly ?string $profileId = null,
     ) {}
 
     public function handle(
@@ -85,6 +88,8 @@ final class ImportTableRowsJob implements ShouldQueue
             $processed = max(0, (int) ($metadata['processed_rows'] ?? 0));
             $imported = max(0, (int) ($metadata['imported'] ?? 0));
             $updated = max(0, (int) ($metadata['updated'] ?? 0));
+            $skipped = max(0, (int) ($metadata['skipped'] ?? 0));
+            $resolvedMatchMode = ImportMatchMode::tryFrom($this->matchMode) ?? ImportMatchMode::Upsert;
             $chunkSize = max(1, $this->chunkSize);
 
             $metadata['status'] = 'processing';
@@ -99,9 +104,11 @@ final class ImportTableRowsJob implements ShouldQueue
                     break;
                 }
 
-                $counts = $executor->persistChunk($table, $importConfig, $chunk, $request);
+                $chunkSkipped = 0;
+                $counts = $executor->persistChunk($table, $importConfig, $chunk, $request, $resolvedMatchMode, $chunkSkipped);
                 $imported += $counts['imported'];
                 $updated += $counts['updated'];
+                $skipped += $chunkSkipped;
 
                 $count = count($chunk);
                 $nextOffset += $count;
@@ -112,6 +119,7 @@ final class ImportTableRowsJob implements ShouldQueue
                 $metadata['processed_rows'] = $processed;
                 $metadata['imported'] = $imported;
                 $metadata['updated'] = $updated;
+                $metadata['skipped'] = $skipped;
                 $previewService->writeMetadata($disk, $this->importId, $metadata);
             }
 
@@ -135,6 +143,7 @@ final class ImportTableRowsJob implements ShouldQueue
             $metadata['processed_rows'] = $processed;
             $metadata['imported'] = $imported;
             $metadata['updated'] = $updated;
+            $metadata['skipped'] = $skipped;
             $metadata['sheets_payload_file'] = false;
             unset($metadata['valid_rows_payload']);
             $metadata['error'] = null;
