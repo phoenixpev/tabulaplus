@@ -149,7 +149,7 @@ describe('componentRegistry & M2 built-in Vue cells', () => {
         sessionStorage.clear()
     })
 
-    it('registers all 24 unique built-in tabula:* cell keys in componentRegistry', () => {
+    it('registers all 25 unique built-in tabula:* cell keys in componentRegistry', () => {
         const expectedKeys = [
             'tabula:text',
             'tabula:truncated-text',
@@ -175,6 +175,7 @@ describe('componentRegistry & M2 built-in Vue cells', () => {
             'tabula:action-button',
             'tabula:masked-text',
             'tabula:approval-status',
+            'tabula:attachment',
         ]
 
         expect(Object.keys(builtInCellComponents).sort()).toEqual([...expectedKeys].sort())

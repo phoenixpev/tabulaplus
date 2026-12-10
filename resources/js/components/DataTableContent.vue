@@ -66,6 +66,9 @@ const TableSlideOverDrawer = defineAsyncComponent(() => import('@tabula/componen
 const TableChangeHistoryDrawer = defineAsyncComponent(
     () => import('@tabula/components/TableChangeHistoryDrawer.vue'),
 )
+const TableDocumentPreviewDrawer = defineAsyncComponent(
+    () => import('@tabula/components/TableDocumentPreviewDrawer.vue'),
+)
 const TableChartStrip = defineAsyncComponent(() => import('@tabula/components/TableChartStrip.vue'))
 const TableCommandPalette = defineAsyncComponent(() => import('@tabula/components/TableCommandPalette.vue'))
 const TableRealtimeBanner = defineAsyncComponent(() => import('@tabula/components/TableRealtimeBanner.vue'))
@@ -160,6 +163,7 @@ provideTabulaCellEnv({
     ),
     formatters: plugin.formatters,
     icons: plugin.icons,
+    ui: computed(() => effectiveUi.value),
     schema: tableState.schema,
     validateCellInteraction: tableState.validateCellInteraction,
     isBatchEditMode: tableState.isBatchEditMode,
@@ -167,6 +171,11 @@ provideTabulaCellEnv({
     stageCellChange: tableState.stageCellChange,
     revertCellChange: tableState.revertCellChange,
     breakGlass: tableState.breakGlass,
+    openAttachmentDrawer: tableState.openAttachmentDrawer,
+    uploadAttachments: tableState.uploadAttachments,
+    uploadingAttachmentKeys: tableState.uploadingAttachmentKeys,
+    attachmentErrors: tableState.attachmentErrors,
+    isRowLockedByOther: (row) => tableState.isRowLockedByOther(row as TableRow<TCells>),
 })
 
 const rootRef = useTemplateRef<HTMLElement>('rootEl')
@@ -208,6 +217,7 @@ const isFrozenDiffModalOpen = shallowRef(false)
 const hasOpenedFrozenDiffModal = shallowRef(false)
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
 const hasOpenedChangeHistoryDrawer = shallowRef(tableState.changeHistory.activeRowKey.value !== null)
+const hasOpenedAttachmentDrawer = shallowRef(tableState.attachmentDrawer.value !== null)
 const hasOpenedActionModal = shallowRef(
     tableState.pendingInteractionConfirm.value !== null ||
         tableState.pendingActionDialog.value !== null,
@@ -259,6 +269,16 @@ watch(
     (nextKey) => {
         if (nextKey !== null) {
             hasOpenedChangeHistoryDrawer.value = true
+        }
+    },
+    { flush: 'sync' },
+)
+
+watch(
+    () => tableState.attachmentDrawer.value !== null,
+    (nextOpen) => {
+        if (nextOpen) {
+            hasOpenedAttachmentDrawer.value = true
         }
     },
     { flush: 'sync' },
@@ -1821,6 +1841,11 @@ function onRootKeydown(event: KeyboardEvent): void {
         />
         <TableCellCommentPopover
             v-if="tableState.comments.isEnabled.value && hasOpenedCommentsPopover"
+            :table="tableState"
+            :ui="effectiveUi"
+        />
+        <TableDocumentPreviewDrawer
+            v-if="hasOpenedAttachmentDrawer"
             :table="tableState"
             :ui="effectiveUi"
         />

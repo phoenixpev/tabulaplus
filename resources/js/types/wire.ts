@@ -315,6 +315,9 @@ export interface TableEndpoints {
     reveal_copy?: string | null | undefined
     tree_children?: string | null | undefined
     scoped: string | null
+    attachments?: string | null | undefined
+    attachments_upload?: string | null | undefined
+    attachments_delete?: string | null | undefined
     ai_query?: string | null | undefined
     ai_summarize?: string | null | undefined
     ai_import_assist?: string | null | undefined
@@ -3449,4 +3452,65 @@ export interface DeleteCommentResponse {
 
 export interface MarkCommentsReadResponse {
     row_summary: RowCommentsSummary | null
+}
+
+export type AttachmentPreviewKind =
+    | 'image'
+    | 'pdf'
+    | 'video'
+    | 'audio'
+    | 'text'
+    | 'office'
+    | 'archive'
+    | 'generic'
+
+export type AttachmentScanStatus = 'clean' | 'pending' | 'quarantined' | 'failed'
+
+export interface AttachmentItem {
+    id: string
+    name: string
+    extension: string | null
+    mime_type: string
+    size_bytes: number
+    preview_kind: AttachmentPreviewKind
+    thumbnail_url: string | null
+    preview_url?: string | null | undefined
+    download_url?: string | null | undefined
+    scan_status: AttachmentScanStatus
+    can_preview: boolean
+    can_download: boolean
+    can_delete: boolean
+    uploaded_at: string | null
+    meta?: Record<string, unknown> | undefined
+}
+
+export interface AttachmentCellValue {
+    count: number
+    can_upload: boolean
+    can_delete: boolean
+    items: AttachmentItem[]
+}
+
+export interface AttachmentListResponse {
+    row_key: string
+    column: string
+    can_upload: boolean
+    can_delete: boolean
+    items: AttachmentItem[]
+}
+
+export interface AttachmentUploadResponse {
+    ok: true
+    row_key: string
+    column: string
+    uploaded: AttachmentItem[]
+    cell_value: AttachmentCellValue
+}
+
+export interface AttachmentDeleteResponse {
+    ok: true
+    deleted_id: string
+    row_key: string
+    column: string
+    cell_value: AttachmentCellValue
 }

@@ -14,6 +14,7 @@ import type {
 import type { TransportMode } from '../types/schema'
 import type { TableQueryState } from '../types/state'
 import type {
+    AttachmentUploadOptions,
     TableTransport,
     TransportConnection,
     TransportContext,
@@ -22,6 +23,9 @@ import type {
 import type {
     ActionExecutionPayload,
     ActionExecutionResponse,
+    AttachmentDeleteResponse,
+    AttachmentListResponse,
+    AttachmentUploadResponse,
     BulkActionDryRunPayload,
     BulkActionDryRunResponse,
     AiActionItemsRequestPayload,
@@ -146,6 +150,22 @@ export interface MockAiActionItemsCall {
     options?: Pick<WriteRequestOptions, 'signal'> | undefined
 }
 
+export interface MockAttachmentsListCall {
+    endpoint: string
+    signal?: AbortSignal | undefined
+}
+
+export interface MockAttachmentUploadCall {
+    endpoint: string
+    formData: FormData
+    options?: AttachmentUploadOptions | undefined
+}
+
+export interface MockAttachmentDeleteCall {
+    endpoint: string
+    options?: WriteRequestOptions | undefined
+}
+
 export type MockGetHandler<TRow extends TableRow = TableRow> = (
     call: MockGetCall,
 ) => TableRefreshPayload<TRow['cells'], TRow> | Promise<TableRefreshPayload<TRow['cells'], TRow>>
@@ -203,6 +223,18 @@ export type MockAiActionItemsHandler = (
     call: MockAiActionItemsCall,
 ) => AiActionItemsResponse | Promise<AiActionItemsResponse>
 
+export type MockAttachmentsListHandler = (
+    call: MockAttachmentsListCall,
+) => AttachmentListResponse | Promise<AttachmentListResponse>
+
+export type MockAttachmentUploadHandler = (
+    call: MockAttachmentUploadCall,
+) => AttachmentUploadResponse | Promise<AttachmentUploadResponse>
+
+export type MockAttachmentDeleteHandler = (
+    call: MockAttachmentDeleteCall,
+) => AttachmentDeleteResponse | Promise<AttachmentDeleteResponse>
+
 export interface CreateMockTransportOptions<TRow extends TableRow = TableRow> {
     mode?: TransportMode | (string & {}) | undefined
     getHandler?: MockGetHandler<TRow> | undefined
@@ -219,6 +251,9 @@ export interface CreateMockTransportOptions<TRow extends TableRow = TableRow> {
     importStatusHandler?: MockImportStatusHandler | undefined
     aiProposeActionHandler?: MockAiProposeActionHandler | undefined
     aiActionItemsHandler?: MockAiActionItemsHandler | undefined
+    attachmentsListHandler?: MockAttachmentsListHandler | undefined
+    attachmentUploadHandler?: MockAttachmentUploadHandler | undefined
+    attachmentDeleteHandler?: MockAttachmentDeleteHandler | undefined
     filterOptionsHandler?:
         | ((
               endpoint: string,
@@ -249,6 +284,9 @@ export interface MockTableTransport<TRow extends TableRow = TableRow> extends Ta
     readonly importStatusCalls: readonly MockImportStatusCall[]
     readonly aiProposeActionCalls: readonly MockAiProposeActionCall[]
     readonly aiActionItemsCalls: readonly MockAiActionItemsCall[]
+    readonly attachmentsListCalls: readonly MockAttachmentsListCall[]
+    readonly attachmentUploadCalls: readonly MockAttachmentUploadCall[]
+    readonly attachmentDeleteCalls: readonly MockAttachmentDeleteCall[]
     readonly prefetchRowDetailsCalls: readonly string[]
     resetCalls(): void
     setGetHandler(handler: MockGetHandler<TRow> | undefined): void
@@ -265,6 +303,9 @@ export interface MockTableTransport<TRow extends TableRow = TableRow> extends Ta
     setImportStatusHandler(handler: MockImportStatusHandler | undefined): void
     setAiProposeActionHandler(handler: MockAiProposeActionHandler | undefined): void
     setAiActionItemsHandler(handler: MockAiActionItemsHandler | undefined): void
+    setAttachmentsListHandler(handler: MockAttachmentsListHandler | undefined): void
+    setAttachmentUploadHandler(handler: MockAttachmentUploadHandler | undefined): void
+    setAttachmentDeleteHandler(handler: MockAttachmentDeleteHandler | undefined): void
     enqueueGetResponse(response: TableRefreshPayload<TRow['cells'], TRow> | Error): void
     enqueueSetResponse(response: unknown | Error): void
     enqueueActionResponse(response: ActionExecutionResponse | Error): void
@@ -282,6 +323,9 @@ export interface MockTableTransport<TRow extends TableRow = TableRow> extends Ta
     enqueueImportStatusResponse(response: ImportStatusResponse | Error): void
     enqueueAiProposeActionResponse(response: AiActionProposalResponse | Error): void
     enqueueAiActionItemsResponse(response: AiActionItemsResponse | Error): void
+    enqueueAttachmentsListResponse(response: AttachmentListResponse | Error): void
+    enqueueAttachmentUploadResponse(response: AttachmentUploadResponse | Error): void
+    enqueueAttachmentDeleteResponse(response: AttachmentDeleteResponse | Error): void
 }
 
 function awaitWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
@@ -330,6 +374,9 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
     const importStatusCalls: MockImportStatusCall[] = []
     const aiProposeActionCalls: MockAiProposeActionCall[] = []
     const aiActionItemsCalls: MockAiActionItemsCall[] = []
+    const attachmentsListCalls: MockAttachmentsListCall[] = []
+    const attachmentUploadCalls: MockAttachmentUploadCall[] = []
+    const attachmentDeleteCalls: MockAttachmentDeleteCall[] = []
     const prefetchRowDetailsCalls: string[] = []
     const mockSchedules: ScheduledReportRecordSchema[] = []
     const mockAlerts: TableAlertRecordSchema[] = []
@@ -349,6 +396,9 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
     const importStatusQueue: Array<ImportStatusResponse | Error> = []
     const aiProposeActionQueue: Array<AiActionProposalResponse | Error> = []
     const aiActionItemsQueue: Array<AiActionItemsResponse | Error> = []
+    const attachmentsListQueue: Array<AttachmentListResponse | Error> = []
+    const attachmentUploadQueue: Array<AttachmentUploadResponse | Error> = []
+    const attachmentDeleteQueue: Array<AttachmentDeleteResponse | Error> = []
 
     let activeGetHandler: MockGetHandler | undefined = options.getHandler
     let activeSetHandler: MockSetHandler | undefined = options.setHandler
@@ -368,6 +418,12 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
         options.aiProposeActionHandler
     let activeAiActionItemsHandler: MockAiActionItemsHandler | undefined =
         options.aiActionItemsHandler
+    let activeAttachmentsListHandler: MockAttachmentsListHandler | undefined =
+        options.attachmentsListHandler
+    let activeAttachmentUploadHandler: MockAttachmentUploadHandler | undefined =
+        options.attachmentUploadHandler
+    let activeAttachmentDeleteHandler: MockAttachmentDeleteHandler | undefined =
+        options.attachmentDeleteHandler
 
     const activeConnections = new Set<{
         refresh: (refreshOptions?: {
@@ -429,6 +485,9 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
         importStatusCalls,
         aiProposeActionCalls,
         aiActionItemsCalls,
+        attachmentsListCalls,
+        attachmentUploadCalls,
+        attachmentDeleteCalls,
         prefetchRowDetailsCalls,
 
         resetCalls(): void {
@@ -449,6 +508,9 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
             importStatusCalls.length = 0
             aiProposeActionCalls.length = 0
             aiActionItemsCalls.length = 0
+            attachmentsListCalls.length = 0
+            attachmentUploadCalls.length = 0
+            attachmentDeleteCalls.length = 0
             prefetchRowDetailsCalls.length = 0
         },
 
@@ -506,6 +568,18 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
 
         setAiActionItemsHandler(handler: MockAiActionItemsHandler | undefined): void {
             activeAiActionItemsHandler = handler
+        },
+
+        setAttachmentsListHandler(handler: MockAttachmentsListHandler | undefined): void {
+            activeAttachmentsListHandler = handler
+        },
+
+        setAttachmentUploadHandler(handler: MockAttachmentUploadHandler | undefined): void {
+            activeAttachmentUploadHandler = handler
+        },
+
+        setAttachmentDeleteHandler(handler: MockAttachmentDeleteHandler | undefined): void {
+            activeAttachmentDeleteHandler = handler
         },
 
         enqueueGetResponse(response: TableRefreshPayload<TRow['cells'], TRow> | Error): void {
@@ -568,6 +642,18 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
 
         enqueueAiActionItemsResponse(response: AiActionItemsResponse | Error): void {
             aiActionItemsQueue.push(response)
+        },
+
+        enqueueAttachmentsListResponse(response: AttachmentListResponse | Error): void {
+            attachmentsListQueue.push(response)
+        },
+
+        enqueueAttachmentUploadResponse(response: AttachmentUploadResponse | Error): void {
+            attachmentUploadQueue.push(response)
+        },
+
+        enqueueAttachmentDeleteResponse(response: AttachmentDeleteResponse | Error): void {
+            attachmentDeleteQueue.push(response)
         },
 
         connect<TBoundRow extends TableRow = TRow>(
@@ -1797,6 +1883,144 @@ export function createMockTransport<TRow extends TableRow = TableRow>(
                 ...(payload.refresh && payload.selected_row_key
                     ? { selected_row_valid: false }
                     : {}),
+            }
+        },
+
+        async listAttachments(
+            endpoint: string,
+            signal?: AbortSignal,
+        ): Promise<AttachmentListResponse> {
+            const call: MockAttachmentsListCall = {
+                endpoint,
+                ...(signal !== undefined ? { signal } : {}),
+            }
+            attachmentsListCalls.push(call)
+
+            if (signal?.aborted) {
+                throw new DOMException('Aborted', 'AbortError')
+            }
+
+            if (attachmentsListQueue.length > 0) {
+                const queued = attachmentsListQueue.shift()
+                if (queued instanceof Error) {
+                    throw queued
+                }
+                if (queued !== undefined) {
+                    return await awaitWithAbort(Promise.resolve(queued), signal)
+                }
+            }
+
+            if (activeAttachmentsListHandler !== undefined) {
+                return await awaitWithAbort(
+                    Promise.resolve(activeAttachmentsListHandler(call)),
+                    signal,
+                )
+            }
+
+            return {
+                row_key: '1',
+                column: 'attachments',
+                can_upload: true,
+                can_delete: true,
+                items: [],
+            }
+        },
+
+        async uploadAttachment(
+            endpoint: string,
+            formData: FormData,
+            writeOptions?: AttachmentUploadOptions,
+        ): Promise<AttachmentUploadResponse> {
+            const call: MockAttachmentUploadCall = {
+                endpoint,
+                formData,
+                ...(writeOptions !== undefined ? { options: writeOptions } : {}),
+            }
+            attachmentUploadCalls.push(call)
+
+            if (writeOptions?.signal?.aborted) {
+                throw new DOMException('Aborted', 'AbortError')
+            }
+
+            writeOptions?.onProgress?.(0)
+
+            let result: AttachmentUploadResponse
+            if (attachmentUploadQueue.length > 0) {
+                const queued = attachmentUploadQueue.shift()
+                if (queued instanceof Error) {
+                    throw queued
+                }
+                if (queued === undefined) {
+                    throw new Error('Unexpected empty mock attachment upload response.')
+                }
+                result = await awaitWithAbort(Promise.resolve(queued), writeOptions?.signal)
+            } else if (activeAttachmentUploadHandler !== undefined) {
+                result = await awaitWithAbort(
+                    Promise.resolve(activeAttachmentUploadHandler(call)),
+                    writeOptions?.signal,
+                )
+            } else {
+                result = {
+                    ok: true,
+                    row_key: '1',
+                    column: 'attachments',
+                    uploaded: [],
+                    cell_value: {
+                        count: 0,
+                        can_upload: true,
+                        can_delete: true,
+                        items: [],
+                    },
+                }
+            }
+
+            writeOptions?.onProgress?.(100)
+            return result
+        },
+
+        async deleteAttachment(
+            endpoint: string,
+            writeOptions?: WriteRequestOptions,
+        ): Promise<AttachmentDeleteResponse> {
+            const call: MockAttachmentDeleteCall = {
+                endpoint,
+                ...(writeOptions !== undefined ? { options: writeOptions } : {}),
+            }
+            attachmentDeleteCalls.push(call)
+
+            if (writeOptions?.signal?.aborted) {
+                throw new DOMException('Aborted', 'AbortError')
+            }
+
+            if (attachmentDeleteQueue.length > 0) {
+                const queued = attachmentDeleteQueue.shift()
+                if (queued instanceof Error) {
+                    throw queued
+                }
+                if (queued === undefined) {
+                    throw new Error('Unexpected empty mock attachment delete response.')
+                }
+                return await awaitWithAbort(Promise.resolve(queued), writeOptions?.signal)
+            }
+
+            if (activeAttachmentDeleteHandler !== undefined) {
+                return await awaitWithAbort(
+                    Promise.resolve(activeAttachmentDeleteHandler(call)),
+                    writeOptions?.signal,
+                )
+            }
+
+            return {
+                ok: true,
+                deleted_id: 'att_1',
+                row_key: '1',
+                column: 'attachments',
+                cell_value: {
+                    count: 0,
+                    can_upload: true,
+                    can_delete: true,
+                    items: [],
+                },
             }
         },
 

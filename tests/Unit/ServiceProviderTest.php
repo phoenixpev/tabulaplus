@@ -93,6 +93,7 @@ final class ServiceProviderTest extends TestCase
             'change_history',
             'frozen_snapshots',
             'comments',
+            'attachments',
         ] as $topLevelKey) {
             $this->assertArrayHasKey($topLevelKey, $config);
         }
@@ -124,6 +125,9 @@ final class ServiceProviderTest extends TestCase
         $this->assertSame('cache', Tabula::config('security.break_glass.rate_limit.driver'));
         $this->assertSame('null', Tabula::config('comments.driver'));
         $this->assertSame('60,1', Tabula::config('routing.comments_mentions_throttle'));
+        $this->assertFalse(Tabula::config('attachments.enabled'));
+        $this->assertSame('json_column', Tabula::config('attachments.default_provider'));
+        $this->assertSame('null', Tabula::config('attachments.scan.driver'));
     }
 
     public function test_registers_generate_table_command_without_eager_generator_bindings(): void
@@ -155,6 +159,8 @@ final class ServiceProviderTest extends TestCase
         $historyCallback = static fn (): string => 'history';
         $frozenStoreCallback = static fn (): string => 'frozen_store';
         $frozenBlobCallback = static fn (): string => 'frozen_blob';
+        $attProviderCallback = static fn (): string => 'att_provider';
+        $attScannerCallback = static fn (): string => 'att_scanner';
 
         Tabula::extendPreferenceDriver('redis', $prefCallback);
         Tabula::extendStateDriver('cookie', $stateCallback);
@@ -166,6 +172,8 @@ final class ServiceProviderTest extends TestCase
         Tabula::extendChangeHistoryDriver('custom_history', $historyCallback);
         Tabula::extendFrozenSnapshotStore('custom_fs_store', $frozenStoreCallback);
         Tabula::extendFrozenSnapshotBlobStorage('custom_fs_blob', $frozenBlobCallback);
+        Tabula::extendAttachmentProvider('custom_att_provider', $attProviderCallback);
+        Tabula::extendAttachmentScanner('custom_att_scanner', $attScannerCallback);
 
         $this->assertSame(['redis' => $prefCallback], Tabula::preferenceDriverExtensions());
         $this->assertSame(['cookie' => $stateCallback], Tabula::stateDriverExtensions());
@@ -177,6 +185,8 @@ final class ServiceProviderTest extends TestCase
         $this->assertSame(['custom_history' => $historyCallback], Tabula::changeHistoryDriverExtensions());
         $this->assertSame(['custom_fs_store' => $frozenStoreCallback], Tabula::frozenSnapshotStoreExtensions());
         $this->assertSame(['custom_fs_blob' => $frozenBlobCallback], Tabula::frozenSnapshotBlobStorageExtensions());
+        $this->assertSame(['custom_att_provider' => $attProviderCallback], Tabula::attachmentProviderExtensions());
+        $this->assertSame(['custom_att_scanner' => $attScannerCallback], Tabula::attachmentScannerExtensions());
     }
 
     public function test_loads_english_translations_under_tabula_namespace(): void

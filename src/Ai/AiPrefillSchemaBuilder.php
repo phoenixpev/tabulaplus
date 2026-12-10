@@ -13,6 +13,7 @@ use ReflectionMethod;
 use ReflectionNamedType;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
+use Tabula\Components\Cells\AttachmentCell;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Exports\ExportConfig;
 use Tabula\Security\PolicyResolver;
@@ -76,6 +77,8 @@ final class AiPrefillSchemaBuilder
             request: $request,
             omittedColumns: $governance['omitted_columns'],
             columnStrategies: $governance['column_strategies'],
+            table: $table,
+            config: $config,
         );
 
         $schema = [
@@ -165,6 +168,8 @@ final class AiPrefillSchemaBuilder
                 request: $request,
                 omittedColumns: $governance['omitted_columns'],
                 columnStrategies: $governance['column_strategies'],
+                table: $table,
+                config: $config,
             );
         }
 
@@ -508,6 +513,7 @@ final class AiPrefillSchemaBuilder
     /**
      * @param  array<string, true>  $omittedColumns
      * @param  array<string, string>  $columnStrategies
+     * @param  AbstractTable<mixed>|null  $table
      * @return list<array{key: string, label: string}>
      */
     private function resolveExportableColumns(
@@ -516,6 +522,8 @@ final class AiPrefillSchemaBuilder
         Request $request,
         array $omittedColumns,
         array $columnStrategies,
+        ?AbstractTable $table = null,
+        ?TableConfig $config = null,
     ): array {
         $excludedColumns = array_flip($aiConfig->getExcludedColumns());
         $columns = [];
@@ -539,6 +547,12 @@ final class AiPrefillSchemaBuilder
                 if (! $component->allowsExportUnmasked($request) && ! $permittedByRedactionPlan) {
                     continue;
                 }
+            }
+
+            if ($component instanceof AttachmentCell
+                && ($table === null || $config === null || ! PolicyResolver::authorizeAttachmentAction('view', $component, $table, $config, $request))
+            ) {
+                continue;
             }
 
             $columns[] = [

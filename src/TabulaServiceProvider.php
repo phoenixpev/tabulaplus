@@ -79,6 +79,12 @@ use Tabula\Alerts\AlertManager;
 use Tabula\Approvals\ApprovalEngine;
 use Tabula\Approvals\ApprovalManager;
 use Tabula\Approvals\ApprovalSubmissionManager;
+use Tabula\Attachments\AttachmentMimeSniffer;
+use Tabula\Attachments\AttachmentProviderManager;
+use Tabula\Attachments\AttachmentScannerManager;
+use Tabula\Attachments\AttachmentService;
+use Tabula\Attachments\AttachmentStreamResponder;
+use Tabula\Attachments\AttachmentThumbnailGenerator;
 use Tabula\Automations\DeliveryChannelManager;
 use Tabula\Charts\ChartDataResolver;
 use Tabula\Comments\CommentManager;
@@ -235,6 +241,36 @@ final class TabulaServiceProvider extends ServiceProvider
         $this->app->singleton(
             SnapshotManager::class,
             static fn (Container $app): SnapshotManager => new SnapshotManager($app->make(PreferenceManager::class)),
+        );
+
+        $this->app->singleton(AttachmentMimeSniffer::class);
+        $this->app->singleton(AttachmentThumbnailGenerator::class);
+        $this->app->singleton(
+            AttachmentStreamResponder::class,
+            static fn (Container $app): AttachmentStreamResponder => new AttachmentStreamResponder(
+                $app->make(AttachmentMimeSniffer::class),
+            ),
+        );
+        $this->app->singleton(
+            AttachmentProviderManager::class,
+            static fn (Container $app): AttachmentProviderManager => new AttachmentProviderManager($app->make(TabulaManager::class)),
+        );
+        $this->app->singleton(
+            AttachmentScannerManager::class,
+            static fn (Container $app): AttachmentScannerManager => new AttachmentScannerManager($app->make(TabulaManager::class)),
+        );
+        $this->app->singleton(
+            AttachmentService::class,
+            static fn (Container $app): AttachmentService => new AttachmentService(
+                providers: $app->make(AttachmentProviderManager::class),
+                scanners: $app->make(AttachmentScannerManager::class),
+                sniffer: $app->make(AttachmentMimeSniffer::class),
+                thumbnails: $app->make(AttachmentThumbnailGenerator::class),
+                responder: $app->make(AttachmentStreamResponder::class),
+                routeRegistry: $app->make(TableRouteRegistry::class),
+                actorResolver: $app->make(ActorResolver::class),
+                rowLocks: $app->make(RowLockManager::class),
+            ),
         );
 
         $this->app->singleton(
@@ -457,6 +493,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 snapshotManager: $app->make(SnapshotManager::class),
                 changeHistorySerializer: $app->make(ChangeHistorySerializer::class),
                 commentService: $app->make(CommentService::class),
+                attachmentService: $app->make(AttachmentService::class),
             ),
         );
 

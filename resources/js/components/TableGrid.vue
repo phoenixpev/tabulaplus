@@ -16,6 +16,10 @@ import { formatSummaryItem, isMinimalTheme, translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import {
+    coerceAttachmentCellValue,
+    hasExternalFileDrag,
+} from '../utils/attachments'
+import {
     normalizeMaxHeight,
     parseNumericPx,
     shallowEqualNumberRecords,
@@ -181,6 +185,7 @@ const openRowActionsMenuKey = shallowRef<string | null>(null)
 const openColMenuKey = shallowRef<string | null>(null)
 const collapsedGroupKeys = shallowRef<ReadonlySet<string>>(new Set())
 const draggedRowKey = shallowRef<string | null>(null)
+const fileDropRowKey = shallowRef<string | null>(null)
 const draggedColumnKey = shallowRef<string | null>(null)
 const dragOverColumnKey = shallowRef<string | null>(null)
 const dragOverColumnEdge = shallowRef<'start' | 'end' | null>(null)
@@ -511,6 +516,109 @@ async function onDropOnRow(targetKey: string): Promise<void> {
         afterKey: toIdx > 0 ? nextKeys[toIdx - 1] ?? null : null,
         beforeKey: toIdx < nextKeys.length - 1 ? nextKeys[toIdx + 1] ?? null : null,
     })
+}
+
+const attachmentColumns = computed<ColumnSchema[]>(() =>
+    visibleLeafColumns.value
+        .map((col) => resolveColumnSchema(col))
+        .filter((schema) => schema.component.name === 'tabula:attachment'),
+)
+
+function resolveRowDropAttachmentColumn(row: TableRow<TCells>): string | null {
+    if (
+        attachmentColumns.value.length === 0 ||
+        !tableController.endpoints.value.attachments_upload ||
+        lockedByOtherKeys.value.has(row._key)
+    ) {
+        return null
+    }
+    for (const colSchema of attachmentColumns.value) {
+        const rowProps = row._component_props?.[colSchema.key]
+        const cellVal = coerceAttachmentCellValue(row.cells[colSchema.key], colSchema.component.props)
+        const schemaAllowUpload = rowProps?.['allow_upload'] ?? colSchema.component.props['allow_upload']
+        const canUploadCol =
+            cellVal !== null
+                ? cellVal.can_upload && schemaAllowUpload !== false
+                : schemaAllowUpload === true
+        if (canUploadCol) {
+            return colSchema.key
+        }
+    }
+    return null
+}
+
+function onRowDragEnter(row: TableRow<TCells>, event: DragEvent): void {
+    if (!hasExternalFileDrag(event)) {
+        return
+    }
+    if (resolveRowDropAttachmentColumn(row) === null) {
+        return
+    }
+    event.preventDefault()
+    fileDropRowKey.value = row._key
+}
+
+function onRowDragOver(row: TableRow<TCells>, event: DragEvent): void {
+    if (hasExternalFileDrag(event)) {
+        if (resolveRowDropAttachmentColumn(row) === null) {
+            return
+        }
+        event.preventDefault()
+        if (event.dataTransfer) {
+            event.dataTransfer.dropEffect = 'copy'
+        }
+        fileDropRowKey.value = row._key
+        return
+    }
+    if (reorderEnabled.value && tableController.canReorder.value) {
+        event.preventDefault()
+    }
+}
+
+function onRowDragLeave(row: TableRow<TCells>, event: DragEvent): void {
+    if (fileDropRowKey.value !== row._key) {
+        return
+    }
+    const targetEl = event.currentTarget
+    const related = event.relatedTarget
+    if (targetEl instanceof Element && related instanceof Node && targetEl.contains(related)) {
+        return
+    }
+    fileDropRowKey.value = null
+}
+
+function onRowDragOverCapture(row: TableRow<TCells>, event: DragEvent): void {
+    if (
+        fileDropRowKey.value === row._key &&
+        hasExternalFileDrag(event) &&
+        event.target instanceof Element &&
+        event.target.closest('[data-tabula-attachment-drop-active]') !== null
+    ) {
+        fileDropRowKey.value = null
+    }
+}
+
+function onRowDropCapture(): void {
+    fileDropRowKey.value = null
+}
+
+function onRowDrop(row: TableRow<TCells>, event: DragEvent): void {
+    if (hasExternalFileDrag(event)) {
+        fileDropRowKey.value = null
+        const colKey = resolveRowDropAttachmentColumn(row)
+        if (colKey === null) {
+            return
+        }
+        event.preventDefault()
+        const files = event.dataTransfer?.files
+        if (files && files.length > 0) {
+            void tableController.uploadAttachments(row._key, colKey, files)
+        }
+        return
+    }
+    if (reorderEnabled.value) {
+        void onDropOnRow(row._key)
+    }
 }
 
 function isRowFirst(rowKey: string): boolean {
@@ -3908,6 +4016,9 @@ function onOpenCellCommentPopover(
                                 :data-tabula-row-locked="
                                     lockedByOtherKeys.has(block.row.original._key) ? 'true' : undefined
                                 "
+                                :data-tabula-attachment-row-drop="
+                                    fileDropRowKey === block.row.original._key ? 'true' : undefined
+                                "
                                 :data-tabula-highlighted="
                                     tableController.highlightedRowKey.value === block.row.original._key
                                         ? 'true'
@@ -3944,14 +4055,24 @@ function onOpenCellCommentPopover(
                                         : getRowFlashType(block.row.original._key) === 'updated'
                                           ? 'bg-amber-50/60 dark:bg-amber-950/25'
                                           : '',
+                                    fileDropRowKey === block.row.original._key
+                                        ? [
+                                              'bg-tabula-accent/10 ring-2 ring-inset ring-tabula-accent',
+                                              ui?.attachmentDropzone,
+                                          ]
+                                        : '',
                                     ui?.tr,
                                 ]"
                                 @click="onRowClick(block.row.original, $event)"
                                 @contextmenu="onRowContextMenu(block.row.original, $event)"
                                 @dragstart="reorderEnabled && onDragStartRow(block.row.original._key, $event)"
-                                @dragover="reorderEnabled && tableController.canReorder.value && $event.preventDefault()"
-                                @drop="reorderEnabled && onDropOnRow(block.row.original._key)"
-                                @dragend="draggedRowKey = null"
+                                @dragenter="onRowDragEnter(block.row.original, $event)"
+                                @dragover.capture="onRowDragOverCapture(block.row.original, $event)"
+                                @dragover="onRowDragOver(block.row.original, $event)"
+                                @dragleave="onRowDragLeave(block.row.original, $event)"
+                                @drop.capture="onRowDropCapture"
+                                @drop="onRowDrop(block.row.original, $event)"
+                                @dragend="draggedRowKey = null; fileDropRowKey = null"
                             >
                                 <td
                                     v-if="reorderEnabled"

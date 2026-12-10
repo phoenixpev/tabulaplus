@@ -10,6 +10,7 @@ use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Tabula\AbstractTable;
+use Tabula\Components\Cells\AttachmentCell;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Security\ActorResolver;
 use Tabula\Support\ContainerConfig;
@@ -67,7 +68,8 @@ final class TableResponseCache
         }
 
         $repo = $this->resolveCacheRepository($config->getCacheStore());
-        $cacheKey = $this->buildKey($table, $config, $state, $request, $schemaHash, $includeSchema, $repo);
+        $minSignedAttachmentTtl = $this->resolveMinSignedAttachmentTtl($table, $config, $request);
+        $cacheKey = $this->buildKey($table, $config, $state, $request, $schemaHash, $includeSchema, $repo, $minSignedAttachmentTtl !== null);
         $bypass = TableQueryEngine::shouldBypassReadConnection($request, $table, $config);
         $tags = $config->getCacheTags();
         $tagged = $this->resolveTaggedRepository($repo, $tags);
@@ -82,6 +84,11 @@ final class TableResponseCache
 
         $payload = $producer();
         $ttl = max(1, $config->getCacheTtlSeconds());
+
+        if ($minSignedAttachmentTtl !== null) {
+            $ttl = min($ttl, max(1, intdiv($minSignedAttachmentTtl, 2)));
+        }
+
         $tagged->put($cacheKey, $payload, now()->addSeconds($ttl));
 
         return $payload;
@@ -113,6 +120,7 @@ final class TableResponseCache
         string $schemaHash,
         bool $includeSchema,
         CacheRepository $repo,
+        bool $forceVaryByActor = false,
     ): string {
         $epochKey = $this->epochKey($table->name());
         $epoch = $repo->get($epochKey);
@@ -129,7 +137,7 @@ final class TableResponseCache
 
         $actorPart = 'shared';
 
-        if ($config->cacheVariesByUser()) {
+        if ($config->cacheVariesByUser() || $forceVaryByActor) {
             $user = $request->user();
             $actorPart = $user !== null
                 ? 'user:'.$user->getAuthIdentifier()
@@ -192,6 +200,43 @@ final class TableResponseCache
     private function resolvePrefix(): string
     {
         return ContainerConfig::string('tabula.cache.prefix', 'tabula:cache');
+    }
+
+    /**
+     * Resolve the minimum signed URL TTL (in seconds) across visible AttachmentCell columns, or null if none.
+     *
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function resolveMinSignedAttachmentTtl(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): ?int {
+        $tableAttConfig = $config->getAttachmentConfig();
+
+        if ($tableAttConfig !== null && ! $tableAttConfig->isEnabled()) {
+            return null;
+        }
+
+        $builder = TableBuilder::resolve($table, $config, $request);
+        $minTtl = null;
+
+        foreach ($builder->columns() as $col) {
+            if (! $col->isVisible($request)) {
+                continue;
+            }
+
+            $comp = $col->getComponent();
+
+            if (! $comp instanceof AttachmentCell) {
+                continue;
+            }
+
+            $ttl = $comp->getSignedUrlTtlSeconds($tableAttConfig);
+            $minTtl = $minTtl === null ? $ttl : min($minTtl, $ttl);
+        }
+
+        return $minTtl;
     }
 
     private function resolveTenantScope(Request $request): ?string

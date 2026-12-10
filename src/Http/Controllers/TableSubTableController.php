@@ -38,6 +38,7 @@ final class TableSubTableController
         private readonly ?TableFrozenSnapshotController $frozenSnapshotController = null,
         private readonly ?TableRevealController $revealController = null,
         private readonly ?TableCommentsController $commentsController = null,
+        private readonly ?TableAttachmentController $attachmentController = null,
     ) {}
 
     public function get(Request $request): Response
@@ -233,6 +234,48 @@ final class TableSubTableController
                 return $controller->handleReleaseForTable($table, $request);
             },
             checkContract: false,
+        );
+    }
+
+    public function attachmentsIndex(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): Response => $this->resolveAttachmentController()->handleIndexForTable($table, $request),
+        );
+    }
+
+    public function attachmentPreview(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): Response => $this->resolveAttachmentController()->handlePreviewForTable($table, $request),
+            checkContract: false,
+        );
+    }
+
+    public function attachmentDownload(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): Response => $this->resolveAttachmentController()->handleDownloadForTable($table, $request),
+            checkContract: false,
+        );
+    }
+
+    public function attachmentUpload(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): Response => $this->resolveAttachmentController()->handleUploadForTable($table, $request),
+        );
+    }
+
+    public function attachmentDelete(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): Response => $this->resolveAttachmentController()->handleDeleteForTable($table, $request),
         );
     }
 
@@ -512,6 +555,11 @@ final class TableSubTableController
     private function resolveCommentsController(): TableCommentsController
     {
         return $this->commentsController ?? Container::getInstance()->make(TableCommentsController::class);
+    }
+
+    private function resolveAttachmentController(): TableAttachmentController
+    {
+        return $this->attachmentController ?? Container::getInstance()->make(TableAttachmentController::class);
     }
 
     /**

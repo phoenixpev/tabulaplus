@@ -23,8 +23,10 @@ use ReflectionClass;
 use ReflectionMethod;
 use ReflectionNamedType;
 use ReflectionUnionType;
+use Tabula\AbstractTable;
 use Tabula\Components\CellComponent;
 use Tabula\Components\Cells\ActionButtonCell;
+use Tabula\Components\Cells\AttachmentCell;
 use Tabula\Components\Cells\AvatarCell;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\Cells\SelectCell;
@@ -48,6 +50,7 @@ use Tabula\Support\Bcp47Locale;
 use Tabula\Support\FriendlyValidationMessages;
 use Tabula\Support\JsonPathSql;
 use Tabula\Support\ScalarNormalizer;
+use Tabula\TableConfig;
 use Traversable;
 
 /**
@@ -216,6 +219,10 @@ class Column
     {
         if ($component instanceof MaskedTextCell && $this->conditionallyFormattable === true) {
             throw new InvalidArgumentException("MaskedTextCell column [{$this->key}] cannot be opted into conditional formatting.");
+        }
+
+        if ($component instanceof AttachmentCell && $this->conditionallyFormattable === true) {
+            throw new InvalidArgumentException("AttachmentCell column [{$this->key}] cannot be opted into conditional formatting.");
         }
 
         $this->component = $component;
@@ -804,6 +811,10 @@ class Column
             throw new InvalidArgumentException("MaskedTextCell column [{$this->key}] cannot be opted into conditional formatting.");
         }
 
+        if ($allowed && $this->component instanceof AttachmentCell) {
+            throw new InvalidArgumentException("AttachmentCell column [{$this->key}] cannot be opted into conditional formatting.");
+        }
+
         $this->conditionallyFormattable = $allowed;
 
         return $this;
@@ -811,7 +822,7 @@ class Column
 
     public function isConditionallyFormattable(): bool
     {
-        if ($this->component instanceof MaskedTextCell) {
+        if ($this->component instanceof MaskedTextCell || $this->component instanceof AttachmentCell) {
             return false;
         }
 
@@ -1140,16 +1151,33 @@ class Column
     }
 
     /**
-     * Format the column value for export (respecting MaskedTextCell unmasked opt-in).
+     * Format the column value for export (respecting MaskedTextCell unmasked opt-in and AttachmentCell view authorization).
      *
      * @param  TRow  $row
+     * @param  AbstractTable<mixed>|null  $table
      */
-    public function formatForExport(mixed $row, Request $request): mixed
-    {
+    public function formatForExport(
+        mixed $row,
+        Request $request,
+        ?AbstractTable $table = null,
+        ?TableConfig $config = null,
+    ): mixed {
         $raw = $this->extractValue($row);
 
         if ($this->component instanceof MaskedTextCell && ! $this->component->allowsExportUnmasked($request)) {
             return $this->component->serializeValue($raw, $row);
+        }
+
+        if ($this->component instanceof AttachmentCell) {
+            if (! $this->component->canViewForExport($request, $row, $table, $config)) {
+                return '';
+            }
+
+            if ($this->exportFormatter !== null) {
+                return $this->invokeAttachmentExportFormatter($this->component, $raw, $row, $request, $table, $config, '');
+            }
+
+            return $this->normalizeExportValue($this->component->formatColumnForExport($this, $row, $request, $table, $config));
         }
 
         if ($this->exportFormatter !== null) {
@@ -1224,16 +1252,35 @@ class Column
      * Extract individual normalized values as a list<string> prior to delimiter joining.
      *
      * @param  TRow  $row
+     * @param  AbstractTable<mixed>|null  $table
      * @return list<string>
      */
-    public function extractExportValues(mixed $row, Request $request): array
-    {
+    public function extractExportValues(
+        mixed $row,
+        Request $request,
+        ?AbstractTable $table = null,
+        ?TableConfig $config = null,
+    ): array {
         $raw = $this->extractValue($row);
 
         if ($this->component instanceof MaskedTextCell && ! $this->component->allowsExportUnmasked($request)) {
             $masked = $this->component->serializeValue($raw, $row);
 
             return is_scalar($masked) && (string) $masked !== '' ? [(string) $masked] : [];
+        }
+
+        if ($this->component instanceof AttachmentCell) {
+            if (! $this->component->canViewForExport($request, $row, $table, $config)) {
+                return [];
+            }
+
+            if ($this->exportFormatter !== null) {
+                return $this->coerceExportValueList(
+                    $this->invokeAttachmentExportFormatter($this->component, $raw, $row, $request, $table, $config, []),
+                );
+            }
+
+            return $this->component->extractExportFilenames($this, $row, $request, $table, $config);
         }
 
         if ($this->exportFormatter !== null) {
@@ -1312,6 +1359,36 @@ class Column
         }
 
         return is_scalar($normalized) ? [(string) $normalized] : [json_encode($normalized, JSON_THROW_ON_ERROR)];
+    }
+
+    /**
+     * @param  AttachmentCell<mixed>  $cell
+     * @param  TRow  $row
+     * @param  AbstractTable<mixed>|null  $table
+     */
+    private function invokeAttachmentExportFormatter(
+        AttachmentCell $cell,
+        mixed $raw,
+        mixed $row,
+        Request $request,
+        ?AbstractTable $table,
+        ?TableConfig $config,
+        mixed $emptyResult,
+    ): mixed {
+        /** @var Closure $formatter */
+        $formatter = $this->exportFormatter;
+
+        if ($cell->hasExplicitAuthorization('view')) {
+            $authorized = $cell->extractAuthorizedExportRecords($this, $row, $request, $table, $config);
+
+            if ($authorized === null) {
+                return $emptyResult;
+            }
+
+            return $formatter($authorized, $row, $request);
+        }
+
+        return $formatter($raw, $row, $request);
     }
 
     /**

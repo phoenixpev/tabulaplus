@@ -10,6 +10,8 @@ use Tabula\Ai\Drivers\ArrayFakeAiDriver;
 use Tabula\Ai\Prompts\Stores\ArrayAiPromptLibraryStore;
 use Tabula\Ai\TokenBudgets\ArrayAiTokenBudgetStore;
 use Tabula\Alerts\TableAlert;
+use Tabula\Attachments\Providers\ArrayAttachmentProvider;
+use Tabula\Attachments\Scanners\ArrayFakeAttachmentScanner;
 use Tabula\Comments\Stores\ArrayCommentStore;
 use Tabula\Exports\ScheduledExport;
 use Tabula\FrozenSnapshots\Storage\ArrayFrozenSnapshotBlobStorage;
@@ -77,6 +79,12 @@ use Tabula\History\Drivers\ArrayChangeHistoryDriver;
  * @method static TabulaManager extendFrozenSnapshotBlobStorage(string $driver, Closure $callback)
  * @method static array<string, Closure> frozenSnapshotBlobStorageExtensions()
  * @method static ArrayFrozenSnapshotStore fakeFrozenSnapshots(?ArrayFrozenSnapshotStore $store = null, ?ArrayFrozenSnapshotBlobStorage $blobs = null)
+ * @method static TabulaManager extendAttachmentProvider(string $driver, Closure $callback)
+ * @method static array<string, Closure> attachmentProviderExtensions()
+ * @method static TabulaManager extendAttachmentScanner(string $driver, Closure $callback)
+ * @method static array<string, Closure> attachmentScannerExtensions()
+ * @method static ArrayFakeAttachmentScanner fakeAttachmentScanner(?ArrayFakeAttachmentScanner $fake = null)
+ * @method static ArrayAttachmentProvider fakeAttachments(?ArrayAttachmentProvider $fake = null)
  * @method static int contractVersion()
  * @method static mixed config(?string $key = null, mixed $default = null)
  *
