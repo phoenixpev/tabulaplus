@@ -12,6 +12,8 @@ use Illuminate\Support\ServiceProvider;
 use Tabula\Actions\ActionExecutor;
 use Tabula\Actions\DryRun\ActionDryRunExecutor;
 use Tabula\Actions\DryRun\DryRunTokenCodec;
+use Tabula\Actions\Merge\MergeRecordsExecutor;
+use Tabula\Actions\Merge\MergeTokenCodec;
 use Tabula\Actions\UndoTokenStore;
 use Tabula\Ai\ActionEligibilityDiagnosticEngine;
 use Tabula\Ai\AiActionCatalogBuilder;
@@ -420,6 +422,23 @@ final class TabulaServiceProvider extends ServiceProvider
                 $app->make(DryRunTokenCodec::class),
                 $app->make(ActorResolver::class),
                 $app->make(PreferenceManager::class),
+            ),
+        );
+
+        $this->app->singleton(MergeTokenCodec::class);
+
+        $this->app->singleton(
+            MergeRecordsExecutor::class,
+            static fn (Container $app): MergeRecordsExecutor => new MergeRecordsExecutor(
+                rowKeyEncoders: $app->make(RowKeyEncoderManager::class),
+                serializer: $app->make(TablePayloadSerializer::class),
+                tokenCodec: $app->make(MergeTokenCodec::class),
+                rowLocks: $app->make(RowLockManager::class),
+                actorResolver: $app->make(ActorResolver::class),
+                preferenceManager: $app->make(PreferenceManager::class),
+                approvalEngine: $app->bound(ApprovalEngine::class) ? $app->make(ApprovalEngine::class) : null,
+                undoStore: $app->make(UndoTokenStore::class),
+                tabula: $app->make(TabulaManager::class),
             ),
         );
 

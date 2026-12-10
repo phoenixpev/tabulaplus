@@ -24,6 +24,8 @@ import type {
     ImportPreviewResponse,
     ImportStatusResponse,
     IncludeSection,
+    MergeRecordsPreviewPayload,
+    MergeRecordsPreviewResponse,
     PaginationMeta,
     RowDetailPayload,
     SetOperationPayload,
@@ -685,6 +687,35 @@ export function createBaseTransportWriteMethods(
 ): Omit<TableTransport, 'mode' | 'connect' | 'refresh' | 'prefetchPage'> & {
     previewAction: NonNullable<TableTransport['previewAction']>
 } {
+    function previewAction(
+        endpoint: string,
+        payload: BulkActionDryRunPayload,
+        options?: Pick<WriteRequestOptions, 'precognition' | 'signal'>,
+    ): Promise<BulkActionDryRunResponse>
+    function previewAction(
+        endpoint: string,
+        payload: MergeRecordsPreviewPayload,
+        options?: Pick<WriteRequestOptions, 'precognition' | 'signal'>,
+    ): Promise<MergeRecordsPreviewResponse>
+    async function previewAction(
+        endpoint: string,
+        payload: BulkActionDryRunPayload | MergeRecordsPreviewPayload,
+        options?: Pick<WriteRequestOptions, 'precognition' | 'signal'>,
+    ): Promise<BulkActionDryRunResponse | MergeRecordsPreviewResponse> {
+        const response = await httpClient.request<
+            BulkActionDryRunResponse | MergeRecordsPreviewResponse
+        >({
+            url: endpoint,
+            method: 'POST',
+            body: payload,
+            ...(options?.precognition !== undefined
+                ? { precognition: options.precognition }
+                : {}),
+            ...(options?.signal !== undefined ? { signal: options.signal } : {}),
+        })
+        return response.data
+    }
+
     return {
         async mutateSet<TResponse = unknown>(
             endpoint: string,
@@ -723,22 +754,7 @@ export function createBaseTransportWriteMethods(
             return response.data
         },
 
-        async previewAction(
-            endpoint: string,
-            payload: BulkActionDryRunPayload,
-            options?: Pick<WriteRequestOptions, 'precognition' | 'signal'>,
-        ): Promise<BulkActionDryRunResponse> {
-            const response = await httpClient.request<BulkActionDryRunResponse>({
-                url: endpoint,
-                method: 'POST',
-                body: payload,
-                ...(options?.precognition !== undefined
-                    ? { precognition: options.precognition }
-                    : {}),
-                ...(options?.signal !== undefined ? { signal: options.signal } : {}),
-            })
-            return response.data
-        },
+        previewAction,
 
         async fetchActionModalProps<TProps = Record<string, unknown>>(
             endpoint: string,

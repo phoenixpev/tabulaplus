@@ -644,6 +644,7 @@ final class TablePayloadSerializer
                     'scheduled_reports' => false,
                     'table_alerts' => false,
                     'reorderable' => false,
+                    'record_merge' => false,
                     'shareable_snapshots' => false,
                     'embed_read_only' => true,
                     'ai_query' => false,
@@ -1522,6 +1523,9 @@ final class TablePayloadSerializer
             }
         }
 
+        $bulkActionsSchema = $this->serializeActionsSchema($bulkActionItems, $table, $config, $request, forBulk: true);
+        $hasRecordMerge = $this->schemaHasMergeAction($bulkActionsSchema);
+
         $capabilities = [
             'search' => $searchConfig !== null,
             'multi_sort' => $config->allowsMultiSort(),
@@ -1554,6 +1558,7 @@ final class TablePayloadSerializer
             'table_alerts' => $alertsEnabled,
             'printable' => $config->isPrintable(),
             'reorderable' => $config->isReorderable() && PolicyResolver::authorizeReorder($table, $config, $request),
+            'record_merge' => $hasRecordMerge,
             'shareable_snapshots' => $shareableSnapshotsEnabled,
             'conditional_formatting' => $config->allowsConditionalFormatting(),
             'ai_query' => $aiQueryEnabled,
@@ -1666,7 +1671,7 @@ final class TablePayloadSerializer
                 'label' => $config->getRowActionsMenuLabel(),
                 'trigger_style' => $config->getRowActionsMenuTriggerStyle(),
             ],
-            'bulk_actions' => $this->serializeActionsSchema($bulkActionItems, $table, $config, $request, forBulk: true),
+            'bulk_actions' => $bulkActionsSchema,
             'exports' => $this->serializeExportsSchema($exportConfig, $exportsEnabled, $table, $visibleColumns, $request, $builder->columns()),
             'imports' => $importsEnabled ? $importConfig->toSchema() : null,
             'scheduled_reports' => $scheduledReportsEnabled
@@ -3263,6 +3268,30 @@ final class TablePayloadSerializer
         }
 
         return $schemas;
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $bulkActionsSchema
+     */
+    private function schemaHasMergeAction(array $bulkActionsSchema): bool
+    {
+        foreach ($bulkActionsSchema as $entry) {
+            if (($entry['type'] ?? null) === 'group' && is_array($entry['actions'] ?? null)) {
+                foreach ($entry['actions'] as $child) {
+                    if (is_array($child) && is_array($child['merge_config'] ?? null)) {
+                        return true;
+                    }
+                }
+
+                continue;
+            }
+
+            if (is_array($entry['merge_config'] ?? null)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

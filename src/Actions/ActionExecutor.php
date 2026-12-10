@@ -21,6 +21,7 @@ use Tabula\AbstractTable;
 use Tabula\Actions\DryRun\ActionDryRunExecutor;
 use Tabula\Actions\DryRun\DryRunConfig;
 use Tabula\Actions\DryRun\DryRunTokenCodec;
+use Tabula\Actions\Merge\MergeRecordsExecutor;
 use Tabula\Ai\AiActionResolver;
 use Tabula\Ai\AiActionTokenCodec;
 use Tabula\Ai\AiConfig;
@@ -38,6 +39,7 @@ use Tabula\Exceptions\InvalidDryRunTokenException;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Exceptions\InvalidUndoTokenException;
 use Tabula\Exceptions\MakerCheckerViolationException;
+use Tabula\Exceptions\MergeConflictException;
 use Tabula\Filters\Filter;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Jobs\RunBulkActionJob;
@@ -82,6 +84,7 @@ final class ActionExecutor
         private readonly ?AiActionResolver $aiActionResolver = null,
         private readonly ?RowLockManager $rowLockManager = null,
         private readonly ?PreferenceManager $preferenceManager = null,
+        private readonly ?MergeRecordsExecutor $mergeExecutor = null,
     ) {}
 
     public function executeRequest(AbstractTable $table, TableConfig $config, Request $request): Response
@@ -360,6 +363,10 @@ final class ActionExecutor
                 'message' => $e->getMessage(),
                 'code' => $e->errorCode,
             ], 403);
+        } catch (MergeConflictException $e) {
+            ApprovalEngine::resolveInstance()->invalidateRequestCache($request);
+
+            return $e->toResponse();
         }
 
         TableQueryEngine::markFreshWriteSession($request, $table, $config);
@@ -398,6 +405,10 @@ final class ActionExecutor
 
         if (! PolicyResolver::authorizeAction($action, $table, $config, $request)) {
             throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+        }
+
+        if ($action instanceof MergeRecordsAction) {
+            return $this->resolveMergeExecutor()->commit($table, $config, $action, $request);
         }
 
         $rawInput = $this->extractInputArray($request);
@@ -789,11 +800,17 @@ final class ActionExecutor
             return $this->serializeActionResult($table, $config, $action, $result, $request);
         }
 
-        $outcome = $this->runTransactional(
-            $action->isTransactional(),
-            static fn (): mixed => $action->execute($models, $validatedInput, $request, $context),
-            $connectionName,
-        );
+        try {
+            $outcome = $this->runTransactional(
+                $action->isTransactional(),
+                static fn (): mixed => $action->execute($models, $validatedInput, $request, $context),
+                $connectionName,
+            );
+        } catch (MergeConflictException $e) {
+            ApprovalEngine::resolveInstance()->invalidateRequestCache($request);
+
+            return $e->toResponse();
+        }
         $result = $outcome instanceof ActionResult ? $outcome : ActionResult::success();
 
         TableQueryEngine::markFreshWriteSession($request, $table, $config);
@@ -1125,37 +1142,43 @@ final class ActionExecutor
             return $this->serializeActionResult($table, $config, $action, $finalResult, $request);
         }
 
-        $executionQuery->chunkById(max(1, $action->getChunkSize()), function (EloquentCollection $chunk) use (
-            $table,
-            $config,
-            $queryContext,
-            $request,
-            $action,
-            $validatedInput,
-            $context,
-            $connectionName,
-            &$processed,
-            &$affectedKeys,
-            &$lastResult,
-        ): void {
-            $this->authorizeBulkModels($table, $config, $queryContext, $action, $chunk, $request);
-
-            $outcome = $this->runTransactional(
-                $action->isTransactional(),
-                static fn (): mixed => $action->execute($chunk, $validatedInput, $request, $context),
+        try {
+            $executionQuery->chunkById(max(1, $action->getChunkSize()), function (EloquentCollection $chunk) use (
+                $table,
+                $config,
+                $queryContext,
+                $request,
+                $action,
+                $validatedInput,
+                $context,
                 $connectionName,
-            );
+                &$processed,
+                &$affectedKeys,
+                &$lastResult,
+            ): void {
+                $this->authorizeBulkModels($table, $config, $queryContext, $action, $chunk, $request);
 
-            if ($outcome instanceof ActionResult) {
-                $lastResult = $outcome;
-            }
+                $outcome = $this->runTransactional(
+                    $action->isTransactional(),
+                    static fn (): mixed => $action->execute($chunk, $validatedInput, $request, $context),
+                    $connectionName,
+                );
 
-            foreach ($chunk as $model) {
-                $affectedKeys[] = $context->encodeRowKey($model);
-            }
+                if ($outcome instanceof ActionResult) {
+                    $lastResult = $outcome;
+                }
 
-            $processed += $chunk->count();
-        }, $qualifiedKey, $rowKey);
+                foreach ($chunk as $model) {
+                    $affectedKeys[] = $context->encodeRowKey($model);
+                }
+
+                $processed += $chunk->count();
+            }, $qualifiedKey, $rowKey);
+        } catch (MergeConflictException $e) {
+            ApprovalEngine::resolveInstance()->invalidateRequestCache($request);
+
+            return $e->toResponse();
+        }
 
         TableQueryEngine::markFreshWriteSession($request, $table, $config);
 
@@ -1598,6 +1621,9 @@ final class ActionExecutor
                 $pushFailure($encodedKey, $label, $reason['code'], $e->getMessage() !== '' ? $e->getMessage() : $reason['message']);
             } catch (ValidationException $e) {
                 $pushFailure($encodedKey, $label, 'ineligible', $e->getMessage());
+            } catch (MergeConflictException $e) {
+                ApprovalEngine::resolveInstance()->invalidateRequestCache($request);
+                $pushFailure($encodedKey, $label, $e->errorCode, $e->getMessage());
             } catch (Throwable $e) {
                 $code = ($action instanceof SubmitForApprovalAction || $action instanceof WithdrawApprovalAction)
                     ? 'external_driver_error'
@@ -2274,6 +2300,11 @@ final class ActionExecutor
             actorResolver: $this->actorResolver,
             preferenceManager: $container->make(PreferenceManager::class),
         );
+    }
+
+    private function resolveMergeExecutor(): MergeRecordsExecutor
+    {
+        return $this->mergeExecutor ?? Container::getInstance()->make(MergeRecordsExecutor::class);
     }
 
     private function runTransactional(bool $transactional, callable $callback, ?string $connectionName = null): mixed

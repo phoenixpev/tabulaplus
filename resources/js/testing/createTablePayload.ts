@@ -1,10 +1,13 @@
 import type {
+    ActionMergeConfigSchema,
+    ActionModalSchema,
     ColumnComponentSchema,
     ColumnSchema,
     ConditionalFormattingConfigSchema,
     EmptyStateSchema,
     FilterSchema,
     MobileLayoutSchema,
+    ModalActionSchema,
     PaginationMode,
     SearchSchema,
     SelectionConfigSchema,
@@ -137,6 +140,7 @@ function createDefaultCapabilities(): TableCapabilities {
         shareable_snapshots: false,
         clipboard_copy: false,
         wrap_toggle: true,
+        record_merge: false,
         scheduled_reports: false,
         table_alerts: false,
         conditional_formatting: false,
@@ -350,6 +354,69 @@ export function createTableRow<
         _key: overrides._key ?? String(index + 1),
         cells: overrides.cells,
         meta: overrides.meta ?? {},
+    }
+}
+
+export function createMergeAction(
+    overrides: Partial<
+        Omit<ModalActionSchema, 'type' | 'route' | 'frontend' | 'modal' | 'merge_config'>
+    > & {
+        modal?: Partial<ActionModalSchema> | undefined
+        merge_config?: Partial<ActionMergeConfigSchema> | undefined
+    } = {},
+): ModalActionSchema {
+    const minRows = Math.max(
+        2,
+        Math.min(6, overrides.min_rows ?? overrides.merge_config?.min_rows ?? 2),
+    )
+    const maxRows = Math.max(
+        minRows,
+        Math.min(
+            6,
+            overrides.max_rows ??
+                overrides.max_records ??
+                overrides.merge_config?.max_rows ??
+                4,
+        ),
+    )
+    const mergeConfig: ActionMergeConfigSchema = {
+        min_rows: minRows,
+        max_rows: maxRows,
+        differences_only_default: false,
+        disposition: 'soft_delete',
+        has_danger_confirm: false,
+        danger_confirm_phrase: null,
+        danger_confirm_title: null,
+        danger_confirm_message: null,
+        has_approval_gate: false,
+        ...(overrides.merge_config ?? {}),
+    }
+
+    return {
+        key: overrides.key ?? 'merge_records',
+        label: overrides.label ?? 'Merge Records',
+        icon: overrides.icon === undefined ? 'git-merge' : overrides.icon,
+        variant: overrides.variant ?? 'default',
+        confirm: overrides.confirm ?? null,
+        fields: overrides.fields ?? [],
+        type: 'modal',
+        route: null,
+        frontend: null,
+        modal: {
+            component: 'tabula:merge-records',
+            presentation: 'modal',
+            drawer_width: '2xl',
+            props: {},
+            lazy: false,
+            ...(overrides.modal ?? {}),
+        },
+        max_records: overrides.max_records ?? maxRows,
+        min_rows: minRows,
+        max_rows: maxRows,
+        merge_config: mergeConfig,
+        ...(overrides.match_columns !== undefined ? { match_columns: overrides.match_columns } : {}),
+        ...(overrides.match_reason !== undefined ? { match_reason: overrides.match_reason } : {}),
+        ...(overrides.icon_only !== undefined ? { icon_only: overrides.icon_only } : {}),
     }
 }
 

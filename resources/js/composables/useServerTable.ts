@@ -4173,6 +4173,7 @@ export function useServerTable<
             tableActions.pendingActionDialog.value !== null ||
             ai.actionProposal.value !== null ||
             tableActions.managedModal.value !== null ||
+            tableActions.merge?.isOpen.value === true ||
             activeDrawerRowKey.value !== null ||
             activeOverlays.value.size > 0,
     )
@@ -4328,6 +4329,7 @@ export function useServerTable<
             tableActions.pendingActionDialog.value !== null ||
             ai.actionProposal.value !== null ||
             tableActions.managedModal.value !== null ||
+            tableActions.merge?.isOpen.value === true ||
             interactions.pendingInteractionConfirm.value !== null ||
             activeDrawerRowKey.value !== null ||
             activeOverlays.value.size > 0
@@ -5473,6 +5475,11 @@ export function useServerTable<
         compareModalOptions: tableActions.compareModalOptions,
         openCompareModal: tableActions.openCompareModal,
         closeCompareModal: tableActions.closeCompareModal,
+        merge: tableActions.merge,
+        mergeModal: tableActions.mergeModal,
+        mergeModalState: tableActions.mergeModalState,
+        openMergeModal: tableActions.openMergeModal,
+        closeMergeModal: tableActions.closeMergeModal,
         detailFocusTarget: detailFocusTarget as Readonly<Ref<RowDrillDownFocusTarget | null>>,
         drillDownRowCache: drillDownRowCache as Readonly<Ref<Record<string, TableRow<TCells>>>>,
         virtualWindow,

@@ -214,7 +214,7 @@ describe('vite-plugin.mjs & entry point import hygiene', () => {
         const LockIcon = resolveIcon('lock') as { name?: string; displayName?: string }
         expect(LockIcon.name).toBe('TabulaIconLock')
         expect(LockIcon.displayName).toBe('TabulaIconLock')
-        expect(Object.keys(defaultIcons)).toHaveLength(51)
+        expect(Object.keys(defaultIcons)).toHaveLength(52)
 
         const wrapper = mount({
             render() {
@@ -351,6 +351,7 @@ describe('vite-plugin.mjs & entry point import hygiene', () => {
             'TruncatedTextCell.vue',
             'MaskedTextCell.vue',
             'TableGanttView.vue',
+            'TableRecordMergeModal.vue',
             'ganttGeometry.ts',
         ]
         for (const excludedFile of excludedFromEntryChunk) {
