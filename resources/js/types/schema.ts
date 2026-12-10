@@ -106,6 +106,7 @@ export interface TableCapabilities {
     ai_unit_grounding?: boolean | undefined
     ai_value_hints?: boolean | undefined
     ai_clarification_chips?: boolean | undefined
+    ai_dry_run_preview?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -899,6 +900,8 @@ export interface TableAiSchema {
     value_hints?: boolean | undefined
     clarification_chips?: boolean | undefined
     clarification_confidence_threshold?: number | undefined
+    dry_run_preview?: boolean | undefined
+    dry_run_preview_max_scan_rows?: number | undefined
 }
 export interface TableSchema {
     name: string

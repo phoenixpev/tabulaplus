@@ -264,6 +264,14 @@ final class TableSubTableController
         );
     }
 
+    public function aiImpactPreview(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveAiController()->handleImpactPreviewForTable($table, $request),
+        );
+    }
+
     public function aiApprovalTriage(Request $request): Response
     {
         return $this->dispatch(

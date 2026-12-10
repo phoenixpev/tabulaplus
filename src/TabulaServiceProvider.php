@@ -29,6 +29,7 @@ use Tabula\Ai\AiDiagnosticValueRedactor;
 use Tabula\Ai\AiFormattingProposalValidator;
 use Tabula\Ai\AiFormattingSchemaBuilder;
 use Tabula\Ai\AiHistorySanitizer;
+use Tabula\Ai\AiImpactPreviewResolver;
 use Tabula\Ai\AiManager;
 use Tabula\Ai\AiOutlierInvestigationValidator;
 use Tabula\Ai\AiOutlierProfiler;
@@ -733,6 +734,15 @@ final class TabulaServiceProvider extends ServiceProvider
         );
 
         $this->app->singleton(
+            AiImpactPreviewResolver::class,
+            static fn (Container $app): AiImpactPreviewResolver => new AiImpactPreviewResolver(
+                queryEngine: $app->make(TableQueryEngine::class),
+                actorResolver: $app->make(ActorResolver::class),
+                preferenceManager: $app->make(PreferenceManager::class),
+            ),
+        );
+
+        $this->app->singleton(
             TableAiService::class,
             static fn (Container $app): TableAiService => new TableAiService(
                 aiManager: $app->make(AiManager::class),
@@ -777,6 +787,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 chartComposer: $app->make(AiChartComposerService::class),
                 budgetEnforcer: $app->make(AiTokenBudgetEnforcer::class),
                 clarificationResolver: $app->make(AiClarificationResolver::class),
+                impactPreviewResolver: $app->make(AiImpactPreviewResolver::class),
             ),
         );
     }

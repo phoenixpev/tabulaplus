@@ -678,6 +678,7 @@ final class TablePayloadSerializer
                     'ai_unit_grounding' => false,
                     'ai_value_hints' => false,
                     'ai_clarification_chips' => false,
+                    'ai_dry_run_preview' => false,
                 ];
 
                 if (array_key_exists('formula_columns_manage', $schema['capabilities'])) {
@@ -902,6 +903,7 @@ final class TablePayloadSerializer
             'ai_quick_create' => null,
             'ai_investigate' => null,
             'ai_what_if' => null,
+            'ai_impact_preview' => null,
             'ai_approval_triage' => null,
             'ai_diagnose' => null,
             'ai_prompts' => null,
@@ -1208,6 +1210,7 @@ final class TablePayloadSerializer
         $aiUnitGroundingEnabled = false;
         $aiValueHintsEnabled = false;
         $aiClarificationChipsEnabled = false;
+        $aiDryRunPreviewEnabled = false;
         $aiSchema = null;
 
         $formattingBridge = $this->formattingBridge ?? new ConditionalFormattingBridge;
@@ -1305,6 +1308,14 @@ final class TablePayloadSerializer
                 && PolicyResolver::authorizeAi($aiConfig, 'value_hints', $table, $config, $request);
             $aiClarificationChipsEnabled = $aiQueryEnabled && $aiConfig->allowsClarificationChips()
                 && PolicyResolver::authorizeAi($aiConfig, 'clarification_chips', $table, $config, $request);
+            $aiDryRunPreviewEnabled = $aiConfig->allowsDryRunPreview()
+                && (
+                    $aiQueryEnabled
+                    || $aiConditionalFormattingEnabled
+                    || $aiBatchEditsEnabled
+                    || $aiActionsEnabled
+                    || $aiBulkActionsEnabled
+                );
 
             $hasExpandableRow = $rowComponent instanceof ExpandableRow;
             $linkBusMode = $aiConfig->getRowDrillDownLinkBusMode();
@@ -1449,6 +1460,11 @@ final class TablePayloadSerializer
                     $aiSchema['approval_triage_chain_key'] = $approvalTriageContext->chainKey;
                     $aiSchema['approval_triage_handoff_mode'] = $approvalTriageContext->handoffMode;
                     $aiSchema['approval_triage_example_prompts'] = $aiConfig->getApprovalTriageExamplePrompts();
+                }
+
+                if ($aiDryRunPreviewEnabled) {
+                    $aiSchema['dry_run_preview'] = true;
+                    $aiSchema['dry_run_preview_max_scan_rows'] = $aiConfig->getDryRunPreviewMaxScanRows();
                 }
 
                 if (($aiQueryEnabled || $aiSummarizeEnabled)
@@ -1604,6 +1620,7 @@ final class TablePayloadSerializer
             'ai_unit_grounding' => $aiUnitGroundingEnabled,
             'ai_value_hints' => $aiValueHintsEnabled,
             'ai_clarification_chips' => $aiClarificationChipsEnabled,
+            'ai_dry_run_preview' => $aiDryRunPreviewEnabled,
         ];
 
         $formulasSchema = null;

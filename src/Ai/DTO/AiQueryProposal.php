@@ -61,6 +61,7 @@ final readonly class AiQueryProposal
         public ?AiChartProposal $chartProposal = null,
         public ?AiChartPreviewResult $chartPreview = null,
         public array $clarifications = [],
+        public ?AiProposalImpactPreview $impactPreview = null,
     ) {
         $this->uiPatch = is_array($uiPatch) ? $uiPatch : [];
         $this->rowPinRule = $rowPinRule instanceof AiRowPinRule ? $rowPinRule : null;
@@ -103,6 +104,7 @@ final readonly class AiQueryProposal
             chartProposal: $this->chartProposal,
             chartPreview: $this->chartPreview,
             clarifications: $this->clarifications,
+            impactPreview: $this->impactPreview,
         );
     }
 
@@ -137,6 +139,7 @@ final readonly class AiQueryProposal
             chartProposal: $this->chartProposal,
             chartPreview: $this->chartPreview,
             clarifications: $this->clarifications,
+            impactPreview: $this->impactPreview,
         );
     }
 
@@ -167,6 +170,7 @@ final readonly class AiQueryProposal
             chartProposal: $this->chartProposal,
             chartPreview: $chartPreview,
             clarifications: $this->clarifications,
+            impactPreview: $this->impactPreview,
         );
     }
 
@@ -197,6 +201,7 @@ final readonly class AiQueryProposal
             chartProposal: $this->chartProposal,
             chartPreview: $this->chartPreview,
             clarifications: $this->clarifications,
+            impactPreview: $this->impactPreview,
         );
     }
 
@@ -227,6 +232,7 @@ final readonly class AiQueryProposal
             chartProposal: $this->chartProposal,
             chartPreview: $this->chartPreview,
             clarifications: $this->clarifications,
+            impactPreview: $this->impactPreview,
         );
     }
 
@@ -266,6 +272,7 @@ final readonly class AiQueryProposal
             chartProposal: $this->chartProposal,
             chartPreview: $this->chartPreview,
             clarifications: $clarifications,
+            impactPreview: $this->impactPreview,
         );
     }
 
@@ -379,6 +386,41 @@ final readonly class AiQueryProposal
             );
         }
 
+        if ($this->impactPreview !== null) {
+            $payload['impact_preview'] = $this->impactPreview->toArray();
+        }
+
         return $payload;
+    }
+
+    public function withImpactPreview(?AiProposalImpactPreview $impactPreview): self
+    {
+        return new self(
+            proposalId: $this->proposalId,
+            validatedState: $this->validatedState,
+            patch: $this->patch,
+            appliedChips: $this->appliedChips,
+            explanation: $this->explanation,
+            confidence: $this->confidence,
+            ambiguities: $this->ambiguities,
+            droppedFields: $this->droppedFields,
+            cached: $this->cached,
+            schemaHash: $this->schemaHash,
+            usage: $this->usage,
+            uiPatch: $this->uiPatch,
+            rowPinRule: $this->rowPinRule,
+            rowPinning: $this->rowPinning,
+            compareRowsRule: $this->compareRowsRule,
+            compareRows: $this->compareRows,
+            responseLocale: $this->responseLocale,
+            responseDir: $this->responseDir,
+            prefill: $this->prefill,
+            rowDrillDownRule: $this->rowDrillDownRule,
+            rowDrillDown: $this->rowDrillDown,
+            chartProposal: $this->chartProposal,
+            chartPreview: $this->chartPreview,
+            clarifications: $this->clarifications,
+            impactPreview: $impactPreview,
+        );
     }
 }

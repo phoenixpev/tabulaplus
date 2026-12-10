@@ -1105,6 +1105,17 @@ return [
         'prompts_deleted_notice' => 'Prompt removed from library.',
         'clarification_group_label' => 'Clarify your request',
         'clarification_ready' => 'Clarification options available.',
+        'impact' => [
+            'loading' => 'Counting rows…',
+            'matches_same' => ':matched of :total rows match',
+            'matches_fewer' => ':matched rows match · :delta fewer than now',
+            'matches_more' => ':matched rows match · :delta more than now',
+            'redacted' => 'Row count hidden: this filter targets a protected column',
+            'timeout' => 'Row count skipped (query timeout)',
+            'unavailable' => 'Row count unavailable',
+            'truncated' => 'Counted the first :rows rows',
+            'recount_cta' => 'Count all rows',
+        ],
     ],
 
     'compare' => [
