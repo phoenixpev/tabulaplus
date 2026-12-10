@@ -97,6 +97,10 @@ final class AiAssistantDemoTest extends TestCase
                 ->where('aiAssistantTable.endpoints.ai_query', '/demo/ai-assistant/ai/query')
                 ->where('aiAssistantTable.endpoints.ai_summarize', '/demo/ai-assistant/ai/summarize')
                 ->where('aiAssistantTable.endpoints.ai_import_assist', '/demo/ai-assistant/ai/import-assist')
+                ->where('aiTokenUsageSummary.tenant_scope', 'demo-public')
+                ->where('aiTokenUsageSummary.user_daily_used', 0)
+                ->where('aiTokenUsageSummary.tenant_daily_used', 0)
+                ->where('aiTokenUsageSummary.request_count', 0)
                 ->where('aiAssistantTable.meta.total', 238)
                 ->has('aiAssistantTable.data', 10)
                 ->has('aiAssistantTable.summaries.amount_cents', 9)
@@ -189,7 +193,8 @@ final class AiAssistantDemoTest extends TestCase
         $this->assertContains('sort.tax_id', $dropped);
         $this->assertContains('sql', $dropped);
 
-        $fake->assertColumnExcludedFromSchema('tax_id');
+        $fake->assertColumnExcludedFromSchema('tax_id')
+            ->assertColumnExcludedFromSchema('customer_name');
         $lastQuery = $fake->lastQueryRequest();
         $this->assertNotNull($lastQuery);
         $this->assertStringContainsString('multiplier 100', (string) $lastQuery->schema->systemContext);
@@ -232,7 +237,8 @@ final class AiAssistantDemoTest extends TestCase
             ->assertJsonCount(1, 'suggested_follow_ups');
 
         $fake->assertNoRowDataSent();
-        $fake->assertColumnExcludedFromSchema('tax_id');
+        $fake->assertColumnExcludedFromSchema('tax_id')
+            ->assertColumnExcludedFromSchema('customer_name');
 
         $lastSummary = $fake->lastSummaryRequest();
         $this->assertNotNull($lastSummary);

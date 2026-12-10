@@ -215,6 +215,8 @@ final class AiAssistantShowcaseTable extends AbstractDemoOrderTable
                     ->authorizeManagePrompts($isSignedIn)
                     ->authorizeSharePrompts($canMutate)
                     ->allowRowSample(false)
+                    ->excludeColumns(['customer_name'])
+                    ->excludeQuickCreateFields(['customer_name', 'customer_email'])
                     ->mergeMode('merge')
                     ->systemContext('Order amounts in the amount_cents filter are expressed in major currency units (e.g. 500 for $500) due to multiplier 100.')
                     ->batchEditExamplePrompts([
@@ -292,6 +294,7 @@ final class AiAssistantShowcaseTable extends AbstractDemoOrderTable
             TextColumn::make('tax_id', 'Customer Tax ID')
                 ->attribute('customer.tax_id')
                 ->with(['customer'])
+                ->sensitive()
                 ->component(
                     MaskedTextCell::make()
                         ->monospace(true)

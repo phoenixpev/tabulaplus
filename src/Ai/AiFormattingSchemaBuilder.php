@@ -109,7 +109,7 @@ final class AiFormattingSchemaBuilder
         $eligibleColumnKeys = [];
 
         foreach ($visibleColumns as $column) {
-            if ($column->getComponent() instanceof MaskedTextCell) {
+            if ($column->isSensitive() || $column->getComponent() instanceof MaskedTextCell) {
                 continue;
             }
 

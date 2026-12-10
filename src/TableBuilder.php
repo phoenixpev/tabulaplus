@@ -886,6 +886,7 @@ final class TableBuilder
 
         $refContext = FormulaReferenceResolver::resolve($this, $this->request, $this->formulaColumnsConfig);
         $this->formulaReferenceContext = $refContext;
+        $staticRefContext = null;
 
         $container = Container::getInstance();
         $parser = $container->bound(FormulaParser::class) ? $container->make(FormulaParser::class) : new FormulaParser;
@@ -898,10 +899,16 @@ final class TableBuilder
                 continue;
             }
 
+            // Developer-declared FormulaColumns in PHP code may reference ->sensitive() columns governed by ExportGovernance;
+            // dynamic user/AI formulas (formulaId !== null) remain strictly blocked from ->sensitive() columns.
+            $effectiveRefContext = $column->getFormulaId() === null
+                ? ($staticRefContext ??= FormulaReferenceResolver::resolve($this, $this->request, $this->formulaColumnsConfig, excludeFlaggedSensitive: false))
+                : $refContext;
+
             try {
                 $ast = $column->parsedAst($parser);
             } catch (FormulaSyntaxException) {
-                $column->bindResolvedContext($this->request, $refContext, accessible: false, sqlCompilable: false, timezone: $timezone);
+                $column->bindResolvedContext($this->request, $effectiveRefContext, accessible: false, sqlCompilable: false, timezone: $timezone);
 
                 continue;
             }
@@ -911,7 +918,7 @@ final class TableBuilder
             $eagerLoads = [];
 
             foreach ($ast->referencedColumns as $refKey) {
-                $targetCol = $refContext->column($refKey);
+                $targetCol = $effectiveRefContext->column($refKey);
 
                 if ($targetCol === null) {
                     $accessible = false;
@@ -952,9 +959,9 @@ final class TableBuilder
             $sqlCompilable = $accessible
                 && $column->shouldCompileToSql()
                 && $sqlDriver !== null
-                && $compiler->canCompile($ast, $refContext, $sqlDriver);
+                && $compiler->canCompile($ast, $effectiveRefContext, $sqlDriver);
 
-            $column->bindResolvedContext($this->request, $refContext, $accessible, $sqlCompilable, $timezone);
+            $column->bindResolvedContext($this->request, $effectiveRefContext, $accessible, $sqlCompilable, $timezone);
 
             if ($accessible) {
                 if ($deps !== []) {

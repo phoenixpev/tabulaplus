@@ -137,7 +137,9 @@ final class AiFormulaBridge
                     : []);
 
             foreach ($nativeAllowed as $colKey => $column) {
-                if (isset($aiExcluded[$colKey])) {
+                if ($column->isSensitive()
+                    || $column->getComponent() instanceof MaskedTextCell
+                    || isset($aiExcluded[$colKey])) {
                     continue;
                 }
 
@@ -170,7 +172,7 @@ final class AiFormulaBridge
                 continue;
             }
 
-            if ($column->getComponent() instanceof MaskedTextCell) {
+            if ($column->isSensitive() || $column->getComponent() instanceof MaskedTextCell) {
                 continue;
             }
 
