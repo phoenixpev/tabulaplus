@@ -103,6 +103,9 @@ export interface TableCapabilities {
     ai_copyable_brief?: boolean | undefined
     ai_voice_input?: boolean | undefined
     ai_prompt_library?: boolean | undefined
+    ai_unit_grounding?: boolean | undefined
+    ai_value_hints?: boolean | undefined
+    ai_clarification_chips?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -892,6 +895,10 @@ export interface TableAiSchema {
     approval_triage_chain_key?: string | null | undefined
     approval_triage_handoff_mode?: 'feat14_confirm_modal' | 'feat03_filter_and_select' | null | undefined
     approval_triage_example_prompts?: string[] | undefined
+    unit_grounding?: boolean | undefined
+    value_hints?: boolean | undefined
+    clarification_chips?: boolean | undefined
+    clarification_confidence_threshold?: number | undefined
 }
 export interface TableSchema {
     name: string

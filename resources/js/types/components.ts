@@ -76,6 +76,9 @@ import type {
     AiChartResolveRequestPayload,
     AiChartResolveResponse,
     AiChartType,
+    AiClarificationOption,
+    AiClarificationPrompt,
+    AiClarificationStateOverride,
     AiDiagnosticActionScope,
     AiDiagnosticLookupClause,
     AiDiagnosticRemediation,
@@ -1015,9 +1018,14 @@ export interface UseTableAiReturn<
     canPromptLibrary: ComputedRef<boolean>
     canSavePrompts: ComputedRef<boolean>
     canSharePrompts: ComputedRef<boolean>
+    canUnitGrounding: ComputedRef<boolean>
+    canValueHints: ComputedRef<boolean>
+    canClarificationChips: ComputedRef<boolean>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
     proposal: Readonly<Ref<AiQueryProposalResponse<TCells> | null>>
+    pendingClarifications: ComputedRef<readonly AiClarificationPrompt[]>
+    chosenClarificationOptionIds: Readonly<Ref<ReadonlySet<string>>>
     excludedChipKeys: Readonly<Ref<ReadonlySet<string>>>
     excludedPinRowKeys: Readonly<Ref<ReadonlySet<string>>>
     excludedCompareRowKeys: Readonly<Ref<ReadonlySet<string>>>
@@ -1143,7 +1151,13 @@ export interface UseTableAiReturn<
             mergeMode?: 'merge' | 'replace' | undefined
             intent?: AiQueryIntent | undefined
             responseLocale?: string | null | undefined
+            /** Clarification-chip resolution: replaces the submitted state after sanitization. */
+            stateOverride?: AiClarificationStateOverride | undefined
         },
+    ) => Promise<AiQueryProposalResponse<TCells> | null>
+    resolveClarification: (
+        option: AiClarificationOption,
+        promptQuestion?: string,
     ) => Promise<AiQueryProposalResponse<TCells> | null>
     toggleProposalChip: (chipKey: string) => void
     toggleProposalPinRow: (rowKey: string) => void

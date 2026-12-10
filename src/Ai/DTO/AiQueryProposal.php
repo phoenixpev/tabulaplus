@@ -34,6 +34,7 @@ final readonly class AiQueryProposal
      * @param  list<string>  $ambiguities
      * @param  list<string>  $droppedFields
      * @param  array<string, mixed>|string  $uiPatch
+     * @param  list<AiClarificationPrompt>  $clarifications
      */
     public function __construct(
         public string $proposalId,
@@ -59,6 +60,7 @@ final readonly class AiQueryProposal
         public ?AiRowDrillDownProposal $rowDrillDown = null,
         public ?AiChartProposal $chartProposal = null,
         public ?AiChartPreviewResult $chartPreview = null,
+        public array $clarifications = [],
     ) {
         $this->uiPatch = is_array($uiPatch) ? $uiPatch : [];
         $this->rowPinRule = $rowPinRule instanceof AiRowPinRule ? $rowPinRule : null;
@@ -100,6 +102,7 @@ final readonly class AiQueryProposal
             rowDrillDown: $this->rowDrillDown,
             chartProposal: $this->chartProposal,
             chartPreview: $this->chartPreview,
+            clarifications: $this->clarifications,
         );
     }
 
@@ -133,6 +136,7 @@ final readonly class AiQueryProposal
             rowDrillDown: $proposal,
             chartProposal: $this->chartProposal,
             chartPreview: $this->chartPreview,
+            clarifications: $this->clarifications,
         );
     }
 
@@ -162,6 +166,7 @@ final readonly class AiQueryProposal
             rowDrillDown: $this->rowDrillDown,
             chartProposal: $this->chartProposal,
             chartPreview: $chartPreview,
+            clarifications: $this->clarifications,
         );
     }
 
@@ -191,6 +196,7 @@ final readonly class AiQueryProposal
             rowDrillDown: $this->rowDrillDown,
             chartProposal: $this->chartProposal,
             chartPreview: $this->chartPreview,
+            clarifications: $this->clarifications,
         );
     }
 
@@ -220,6 +226,46 @@ final readonly class AiQueryProposal
             rowDrillDown: $this->rowDrillDown,
             chartProposal: $this->chartProposal,
             chartPreview: $this->chartPreview,
+            clarifications: $this->clarifications,
+        );
+    }
+
+    /**
+     * @param  list<AiClarificationPrompt>  $clarifications
+     * @param  list<string>|null  $droppedFields
+     * @param  list<string>|null  $ambiguities
+     */
+    public function withClarifications(array $clarifications, ?array $droppedFields = null, ?array $ambiguities = null): self
+    {
+        $mergedDropped = $droppedFields !== null
+            ? array_values(array_unique([...$this->droppedFields, ...$droppedFields]))
+            : $this->droppedFields;
+
+        return new self(
+            proposalId: $this->proposalId,
+            validatedState: $this->validatedState,
+            patch: $this->patch,
+            appliedChips: $this->appliedChips,
+            explanation: $this->explanation,
+            confidence: $this->confidence,
+            ambiguities: $ambiguities ?? $this->ambiguities,
+            droppedFields: $mergedDropped,
+            cached: $this->cached,
+            schemaHash: $this->schemaHash,
+            usage: $this->usage,
+            uiPatch: $this->uiPatch,
+            rowPinRule: $this->rowPinRule,
+            rowPinning: $this->rowPinning,
+            compareRowsRule: $this->compareRowsRule,
+            compareRows: $this->compareRows,
+            responseLocale: $this->responseLocale,
+            responseDir: $this->responseDir,
+            prefill: $this->prefill,
+            rowDrillDownRule: $this->rowDrillDownRule,
+            rowDrillDown: $this->rowDrillDown,
+            chartProposal: $this->chartProposal,
+            chartPreview: $this->chartPreview,
+            clarifications: $clarifications,
         );
     }
 
@@ -266,6 +312,13 @@ final readonly class AiQueryProposal
 
         if ($this->chartProposal !== null) {
             $payload['chart_proposal'] = $this->chartProposal->toArray();
+        }
+
+        if ($this->clarifications !== []) {
+            $payload['clarifications'] = array_map(
+                static fn (AiClarificationPrompt $prompt): array => $prompt->toArray(),
+                $this->clarifications,
+            );
         }
 
         return $payload;
@@ -317,6 +370,13 @@ final readonly class AiQueryProposal
 
         if ($this->chartPreview !== null) {
             $payload['chart_preview'] = $this->chartPreview->toArray();
+        }
+
+        if ($this->clarifications !== []) {
+            $payload['clarifications'] = array_map(
+                static fn (AiClarificationPrompt $prompt): array => $prompt->toArray(),
+                $this->clarifications,
+            );
         }
 
         return $payload;

@@ -21,6 +21,7 @@ use Tabula\Ai\AiActionTokenCodec;
 use Tabula\Ai\AiBatchEditStager;
 use Tabula\Ai\AiChartComposerService;
 use Tabula\Ai\AiChartProposalValidator;
+use Tabula\Ai\AiClarificationResolver;
 use Tabula\Ai\AiCompareRowsProposalValidator;
 use Tabula\Ai\AiCompareRowsResolver;
 use Tabula\Ai\AiCompareRowsSettingsResolver;
@@ -42,6 +43,8 @@ use Tabula\Ai\AiRowPinProposalValidator;
 use Tabula\Ai\AiRowPinResolver;
 use Tabula\Ai\AiSavedViewProposalValidator;
 use Tabula\Ai\AiSchemaSanitizer;
+use Tabula\Ai\AiUnitGroundingResolver;
+use Tabula\Ai\AiValueHintResolver;
 use Tabula\Ai\AiWhatIfHandoffResolver;
 use Tabula\Ai\AiWhatIfSimulationEngine;
 use Tabula\Ai\AiWhatIfSimulationValidator;
@@ -430,12 +433,23 @@ final class TabulaServiceProvider extends ServiceProvider
 
         $this->app->singleton(AiPrefillSchemaBuilder::class);
         $this->app->singleton(AiPrefillProposalValidator::class);
+        $this->app->singleton(AiUnitGroundingResolver::class);
+        $this->app->singleton(
+            AiValueHintResolver::class,
+            static fn (Container $app): AiValueHintResolver => new AiValueHintResolver(
+                engine: $app->make(TableQueryEngine::class),
+                preferenceManager: $app->make(PreferenceManager::class),
+            ),
+        );
+        $this->app->singleton(AiClarificationResolver::class);
 
         $this->app->singleton(
             AiSchemaSanitizer::class,
             static fn (Container $app): AiSchemaSanitizer => new AiSchemaSanitizer(
                 compareSettingsResolver: $app->make(AiCompareRowsSettingsResolver::class),
                 prefillSchemaBuilder: $app->make(AiPrefillSchemaBuilder::class),
+                unitGroundingResolver: $app->make(AiUnitGroundingResolver::class),
+                valueHintResolver: $app->make(AiValueHintResolver::class),
             ),
         );
 
@@ -585,6 +599,7 @@ final class TabulaServiceProvider extends ServiceProvider
             AiFormattingSchemaBuilder::class,
             static fn (Container $app): AiFormattingSchemaBuilder => new AiFormattingSchemaBuilder(
                 bridge: $app->make(ConditionalFormattingBridge::class),
+                unitGroundingResolver: $app->make(AiUnitGroundingResolver::class),
             ),
         );
 
@@ -761,6 +776,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 chartProposalValidator: $app->make(AiChartProposalValidator::class),
                 chartComposer: $app->make(AiChartComposerService::class),
                 budgetEnforcer: $app->make(AiTokenBudgetEnforcer::class),
+                clarificationResolver: $app->make(AiClarificationResolver::class),
             ),
         );
     }

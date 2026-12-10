@@ -1120,6 +1120,8 @@ const DEFAULT_I18N: Record<string, string> = {
     'ai.prompts_share_with_team': 'Share with team',
     'ai.prompts_saved_notice': 'Prompt saved to library.',
     'ai.prompts_deleted_notice': 'Prompt removed from library.',
+    'ai.clarification_group_label': 'Clarify your request',
+    'ai.clarification_ready': 'Clarification options available.',
 }
 
 export function getCachedNumberFormatter(

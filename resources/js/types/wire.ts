@@ -1846,6 +1846,23 @@ export interface AiCompareRowsProposalPayload<
     resolution_notes: string[]
     error?: string | null | undefined
 }
+export type AiClarificationStateOverride = Omit<Partial<TableQueryState>, 'search'> & {
+    search?: string | null | undefined
+}
+
+export interface AiClarificationOption {
+    id: string
+    label: string
+    prompt_patch?: string | null | undefined
+    state_override?: AiClarificationStateOverride | null | undefined
+}
+
+export interface AiClarificationPrompt {
+    id: string
+    question: string
+    options: AiClarificationOption[]
+}
+
 export interface AiQueryProposalResponse<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 > {
@@ -1869,6 +1886,8 @@ export interface AiQueryProposalResponse<
     prefill?: AiWorkflowPrefill | null | undefined
     response_locale?: string | null | undefined
     response_dir?: 'ltr' | 'rtl' | null | undefined
+    /** Present ONLY when clarification chips are enabled and the proposal is ambiguous/low-confidence. */
+    clarifications?: AiClarificationPrompt[] | null | undefined
 }
 
 export interface AiChartResolveRequestPayload {

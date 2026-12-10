@@ -222,4 +222,9 @@ return [
         'close_modal' => 'إغلاق النافذة',
         'close_drawer' => 'إغلاق لوحة التفاصيل',
     ],
+
+    'ai' => [
+        'clarification_group_label' => 'توضيح طلبك',
+        'clarification_ready' => 'خيارات التوضيح متاحة.',
+    ],
 ];
