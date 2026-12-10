@@ -20,6 +20,7 @@ const emit = defineEmits<{
     'open-schedule': [viewId: string]
     'open-alerts': [viewId: string]
     'open-ai-saved-view': []
+    'open-frozen-snapshots': []
 }>()
 
 const plugin = useTabulaContext()
@@ -33,6 +34,7 @@ const closeIcon = computed(() => resolveIcon('x', plugin.icons))
 const clockIcon = computed(() => resolveIcon('clock', plugin.icons))
 const bellIcon = computed(() => resolveIcon('bell', plugin.icons))
 const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
+const archiveIcon = computed(() => resolveIcon('archive', plugin.icons))
 
 const isModalOpen = shallowRef(false)
 const editingViewId = shallowRef<string | null>(null)
@@ -55,9 +57,23 @@ useDialogFocusTrap(
     () => closeViewModal(),
 )
 
+const isArchiveMode = computed<boolean>(
+    () => tableState.frozenSnapshots?.isArchiveMode.value === true,
+)
+
 watch(isModalOpen, (open) => {
     tableState.registerActiveOverlay('views-modal', open)
 })
+
+watch(
+    isArchiveMode,
+    (active) => {
+        if (active && isModalOpen.value) {
+            closeViewModal()
+        }
+    },
+    { flush: 'sync' },
+)
 
 onScopeDispose(() => {
     tableState.registerActiveOverlay('views-modal', false)
@@ -72,6 +88,7 @@ const showViewsBar = computed(() => {
     return (
         caps.saved_views ||
         caps.shareable_snapshots ||
+        caps.frozen_snapshots === true ||
         tableState.views.value.length > 0 ||
         Boolean(tableState.ai?.canSavedViews.value)
     )
@@ -86,6 +103,9 @@ const savedViews = computed(() =>
 )
 
 function openCreateModal(): void {
+    if (isArchiveMode.value) {
+        return
+    }
     editingViewId.value = null
     formName.value = ''
     formGroup.value = ''
@@ -97,7 +117,7 @@ function openCreateModal(): void {
 }
 
 function openEditModal(view: SavedViewSchema): void {
-    if (!view.can_edit || view.is_preset) {
+    if (isArchiveMode.value || !view.can_edit || view.is_preset) {
         return
     }
     editingViewId.value = view.id
@@ -117,6 +137,9 @@ function closeViewModal(): void {
 }
 
 async function submitViewModal(): Promise<void> {
+    if (isArchiveMode.value) {
+        return
+    }
     const trimmedName = formName.value.trim()
     if (trimmedName === '') {
         formError.value = 'Please enter a view name.'
@@ -150,11 +173,14 @@ async function submitViewModal(): Promise<void> {
 }
 
 async function onDuplicateView(view: SavedViewSchema): Promise<void> {
+    if (isArchiveMode.value) {
+        return
+    }
     await tableState.duplicateView(view.id)
 }
 
 async function onDeleteView(view: SavedViewSchema): Promise<void> {
-    if (!view.can_edit || view.is_preset) {
+    if (isArchiveMode.value || !view.can_edit || view.is_preset) {
         return
     }
     await tableState.deleteView(view.id)
@@ -187,9 +213,10 @@ async function onCopySnapshot(): Promise<void> {
         class="flex flex-wrap items-center justify-between gap-2 border-b border-tabula-border bg-tabula-surface-subtle/50 px-4 py-2 sm:px-5"
     >
         <div class="flex flex-wrap items-center gap-1.5">
-            <span class="me-1 text-xs font-medium text-tabula-muted">
-                {{ translate(tableState.schema.value, plugin.t, 'views.label') }}:
-            </span>
+            <template v-if="!isArchiveMode">
+                <span class="me-1 text-xs font-medium text-tabula-muted">
+                    {{ translate(tableState.schema.value, plugin.t, 'views.label') }}:
+                </span>
 
             <button
                 type="button"
@@ -359,6 +386,7 @@ async function onCopySnapshot(): Promise<void> {
                     <component :is="trashIcon" class="h-3.5 w-3.5" />
                 </button>
             </div>
+            </template>
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
@@ -393,6 +421,29 @@ async function onCopySnapshot(): Promise<void> {
             >
                 <component :is="plusIcon" class="h-3.5 w-3.5 text-tabula-muted" />
                 <span>{{ translate(tableState.schema.value, plugin.t, 'views.save') }}</span>
+            </button>
+
+            <button
+                v-if="tableState.schema.value.capabilities.frozen_snapshots === true"
+                type="button"
+                data-tabula-frozen-open
+                :aria-pressed="isArchiveMode"
+                class="inline-flex min-h-8 items-center gap-1 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                :class="
+                    isArchiveMode
+                        ? 'border-amber-400 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200'
+                        : 'border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle'
+                "
+                @click="emit('open-frozen-snapshots')"
+            >
+                <component :is="archiveIcon" class="h-3.5 w-3.5 shrink-0 text-tabula-muted" />
+                <span>{{ translate(tableState.schema.value, plugin.t, 'frozen_snapshots.label') }}</span>
+                <span
+                    v-if="isArchiveMode"
+                    class="rounded bg-amber-200/70 px-1 py-0.5 text-[10px] font-semibold text-amber-950 dark:bg-amber-900/70 dark:text-amber-100"
+                >
+                    Archive
+                </span>
             </button>
 
             <button

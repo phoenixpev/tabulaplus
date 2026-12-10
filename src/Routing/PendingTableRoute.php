@@ -18,6 +18,7 @@ use Tabula\Http\Controllers\TableChangeHistoryController;
 use Tabula\Http\Controllers\TableEmbedController;
 use Tabula\Http\Controllers\TableExportController;
 use Tabula\Http\Controllers\TableFilterOptionsController;
+use Tabula\Http\Controllers\TableFrozenSnapshotController;
 use Tabula\Http\Controllers\TableGetController;
 use Tabula\Http\Controllers\TableImportController;
 use Tabula\Http\Controllers\TableLockController;
@@ -225,6 +226,11 @@ final class PendingTableRoute
         return $this->except(['history']);
     }
 
+    public function withoutFrozenSnapshots(): self
+    {
+        return $this->except(['frozen_snapshots']);
+    }
+
     public function register(): void
     {
         if ($this->registered) {
@@ -289,6 +295,12 @@ final class PendingTableRoute
         $aiPromptsUri = $baseUri === '' ? 'ai/prompts' : "{$baseUri}/ai/prompts";
         $aiPromptItemUri = "{$aiPromptsUri}/{promptId}";
         $aiFeedbackUri = $baseUri === '' ? 'ai/feedback' : "{$baseUri}/ai/feedback";
+        $frozenSnapshotsUri = $baseUri === '' ? 'frozen-snapshots' : "{$baseUri}/frozen-snapshots";
+        $frozenSnapshotItemUri = "{$frozenSnapshotsUri}/{snapshotId}";
+        $frozenSnapshotStatusUri = "{$frozenSnapshotItemUri}/status";
+        $frozenSnapshotSignOffUri = "{$frozenSnapshotItemUri}/sign-off";
+        $frozenSnapshotExportUri = "{$frozenSnapshotItemUri}/export";
+        $frozenSnapshotDiffUri = "{$frozenSnapshotItemUri}/diff";
         $scopedUri = $baseUri === '' ? 'scoped/{scope}' : "{$baseUri}/scoped/{scope}";
 
         $enabled = $this->resolveEnabledEndpoints($tableConfig);
@@ -348,6 +360,12 @@ final class PendingTableRoute
             $aiPromptsUri,
             $aiPromptItemUri,
             $aiFeedbackUri,
+            $frozenSnapshotsUri,
+            $frozenSnapshotItemUri,
+            $frozenSnapshotStatusUri,
+            $frozenSnapshotSignOffUri,
+            $frozenSnapshotExportUri,
+            $frozenSnapshotDiffUri,
             $scopedUri,
             $getThrottle,
             $aiThrottle,
@@ -644,6 +662,54 @@ final class PendingTableRoute
                 $endpoints['ai.feedback'] = (string) $aiFeedbackRoute->getName();
             }
 
+            if ($enabled['frozen_snapshots.index']) {
+                $fsIndexRoute = $this->router->get($frozenSnapshotsUri, [TableFrozenSnapshotController::class, 'index'])->name('frozen_snapshots.index');
+                $this->applyRouteOptions($fsIndexRoute, 'frozen_snapshots.index', $getThrottle, $aiThrottle);
+                $endpoints['frozen_snapshots.index'] = (string) $fsIndexRoute->getName();
+            }
+
+            if ($enabled['frozen_snapshots.store']) {
+                $fsStoreRoute = $this->router->post($frozenSnapshotsUri, [TableFrozenSnapshotController::class, 'store'])->name('frozen_snapshots.store');
+                $this->applyRouteOptions($fsStoreRoute, 'frozen_snapshots.store', $getThrottle, $aiThrottle);
+                $endpoints['frozen_snapshots.store'] = (string) $fsStoreRoute->getName();
+            }
+
+            if ($enabled['frozen_snapshots.show']) {
+                $fsShowRoute = $this->router->get($frozenSnapshotItemUri, [TableFrozenSnapshotController::class, 'show'])->name('frozen_snapshots.show');
+                $this->applyRouteOptions($fsShowRoute, 'frozen_snapshots.show', $getThrottle, $aiThrottle);
+                $endpoints['frozen_snapshots.show'] = (string) $fsShowRoute->getName();
+            }
+
+            if ($enabled['frozen_snapshots.status']) {
+                $fsStatusRoute = $this->router->get($frozenSnapshotStatusUri, [TableFrozenSnapshotController::class, 'status'])->name('frozen_snapshots.status');
+                $this->applyRouteOptions($fsStatusRoute, 'frozen_snapshots.status', $getThrottle, $aiThrottle);
+                $endpoints['frozen_snapshots.status'] = (string) $fsStatusRoute->getName();
+            }
+
+            if ($enabled['frozen_snapshots.sign_off']) {
+                $fsSignOffRoute = $this->router->post($frozenSnapshotSignOffUri, [TableFrozenSnapshotController::class, 'signOff'])->name('frozen_snapshots.sign_off');
+                $this->applyRouteOptions($fsSignOffRoute, 'frozen_snapshots.sign_off', $getThrottle, $aiThrottle);
+                $endpoints['frozen_snapshots.sign_off'] = (string) $fsSignOffRoute->getName();
+            }
+
+            if ($enabled['frozen_snapshots.export']) {
+                $fsExportRoute = $this->router->post($frozenSnapshotExportUri, [TableFrozenSnapshotController::class, 'export'])->name('frozen_snapshots.export');
+                $this->applyRouteOptions($fsExportRoute, 'frozen_snapshots.export', $getThrottle, $aiThrottle);
+                $endpoints['frozen_snapshots.export'] = (string) $fsExportRoute->getName();
+            }
+
+            if ($enabled['frozen_snapshots.diff']) {
+                $fsDiffRoute = $this->router->get($frozenSnapshotDiffUri, [TableFrozenSnapshotController::class, 'diff'])->name('frozen_snapshots.diff');
+                $this->applyRouteOptions($fsDiffRoute, 'frozen_snapshots.diff', $getThrottle, $aiThrottle);
+                $endpoints['frozen_snapshots.diff'] = (string) $fsDiffRoute->getName();
+            }
+
+            if ($enabled['frozen_snapshots.destroy']) {
+                $fsDestroyRoute = $this->router->delete($frozenSnapshotItemUri, [TableFrozenSnapshotController::class, 'destroy'])->name('frozen_snapshots.destroy');
+                $this->applyRouteOptions($fsDestroyRoute, 'frozen_snapshots.destroy', $getThrottle, $aiThrottle);
+                $endpoints['frozen_snapshots.destroy'] = (string) $fsDestroyRoute->getName();
+            }
+
             $this->registerScopedRoutes($scopedUri, $enabled, $getThrottle, $aiThrottle, $endpoints);
         });
 
@@ -726,6 +792,14 @@ final class PendingTableRoute
             'scoped.ai.prompts.update' => ['patch', "{$scopedUri}/ai/prompts/{promptId}", 'aiPromptsUpdate'],
             'scoped.ai.prompts.destroy' => ['delete', "{$scopedUri}/ai/prompts/{promptId}", 'aiPromptsDestroy'],
             'scoped.ai.feedback' => ['post', "{$scopedUri}/ai/feedback", 'aiFeedback'],
+            'scoped.frozen_snapshots.index' => ['get', "{$scopedUri}/frozen-snapshots", 'frozenSnapshotsIndex'],
+            'scoped.frozen_snapshots.store' => ['post', "{$scopedUri}/frozen-snapshots", 'frozenSnapshotsStore'],
+            'scoped.frozen_snapshots.show' => ['get', "{$scopedUri}/frozen-snapshots/{snapshotId}", 'frozenSnapshotsShow'],
+            'scoped.frozen_snapshots.status' => ['get', "{$scopedUri}/frozen-snapshots/{snapshotId}/status", 'frozenSnapshotsStatus'],
+            'scoped.frozen_snapshots.sign_off' => ['post', "{$scopedUri}/frozen-snapshots/{snapshotId}/sign-off", 'frozenSnapshotsSignOff'],
+            'scoped.frozen_snapshots.export' => ['post', "{$scopedUri}/frozen-snapshots/{snapshotId}/export", 'frozenSnapshotsExport'],
+            'scoped.frozen_snapshots.diff' => ['get', "{$scopedUri}/frozen-snapshots/{snapshotId}/diff", 'frozenSnapshotsDiff'],
+            'scoped.frozen_snapshots.destroy' => ['delete', "{$scopedUri}/frozen-snapshots/{snapshotId}", 'frozenSnapshotsDestroy'],
         ];
 
         foreach ($definitions as $key => [$method, $uri, $actionMethod]) {
@@ -798,6 +872,14 @@ final class PendingTableRoute
             'ai.prompts.update' => true,
             'ai.prompts.destroy' => true,
             'ai.feedback' => true,
+            'frozen_snapshots.index' => true,
+            'frozen_snapshots.store' => true,
+            'frozen_snapshots.show' => true,
+            'frozen_snapshots.status' => true,
+            'frozen_snapshots.sign_off' => true,
+            'frozen_snapshots.export' => true,
+            'frozen_snapshots.diff' => true,
+            'frozen_snapshots.destroy' => true,
             'scoped.get' => true,
             'scoped.set' => true,
             'scoped.lock.release' => true,
@@ -844,6 +926,14 @@ final class PendingTableRoute
             'scoped.ai.prompts.update' => true,
             'scoped.ai.prompts.destroy' => true,
             'scoped.ai.feedback' => true,
+            'scoped.frozen_snapshots.index' => true,
+            'scoped.frozen_snapshots.store' => true,
+            'scoped.frozen_snapshots.show' => true,
+            'scoped.frozen_snapshots.status' => true,
+            'scoped.frozen_snapshots.sign_off' => true,
+            'scoped.frozen_snapshots.export' => true,
+            'scoped.frozen_snapshots.diff' => true,
+            'scoped.frozen_snapshots.destroy' => true,
         ];
 
         if ($this->only !== null) {
@@ -905,6 +995,16 @@ final class PendingTableRoute
             $enabled['ai.prompts.update'] = $aiPromptsGroupEnabled || in_array('ai.prompts.update', $this->only, true);
             $enabled['ai.prompts.destroy'] = $aiPromptsGroupEnabled || in_array('ai.prompts.destroy', $this->only, true);
             $enabled['ai.feedback'] = $aiGroupEnabled || in_array('ai.feedback', $this->only, true);
+
+            $frozenGroupEnabled = in_array('frozen_snapshots', $this->only, true);
+            $enabled['frozen_snapshots.index'] = $frozenGroupEnabled || in_array('frozen_snapshots.index', $this->only, true);
+            $enabled['frozen_snapshots.store'] = $frozenGroupEnabled || in_array('frozen_snapshots.store', $this->only, true);
+            $enabled['frozen_snapshots.show'] = $frozenGroupEnabled || in_array('frozen_snapshots.show', $this->only, true);
+            $enabled['frozen_snapshots.status'] = $frozenGroupEnabled || in_array('frozen_snapshots.status', $this->only, true);
+            $enabled['frozen_snapshots.sign_off'] = $frozenGroupEnabled || in_array('frozen_snapshots.sign_off', $this->only, true);
+            $enabled['frozen_snapshots.export'] = $frozenGroupEnabled || in_array('frozen_snapshots.export', $this->only, true);
+            $enabled['frozen_snapshots.diff'] = $frozenGroupEnabled || in_array('frozen_snapshots.diff', $this->only, true);
+            $enabled['frozen_snapshots.destroy'] = $frozenGroupEnabled || in_array('frozen_snapshots.destroy', $this->only, true);
 
             $scopedEnabled = in_array('scoped', $this->only, true);
             $scopedAiWildcard = in_array('scoped.ai.*', $this->only, true);
@@ -1047,6 +1147,14 @@ final class PendingTableRoute
             'ai.prompts.update',
             'ai.prompts.destroy',
             'ai.feedback',
+            'frozen_snapshots.index',
+            'frozen_snapshots.store',
+            'frozen_snapshots.show',
+            'frozen_snapshots.status',
+            'frozen_snapshots.sign_off',
+            'frozen_snapshots.export',
+            'frozen_snapshots.diff',
+            'frozen_snapshots.destroy',
         ] as $sub) {
             if (in_array($sub, $this->except, true)) {
                 $enabled[$sub] = false;
@@ -1148,6 +1256,25 @@ final class PendingTableRoute
             $enabled['scoped.row.history.revert'] = false;
         }
 
+        if (in_array('frozen_snapshots', $this->except, true)) {
+            $enabled['frozen_snapshots.index'] = false;
+            $enabled['frozen_snapshots.store'] = false;
+            $enabled['frozen_snapshots.show'] = false;
+            $enabled['frozen_snapshots.status'] = false;
+            $enabled['frozen_snapshots.sign_off'] = false;
+            $enabled['frozen_snapshots.export'] = false;
+            $enabled['frozen_snapshots.diff'] = false;
+            $enabled['frozen_snapshots.destroy'] = false;
+            $enabled['scoped.frozen_snapshots.index'] = false;
+            $enabled['scoped.frozen_snapshots.store'] = false;
+            $enabled['scoped.frozen_snapshots.show'] = false;
+            $enabled['scoped.frozen_snapshots.status'] = false;
+            $enabled['scoped.frozen_snapshots.sign_off'] = false;
+            $enabled['scoped.frozen_snapshots.export'] = false;
+            $enabled['scoped.frozen_snapshots.diff'] = false;
+            $enabled['scoped.frozen_snapshots.destroy'] = false;
+        }
+
         if (in_array('scoped', $this->except, true)) {
             foreach (array_keys($enabled) as $ep) {
                 if (str_starts_with($ep, 'scoped.')) {
@@ -1242,8 +1369,40 @@ final class PendingTableRoute
             }
         }
 
-        if (in_array($endpoint, ['export', 'scoped.export'], true)) {
+        if (in_array($endpoint, ['export', 'scoped.export', 'frozen_snapshots.export', 'scoped.frozen_snapshots.export'], true)) {
             $throttle = $this->resolveConfiguredThrottle('tabula.routing.export_throttle', '10,1');
+
+            if ($throttle !== null) {
+                $route->middleware("throttle:{$throttle}");
+            }
+        }
+
+        if (in_array($endpoint, [
+            'frozen_snapshots.index',
+            'frozen_snapshots.show',
+            'frozen_snapshots.status',
+            'frozen_snapshots.diff',
+            'scoped.frozen_snapshots.index',
+            'scoped.frozen_snapshots.show',
+            'scoped.frozen_snapshots.status',
+            'scoped.frozen_snapshots.diff',
+        ], true)) {
+            $throttle = $this->resolveConfiguredThrottle('tabula.routing.frozen_snapshot_read_throttle', '60,1');
+
+            if ($throttle !== null) {
+                $route->middleware("throttle:{$throttle}");
+            }
+        }
+
+        if (in_array($endpoint, [
+            'frozen_snapshots.store',
+            'frozen_snapshots.sign_off',
+            'frozen_snapshots.destroy',
+            'scoped.frozen_snapshots.store',
+            'scoped.frozen_snapshots.sign_off',
+            'scoped.frozen_snapshots.destroy',
+        ], true)) {
+            $throttle = $this->resolveConfiguredThrottle('tabula.routing.frozen_snapshot_capture_throttle', '10,1');
 
             if ($throttle !== null) {
                 $route->middleware("throttle:{$throttle}");

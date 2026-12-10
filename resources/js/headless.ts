@@ -2,6 +2,11 @@ export {
     serverTableFeatures,
     useServerTable,
 } from './composables/useServerTable'
+export {
+    buildFrozenSnapshotUrl,
+    useFrozenSnapshots,
+} from './composables/useFrozenSnapshots'
+export type { UseFrozenSnapshotsOptions } from './composables/useFrozenSnapshots'
 export { useClientPreferences } from './composables/useClientPreferences'
 export type {
     UseClientPreferencesOptions,

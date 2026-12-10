@@ -96,6 +96,15 @@ const TableAiCompoundCard = defineAsyncComponent(
     () => import('@tabula/components/TableAiCompoundCard.vue'),
 )
 const TableAiWhatIfDrawer = defineAsyncComponent(() => import('@tabula/components/TableAiWhatIfDrawer.vue'))
+const TableFrozenSnapshotBanner = defineAsyncComponent(
+    () => import('@tabula/components/TableFrozenSnapshotBanner.vue'),
+)
+const TableFrozenSnapshotsModal = defineAsyncComponent(
+    () => import('@tabula/components/TableFrozenSnapshotsModal.vue'),
+)
+const TableFrozenSnapshotDiffModal = defineAsyncComponent(
+    () => import('@tabula/components/TableFrozenSnapshotDiffModal.vue'),
+)
 
 const props = withDefaults(
     defineProps<{
@@ -184,6 +193,11 @@ const hasOpenedAiSavedView = shallowRef(false)
 const hasOpenedAiCompound = shallowRef(false)
 const isAiWhatIfOpen = shallowRef(false)
 const hasOpenedAiWhatIf = shallowRef(false)
+const isFrozenSnapshotsModalOpen = shallowRef(false)
+const hasOpenedFrozenSnapshotsModal = shallowRef(false)
+const frozenInitialSignOffId = shallowRef<string | null>(null)
+const isFrozenDiffModalOpen = shallowRef(false)
+const hasOpenedFrozenDiffModal = shallowRef(false)
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
 const hasOpenedChangeHistoryDrawer = shallowRef(tableState.changeHistory.activeRowKey.value !== null)
 const hasOpenedActionModal = shallowRef(
@@ -405,6 +419,41 @@ function closeAlertsModal(): void {
     isAlertsModalOpen.value = false
     clearAlertsPrefill()
 }
+
+function openFrozenSnapshotsModal(signOffSnapshotId?: string | null): void {
+    if (tableState.schema.value.capabilities.frozen_snapshots !== true) {
+        return
+    }
+    frozenInitialSignOffId.value = signOffSnapshotId ?? null
+    hasOpenedFrozenSnapshotsModal.value = true
+    isFrozenSnapshotsModalOpen.value = true
+}
+
+function closeFrozenSnapshotsModal(): void {
+    isFrozenSnapshotsModalOpen.value = false
+    frozenInitialSignOffId.value = null
+}
+
+function openFrozenDiffModal(): void {
+    if (tableState.schema.value.capabilities.frozen_snapshots !== true) {
+        return
+    }
+    hasOpenedFrozenDiffModal.value = true
+    isFrozenDiffModalOpen.value = true
+}
+
+function closeFrozenDiffModal(): void {
+    isFrozenDiffModalOpen.value = false
+}
+
+watch(
+    () => tableState.frozenSnapshots?.isArchiveMode.value ?? false,
+    (active) => {
+        if (!active) {
+            isFrozenDiffModalOpen.value = false
+        }
+    },
+)
 
 function onOpenAiPrefill(kind: 'export' | 'schedule' | 'alert'): void {
     if (kind === 'export') {
@@ -966,6 +1015,7 @@ const showViewsBar = computed(() => {
     return (
         caps.saved_views ||
         caps.shareable_snapshots ||
+        caps.frozen_snapshots === true ||
         tableState.views.value.length > 0 ||
         Boolean(tableState.ai?.canSavedViews.value)
     )
@@ -1188,6 +1238,18 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-schedule="openScheduleModal({ savedViewId: $event })"
             @open-alerts="openAlertsModal({ savedViewId: $event })"
             @open-ai-saved-view="openAiSavedViewPreview()"
+            @open-frozen-snapshots="openFrozenSnapshotsModal()"
+        />
+
+        <TableFrozenSnapshotBanner
+            v-if="
+                tableState.schema.value.capabilities.frozen_snapshots === true &&
+                tableState.frozenSnapshots?.isArchiveMode.value
+            "
+            :table="tableState"
+            :ui="effectiveUi"
+            @open-sign-off="openFrozenSnapshotsModal($event)"
+            @open-diff="openFrozenDiffModal()"
         />
 
         <TableRealtimeBanner
@@ -1880,6 +1942,28 @@ function onRootKeydown(event: KeyboardEvent): void {
             :ui="effectiveUi"
             @close="closeAiFormulaModal"
             @saved="onFormulaSaved"
+        />
+        <TableFrozenSnapshotsModal
+            v-if="
+                hasOpenedFrozenSnapshotsModal &&
+                tableState.schema.value.capabilities.frozen_snapshots === true
+            "
+            :table="tableState"
+            :open="isFrozenSnapshotsModalOpen"
+            :initial-sign-off-id="frozenInitialSignOffId"
+            :ui="effectiveUi"
+            @close="closeFrozenSnapshotsModal"
+            @clear-initial-sign-off="frozenInitialSignOffId = null"
+        />
+        <TableFrozenSnapshotDiffModal
+            v-if="
+                hasOpenedFrozenDiffModal &&
+                tableState.schema.value.capabilities.frozen_snapshots === true
+            "
+            :table="tableState"
+            :open="isFrozenDiffModalOpen"
+            :ui="effectiveUi"
+            @close="closeFrozenDiffModal"
         />
     </section>
 </template>

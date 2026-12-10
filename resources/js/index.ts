@@ -245,3 +245,12 @@ export const TableChangeHistoryDrawer = defineAsyncComponent(
 export const TableChangeHistoryPanel = defineAsyncComponent(
     () => import('@tabula/components/TableChangeHistoryPanel.vue'),
 )
+export const TableFrozenSnapshotBanner = defineAsyncComponent(
+    () => import('@tabula/components/TableFrozenSnapshotBanner.vue'),
+)
+export const TableFrozenSnapshotsModal = defineAsyncComponent(
+    () => import('@tabula/components/TableFrozenSnapshotsModal.vue'),
+)
+export const TableFrozenSnapshotDiffModal = defineAsyncComponent(
+    () => import('@tabula/components/TableFrozenSnapshotDiffModal.vue'),
+)

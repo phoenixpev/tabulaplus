@@ -101,6 +101,51 @@ return [
         'table' => 'tabula_shareable_snapshots',
         'default_ttl_days' => 30,
     ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Immutable Period-Close / Sign-Off Frozen Dataset Snapshots (Opt-In)
+    |--------------------------------------------------------------------------
+    | Store drivers: "null" (default), "database", "array", or custom driver
+    */
+    'frozen_snapshots' => [
+        'driver' => env('TABULA_FROZEN_SNAPSHOTS_DRIVER', 'null'),
+        'mode' => 'auto', // auto | sync | queued
+        'sync_row_threshold' => 2000,
+        'chunk_size' => 500,
+        'max_rows' => 50000,
+        'hard_max_rows' => 250000,
+        'max_snapshots_per_table' => null,
+        'max_diff_rows' => 5000,
+        'max_sortable_offset' => 10000,
+        'default_retention_days' => null,
+        'failed_capture_ttl_hours' => 24,
+        'block_tampered_reads' => false,
+        'pdf_fallback' => null,
+        'blob' => [
+            'driver' => env('TABULA_FROZEN_SNAPSHOTS_BLOB_DRIVER', 'filesystem'),
+            'disk' => env('TABULA_FROZEN_SNAPSHOTS_DISK', 'local'),
+            'path' => 'tabula/frozen-snapshots',
+            'compression' => 'gzip', // gzip | none
+            'worm_object_lock' => false,
+            'worm_lock_mode' => 'GOVERNANCE', // GOVERNANCE | COMPLIANCE
+        ],
+        'signing' => [
+            'active_key_id' => env('TABULA_FROZEN_SNAPSHOTS_KEY_ID', 'app-primary'),
+            'keys' => [],
+        ],
+        'queue' => [
+            'connection' => null,
+            'queue' => 'default',
+        ],
+        'drivers' => [
+            'database' => [
+                'connection' => null,
+                'table' => 'tabula_frozen_snapshots',
+                'scope_resolver' => null,
+            ],
+        ],
+    ],
     'undo' => [
         'cache_store' => null,
         'default_ttl_seconds' => 30,
@@ -634,6 +679,8 @@ return [
         'ai_feedback_throttle' => '60,1',
         'history_throttle' => '60,1',
         'history_revert_throttle' => '30,1',
+        'frozen_snapshot_capture_throttle' => '10,1',
+        'frozen_snapshot_read_throttle' => '60,1',
     ],
 
     /*

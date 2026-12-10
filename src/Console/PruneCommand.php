@@ -14,11 +14,13 @@ use Tabula\Exports\ExportStatusManager;
 use Tabula\Exports\Governance\ExportApprovalManager;
 use Tabula\Exports\Governance\ExportAuditLogger;
 use Tabula\Exports\Governance\ExportQuotaManager;
+use Tabula\FrozenSnapshots\FrozenSnapshotManager;
 use Tabula\History\ChangeHistoryManager;
 use Tabula\Imports\ImportPreviewService;
 use Tabula\Jobs\RunBulkActionJob;
 use Tabula\Snapshots\SnapshotManager;
 use Tabula\Support\ContainerConfig;
+use Throwable;
 
 /**
  * Cleans up expired exports, temporary import uploads/error reports, expired shareable snapshots, completed/expired bulk batches, aged alert run logs, export governance artifacts, aged terminal approval requests, and expired AI token usage rows.
@@ -40,6 +42,7 @@ final class PruneCommand extends Command
         ?AlertManager $alerts = null,
         ?AiTokenBudgetManager $tokenBudgets = null,
         ?ChangeHistoryManager $changeHistory = null,
+        ?FrozenSnapshotManager $frozenSnapshots = null,
     ): int {
         $prunedExportApprovals = $exportApprovals->pruneExpired();
         $prunedExports = $exports->pruneExpired();
@@ -57,6 +60,8 @@ final class PruneCommand extends Command
             $retentionDays = ContainerConfig::int('tabula.ai.token_budgets.stores.database.retention_days', 90, 0);
             $prunedTokenUsage = $tokenBudgets->driver('database')->pruneExpired($retentionDays, CarbonImmutable::now('UTC'));
         }
+
+        $prunedFrozenSnapshots = $this->pruneFrozenSnapshots($frozenSnapshots);
 
         $message = sprintf(
             'Pruned %d export(s), %d import artifact(s), %d snapshot(s), %d bulk batch(es), %d alert run(s), %d approval request(s), and %d AI token usage row(s).',
@@ -80,6 +85,10 @@ final class PruneCommand extends Command
 
         if ($prunedChangeHistory > 0) {
             $message .= sprintf(' Change history: %d record(s).', $prunedChangeHistory);
+        }
+
+        if ($prunedFrozenSnapshots > 0) {
+            $message .= sprintf(' Frozen snapshots: %d pruned.', $prunedFrozenSnapshots);
         }
 
         $this->info($message);
@@ -110,5 +119,43 @@ final class PruneCommand extends Command
         }
 
         return $pruned;
+    }
+
+    private function pruneFrozenSnapshots(?FrozenSnapshotManager $frozenSnapshots): int
+    {
+        if ($frozenSnapshots === null) {
+            return 0;
+        }
+
+        $driver = ContainerConfig::string('tabula.frozen_snapshots.driver', 'null');
+
+        if (strtolower(trim($driver)) === 'null') {
+            return 0;
+        }
+
+        $store = $frozenSnapshots->store($driver);
+
+        if (! $store->isServerBacked()) {
+            return 0;
+        }
+
+        $now = CarbonImmutable::now('UTC');
+        $failedTtlHours = ContainerConfig::int('tabula.frozen_snapshots.failed_capture_ttl_hours', 24, 1);
+        $failedCutoff = $now->subHours($failedTtlHours);
+
+        $prunedRecords = $store->pruneUnlocked($now, $failedCutoff);
+
+        foreach ($prunedRecords as $record) {
+            try {
+                $blobDriver = $record->storageDisk === 'array' ? 'array' : null;
+                $blobDisk = $record->storageDisk !== 'array' && $record->storageDisk !== ''
+                    ? $record->storageDisk
+                    : null;
+                $frozenSnapshots->blobs($blobDriver, $blobDisk)->delete($record->storagePath);
+            } catch (Throwable) {
+            }
+        }
+
+        return count($prunedRecords);
     }
 }

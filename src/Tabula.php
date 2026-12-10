@@ -11,6 +11,8 @@ use Tabula\Ai\Prompts\Stores\ArrayAiPromptLibraryStore;
 use Tabula\Ai\TokenBudgets\ArrayAiTokenBudgetStore;
 use Tabula\Alerts\TableAlert;
 use Tabula\Exports\ScheduledExport;
+use Tabula\FrozenSnapshots\Storage\ArrayFrozenSnapshotBlobStorage;
+use Tabula\FrozenSnapshots\Stores\ArrayFrozenSnapshotStore;
 use Tabula\History\Drivers\ArrayChangeHistoryDriver;
 
 /**
@@ -60,6 +62,11 @@ use Tabula\History\Drivers\ArrayChangeHistoryDriver;
  * @method static array<string, Closure> changeHistoryDriverExtensions()
  * @method static ArrayChangeHistoryDriver fakeChangeHistory(?ArrayChangeHistoryDriver $driver = null)
  * @method static TabulaManager clearFakeChangeHistory()
+ * @method static TabulaManager extendFrozenSnapshotStore(string $driver, Closure $callback)
+ * @method static array<string, Closure> frozenSnapshotStoreExtensions()
+ * @method static TabulaManager extendFrozenSnapshotBlobStorage(string $driver, Closure $callback)
+ * @method static array<string, Closure> frozenSnapshotBlobStorageExtensions()
+ * @method static ArrayFrozenSnapshotStore fakeFrozenSnapshots(?ArrayFrozenSnapshotStore $store = null, ?ArrayFrozenSnapshotBlobStorage $blobs = null)
  * @method static int contractVersion()
  * @method static mixed config(?string $key = null, mixed $default = null)
  *

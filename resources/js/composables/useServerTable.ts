@@ -113,6 +113,7 @@ import type {
     ServerTableColumnMeta,
     ServerTableFeatures,
     UpdateViewInput,
+    UseFrozenSnapshotsReturn,
     UseServerTableOptions,
     UseServerTableReturn,
     VirtualChunkStats,
@@ -151,15 +152,20 @@ import type {
     CreateSnapshotResponse,
     DeleteViewResponse,
     FilterOptionsResponse,
+    FrozenSnapshotViewPayload,
+    PaginationMeta,
     RowDetailPayload,
     SavedViewSchema,
     SavedViewStateSchema,
     SaveViewResponse,
     SetOperationPayload,
+    TableChartSeries,
+    TableGroupItem,
     TableInitialPayload,
     TableRefreshPayload,
     TableRow,
     TransientConditionalFormattingRule,
+    TableSummaries,
 } from '../types/wire'
 import {
     buildSchemaDefaultColumnState,
@@ -169,6 +175,7 @@ import {
 import { useBatchCellEditing } from './useBatchCellEditing'
 import { useComponentInteractions } from './useComponentInteractions'
 import { useEchoBroadcast } from './useEchoBroadcast'
+import { useFrozenSnapshots } from './useFrozenSnapshots'
 import { tableSearchCoordinator } from './useFederatedTableSearch'
 import { useRowLocking } from './useRowLocking'
 import { useChangeHistory } from './useChangeHistory'
@@ -255,6 +262,161 @@ function extractInitialRowPinning(rows: readonly TableRow[]): RowPinningState {
         }
     }
     return { top, bottom }
+}
+
+function buildArchiveSchemaOverlay<TCells extends Record<string, unknown>>(
+    base: TableSchema,
+    payload: FrozenSnapshotViewPayload<TCells> | null,
+): TableSchema {
+    const liveColsByKey = new Map(base.columns.map((col) => [col.key, col]))
+    const archiveColumns: ColumnSchema[] = (payload?.columns ?? []).map((frozenCol) => {
+        const liveCol = liveColsByKey.get(frozenCol.key)
+        const isMasked =
+            frozenCol.masked ||
+            frozenCol.component === 'tabula:masked-text' ||
+            liveCol?.component.name === 'tabula:masked-text'
+        if (liveCol) {
+            const safeProps = isMasked
+                ? { ...liveCol.component.props, revealable: false }
+                : { ...liveCol.component.props }
+            return {
+                ...liveCol,
+                label: frozenCol.label,
+                align: frozenCol.align,
+                sortable: frozenCol.sortable,
+                toggleable: false,
+                hidden_by_default: false,
+                pinnable: false,
+                component: {
+                    ...liveCol.component,
+                    name: frozenCol.component,
+                    props: safeProps,
+                    interactions: [],
+                },
+            }
+        }
+        return {
+            key: frozenCol.key,
+            label: frozenCol.label,
+            description: null,
+            unit: null,
+            dynamic: false,
+            align: frozenCol.align,
+            sortable: frozenCol.sortable,
+            nulls: null,
+            searchable: true,
+            toggleable: false,
+            hidden_by_default: false,
+            pinnable: false,
+            default_pin: null,
+            width: null,
+            min_width: null,
+            max_width: null,
+            resizable: false,
+            component: {
+                name: frozenCol.component,
+                props: isMasked ? { revealable: false } : {},
+                interactions: [],
+            },
+            meta: {},
+        }
+    })
+
+    return {
+        ...base,
+        pagination_mode: 'offset',
+        virtualization: null,
+        view_modes: base.view_modes.filter((mode) => mode.key === 'table'),
+        group_by_options: [],
+        column_groups: [],
+        column_sets: [],
+        charts_enabled: false,
+        tabs: [],
+        filter_presets: [],
+        filters: [],
+        header_actions: [],
+        row_actions: [],
+        bulk_actions: [],
+        quick_create: null,
+        row_component: null,
+        lock_config: null,
+        reorder_config: null,
+        exports: null,
+        imports: null,
+        scheduled_reports: null,
+        alerts: null,
+        conditional_formatting: null,
+        formulas: null,
+        ai: null,
+        printable_config: null,
+        command_palette: false,
+        broadcast: null,
+        empty_state: {
+            ...base.empty_state,
+            action: null,
+        },
+        columns: archiveColumns,
+        selection: {
+            ...base.selection,
+            enabled: false,
+            select_all_matching: false,
+            pin_selected_rows: false,
+        },
+        capabilities: {
+            ...base.capabilities,
+            search: true,
+            component_interactions: false,
+            batch_cell_editing: false,
+            row_selection: false,
+            select_all_matching: false,
+            selection_summaries: false,
+            reorderable: false,
+            saved_views: false,
+            shared_views: false,
+            shareable_snapshots: false,
+            scheduled_reports: false,
+            table_alerts: false,
+            printable: false,
+            exports: false,
+            imports: false,
+            row_expanding: false,
+            row_pinning: false,
+            context_menu: false,
+            column_visibility: false,
+            column_ordering: false,
+            column_pinning: false,
+            column_resizing: false,
+            conditional_formatting: false,
+            formula_columns_manage: false,
+            ai_query: false,
+            ai_summarize: false,
+            ai_import_assist: false,
+            ai_column_visibility: false,
+            ai_column_layout: false,
+            ai_pin_rows: false,
+            ai_compare_rows: false,
+            ai_actions: false,
+            ai_bulk_actions: false,
+            ai_batch_edits: false,
+            ai_quick_create: false,
+            ai_export_prefill: false,
+            ai_schedule_prefill: false,
+            ai_alert_prefill: false,
+            ai_view_navigation: false,
+            ai_what_if_simulation: false,
+            ai_conditional_formatting: false,
+            ai_formula_columns: false,
+            ai_saved_views: false,
+            ai_outlier_investigation: false,
+            ai_row_drill_down: false,
+            ai_approval_triage: false,
+            ai_diagnostics: false,
+            ai_chart_composer: false,
+            ai_copyable_brief: false,
+            ai_prompt_library: false,
+            frozen_snapshots: true,
+        },
+    }
 }
 
 function extractInitialPinnedRowCache<TRow extends TableRow>(
@@ -511,9 +673,25 @@ export function useServerTable<
         }
     })
 
+    const liveSchemaRef = computed(() => liveSchema.value)
+    const liveEndpointsRef = computed(() => liveEndpoints.value)
+    const liveQueryState = computed(() => queryState.value)
+
+    const httpClient = options.httpClient ?? pluginContext.httpClient ?? createDefaultHttpClient()
+    const frozenSnapshots = useFrozenSnapshots<TCells>({
+        schema: liveSchemaRef,
+        endpoints: liveEndpointsRef,
+        liveQueryState,
+        httpClient,
+        onError: options.onError,
+    })
+    const isFrozenArchiveMode = frozenSnapshots.isArchiveMode
+    const archiveSearchInput = shallowRef('')
+
     const MAX_VIRTUAL_CHUNKS = 60
     const isVirtualized = computed<boolean>(
         () =>
+            !isFrozenArchiveMode.value &&
             liveSchema.value.virtualization?.enabled === true &&
             liveSchema.value.pagination_mode === 'none',
     )
@@ -642,7 +820,6 @@ export function useServerTable<
         return chunkCache.get(chunkIdx)?.[rowIndex - chunkIdx * cSize]
     }
 
-    const httpClient = options.httpClient ?? pluginContext.httpClient ?? createDefaultHttpClient()
     const resolvedTransport = resolveTransport<TableRow<TCells>>({
         optionTransport: options.transport,
         pluginTransport: pluginContext.transport,
@@ -652,11 +829,36 @@ export function useServerTable<
         hasPageEndpoint: initialSnapshot.endpoints.page !== null,
     })
 
-    const schema = computed(() => liveSchema.value)
+    const schema = computed<TableSchema>(() =>
+        isFrozenArchiveMode.value
+            ? buildArchiveSchemaOverlay(liveSchema.value, frozenSnapshots.activeViewPayload.value)
+            : liveSchema.value,
+    )
     const endpoints = computed(() => liveEndpoints.value)
     const transportMode = computed(() => resolvedTransport.mode)
-    const readonlyQueryState = computed(() => queryState.value)
-    const readonlySearchInput = computed(() => searchInput.value)
+    const readonlyQueryState = computed<TableQueryState>(() => {
+        if (!isFrozenArchiveMode.value) {
+            return queryState.value
+        }
+        const aq = frozenSnapshots.archiveQuery.value
+        const saved = frozenSnapshots.activeSnapshot.value?.query_state
+        return {
+            ...queryState.value,
+            filters: saved?.filters !== undefined ? { ...saved.filters } : {},
+            tab: saved?.tab !== undefined ? saved.tab : null,
+            filter_presets: saved?.filter_presets !== undefined ? [...saved.filter_presets] : [],
+            group_by: saved?.group_by !== undefined ? saved.group_by : null,
+            page: aq.page,
+            per_page: aq.per_page,
+            search: aq.search,
+            sort: aq.sort.map((clause) => ({ ...clause })),
+            cursor: null,
+            mode: 'table',
+        }
+    })
+    const readonlySearchInput = computed(() =>
+        isFrozenArchiveMode.value ? archiveSearchInput.value : searchInput.value,
+    )
     const precognitionEnabled = computed(
         () => options.precognition ?? liveSchema.value.capabilities.precognition,
     )
@@ -788,9 +990,9 @@ export function useServerTable<
 
     const rawConnection = resolvedTransport.connect<TableRow<TCells>>({
         initial: initialSource,
-        queryState: readonlyQueryState,
-        schema,
-        endpoints,
+        queryState: liveQueryState,
+        schema: liveSchemaRef,
+        endpoints: liveEndpointsRef,
         schemaHash,
         httpClient,
         urlHistoryMode: resolvedHistoryMode,
@@ -1193,6 +1395,9 @@ export function useServerTable<
     })
 
     function mergeRowPinningWithRows(nextRows: readonly TableRow<TCells>[]): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         if (rowPinning.value.top.length === 0 && rowPinning.value.bottom.length === 0) {
             let hasIncomingPin = false
             for (const row of nextRows) {
@@ -1252,6 +1457,8 @@ export function useServerTable<
         () => toValue(initialSource),
         (nextInitial) => {
             clearPendingSearchTimer()
+            archiveSearchInput.value = ''
+            frozenSnapshots.exitArchiveMode()
             const nextIsVirtualized =
                 nextInitial.schema.virtualization?.enabled === true &&
                 nextInitial.schema.pagination_mode === 'none'
@@ -1481,6 +1688,9 @@ export function useServerTable<
     })
 
     const rows = computed<readonly TableRow<TCells>[]>(() => {
+        if (isFrozenArchiveMode.value) {
+            return frozenSnapshots.archiveRows.value
+        }
         if (isLinkedEmpty.value) {
             return []
         }
@@ -1531,15 +1741,35 @@ export function useServerTable<
         return ordered
     })
     const dynamic = rawConnection.dynamic
-    const isPrefilledRows = computed<boolean>(() => dynamic.value.prefill?.rows_prefilled === true)
-    const meta = rawConnection.meta
-    const summaries = rawConnection.summaries
-    const groups = rawConnection.groups
-    const charts = rawConnection.charts
-    const isFetching = rawConnection.isFetching
-    const isPlaceholderData = rawConnection.isPlaceholderData
-    const isError = rawConnection.isError
-    const error = rawConnection.error
+    const isPrefilledRows = computed<boolean>(
+        () => !isFrozenArchiveMode.value && dynamic.value.prefill?.rows_prefilled === true,
+    )
+    const meta = computed<PaginationMeta>(() =>
+        isFrozenArchiveMode.value
+            ? (frozenSnapshots.archiveMeta.value ?? rawConnection.meta.value)
+            : rawConnection.meta.value,
+    )
+    const summaries = computed<TableSummaries>(() =>
+        isFrozenArchiveMode.value ? frozenSnapshots.archiveSummaries.value : rawConnection.summaries.value,
+    )
+    const groups = computed<readonly TableGroupItem[]>(() =>
+        isFrozenArchiveMode.value ? [] : rawConnection.groups.value,
+    )
+    const charts = computed<Record<string, TableChartSeries>>(() =>
+        isFrozenArchiveMode.value ? {} : rawConnection.charts.value,
+    )
+    const isFetching = computed<boolean>(() =>
+        isFrozenArchiveMode.value ? frozenSnapshots.isLoadingArchive.value : rawConnection.isFetching.value,
+    )
+    const isPlaceholderData = computed<boolean>(() =>
+        isFrozenArchiveMode.value ? false : rawConnection.isPlaceholderData.value,
+    )
+    const isError = computed<boolean>(() =>
+        isFrozenArchiveMode.value ? false : rawConnection.isError.value,
+    )
+    const error = computed<Error | null>(() =>
+        isFrozenArchiveMode.value ? null : rawConnection.error.value,
+    )
     const debug = rawConnection.debug
 
     watch(
@@ -1558,12 +1788,16 @@ export function useServerTable<
             null,
     )
 
-    const viewMode = computed<string>(
+    const liveViewMode = computed<string>(
         () => queryState.value.mode || activeViewMode.value?.key || 'table',
     )
 
+    const viewMode = computed<string>(() =>
+        isFrozenArchiveMode.value ? 'table' : liveViewMode.value,
+    )
+
     const clientPrefs = useClientPreferences({
-        schema,
+        schema: liveSchemaRef,
         dynamic,
         endpoints,
         transport: resolvedTransport,
@@ -1571,7 +1805,8 @@ export function useServerTable<
         ...(options.cookieMirrorPreferences !== undefined
             ? { cookieMirrorPreferences: options.cookieMirrorPreferences }
             : {}),
-        mode: viewMode,
+        mode: liveViewMode,
+        paused: isFrozenArchiveMode,
         columnVisibility,
         columnOrder,
         columnPinning,
@@ -2284,6 +2519,9 @@ export function useServerTable<
     dismissAiQuickCreate = ai.dismissQuickCreatePrefill
 
     async function commitBatchChanges(): Promise<BatchComponentInteractionResponse<TCells>> {
+        if (isFrozenArchiveMode.value) {
+            return { ok: false, updated_rows: [], count: 0 }
+        }
         const response = await batchEditing.commitBatchChanges()
         if (response.ok === true && batchEditing.aiStagedCount.value === 0) {
             ai.clearAiBatchEdit()
@@ -2361,7 +2599,7 @@ export function useServerTable<
     const tableColumns = computed<
         readonly ColumnDef<ServerTableFeatures, TableRow<TCells>, unknown>[]
     >(() => {
-        const currentSchema = liveSchema.value
+        const currentSchema = schema.value
         const leafMap = new Map<
             string,
             ColumnDef<ServerTableFeatures, TableRow<TCells>, unknown>
@@ -2453,19 +2691,19 @@ export function useServerTable<
     })
 
     const paginationState = computed<PaginationState>(() => ({
-        pageIndex: Math.max(0, queryState.value.page - 1),
-        pageSize: queryState.value.per_page,
+        pageIndex: Math.max(0, readonlyQueryState.value.page - 1),
+        pageSize: readonlyQueryState.value.per_page,
     }))
 
     const sortingState = computed<SortingState>(() =>
-        queryState.value.sort.map((clause) => ({
+        readonlyQueryState.value.sort.map((clause) => ({
             id: clause.column,
             desc: clause.direction === 'desc',
         })),
     )
 
     const columnFiltersState = computed<ColumnFiltersState>(() =>
-        Object.entries(queryState.value.filters)
+        Object.entries(readonlyQueryState.value.filters)
             .filter(([, val]) => !isEmptyFilterValue(val))
             .map(([id, value]) => ({ id, value })),
     )
@@ -2487,10 +2725,13 @@ export function useServerTable<
     })
 
     const sortableColumnSet = computed<Set<string>>(
-        () => new Set(liveSchema.value.columns.filter((col) => col.sortable).map((col) => col.key)),
+        () => new Set(schema.value.columns.filter((col) => col.sortable).map((col) => col.key)),
     )
 
     const effectiveRowPinning = computed<RowPinningState>(() => {
+        if (isFrozenArchiveMode.value) {
+            return { top: [], bottom: [] }
+        }
         const top = [...rowPinning.value.top]
         const bottom = [...rowPinning.value.bottom]
         if (liveSchema.value.selection.pin_selected_rows !== false) {
@@ -2561,23 +2802,25 @@ export function useServerTable<
         manualSorting: true,
         manualFiltering: true,
         manualExpanding: true,
-        enableMultiSort: computed(() => liveSchema.value.capabilities.multi_sort),
-        maxMultiSortColCount: computed(() => liveSchema.value.capabilities.max_sort_columns),
+        enableMultiSort: computed(() => schema.value.capabilities.multi_sort),
+        maxMultiSortColCount: computed(() => schema.value.capabilities.max_sort_columns),
         enableSortingRemoval: true,
-        enableColumnPinning: computed(() => liveSchema.value.capabilities.column_pinning),
-        enableColumnResizing: computed(() => liveSchema.value.capabilities.column_resizing),
+        enableColumnPinning: computed(() => schema.value.capabilities.column_pinning),
+        enableColumnResizing: computed(() => schema.value.capabilities.column_resizing),
         columnResizeMode: 'onChange',
         enableRowPinning: computed(
             () =>
-                liveSchema.value.capabilities.row_pinning ||
-                rows.value.some((row) => row._pinned === 'top' || row._pinned === 'bottom') ||
-                Object.keys(pinnedRowCache.value).length > 0 ||
-                (liveSchema.value.selection.pin_selected_rows !== false &&
-                    Object.keys(tableActions.selectedRowCache.value).length > 0),
+                !isFrozenArchiveMode.value &&
+                (liveSchema.value.capabilities.row_pinning ||
+                    rows.value.some((row) => row._pinned === 'top' || row._pinned === 'bottom') ||
+                    Object.keys(pinnedRowCache.value).length > 0 ||
+                    (liveSchema.value.selection.pin_selected_rows !== false &&
+                        Object.keys(tableActions.selectedRowCache.value).length > 0)),
         ),
         keepPinnedRows: false,
-        enableRowSelection: (row) => tableActions.isRowSelectable(row.original),
-        columnResizeDirection: computed<ColumnResizeDirection>(() => liveSchema.value.dir),
+        enableRowSelection: (row) =>
+            !isFrozenArchiveMode.value && tableActions.isRowSelectable(row.original),
+        columnResizeDirection: computed<ColumnResizeDirection>(() => schema.value.dir),
         pageCount,
         rowCount,
         state: {
@@ -2591,31 +2834,55 @@ export function useServerTable<
                 return columnFiltersState.value
             },
             get globalFilter() {
-                return queryState.value.search
+                return readonlyQueryState.value.search
             },
             get columnVisibility() {
-                return columnVisibility.value
+                return isFrozenArchiveMode.value ? {} : columnVisibility.value
             },
             get columnOrder() {
-                return columnOrder.value
+                return isFrozenArchiveMode.value
+                    ? schema.value.columns.map((col) => col.key)
+                    : columnOrder.value
             },
             get columnPinning() {
-                return columnPinning.value
+                return isFrozenArchiveMode.value ? { start: [], end: [] } : columnPinning.value
             },
             get columnSizing() {
                 return columnSizing.value
             },
             get expanded() {
-                return expanded.value
+                return isFrozenArchiveMode.value ? {} : expanded.value
             },
             get rowPinning() {
                 return effectiveRowPinning.value
             },
             get rowSelection() {
-                return rowSelection.value
+                return isFrozenArchiveMode.value ? {} : rowSelection.value
             },
         },
         onPaginationChange: (updater) => {
+            if (isFrozenArchiveMode.value) {
+                const activeId = frozenSnapshots.activeSnapshot.value?.id
+                if (!activeId) {
+                    return
+                }
+                const next = functionalUpdate(updater, paginationState.value)
+                const { allowed: allowedPerPage } = resolveModePerPageConfig(
+                    schema.value,
+                    'table',
+                    meta.value,
+                )
+                const normalizedSize =
+                    allowedPerPage.length === 0 || allowedPerPage.includes(next.pageSize)
+                        ? next.pageSize
+                        : frozenSnapshots.archiveQuery.value.per_page
+                const perPageChanged = normalizedSize !== frozenSnapshots.archiveQuery.value.per_page
+                void frozenSnapshots.openSnapshot(activeId, {
+                    page: perPageChanged ? 1 : Math.max(1, next.pageIndex + 1),
+                    per_page: normalizedSize,
+                })
+                return
+            }
             if (liveSchema.value.pagination_mode === 'none' || meta.value.mode === 'none') {
                 return
             }
@@ -2638,6 +2905,29 @@ export function useServerTable<
             })
         },
         onSortingChange: (updater) => {
+            if (isFrozenArchiveMode.value) {
+                const activeId = frozenSnapshots.activeSnapshot.value?.id
+                if (!activeId) {
+                    return
+                }
+                const next = functionalUpdate(updater, sortingState.value)
+                const allowed = sortableColumnSet.value
+                const maxCols = schema.value.capabilities.multi_sort
+                    ? Math.max(1, schema.value.capabilities.max_sort_columns)
+                    : 1
+                const nextSorts: SortClause[] = next
+                    .filter((item) => allowed.has(item.id))
+                    .slice(0, maxCols)
+                    .map((item) => ({
+                        column: item.id,
+                        direction: item.desc ? 'desc' : 'asc',
+                    }))
+                void frozenSnapshots.openSnapshot(activeId, {
+                    sort: nextSorts,
+                    page: 1,
+                })
+                return
+            }
             const next = functionalUpdate(updater, sortingState.value)
             const allowed = sortableColumnSet.value
             const maxCols = liveSchema.value.capabilities.multi_sort
@@ -2659,6 +2949,9 @@ export function useServerTable<
             })
         },
         onColumnFiltersChange: (updater) => {
+            if (isFrozenArchiveMode.value) {
+                return
+            }
             const next = functionalUpdate(updater, columnFiltersState.value)
             const nextFilters: Record<string, FilterValue> = {}
             for (const entry of next) {
@@ -2673,7 +2966,10 @@ export function useServerTable<
             })
         },
         onGlobalFilterChange: (updater) => {
-            const next = functionalUpdate(updater, searchInput.value)
+            const current = isFrozenArchiveMode.value
+                ? archiveSearchInput.value
+                : searchInput.value
+            const next = functionalUpdate(updater, current)
             setSearch(typeof next === 'string' ? next : '')
         },
         onColumnVisibilityChange: (updater) => {
@@ -2700,6 +2996,38 @@ export function useServerTable<
     })
 
     function setSearch(value: string): void {
+        if (isFrozenArchiveMode.value) {
+            archiveSearchInput.value = value
+            clearPendingSearchTimer()
+
+            const searchCfg = schema.value.search
+            const debounceMs = searchCfg?.debounce_ms ?? 250
+            const minLen = searchCfg?.min_length ?? 1
+            const maxLen = searchCfg?.max_length ?? 100
+
+            searchTimer = setTimeout(() => {
+                searchTimer = undefined
+                const activeId = frozenSnapshots.activeSnapshot.value?.id
+                if (!isFrozenArchiveMode.value || !activeId) {
+                    return
+                }
+                let normalized = value.trim()
+                if (maxLen > 0 && normalized.length > maxLen) {
+                    normalized = normalized.slice(0, maxLen)
+                }
+                if (normalized !== '' && normalized.length < minLen) {
+                    return
+                }
+                if (normalized !== frozenSnapshots.archiveQuery.value.search) {
+                    void frozenSnapshots.openSnapshot(activeId, {
+                        search: normalized,
+                        page: 1,
+                    })
+                }
+            }, debounceMs)
+            return
+        }
+
         searchInput.value = value
         clearPendingSearchTimer()
 
@@ -2776,6 +3104,9 @@ export function useServerTable<
     }
 
     function setTab(tabKey: string | null): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         const matchedTab =
             tabKey !== null ? liveSchema.value.tabs.find((tab) => tab.key === tabKey) : undefined
         const patch: Partial<TableQueryState> = {
@@ -2829,6 +3160,9 @@ export function useServerTable<
     }
 
     function setFilter(key: string, value: FilterValue): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         const nextFilters: Record<string, FilterValue> = { ...queryState.value.filters }
         if (isEmptyFilterValue(value)) {
             delete nextFilters[key]
@@ -2846,6 +3180,9 @@ export function useServerTable<
     }
 
     function clearFilter(key: string): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         if (!(key in queryState.value.filters)) {
             return
         }
@@ -2861,6 +3198,9 @@ export function useServerTable<
     }
 
     function clearAllFilters(): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         clearPendingSearchTimer()
         searchInput.value = ''
         const defaultTab = liveSchema.value.tabs[0]?.key ?? null
@@ -2875,6 +3215,9 @@ export function useServerTable<
     }
 
     function resetAll(): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         clearPendingSearchTimer()
         searchInput.value = ''
         ai.resetFormattingState()
@@ -2905,15 +3248,27 @@ export function useServerTable<
             return
         }
 
-        const allowMulti = Boolean(multi && liveSchema.value.capabilities.multi_sort)
+        const allowMulti = Boolean(multi && schema.value.capabilities.multi_sort)
         column.toggleSorting(undefined, allowMulti)
     }
 
     function isUnpaginated(): boolean {
+        if (isFrozenArchiveMode.value) {
+            return false
+        }
         return liveSchema.value.pagination_mode === 'none' || meta.value.mode === 'none'
     }
 
     function setPage(page: number): void {
+        if (isFrozenArchiveMode.value) {
+            const activeId = frozenSnapshots.activeSnapshot.value?.id
+            if (!activeId) {
+                return
+            }
+            const safePage = Math.max(1, Math.floor(page))
+            void frozenSnapshots.openSnapshot(activeId, { page: safePage })
+            return
+        }
         if (isUnpaginated()) {
             return
         }
@@ -2925,7 +3280,7 @@ export function useServerTable<
     }
 
     function setCursor(cursor: string | null): void {
-        if (isUnpaginated()) {
+        if (isFrozenArchiveMode.value || isUnpaginated()) {
             return
         }
         commitQueryState({
@@ -2935,6 +3290,13 @@ export function useServerTable<
     }
 
     function nextPage(): void {
+        if (isFrozenArchiveMode.value) {
+            if (!meta.value.has_more) {
+                return
+            }
+            setPage(frozenSnapshots.archiveQuery.value.page + 1)
+            return
+        }
         if (isUnpaginated()) {
             return
         }
@@ -2959,6 +3321,13 @@ export function useServerTable<
     }
 
     function previousPage(): void {
+        if (isFrozenArchiveMode.value) {
+            if (!meta.value.has_previous || frozenSnapshots.archiveQuery.value.page <= 1) {
+                return
+            }
+            setPage(frozenSnapshots.archiveQuery.value.page - 1)
+            return
+        }
         if (isUnpaginated()) {
             return
         }
@@ -2980,6 +3349,10 @@ export function useServerTable<
     }
 
     function firstPage(): void {
+        if (isFrozenArchiveMode.value) {
+            setPage(1)
+            return
+        }
         if (isUnpaginated()) {
             return
         }
@@ -2993,6 +3366,12 @@ export function useServerTable<
     }
 
     function lastPage(): void {
+        if (isFrozenArchiveMode.value) {
+            if (meta.value.mode === 'offset' && meta.value.last_page >= 1) {
+                setPage(meta.value.last_page)
+            }
+            return
+        }
         if (isUnpaginated()) {
             return
         }
@@ -3003,6 +3382,18 @@ export function useServerTable<
     }
 
     function setPerPage(size: number): void {
+        if (isFrozenArchiveMode.value) {
+            const activeId = frozenSnapshots.activeSnapshot.value?.id
+            if (!activeId) {
+                return
+            }
+            const { allowed } = resolveModePerPageConfig(schema.value, 'table', meta.value)
+            if (allowed.length > 0 && !allowed.includes(size)) {
+                return
+            }
+            void frozenSnapshots.openSnapshot(activeId, { page: 1, per_page: size })
+            return
+        }
         if (isUnpaginated()) {
             return
         }
@@ -3025,16 +3416,17 @@ export function useServerTable<
     const hasMore = computed<boolean>(() => meta.value.has_more)
     const canLoadMore = computed<boolean>(
         () =>
+            !isFrozenArchiveMode.value &&
             liveSchema.value.pagination_mode === 'load_more' &&
             meta.value.has_more &&
             (meta.value.next_cursor ?? null) !== null,
     )
     const isLoadingMore = computed<boolean>(
-        () => isAppendingLoadMore.value && isFetching.value,
+        () => !isFrozenArchiveMode.value && isAppendingLoadMore.value && isFetching.value,
     )
 
     async function loadMore(): Promise<void> {
-        if (!canLoadMore.value || isLoadingMore.value) {
+        if (isFrozenArchiveMode.value || !canLoadMore.value || isLoadingMore.value) {
             return
         }
         const nextCursor = meta.value.next_cursor ?? null
@@ -3046,7 +3438,7 @@ export function useServerTable<
     }
 
     function prefetchNextPage(): void {
-        if (isUnpaginated()) {
+        if (isFrozenArchiveMode.value || isUnpaginated()) {
             return
         }
         const currentMeta = meta.value
@@ -3092,6 +3484,9 @@ export function useServerTable<
     )
 
     function setColumnVisible(key: string, visible: boolean): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         const col = liveSchema.value.columns.find((entry) => entry.key === key)
         if (col && !col.toggleable && !visible) {
             return
@@ -3103,11 +3498,14 @@ export function useServerTable<
     }
 
     function reorderColumns(keys: string[]): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         columnOrder.value = [...keys]
     }
 
     function moveColumn(sourceKey: string, targetKey: string): void {
-        if (!liveSchema.value.capabilities.column_ordering || sourceKey === targetKey) {
+        if (isFrozenArchiveMode.value || !liveSchema.value.capabilities.column_ordering || sourceKey === targetKey) {
             return
         }
         const sourceCol = liveSchema.value.columns.find((col) => col.key === sourceKey)
@@ -3173,6 +3571,9 @@ export function useServerTable<
     }
 
     function pinColumn(key: string, position: PinPosition | false): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         const col = liveSchema.value.columns.find((entry) => entry.key === key)
         if (position !== false && col && !col.pinnable) {
             return
@@ -3247,6 +3648,9 @@ export function useServerTable<
     }
 
     function applyColumnSet(setKey: string): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         const columnSet = liveSchema.value.column_sets.find((s) => s.key === setKey)
         if (!columnSet) {
             return
@@ -3305,6 +3709,9 @@ export function useServerTable<
     }
 
     function applyView(viewId: string | null): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         if (viewId === null) {
             ai.resetFormattingState()
             activeViewId.value = null
@@ -3390,6 +3797,9 @@ export function useServerTable<
     }
 
     async function saveView(input: SaveViewInput): Promise<SavedViewSchema | null> {
+        if (isFrozenArchiveMode.value) {
+            return null
+        }
         const driver = liveSchema.value.preference_driver
         if (!liveSchema.value.capabilities.saved_views || driver === 'null') {
             return null
@@ -3472,6 +3882,9 @@ export function useServerTable<
         viewId: string,
         input: UpdateViewInput,
     ): Promise<SavedViewSchema | null> {
+        if (isFrozenArchiveMode.value) {
+            return null
+        }
         const existing = views.value.find((v) => v.id === viewId)
         if (!existing || existing.is_preset || !existing.can_edit) {
             return null
@@ -3551,6 +3964,9 @@ export function useServerTable<
     }
 
     async function deleteView(viewId: string): Promise<boolean> {
+        if (isFrozenArchiveMode.value) {
+            return false
+        }
         const existing = views.value.find((v) => v.id === viewId)
         if (!existing || existing.is_preset || !existing.can_edit) {
             return false
@@ -3603,6 +4019,9 @@ export function useServerTable<
     }
 
     async function duplicateView(viewId: string, name?: string): Promise<SavedViewSchema | null> {
+        if (isFrozenArchiveMode.value) {
+            return null
+        }
         const source = views.value.find((v) => v.id === viewId)
         if (!source || !liveSchema.value.capabilities.saved_views) {
             return null
@@ -3702,6 +4121,9 @@ export function useServerTable<
     async function createShareableSnapshot(
         snapshotOptions?: CreateShareableSnapshotOptions,
     ): Promise<CreateSnapshotResponse | null> {
+        if (isFrozenArchiveMode.value) {
+            return null
+        }
         const setEndpoint = liveEndpoints.value.set
         if (!liveSchema.value.capabilities.shareable_snapshots || !setEndpoint) {
             return null
@@ -3899,6 +4321,9 @@ export function useServerTable<
     }
 
     async function toggleRowExpanded(rowKey: string): Promise<void> {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         const currentExpanded = expanded.value === true ? {} : { ...expanded.value }
         const willExpand = currentExpanded[rowKey] !== true
 
@@ -3934,6 +4359,9 @@ export function useServerTable<
     }
 
     async function openRowDrawer(rowKey: string): Promise<void> {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         const prevKey = activeDrawerRowKey.value
         if (prevKey !== null && prevKey !== rowKey && liveSchema.value.lock_config) {
             void rowLocking.releaseRowLock(prevKey)
@@ -4124,6 +4552,9 @@ export function useServerTable<
     }
 
     function prefetchRowDetails(rowKey: string): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         const template = liveEndpoints.value.row_details
         if (!template || rowDetailsCache.value[rowKey] !== undefined) {
             return
@@ -4141,6 +4572,9 @@ export function useServerTable<
     }
 
     async function retryRowDetails(rowKey: string): Promise<void> {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         await fetchRowDetailsInternal(rowKey, true, false)
     }
 
@@ -4148,6 +4582,9 @@ export function useServerTable<
         filterKey: string,
         params: { q?: string | undefined; page?: number | undefined } = {},
     ): Promise<FilterOptionsResponse> {
+        if (isFrozenArchiveMode.value) {
+            return { options: [], has_more: false }
+        }
         const template = liveEndpoints.value.filter_options
         if (!template) {
             return { options: [], has_more: false }
@@ -4247,6 +4684,7 @@ export function useServerTable<
 
     const isPollingPaused = computed<boolean>(
         () =>
+            isFrozenArchiveMode.value ||
             manualPollingPaused.value ||
             isDocumentHidden.value ||
             batchEditing.hasUnsavedChanges.value ||
@@ -4382,13 +4820,14 @@ export function useServerTable<
 
         if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
             if (
-                liveSchema.value.command_palette === true ||
-                liveSchema.value.capabilities.keyboard_navigation
+                !isFrozenArchiveMode.value &&
+                (schema.value.command_palette === true ||
+                    schema.value.capabilities.keyboard_navigation)
             ) {
                 event.preventDefault()
                 isCommandPaletteOpen.value = !isCommandPaletteOpen.value
-                return
             }
+            return
         }
 
         if (!liveSchema.value.capabilities.keyboard_navigation) {
@@ -4601,8 +5040,8 @@ export function useServerTable<
 
         if (event.key === ' ' || event.key === 'x') {
             if (
-                liveSchema.value.capabilities.row_selection ||
-                liveSchema.value.selection.enabled
+                schema.value.capabilities.row_selection ||
+                schema.value.selection.enabled
             ) {
                 event.preventDefault()
                 tableActions.toggleRowSelection(activeRow)
@@ -4611,13 +5050,16 @@ export function useServerTable<
         }
 
         if (event.key === 'Enter') {
+            if (isFrozenArchiveMode.value) {
+                return
+            }
             event.preventDefault()
             if (
-                (liveSchema.value.capabilities.row_expanding ||
-                    liveSchema.value.row_component !== null) &&
+                (schema.value.capabilities.row_expanding ||
+                    schema.value.row_component !== null) &&
                 activeRow._expandable !== false
             ) {
-                if (liveSchema.value.row_component?.presentation === 'slide_over') {
+                if (schema.value.row_component?.presentation === 'slide_over') {
                     void openRowDrawer(activeRow._key)
                 } else {
                     void toggleRowExpanded(activeRow._key)
@@ -4639,9 +5081,14 @@ export function useServerTable<
         }
     }
 
-    const activeTab = computed<string | null>(() => queryState.value.tab)
+    const activeTab = computed<string | null>(() =>
+        isFrozenArchiveMode.value ? null : queryState.value.tab,
+    )
 
     const hasActiveFilters = computed<boolean>(() => {
+        if (isFrozenArchiveMode.value) {
+            return false
+        }
         if (searchInput.value.trim() !== '' || queryState.value.search !== '') {
             return true
         }
@@ -4656,6 +5103,9 @@ export function useServerTable<
     })
 
     const activeFilterChips = computed<ActiveFilterChip[]>(() => {
+        if (isFrozenArchiveMode.value) {
+            return []
+        }
         const chips: ActiveFilterChip[] = []
         const currentSchema = liveSchema.value
 
@@ -4742,6 +5192,9 @@ export function useServerTable<
     }
 
     function setViewMode(key: string): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         const hasModes = liveSchema.value.view_modes.length > 0
         if (hasModes && key !== 'table' && !liveSchema.value.view_modes.some((m) => m.key === key)) {
             return
@@ -4749,8 +5202,8 @@ export function useServerTable<
         commitQueryState(buildModeChangePatch(key))
     }
 
-    const isDatePaginated = computed<boolean>(() =>
-        isViewModeDatePaginated(liveSchema.value, viewMode.value),
+    const isDatePaginated = computed<boolean>(
+        () => !isFrozenArchiveMode.value && isViewModeDatePaginated(liveSchema.value, viewMode.value),
     )
 
     function resolveEffectiveDatePeriod(): DatePeriod {
@@ -4781,6 +5234,9 @@ export function useServerTable<
     }
 
     function setDateWindow(start: string, end: string, period?: DatePeriod): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         commitQueryState({
             date_start: start,
             date_end: end,
@@ -4791,6 +5247,9 @@ export function useServerTable<
     }
 
     function setDatePeriod(period: DatePeriod, anchorIso?: string): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         const anchor =
             anchorIso ??
             meta.value.date_window?.start ??
@@ -4801,6 +5260,9 @@ export function useServerTable<
     }
 
     function previousDateWindow(): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         const period = resolveEffectiveDatePeriod()
         const win = meta.value.date_window
         const matchesServerWindow =
@@ -4824,6 +5286,9 @@ export function useServerTable<
     }
 
     function nextDateWindow(): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         const period = resolveEffectiveDatePeriod()
         const win = meta.value.date_window
         const matchesServerWindow =
@@ -4847,6 +5312,9 @@ export function useServerTable<
     }
 
     function goToTodayDateWindow(period?: DatePeriod): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         const targetPeriod = period ?? resolveEffectiveDatePeriod()
         const range = computeDateWindowRange(targetPeriod, resolveTodayIso())
         setDateWindow(range.start, range.end, targetPeriod)
@@ -4871,9 +5339,14 @@ export function useServerTable<
         })
     }
 
-    const groupBy = computed<string | null>(() => queryState.value.group_by)
+    const groupBy = computed<string | null>(() =>
+        isFrozenArchiveMode.value ? null : queryState.value.group_by,
+    )
 
     function setGroupBy(key: string | null): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         const normalized = key && key.trim() !== '' ? key : null
         commitQueryState({
             group_by: normalized,
@@ -4883,6 +5356,9 @@ export function useServerTable<
     }
 
     async function toggleCharts(expandedState?: boolean): Promise<void> {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         const next = expandedState ?? !isChartsExpanded.value
         if (next === isChartsExpanded.value) {
             return
@@ -4945,9 +5421,14 @@ export function useServerTable<
         )
     }
 
-    const activeFilterPresets = computed<readonly string[]>(() => queryState.value.filter_presets)
+    const activeFilterPresets = computed<readonly string[]>(() =>
+        isFrozenArchiveMode.value ? [] : queryState.value.filter_presets,
+    )
 
     function toggleFilterPreset(key: string): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         const current = queryState.value.filter_presets
         const next = current.includes(key)
             ? current.filter((item) => item !== key)
@@ -4960,6 +5441,9 @@ export function useServerTable<
     }
 
     function pinRow(rowKey: string, position: 'top' | 'bottom' | false): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         const nextTop = rowPinning.value.top.filter((key) => key !== rowKey)
         const nextBottom = rowPinning.value.bottom.filter((key) => key !== rowKey)
         const nextCache = { ...pinnedRowCache.value }
@@ -4988,6 +5472,9 @@ export function useServerTable<
     }
 
     function openCommandPalette(): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         isCommandPaletteOpen.value = true
     }
 
@@ -4996,7 +5483,7 @@ export function useServerTable<
     }
 
     const canReorder = computed<boolean>(() => {
-        if (!liveSchema.value.capabilities.reorderable) {
+        if (isFrozenArchiveMode.value || !liveSchema.value.capabilities.reorderable) {
             return false
         }
         if (liveSchema.value.reorder_config?.allow_while_filtered === true) {
@@ -5024,6 +5511,9 @@ export function useServerTable<
         orderedKeys: string[],
         context?: { afterKey?: string | null | undefined; beforeKey?: string | null | undefined },
     ): Promise<boolean> {
+        if (isFrozenArchiveMode.value) {
+            return false
+        }
         const setEndpoint = liveEndpoints.value.set
         if (!canReorder.value || !setEndpoint || orderedKeys.length === 0) {
             return false
@@ -5055,7 +5545,7 @@ export function useServerTable<
     }
 
     async function moveRow(rowKey: string, direction: 'up' | 'down'): Promise<boolean> {
-        if (!canReorder.value) {
+        if (isFrozenArchiveMode.value || !canReorder.value) {
             return false
         }
         const currentKeys = rows.value.map((row) => row._key)
@@ -5089,10 +5579,16 @@ export function useServerTable<
     }
 
     async function loadRowDetails(rowKey: string, force = false): Promise<void> {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         await fetchRowDetailsInternal(rowKey, force, false)
     }
 
     async function triggerRowAction(action: ActionSchema, row: TableRow<TCells>): Promise<void> {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
         await tableActions.triggerAction(action, 'row', row)
     }
 
@@ -5105,21 +5601,27 @@ export function useServerTable<
         const targetRows =
             resolvedScope === 'selected' ? tableActions.selectedRowsOnPage.value : rows.value
 
+        const currentSchema = schema.value
         const colMap = new Map<string, ColumnSchema>()
-        for (const col of liveSchema.value.columns) {
+        for (const col of currentSchema.columns) {
             colMap.set(col.key, col)
         }
         const orderedVisibleCols: ColumnSchema[] = []
         const seenCols = new Set<string>()
-        for (const key of columnOrder.value) {
-            const col = colMap.get(key)
-            if (col && columnVisibility.value[col.key] !== false) {
-                orderedVisibleCols.push(col)
-                seenCols.add(col.key)
+        if (!isFrozenArchiveMode.value) {
+            for (const key of columnOrder.value) {
+                const col = colMap.get(key)
+                if (col && columnVisibility.value[col.key] !== false) {
+                    orderedVisibleCols.push(col)
+                    seenCols.add(col.key)
+                }
             }
         }
-        for (const col of liveSchema.value.columns) {
-            if (!seenCols.has(col.key) && columnVisibility.value[col.key] !== false) {
+        for (const col of currentSchema.columns) {
+            if (
+                !seenCols.has(col.key) &&
+                (isFrozenArchiveMode.value || columnVisibility.value[col.key] !== false)
+            ) {
                 orderedVisibleCols.push(col)
             }
         }
@@ -5127,7 +5629,7 @@ export function useServerTable<
         const formatted = formatRowsForClipboard(
             targetRows,
             orderedVisibleCols,
-            liveSchema.value,
+            currentSchema,
             format,
             pluginContext.formatters,
         )
@@ -5283,6 +5785,13 @@ export function useServerTable<
     }
 
     async function retry(): Promise<void> {
+        if (isFrozenArchiveMode.value) {
+            const activeId = frozenSnapshots.activeSnapshot.value?.id
+            if (activeId) {
+                await frozenSnapshots.openSnapshot(activeId)
+            }
+            return
+        }
         await connection.refresh()
     }
 
@@ -5290,11 +5799,32 @@ export function useServerTable<
         payload: SetOperationPayload,
         writeOptions?: WriteRequestOptions,
     ): Promise<TResponse> {
+        if (isFrozenArchiveMode.value) {
+            throw new Error('Cannot run live table mutations while viewing a frozen archive snapshot.')
+        }
         const setEndpoint = liveEndpoints.value.set
         if (!setEndpoint) {
             throw new Error('Table set endpoint is not configured.')
         }
         return await resolvedTransport.mutateSet<TResponse>(setEndpoint, payload, writeOptions)
+    }
+
+    const exposedFrozenSnapshots: UseFrozenSnapshotsReturn<TCells> = {
+        ...frozenSnapshots,
+        async openSnapshot(snapshotId, query) {
+            clearPendingSearchTimer()
+            isCommandPaletteOpen.value = false
+            await frozenSnapshots.openSnapshot(snapshotId, query)
+            if (isFrozenArchiveMode.value) {
+                isCommandPaletteOpen.value = false
+            }
+            archiveSearchInput.value = frozenSnapshots.archiveQuery.value.search
+        },
+        exitArchiveMode() {
+            clearPendingSearchTimer()
+            archiveSearchInput.value = ''
+            frozenSnapshots.exitArchiveMode()
+        },
     }
 
     const result: UseServerTableReturn<TCells> = {
@@ -5351,8 +5881,16 @@ export function useServerTable<
         setWrapMode,
         setColumnWrapMode,
         autoFitColumn,
-        savePreferences: clientPrefs.savePreferences,
+        savePreferences: async () => {
+            if (isFrozenArchiveMode.value) {
+                return
+            }
+            await clientPrefs.savePreferences()
+        },
         resetPreferences: async () => {
+            if (isFrozenArchiveMode.value) {
+                return
+            }
             await clientPrefs.resetPreferences()
             if (activeViewId.value === null) {
                 ai.resetFormattingState()
@@ -5394,7 +5932,12 @@ export function useServerTable<
         linkedSourceState,
         isLinkedEmpty: computed(() => isLinkedEmpty.value),
         exportState: tableExport.exportState,
-        startExport: tableExport.startExport,
+        startExport: async (exportOptions) => {
+            if (isFrozenArchiveMode.value) {
+                return
+            }
+            await tableExport.startExport(exportOptions)
+        },
         cancelExportPolling: tableExport.cancelExportPolling,
         resetExport: tableExport.resetExport,
         downloadReadyExport: tableExport.downloadReadyExport,
@@ -5405,7 +5948,12 @@ export function useServerTable<
         setImportMapping: tableImport.setImportMapping,
         setImportSlotMappings: tableImport.setImportSlotMappings,
         downloadImportErrorReport: tableImport.downloadImportErrorReport,
-        commitImport: tableImport.commitImport,
+        commitImport: async (skipInvalidRows) => {
+            if (isFrozenArchiveMode.value) {
+                return
+            }
+            await tableImport.commitImport(skipInvalidRows)
+        },
         cancelImportPolling: tableImport.cancelImportPolling,
         resetImport: tableImport.resetImport,
         expandedRowKeys,
@@ -5440,10 +5988,54 @@ export function useServerTable<
         setFocusedRow,
         handleTableKeydown,
         resolveCellComponent,
-        invokeCellInteraction: interactions.invokeCellInteraction,
-        invokeViewModeAction: interactions.invokeViewModeAction,
-        validateCellInteraction: interactions.validateCellInteraction,
-        invokeBatchCellInteractions: interactions.invokeBatchCellInteractions,
+        invokeCellInteraction: async (rowKey, colKey, interaction, payload, interactionOpts) => {
+            if (isFrozenArchiveMode.value) {
+                return {
+                    ok: false,
+                    status: 'warning',
+                    message: null,
+                    refresh: 'none',
+                    meta: {},
+                }
+            }
+            return await interactions.invokeCellInteraction(
+                rowKey,
+                colKey,
+                interaction,
+                payload,
+                interactionOpts,
+            )
+        },
+        invokeViewModeAction: async (mode, rowKey, action, payload, actionOpts) => {
+            if (isFrozenArchiveMode.value) {
+                return {
+                    ok: false,
+                    status: 'warning',
+                    message: null,
+                    refresh: 'none',
+                    meta: {},
+                }
+            }
+            return await interactions.invokeViewModeAction(mode, rowKey, action, payload, actionOpts)
+        },
+        validateCellInteraction: async (rowKey, colKey, interaction, payload, validateOnly) => {
+            if (isFrozenArchiveMode.value) {
+                return false
+            }
+            return await interactions.validateCellInteraction(
+                rowKey,
+                colKey,
+                interaction,
+                payload,
+                validateOnly,
+            )
+        },
+        invokeBatchCellInteractions: async (changes) => {
+            if (isFrozenArchiveMode.value) {
+                return { ok: false, updated_rows: [], count: 0 }
+            }
+            return await interactions.invokeBatchCellInteractions(changes)
+        },
         busyCells: interactions.busyCells,
         cellErrors: interactions.cellErrors,
         clearCellError: interactions.clearCellError,
@@ -5462,15 +6054,35 @@ export function useServerTable<
         isRowSelected: tableActions.isRowSelected,
         isRowSelectable: tableActions.isRowSelectable,
         getRowDisabledReason: tableActions.getRowDisabledReason,
-        toggleRowSelection: tableActions.toggleRowSelection,
+        toggleRowSelection: (row, checked) => {
+            if (isFrozenArchiveMode.value) {
+                return
+            }
+            tableActions.toggleRowSelection(row, checked)
+        },
         isAllOnPageSelected: tableActions.isAllOnPageSelected,
         isSomeOnPageSelected: tableActions.isSomeOnPageSelected,
-        toggleSelectAllOnPage: tableActions.toggleSelectAllOnPage,
-        enableSelectAllMatching: tableActions.enableSelectAllMatching,
+        toggleSelectAllOnPage: (checked) => {
+            if (isFrozenArchiveMode.value) {
+                return
+            }
+            tableActions.toggleSelectAllOnPage(checked)
+        },
+        enableSelectAllMatching: () => {
+            if (isFrozenArchiveMode.value) {
+                return
+            }
+            tableActions.enableSelectAllMatching()
+        },
         clearSelection: tableActions.clearSelection,
         canRunBulkAction: tableActions.canRunBulkAction,
         getBulkActionDisabledReason: tableActions.getBulkActionDisabledReason,
-        triggerAction: tableActions.triggerAction,
+        triggerAction: async (action, scope, row) => {
+            if (isFrozenArchiveMode.value) {
+                return
+            }
+            await tableActions.triggerAction(action, scope, row)
+        },
         pendingActionDialog: tableActions.pendingActionDialog,
         actionModalValues: tableActions.actionModalValues,
         actionModalCheckedFields: tableActions.actionModalCheckedFields,
@@ -5499,7 +6111,12 @@ export function useServerTable<
         quickCreateErrors: tableActions.quickCreateErrors,
         isCreatingRow: tableActions.isCreatingRow,
         validateQuickCreateField: tableActions.validateQuickCreateField,
-        submitQuickCreate: tableActions.submitQuickCreate,
+        submitQuickCreate: async () => {
+            if (isFrozenArchiveMode.value) {
+                return false
+            }
+            return await tableActions.submitQuickCreate()
+        },
         resetQuickCreate: tableActions.resetQuickCreate,
         activeViewMode,
         viewMode,
@@ -5523,13 +6140,23 @@ export function useServerTable<
         activeFilterPresets,
         toggleFilterPreset,
         isBatchEditMode: batchEditing.isBatchEditMode,
-        toggleBatchEditMode: batchEditing.toggleBatchEditMode,
+        toggleBatchEditMode: (enabled) => {
+            if (isFrozenArchiveMode.value) {
+                return
+            }
+            batchEditing.toggleBatchEditMode(enabled)
+        },
         dirtyCells: batchEditing.dirtyCells,
         hasUnsavedChanges: batchEditing.hasUnsavedChanges,
         isOffline: batchEditing.isOffline,
         batchCommitError: batchEditing.batchCommitError,
         isCommittingBatch: batchEditing.isCommittingBatch,
-        stageCellChange: batchEditing.stageCellChange,
+        stageCellChange: (rowKey, columnKey, value, stageOpts) => {
+            if (isFrozenArchiveMode.value) {
+                return
+            }
+            batchEditing.stageCellChange(rowKey, columnKey, value, stageOpts)
+        },
         revertCellChange: batchEditing.revertCellChange,
         discardAiStagedChanges,
         aiStagedCount: batchEditing.aiStagedCount,
@@ -5541,7 +6168,12 @@ export function useServerTable<
         openCommandPalette,
         closeCommandPalette,
         activeLockKeys: rowLocking.activeLockKeys,
-        acquireRowLock: rowLocking.acquireRowLock,
+        acquireRowLock: async (rowKey) => {
+            if (isFrozenArchiveMode.value) {
+                return false
+            }
+            return await rowLocking.acquireRowLock(rowKey)
+        },
         releaseRowLock: rowLocking.releaseRowLock,
         getRowLock: rowLocking.getRowLock,
         isRowLockedByOther: rowLocking.isRowLockedByOther,
@@ -5570,6 +6202,7 @@ export function useServerTable<
         virtualChunkStats,
         ai,
         changeHistory,
+        frozenSnapshots: exposedFrozenSnapshots,
     }
 
     registerVirtualGridBridge<TCells>(result, {
@@ -5621,6 +6254,9 @@ export function useServerTable<
         precognitionEnabled,
         refresh: (refreshOptions) => connection.refresh(refreshOptions),
         stripSortColumn(columnKey) {
+            if (isFrozenArchiveMode.value) {
+                return false
+            }
             const currentSort = queryState.value.sort
             const nextSort = currentSort.filter((clause) => clause.column !== columnKey)
             if (nextSort.length === currentSort.length) {
