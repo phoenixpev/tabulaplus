@@ -31,6 +31,7 @@ final class TableSubTableController
         private readonly ?TableLockController $lockController = null,
         private readonly ?TableTreeChildrenController $treeChildrenController = null,
         private readonly ?TableAiController $aiController = null,
+        private readonly ?TableFrozenSnapshotController $frozenSnapshotController = null,
     ) {}
 
     public function get(Request $request): Response
@@ -312,9 +313,78 @@ final class TableSubTableController
         );
     }
 
+    public function frozenSnapshotsIndex(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveFrozenSnapshotController()->handleIndexForTable($table, $request),
+        );
+    }
+
+    public function frozenSnapshotsStore(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveFrozenSnapshotController()->handleStoreForTable($table, $request),
+        );
+    }
+
+    public function frozenSnapshotsShow(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveFrozenSnapshotController()->handleShowForTable($table, $request),
+        );
+    }
+
+    public function frozenSnapshotsStatus(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveFrozenSnapshotController()->handleStatusForTable($table, $request),
+        );
+    }
+
+    public function frozenSnapshotsSignOff(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveFrozenSnapshotController()->handleSignOffForTable($table, $request),
+        );
+    }
+
+    public function frozenSnapshotsExport(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): Response => $this->resolveFrozenSnapshotController()->handleExportForTable($table, $request),
+        );
+    }
+
+    public function frozenSnapshotsDiff(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveFrozenSnapshotController()->handleDiffForTable($table, $request),
+        );
+    }
+
+    public function frozenSnapshotsDestroy(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveFrozenSnapshotController()->handleDestroyForTable($table, $request),
+        );
+    }
+
     private function resolveAiController(): TableAiController
     {
         return $this->aiController ?? Container::getInstance()->make(TableAiController::class);
+    }
+
+    private function resolveFrozenSnapshotController(): TableFrozenSnapshotController
+    {
+        return $this->frozenSnapshotController ?? Container::getInstance()->make(TableFrozenSnapshotController::class);
     }
 
     /**

@@ -51,6 +51,7 @@ import type {
     ActiveFilterChip,
     FilterValue,
     NonPaginatedTableQueryState,
+    SortClause,
     TableQueryState,
 } from './state'
 import type { TableHttpClient, TableTransport, WriteRequestOptions } from './transport'
@@ -119,7 +120,14 @@ import type {
     FilterOptionsResponse,
     FormulaDiagnosticSchema,
     FormulaSaveSetPayload,
+    FrozenSnapshotDiffResponse,
+    FrozenSnapshotIntegrity,
+    FrozenSnapshotListResponse,
+    FrozenSnapshotStatus,
+    FrozenSnapshotSummary,
+    FrozenSnapshotViewPayload,
     ImportPreviewResponse,
+    OffsetPaginationMeta,
     PaginationMeta,
     RowDetailPayload,
     RowLockInfo,
@@ -215,6 +223,8 @@ export type TableIconName =
     | 'scale'
     | 'microphone'
     | 'stop'
+    | 'archive'
+    | 'shieldCheck'
     | (string & {})
 
 export type TabulaIconEntry = Component
@@ -307,6 +317,9 @@ export interface DataTableUiClasses {
     quickCreateAiBanner?: string | undefined
     aiOutlierCards?: string | undefined
     aiWhatIfDrawer?: string | undefined
+    frozenBanner?: string | undefined
+    frozenModal?: string | undefined
+    frozenDiffModal?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -1590,6 +1603,74 @@ export interface UseServerTableReturn<
     remeasure: () => void
     virtualChunkStats: ComputedRef<VirtualChunkStats>
     ai: UseTableAiReturn<TCells>
+    frozenSnapshots?: UseFrozenSnapshotsReturn<TCells> | undefined
+}
+
+export interface FrozenSnapshotArchiveQuery {
+    page: number
+    per_page: number
+    search: string
+    sort: SortClause[]
+}
+
+export interface UseFrozenSnapshotsReturn<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    isEnabled: ComputedRef<boolean>
+    isArchiveMode: ComputedRef<boolean>
+    activeSnapshot: Readonly<Ref<FrozenSnapshotSummary | null>>
+    activeIntegrity: Readonly<Ref<FrozenSnapshotIntegrity | null>>
+    activeViewPayload: Readonly<Ref<FrozenSnapshotViewPayload<TCells> | null>>
+    snapshots: Readonly<Ref<readonly FrozenSnapshotSummary[]>>
+    listMeta: Readonly<Ref<FrozenSnapshotListResponse['meta'] | null>>
+    isLoadingList: Readonly<Ref<boolean>>
+    isCapturing: Readonly<Ref<boolean>>
+    captureJobStatus: Readonly<Ref<FrozenSnapshotStatus | null>>
+    isLoadingArchive: Readonly<Ref<boolean>>
+    isSigningOff: Readonly<Ref<boolean>>
+    isExporting: Readonly<Ref<boolean>>
+    isLoadingDiff: Readonly<Ref<boolean>>
+    isDeleting: Readonly<Ref<boolean>>
+    diffResult: Readonly<Ref<FrozenSnapshotDiffResponse | null>>
+    error: Readonly<Ref<string | null>>
+    archiveRows: Readonly<Ref<readonly TableRow<TCells>[]>>
+    archiveSummaries: Readonly<Ref<TableSummaries>>
+    archiveMeta: Readonly<Ref<OffsetPaginationMeta | null>>
+    archiveQuery: Readonly<Ref<FrozenSnapshotArchiveQuery>>
+    clearError: () => void
+    fetchSnapshots: (filters?: {
+        status?: string | undefined
+        search?: string | undefined
+        page?: number | undefined
+        per_page?: number | undefined
+    }) => Promise<void>
+    captureSnapshot: (input: {
+        period_label: string
+        description?: string | null | undefined
+        retention_days?: number | null | undefined
+        state?: Partial<TableQueryState> | undefined
+    }) => Promise<FrozenSnapshotSummary | null>
+    openSnapshot: (
+        snapshotId: string,
+        query?: Partial<FrozenSnapshotArchiveQuery>,
+    ) => Promise<void>
+    exitArchiveMode: () => void
+    signOffSnapshot: (
+        snapshotId: string,
+        input: {
+            sign_off_role?: string | null | undefined
+            attestation_note?: string | null | undefined
+            break_glass?: boolean | undefined
+            break_glass_reason?: string | null | undefined
+        },
+    ) => Promise<FrozenSnapshotSummary | null>
+    exportSnapshot: (snapshotId: string, format: string) => Promise<void>
+    loadLiveDiff: (
+        snapshotId: string,
+        page?: number,
+        filter?: 'all' | 'modified' | 'added' | 'removed',
+    ) => Promise<void>
+    deleteSnapshot: (snapshotId: string) => Promise<boolean>
 }
 
 export interface FormulaInputPayload {

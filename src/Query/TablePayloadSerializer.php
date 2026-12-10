@@ -66,6 +66,8 @@ use Tabula\Formulas\FormulaColumnDefinition;
 use Tabula\Formulas\FormulaColumnsConfig;
 use Tabula\Formulas\FormulaParser;
 use Tabula\Formulas\FormulaReferenceResolver;
+use Tabula\FrozenSnapshots\FrozenSnapshotConfig;
+use Tabula\FrozenSnapshots\FrozenSnapshotManager;
 use Tabula\Grouping\RowGroup;
 use Tabula\Routing\SubTableScopeToken;
 use Tabula\Routing\TableRouteRegistry;
@@ -113,6 +115,7 @@ final class TablePayloadSerializer
         private readonly ?ConditionalFormattingBridge $formattingBridge = null,
         private readonly ?SnapshotManager $snapshotManager = null,
         private readonly ?AiPromptLibraryManager $promptLibraryManager = null,
+        private readonly ?FrozenSnapshotManager $frozenSnapshotManager = null,
     ) {}
 
     public static function flushRequestCache(?Request $request = null): void
@@ -286,6 +289,30 @@ final class TablePayloadSerializer
             ? hash('sha256', json_encode($state->filters, JSON_THROW_ON_ERROR))
             : '';
 
+        $frozenConfig = $config->getFrozenSnapshotConfig();
+        $frozenCacheSegment = 'fs-';
+
+        if ($endpoint !== 'embed' && $frozenConfig instanceof FrozenSnapshotConfig && $frozenConfig->isEnabled()) {
+            $fsServerBacked = $this->resolveFrozenSnapshotManager()->isServerBacked($frozenConfig->getStoreDriver());
+
+            if ($fsServerBacked) {
+                $canFsView = PolicyResolver::authorizeViewFrozenSnapshot($frozenConfig, $table, $config, $request);
+                $canFsCreate = PolicyResolver::authorizeCreateFrozenSnapshot($frozenConfig, $table, $config, $request);
+                $canFsSignOff = PolicyResolver::authorizeSignOffFrozenSnapshot($frozenConfig, $table, $config, $request);
+                $canFsDelete = PolicyResolver::authorizeDeleteFrozenSnapshot($frozenConfig, $table, $config, $request);
+                $frozenCacheSegment = sprintf(
+                    'fs1:%d:%d:%d:%d:%d',
+                    $canFsView ? 1 : 0,
+                    $canFsCreate ? 1 : 0,
+                    $canFsSignOff ? 1 : 0,
+                    $canFsDelete ? 1 : 0,
+                    spl_object_id($frozenConfig),
+                );
+            } else {
+                $frozenCacheSegment = 'fs0';
+            }
+        }
+
         $cacheKey = implode("\0", [
             spl_object_id($this),
             spl_object_id($table),
@@ -305,6 +332,7 @@ final class TablePayloadSerializer
             $config->allowsConditionalFormatting()
                 ? ($config->canManageConditionalFormatting($request) ? 'cf1' : 'cf0')
                 : 'cf-',
+            $frozenCacheSegment,
         ]);
 
         $bucket = self::$schemaCache[$request] ?? [];
@@ -577,6 +605,7 @@ final class TablePayloadSerializer
             $schema['command_palette'] = false;
             $schema['conditional_formatting'] = null;
             $schema['ai'] = null;
+            $schema['frozen_snapshots'] = null;
 
             if (is_array($schema['row_component'] ?? null)) {
                 $schema['row_component']['interactions'] = [];
@@ -645,6 +674,7 @@ final class TablePayloadSerializer
                     'table_alerts' => false,
                     'reorderable' => false,
                     'shareable_snapshots' => false,
+                    'frozen_snapshots' => false,
                     'embed_read_only' => true,
                     'ai_query' => false,
                     'ai_summarize' => false,
@@ -903,6 +933,7 @@ final class TablePayloadSerializer
             'ai_diagnose' => null,
             'ai_prompts' => null,
             'ai_prompt_item' => null,
+            'frozen_snapshots' => null,
         ];
 
         return $payload;
@@ -1170,6 +1201,29 @@ final class TablePayloadSerializer
         $shareableSnapshotsEnabled = $config->allowsShareableSnapshots()
             && PolicyResolver::authorizeShareableSnapshot($table, $config, $request)
             && $this->resolveSnapshotManager()->isStoreAvailable();
+
+        $frozenSnapshotsEnabled = false;
+        $frozenSnapshotsSchema = null;
+        $frozenConfig = $config->getFrozenSnapshotConfig();
+
+        if ($endpoint !== 'embed' && $frozenConfig instanceof FrozenSnapshotConfig && $frozenConfig->isEnabled()) {
+            if ($this->resolveFrozenSnapshotManager()->isServerBacked($frozenConfig->getStoreDriver())) {
+                $canCreateFrozen = PolicyResolver::authorizeCreateFrozenSnapshot($frozenConfig, $table, $config, $request);
+                $canViewFrozen = PolicyResolver::authorizeViewFrozenSnapshot($frozenConfig, $table, $config, $request);
+
+                if ($canViewFrozen || $canCreateFrozen) {
+                    $canSignOffFrozen = PolicyResolver::authorizeSignOffFrozenSnapshot($frozenConfig, $table, $config, $request);
+                    $canDeleteFrozen = PolicyResolver::authorizeDeleteFrozenSnapshot($frozenConfig, $table, $config, $request);
+                    $frozenSnapshotsEnabled = true;
+                    $frozenSnapshotsSchema = $frozenConfig->toSchemaArray(
+                        canCreate: $canCreateFrozen,
+                        canView: $canViewFrozen,
+                        canSignOff: $canSignOffFrozen,
+                        canDelete: $canDeleteFrozen,
+                    );
+                }
+            }
+        }
 
         $aiConfig = $config->getAiConfig();
         $aiQueryEnabled = false;
@@ -1555,6 +1609,7 @@ final class TablePayloadSerializer
             'printable' => $config->isPrintable(),
             'reorderable' => $config->isReorderable() && PolicyResolver::authorizeReorder($table, $config, $request),
             'shareable_snapshots' => $shareableSnapshotsEnabled,
+            'frozen_snapshots' => $frozenSnapshotsEnabled,
             'conditional_formatting' => $config->allowsConditionalFormatting(),
             'ai_query' => $aiQueryEnabled,
             'ai_summarize' => $aiSummarizeEnabled,
@@ -1694,6 +1749,10 @@ final class TablePayloadSerializer
 
         if ($formulasSchema !== null) {
             $schemaPayload['formulas'] = $formulasSchema;
+        }
+
+        if ($frozenSnapshotsSchema !== null) {
+            $schemaPayload['frozen_snapshots'] = $frozenSnapshotsSchema;
         }
 
         return $schemaPayload;
@@ -3371,6 +3430,19 @@ final class TablePayloadSerializer
         return $container->bound(SnapshotManager::class)
             ? $container->make(SnapshotManager::class)
             : new SnapshotManager;
+    }
+
+    private function resolveFrozenSnapshotManager(): FrozenSnapshotManager
+    {
+        if ($this->frozenSnapshotManager !== null) {
+            return $this->frozenSnapshotManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(FrozenSnapshotManager::class)
+            ? $container->make(FrozenSnapshotManager::class)
+            : new FrozenSnapshotManager;
     }
 
     private function resolvePromptLibraryManager(): AiPromptLibraryManager

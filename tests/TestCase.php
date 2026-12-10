@@ -8,6 +8,7 @@ use Orchestra\Testbench\TestCase as Orchestra;
 use Tabula\Ai\AiFormattingSchemaBuilder;
 use Tabula\Ai\AiSchemaSanitizer;
 use Tabula\Drivers\Preferences\DatabasePreferenceStore;
+use Tabula\FrozenSnapshots\FrozenSnapshotSigner;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Support\SchemaColumnCache;
 use Tabula\TableBuilder;
@@ -23,6 +24,7 @@ abstract class TestCase extends Orchestra
         AiSchemaSanitizer::flushRequestCache();
         AiFormattingSchemaBuilder::flushRequestCache();
         DatabasePreferenceStore::flushRequestCache();
+        FrozenSnapshotSigner::flushRequestCache();
         SchemaColumnCache::clear();
 
         parent::tearDown();

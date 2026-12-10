@@ -233,3 +233,12 @@ export const TableAiOutlierCards = defineAsyncComponent(
 export const TableAiWhatIfDrawer = defineAsyncComponent(
     () => import('@tabula/components/TableAiWhatIfDrawer.vue'),
 )
+export const TableFrozenSnapshotBanner = defineAsyncComponent(
+    () => import('@tabula/components/TableFrozenSnapshotBanner.vue'),
+)
+export const TableFrozenSnapshotsModal = defineAsyncComponent(
+    () => import('@tabula/components/TableFrozenSnapshotsModal.vue'),
+)
+export const TableFrozenSnapshotDiffModal = defineAsyncComponent(
+    () => import('@tabula/components/TableFrozenSnapshotDiffModal.vue'),
+)

@@ -26,6 +26,8 @@ use Tabula\Ai\AiSchemaSanitizer;
 use Tabula\Ai\ConditionalFormattingBridge;
 use Tabula\Components\ExpandableRow;
 use Tabula\Exceptions\AmbiguousTableRouteException;
+use Tabula\FrozenSnapshots\FrozenSnapshotConfig;
+use Tabula\FrozenSnapshots\FrozenSnapshotManager;
 use Tabula\Query\TablePrefill;
 use Tabula\Security\PolicyResolver;
 use Tabula\Support\ScalarNormalizer;
@@ -53,6 +55,7 @@ final class TableRouteRegistry
         private readonly Router $router,
         private readonly ?AiActionCatalogBuilder $actionCatalogBuilder = null,
         private readonly ?ConditionalFormattingBridge $formattingBridge = null,
+        private readonly ?FrozenSnapshotManager $frozenSnapshotManager = null,
     ) {}
 
     public function register(TableRouteDefinition $definition): void
@@ -166,7 +169,25 @@ final class TableRouteRegistry
         $urls = [];
 
         foreach ($definition->endpoints as $capability => $routeName) {
-            if (in_array($capability, ['export.status', 'export.download', 'export.approve', 'export.reject', 'import.status', 'import.errors', 'lock.release', 'embed', 'ai.prompts.store', 'ai.prompts.destroy'], true)) {
+            if (in_array($capability, [
+                'export.status',
+                'export.download',
+                'export.approve',
+                'export.reject',
+                'import.status',
+                'import.errors',
+                'lock.release',
+                'embed',
+                'ai.prompts.store',
+                'ai.prompts.destroy',
+                'frozen_snapshots.store',
+                'frozen_snapshots.show',
+                'frozen_snapshots.status',
+                'frozen_snapshots.sign_off',
+                'frozen_snapshots.export',
+                'frozen_snapshots.diff',
+                'frozen_snapshots.destroy',
+            ], true)) {
                 continue;
             }
 
@@ -206,6 +227,7 @@ final class TableRouteRegistry
                 'ai.diagnose' => 'ai_diagnose',
                 'ai.prompts.index' => 'ai_prompts',
                 'ai.prompts.update' => 'ai_prompt_item',
+                'frozen_snapshots.index' => 'frozen_snapshots',
                 'scoped.get' => 'scoped',
                 default => $capability,
             };
@@ -249,6 +271,7 @@ final class TableRouteRegistry
             'ai_diagnose' => $aiUrls['ai_diagnose'],
             'ai_prompts' => $aiUrls['ai_prompts'],
             'ai_prompt_item' => $aiUrls['ai_prompt_item'],
+            'frozen_snapshots' => $this->resolveFrozenSnapshotsEndpointUrl($table, $config, $request, $urls),
         ];
     }
 
@@ -271,7 +294,24 @@ final class TableRouteRegistry
                 continue;
             }
 
-            if (in_array($capability, ['scoped.export.status', 'scoped.export.download', 'scoped.export.approve', 'scoped.export.reject', 'scoped.import.status', 'scoped.import.errors', 'scoped.lock.release', 'scoped.ai.prompts.store', 'scoped.ai.prompts.destroy'], true)) {
+            if (in_array($capability, [
+                'scoped.export.status',
+                'scoped.export.download',
+                'scoped.export.approve',
+                'scoped.export.reject',
+                'scoped.import.status',
+                'scoped.import.errors',
+                'scoped.lock.release',
+                'scoped.ai.prompts.store',
+                'scoped.ai.prompts.destroy',
+                'scoped.frozen_snapshots.store',
+                'scoped.frozen_snapshots.show',
+                'scoped.frozen_snapshots.status',
+                'scoped.frozen_snapshots.sign_off',
+                'scoped.frozen_snapshots.export',
+                'scoped.frozen_snapshots.diff',
+                'scoped.frozen_snapshots.destroy',
+            ], true)) {
                 continue;
             }
 
@@ -308,6 +348,7 @@ final class TableRouteRegistry
                 'ai.diagnose' => 'ai_diagnose',
                 'ai.prompts.index' => 'ai_prompts',
                 'ai.prompts.update' => 'ai_prompt_item',
+                'frozen_snapshots.index' => 'frozen_snapshots',
                 default => $short,
             };
 
@@ -353,6 +394,7 @@ final class TableRouteRegistry
             'ai_diagnose' => $aiUrls['ai_diagnose'],
             'ai_prompts' => $aiUrls['ai_prompts'],
             'ai_prompt_item' => $aiUrls['ai_prompt_item'],
+            'frozen_snapshots' => $this->resolveFrozenSnapshotsEndpointUrl($table, $config, $request, $urls),
         ];
     }
 
@@ -542,6 +584,49 @@ final class TableRouteRegistry
         return $this->actionCatalogBuilder ?? new AiActionCatalogBuilder;
     }
 
+    private function resolveFrozenSnapshotManager(): FrozenSnapshotManager
+    {
+        if ($this->frozenSnapshotManager !== null) {
+            return $this->frozenSnapshotManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(FrozenSnapshotManager::class)
+            ? $container->make(FrozenSnapshotManager::class)
+            : new FrozenSnapshotManager;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, string>  $urls
+     */
+    private function resolveFrozenSnapshotsEndpointUrl(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        array $urls,
+    ): ?string {
+        if (! isset($urls['frozen_snapshots'])) {
+            return null;
+        }
+
+        $frozenConfig = $config->getFrozenSnapshotConfig();
+
+        if (! $frozenConfig instanceof FrozenSnapshotConfig || ! $frozenConfig->isEnabled()) {
+            return null;
+        }
+
+        if (! $this->resolveFrozenSnapshotManager()->isServerBacked($frozenConfig->getStoreDriver())) {
+            return null;
+        }
+
+        $canView = PolicyResolver::authorizeViewFrozenSnapshot($frozenConfig, $table, $config, $request);
+        $canCreate = PolicyResolver::authorizeCreateFrozenSnapshot($frozenConfig, $table, $config, $request);
+
+        return ($canView || $canCreate) ? $urls['frozen_snapshots'] : null;
+    }
+
     /**
      * @param  array<string, mixed>  $normalizedParams
      */
@@ -626,6 +711,11 @@ final class TableRouteRegistry
     public function lockReleaseSignedUrl(AbstractTable $table, TableConfig $config, int $ttlSeconds = 300): ?string
     {
         return $this->buildSignedCapabilityUrlSeconds($table, $config, 'lock.release', [], $ttlSeconds);
+    }
+
+    public function frozenSnapshotStatusUrl(AbstractTable $table, TableConfig $config, string $snapshotId): ?string
+    {
+        return $this->buildCapabilityUrl($table, $config, 'frozen_snapshots.status', ['snapshotId' => $snapshotId]);
     }
 
     /**
@@ -924,6 +1014,21 @@ final class TableRouteRegistry
             $definition->endpoints['scoped.ai.prompts.destroy'] ?? null,
         ], true)) {
             $stripParams[] = 'promptId';
+        } elseif (in_array($routeName, [
+            $definition->endpoints['frozen_snapshots.show'] ?? null,
+            $definition->endpoints['frozen_snapshots.status'] ?? null,
+            $definition->endpoints['frozen_snapshots.sign_off'] ?? null,
+            $definition->endpoints['frozen_snapshots.export'] ?? null,
+            $definition->endpoints['frozen_snapshots.diff'] ?? null,
+            $definition->endpoints['frozen_snapshots.destroy'] ?? null,
+            $definition->endpoints['scoped.frozen_snapshots.show'] ?? null,
+            $definition->endpoints['scoped.frozen_snapshots.status'] ?? null,
+            $definition->endpoints['scoped.frozen_snapshots.sign_off'] ?? null,
+            $definition->endpoints['scoped.frozen_snapshots.export'] ?? null,
+            $definition->endpoints['scoped.frozen_snapshots.diff'] ?? null,
+            $definition->endpoints['scoped.frozen_snapshots.destroy'] ?? null,
+        ], true)) {
+            $stripParams[] = 'snapshotId';
         }
 
         if ($stripParams !== []) {

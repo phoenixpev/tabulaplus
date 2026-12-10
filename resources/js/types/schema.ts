@@ -103,6 +103,7 @@ export interface TableCapabilities {
     ai_copyable_brief?: boolean | undefined
     ai_voice_input?: boolean | undefined
     ai_prompt_library?: boolean | undefined
+    frozen_snapshots?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -893,6 +894,24 @@ export interface TableAiSchema {
     approval_triage_handoff_mode?: 'feat14_confirm_modal' | 'feat03_filter_and_select' | null | undefined
     approval_triage_example_prompts?: string[] | undefined
 }
+export interface TableFrozenSnapshotsSchema {
+    can_create: boolean
+    can_view: boolean
+    can_sign_off: boolean
+    can_delete: boolean
+    can_export: boolean
+    export_formats: readonly string[]
+    can_diff_live: boolean
+    require_period_label: boolean
+    require_attestation_note: boolean
+    sign_off_roles: readonly string[]
+    required_sign_offs: number
+    disallow_creator_sign_off: boolean
+    default_retention_days: number | null
+    is_permanently_locked: boolean
+    max_rows: number
+}
+
 export interface TableSchema {
     name: string
     schema_version: number
@@ -953,5 +972,6 @@ export interface TableSchema {
     alerts?: TableAlertsSchema | null | undefined
     conditional_formatting?: ConditionalFormattingConfigSchema | null | undefined
     formulas?: TableFormulasSchema | null | undefined
+    frozen_snapshots?: TableFrozenSnapshotsSchema | null | undefined
     ai?: TableAiSchema | null | undefined
 }
