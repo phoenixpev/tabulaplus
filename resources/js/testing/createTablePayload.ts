@@ -10,6 +10,7 @@ import type {
     SelectionConfigSchema,
     TableAiSchema,
     TableCapabilities,
+    TableCommentsSchema,
     TableSchema,
     VirtualizationSchema,
 } from '../types/schema'
@@ -54,6 +55,7 @@ export type TableSchemaOverrides = Partial<
         | 'filters'
         | 'conditional_formatting'
         | 'ai'
+        | 'comments'
     >
 > & {
     capabilities?: Partial<TableCapabilities> | undefined
@@ -66,6 +68,7 @@ export type TableSchemaOverrides = Partial<
     filters?: FilterSchema[] | undefined
     conditional_formatting?: Partial<ConditionalFormattingConfigSchema> | null | undefined
     ai?: Partial<TableAiSchema> | null | undefined
+    comments?: Partial<TableCommentsSchema> | null | undefined
 }
 
 export type TableDynamicOverrides = Partial<Omit<TableDynamicPayload, 'preferences'>> & {
@@ -170,6 +173,7 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_copyable_brief: false,
         ai_voice_input: false,
         ai_prompt_library: false,
+        comments: false,
     }
 }
 
@@ -188,6 +192,27 @@ function createDefaultConditionalFormattingSchema(): ConditionalFormattingConfig
         allow_curated_palette: true,
         allow_export_styling: false,
         fields: [],
+    }
+}
+
+function createDefaultCommentsSchema(): TableCommentsSchema {
+    return {
+        enabled: true,
+        allow_cell_comments: true,
+        allow_replies: true,
+        allow_resolve: true,
+        track_unread: true,
+        mentions_enabled: false,
+        show_row_indicator: true,
+        show_cell_indicators: true,
+        can_create: true,
+        can_resolve: true,
+        can_moderate: false,
+        max_body_length: 2000,
+        max_mentions: 10,
+        edit_window_minutes: 15,
+        drawer_width: 'lg',
+        commentable_columns: [],
     }
 }
 
@@ -626,6 +651,18 @@ export function createTablePayload(
                   ...createDefaultAiSchema(),
                   ...schemaOverride.ai,
               }
+    const resolvedComments: TableCommentsSchema | null =
+        schemaOverride?.comments === undefined
+            ? schemaOverride?.capabilities?.comments === true
+                ? createDefaultCommentsSchema()
+                : null
+            : schemaOverride.comments === null
+              ? null
+              : {
+                    ...createDefaultCommentsSchema(),
+                    ...schemaOverride.comments,
+                    enabled: true,
+                }
 
     const resolvedPaginationMode: PaginationMode =
         overrides.meta?.mode ??
@@ -736,6 +773,7 @@ export function createTablePayload(
         conditional_formatting: resolvedConditionalFormatting,
         ...(schemaOverride?.formulas !== undefined ? { formulas: schemaOverride.formulas } : {}),
         ai: resolvedAi,
+        comments: resolvedComments,
     }
 
     const data = overrides.data ?? overrides.rows ?? createDefaultRows()
@@ -846,6 +884,8 @@ export function createTablePayload(
         ai_chart_resolve: '/tabula/test-table/ai/chart-resolve',
         ai_prompts: '/tabula/test-table/ai/prompts',
         ai_prompt_item: '/tabula/test-table/ai/prompts/{promptId}',
+        comments: null,
+        comment_mentions: null,
         ...(overrides.endpoints ?? {}),
     }
 

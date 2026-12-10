@@ -102,7 +102,7 @@ Inside any `AbstractTable` method, read immutable request scope via `$this->cont
 | **Security** | `usePolicy(?string $policyClass = null)`, `allowGuestMutations(bool $allow = true)` *(default `false` — controls only the `php artisan tabula:doctor` static audit warning and is NOT a runtime block inside `PolicyResolver`; protect writes via `authorize()`, `$config->usePolicy()`, per-action/per-cell `authorize()`, or route `auth` middleware)* |
 | **Plugins & Macros** | `use(TablePlugin ...$plugins)`, `customFields(string\|CustomFieldProvider $provider, ?Closure $configure = null)`, `formulaColumns(?Closure $configure = null)`, `TableConfig::macro(...)` (`Macroable`) *(see [Tenant Custom Fields & Safe Formula Columns](03-columns-and-cell-components.md#tenant-custom-fields--safe-formula-columns))* |
 | **Interactive Power UX** | `allowRowPinning(false)`, `pinRowWhen(Closure $predicate, string $position = 'top')`, `commandPalette(false)`, `contextMenu(false)`, `allowClipboardCopy(false)`, `reorderable(string $column = 'sort_order', ?Closure $authorize = null, ?Closure $saveUsing = null, bool $allowWhileFiltered = false)` |
-| **Live & Collaborative** | `poll(int $seconds, bool $pauseWhenHidden = true, array $include = [])`, `lockOnEdit(int $ttlSeconds = 60, int $heartbeatSeconds = 20, bool $blockOtherEditors = false, bool $enabled = true)`, `listen(string\|Closure $channel, array $events = ['updated', 'created', 'deleted'], BroadcastMode $mode = BroadcastMode::Banner)` |
+| **Live & Collaborative** | `poll(int $seconds, bool $pauseWhenHidden = true, array $include = [])`, `lockOnEdit(int $ttlSeconds = 60, int $heartbeatSeconds = 20, bool $blockOtherEditors = false, bool $enabled = true)`, `listen(string\|Closure $channel, array $events = ['updated', 'created', 'deleted'], BroadcastMode $mode = BroadcastMode::Banner)`, `comments(CommentsConfig\|bool $config = true)` *(opt-in contextual row/cell comments; see [Contextual Row & Cell Comments](07-details-view-modes-and-power-ux.md#contextual-row--cell-comments-tableconfigcomments))* |
 | **v2 Embed, Caching & AI** | `publicEmbed(bool $enabled = true, int $defaultTtlMinutes = 60, bool $stripSensitiveColumns = true, ?Closure $authorizeSnapshot = null)`, `cache(int $ttlSeconds = 60, array $tags = [], bool $varyByUser = true, ?string $store = null)`, `ai(AiConfig\|Closure\|bool $config = true)` *(opt-in schema-constrained AI assistant; see [Schema-Constrained AI Assistant](07-details-view-modes-and-power-ux.md#schema-constrained-ai-assistant-tableconfigai))* |
 
 </details>
@@ -135,7 +135,7 @@ Route::table('/demo/teams/{team:slug}/orders', OrdersTable::class)
 - `name(string $prefix)` — overrides default prefix `"tables.{$table->name()}"`.
 - `middleware(array|string $middleware)` — appends route middleware on top of `config('tabula.routing.middleware', ['web'])`.
 - `endpointMiddleware(string $endpoint, array|string $middleware)` — adds middleware to a single named endpoint (e.g., `'export'`).
-- `only(array $endpoints)` / `except(array $endpoints)` — restrict registered endpoints; shorthand helpers: `withoutSet()`, `withoutActions()`, `withoutExports()`, `withoutImports()`, `withoutAi()`.
+- `only(array $endpoints)` / `except(array $endpoints)` — restrict registered endpoints; shorthand helpers: `withoutSet()`, `withoutActions()`, `withoutExports()`, `withoutImports()`, `withoutComments()`, `withoutAi()`.
 - `where(array|string $name, ?string $expression = null)`, `domain(?string $domain)`, `scopeBindings(bool $enabled = true)`.
 - `withPage(string $component, ?Closure $props = null, ?string $propKey = null)` — switches to Mode B and merges extra Inertia props alongside the serialized table payload (`propKey` defaults to `TableConfig::inertiaPropName()`, or `"{$table->name()}Table"`).
 - `prefill(TablePrefill|Closure $prefill)` — binds route-level initial query/row/draft state (see [Pre-Filled Tables](05-actions-selection-and-prefill.md#pre-filled-tables-tableprefill)).
@@ -152,7 +152,7 @@ Every mounted `Route::table('/orders', OrdersTable::class)` registers the follow
 | `page` *(Mode B only)* | `GET {uri}` | `TablePageController` (Inertia page response) |
 | `get` | `GET {uri}` (Mode A) or `GET {uri}/data` (Mode B) | `TableGetController` (throttled via `guardrails()->throttle()`) |
 | `embed` | `GET {uri}/embed` | `TableEmbedController` (signed public read-only embeds) |
-| `set` | `POST {uri}/set` | `TableSetController` (mutations, views, snapshots, brief copy audit, locks, reorder, summaries) |
+| `set` | `POST {uri}/set` | `TableSetController` (mutations, views, snapshots, brief copy audit, locks, reorder, summaries, comments: `create_comment` / `update_comment` / `delete_comment` / `resolve_comment` / `reopen_comment` / `mark_comments_read`) |
 | `lock.release` | `POST {uri}/lock/release` | `TableLockController@release` (CSRF-stripped for `navigator.sendBeacon` + signed URL) |
 | `action` | `POST {uri}/action` | `TableActionController@store` (row/bulk/table/detail/undo actions) |
 | `action.preview` | `POST {uri}/action/preview` | `TableActionController@preview` (read-only bulk dry-run impact preview; `tabula.routing.action_preview_throttle`) |
@@ -170,6 +170,8 @@ Every mounted `Route::table('/orders', OrdersTable::class)` registers the follow
 | `import.status` | `GET {uri}/import/{importId}` | `TableImportController@status` |
 | `filter.options` | `GET {uri}/filters/{filter}/options` | `TableFilterOptionsController` (`tabula.routing.filter_options_throttle`) |
 | `row.details` | `GET {uri}/row/{rowKey}/details` | `TableRowDetailController` |
+| `comments.index` | `GET {uri}/row/{rowKey}/comments` | `TableCommentsController@index` (registered only when `$config->hasComments()` and not excluded via `withoutComments()`; supports `column_key`, `status`, `cursor`, `limit`, `mark_read`) |
+| `comments.mentions` | `GET {uri}/comments/mentions` | `TableCommentsController@mentions` (tenant-scoped `@mention` candidate search; throttled via `tabula.routing.comments_mentions_throttle`) |
 | `tree.children` | `GET {uri}/tree/{rowKey}/children` | `TableTreeChildrenController` (lazy hierarchical branch loading for `TreeGridView`) |
 | `ai.query` | `POST {uri}/ai/query` | `TableAiController@query` (query proposals, column visibility/layout `ui_patch`, rule-based AI row pinning, AI row comparison, workflow `prefill`, multi-turn history, opt-in `rowDrillDown()` proposals, opt-in `chartComposer()` specs, and raw `prompt` or `{ template_id, template_params }`; throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
 | `ai.chart_resolve` | `POST {uri}/ai/chart-resolve` | `TableAiController@resolveChart` (zero-LLM, zero daily AI quota; throttled via `guardrails()->throttle()`, `AiConfig::throttle()`, or `tabula.routing.ai_throttle`) |
@@ -190,7 +192,7 @@ Every mounted `Route::table('/orders', OrdersTable::class)` registers the follow
 | `ai.prompts.store` | `POST {uri}/ai/prompts` | `TableAiController@storePrompt` (persists personal/team saved prompt templates when writable store is enabled) |
 | `ai.prompts.update` | `PATCH {uri}/ai/prompts/{promptId}` | `TableAiController@updatePrompt` |
 | `ai.prompts.destroy` | `DELETE {uri}/ai/prompts/{promptId}` | `TableAiController@destroyPrompt` |
-| `scoped.*` | `{uri}/scoped/{scope}/...` | `TableSubTableController` mirrors `get`, `set`, `lock.release`, `tree.children`, `action`, `action.preview`, `action.modal`, `action.status`, `export*`, `import*`, `filter.options`, `row.details`, `ai.query`, `ai.chart_resolve`, `ai.summarize`, `ai.import_assist`, `ai.action.propose`, `ai.action.items`, `ai.batch_edits`, `ai.conditional_formatting`, `ai.formula`, `ai.saved_views`, `ai.quick_create`, `ai.investigate`, `ai.what_if`, `ai.approval_triage`, `ai.diagnose`, `ai.prompts.*` |
+| `scoped.*` | `{uri}/scoped/{scope}/...` | `TableSubTableController` mirrors `get`, `set`, `lock.release`, `tree.children`, `action`, `action.preview`, `action.modal`, `action.status`, `export*`, `import*`, `filter.options`, `row.details`, `comments.index`, `comments.mentions`, `ai.query`, `ai.chart_resolve`, `ai.summarize`, `ai.import_assist`, `ai.action.propose`, `ai.action.items`, `ai.batch_edits`, `ai.conditional_formatting`, `ai.formula`, `ai.saved_views`, `ai.quick_create`, `ai.investigate`, `ai.what_if`, `ai.approval_triage`, `ai.diagnose`, `ai.prompts.*` |
 
 </details>
 

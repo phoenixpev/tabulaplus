@@ -106,6 +106,12 @@ export { default as TableSkeleton } from '@tabula/components/TableSkeleton.vue'
 export const TableSlideOverDrawer = defineAsyncComponent(
     () => import('@tabula/components/TableSlideOverDrawer.vue'),
 )
+export const TableCommentsDrawer = defineAsyncComponent(
+    () => import('@tabula/components/TableCommentsDrawer.vue'),
+)
+export const TableCellCommentPopover = defineAsyncComponent(
+    () => import('@tabula/components/TableCellCommentPopover.vue'),
+)
 export { default as TableTabsBar } from '@tabula/components/TableTabsBar.vue'
 export { default as TableToolbar } from '@tabula/components/TableToolbar.vue'
 export { default as TableUndoToast } from '@tabula/components/TableUndoToast.vue'

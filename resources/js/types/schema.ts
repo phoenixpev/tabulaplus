@@ -103,6 +103,7 @@ export interface TableCapabilities {
     ai_copyable_brief?: boolean | undefined
     ai_voice_input?: boolean | undefined
     ai_prompt_library?: boolean | undefined
+    comments?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -893,6 +894,25 @@ export interface TableAiSchema {
     approval_triage_handoff_mode?: 'feat14_confirm_modal' | 'feat03_filter_and_select' | null | undefined
     approval_triage_example_prompts?: string[] | undefined
 }
+export interface TableCommentsSchema {
+    enabled: true
+    allow_cell_comments: boolean
+    allow_replies: boolean
+    allow_resolve: boolean
+    track_unread: boolean
+    mentions_enabled: boolean
+    show_row_indicator: boolean
+    show_cell_indicators: boolean
+    can_create: boolean
+    can_resolve: boolean
+    can_moderate: boolean
+    max_body_length: number
+    max_mentions: number
+    edit_window_minutes: number | null
+    drawer_width: 'md' | 'lg' | 'xl' | '2xl' | (string & {})
+    commentable_columns: readonly string[]
+}
+
 export interface TableSchema {
     name: string
     schema_version: number
@@ -954,4 +974,5 @@ export interface TableSchema {
     conditional_formatting?: ConditionalFormattingConfigSchema | null | undefined
     formulas?: TableFormulasSchema | null | undefined
     ai?: TableAiSchema | null | undefined
+    comments?: TableCommentsSchema | null | undefined
 }

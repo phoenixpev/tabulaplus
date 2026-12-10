@@ -24,6 +24,7 @@ use Tabula\Columns\Column;
 use Tabula\Columns\ComputedColumn;
 use Tabula\Columns\FormulaColumn;
 use Tabula\Columns\NumberColumn;
+use Tabula\Comments\CommentService;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\Cells\MoneyCell;
 use Tabula\Contracts\DataSource;
@@ -37,6 +38,7 @@ use Tabula\Enums\TreeStorage;
 use Tabula\Events\TableQueryExecuted;
 use Tabula\Exceptions\UnsupportedCursorSortException;
 use Tabula\Exports\ExportValueExtractor;
+use Tabula\Filters\CommentsFilter;
 use Tabula\Filters\Filter;
 use Tabula\Filters\QueryBuilderFilter;
 use Tabula\Grouping\GroupSummaryResolver;
@@ -116,12 +118,21 @@ final class TableQueryEngine
         }
 
         $hiddenColumnKeys = self::resolveHiddenSearchColumnKeys($builder, $config, $request, $endpoint);
+        $commentsActive = null;
 
         $visibleFilters = array_values(array_filter(
             $builder->filters(),
-            static function (Filter $filter) use ($request, $stripSensitiveForEmbed, $sensitiveAttributes): bool {
+            static function (Filter $filter) use ($table, $config, $request, $endpoint, $stripSensitiveForEmbed, $sensitiveAttributes, &$commentsActive): bool {
                 if (! $filter->isVisible($request)) {
                     return false;
+                }
+
+                if ($filter instanceof CommentsFilter) {
+                    $commentsActive ??= CommentService::resolveInstance()->isActiveForTable($table, $config, $request, $endpoint);
+
+                    if (! $commentsActive) {
+                        return false;
+                    }
                 }
 
                 if (! $stripSensitiveForEmbed || $sensitiveAttributes === [] || $filter instanceof QueryBuilderFilter) {

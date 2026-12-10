@@ -10,6 +10,7 @@ use Tabula\Ai\Drivers\ArrayFakeAiDriver;
 use Tabula\Ai\Prompts\Stores\ArrayAiPromptLibraryStore;
 use Tabula\Ai\TokenBudgets\ArrayAiTokenBudgetStore;
 use Tabula\Alerts\TableAlert;
+use Tabula\Comments\Stores\ArrayCommentStore;
 use Tabula\Exports\ScheduledExport;
 
 /**
@@ -43,6 +44,11 @@ use Tabula\Exports\ScheduledExport;
  * @method static array<string, Closure> approvalStoreExtensions()
  * @method static TabulaManager extendApprovalSubmissionDriver(string $driver, Closure $callback)
  * @method static array<string, Closure> approvalSubmissionDriverExtensions()
+ * @method static TabulaManager extendCommentStore(string $driver, Closure $callback)
+ * @method static array<string, Closure> commentStoreExtensions()
+ * @method static ArrayCommentStore fakeComments(?ArrayCommentStore $store = null)
+ * @method static ArrayCommentStore|null fakeCommentStore()
+ * @method static TabulaManager clearFakeComments()
  * @method static TabulaManager extendAiDriver(string $driver, Closure $callback)
  * @method static array<string, Closure> aiDriverExtensions()
  * @method static ArrayFakeAiDriver fakeAi(?ArrayFakeAiDriver $fake = null)

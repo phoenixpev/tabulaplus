@@ -21,6 +21,7 @@ use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Drivers\State\StateManager;
 use Tabula\Enums\PaginationMode;
 use Tabula\Filters\BooleanFilter;
+use Tabula\Filters\CommentsFilter;
 use Tabula\Filters\Filter;
 use Tabula\Filters\FilterPreset;
 use Tabula\Filters\SelectFilter;
@@ -1133,7 +1134,7 @@ final class TableRequestValidator
             $booleanKeys = [];
 
             foreach ($visibleFilters as $filter) {
-                if ($filter instanceof BooleanFilter) {
+                if ($filter instanceof BooleanFilter || ($filter instanceof CommentsFilter && $filter->isBooleanMode())) {
                     $booleanKeys[$filter->getKey()] = true;
                 }
             }
@@ -2074,7 +2075,7 @@ final class TableRequestValidator
                 continue;
             }
 
-            if ($filter instanceof BooleanFilter) {
+            if ($filter instanceof BooleanFilter || ($filter instanceof CommentsFilter && $filter->isBooleanMode())) {
                 $state[$key] = $value === null
                     ? null
                     : (bool) filter_var($value, FILTER_VALIDATE_BOOL);

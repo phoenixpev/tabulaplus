@@ -13,7 +13,10 @@ use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
 use Tabula\Columns\Column;
 use Tabula\Columns\ComputedColumn;
+use Tabula\Comments\CommentManager;
+use Tabula\Comments\Stores\DatabaseCommentStore;
 use Tabula\Components\ExpandableRow;
+use Tabula\Contracts\MentionCandidateResolver;
 use Tabula\Enums\ActionType;
 use Tabula\Enums\PaginationMode;
 use Tabula\Exceptions\AmbiguousTableRouteException;
@@ -101,6 +104,7 @@ final class DoctorCommand extends Command
         }
 
         $this->checkGlobalCacheStores($classes, $warnings);
+        $this->checkCommentsStorage($classes, $errors, $warnings);
         $this->checkPackageJsonPeerDeps($classes, $errors, $warnings);
 
         if ($classes === []) {
@@ -225,6 +229,17 @@ final class DoctorCommand extends Command
 
         // 4. Unauthenticated mutation safety check
         $this->checkUnauthenticatedMutations($table, $config, $builder, $short, $warnings);
+
+        // 4b. Contextual comments configuration check
+        $commentsConfig = $config->getCommentsConfig();
+
+        if ($commentsConfig !== null) {
+            $resolver = $commentsConfig->getMentionResolver();
+
+            if (is_string($resolver) && $resolver !== '' && (! class_exists($resolver) || ! is_a($resolver, MentionCandidateResolver::class, true))) {
+                $errors[] = "{$short}: comments mentionResolver [{$resolver}] must implement ".MentionCandidateResolver::class.'.';
+            }
+        }
 
         // 5. Routing / AmbiguousTableRouteException check
         try {
@@ -501,6 +516,73 @@ final class DoctorCommand extends Command
             if (in_array($driver, ['array', 'file'], true)) {
                 $warnings[] = "Non-shared cache driver [{$driver}] configured for [{$configPath}] in production.";
             }
+        }
+    }
+
+    /**
+     * @param  list<class-string<AbstractTable>>  $classes
+     * @param  list<string>  $errors
+     * @param  list<string>  $warnings
+     */
+    private function checkCommentsStorage(array $classes, array &$errors, array &$warnings): void
+    {
+        $manager = $this->laravel->bound(CommentManager::class)
+            ? $this->laravel->make(CommentManager::class)
+            : new CommentManager;
+
+        $globalDriver = (string) config('tabula.comments.driver', 'null');
+        $checkedDatabaseKeys = [];
+
+        $checkStore = static function (DatabaseCommentStore $store, bool $tracksUnread, string $contextLabel) use (&$errors, &$warnings, &$checkedDatabaseKeys): void {
+            $key = ($store->commentsTableExists() ? '1' : '0').':'.spl_object_id($store);
+            unset($key);
+
+            if (! $store->commentsTableExists()) {
+                $errors[] = "{$contextLabel}: comments database driver is enabled but [tabula_comments] table is missing (run php artisan vendor:publish --tag=tabula-comments-migrations).";
+            }
+
+            if (! $store->mentionsTableExists()) {
+                $errors[] = "{$contextLabel}: comments database driver is enabled but [tabula_comment_mentions] table is missing (run php artisan vendor:publish --tag=tabula-comments-migrations).";
+            }
+
+            if ($tracksUnread && $store->commentsTableExists() && ! $store->readsTableExists()) {
+                $warnings[] = "{$contextLabel}: comments trackUnread() is enabled on database driver but [tabula_comment_reads] table is missing.";
+            }
+        };
+
+        if ($globalDriver === 'database') {
+            $store = $manager->driver('database');
+
+            if ($store instanceof DatabaseCommentStore) {
+                $checkedDatabaseKeys['default'] = true;
+                $checkStore($store, false, 'tabula.comments');
+            }
+        }
+
+        foreach ($classes as $className) {
+            /** @var AbstractTable<mixed> $table */
+            $table = $this->laravel->make($className);
+            $commentsConfig = $table->resolveConfig()->getCommentsConfig();
+
+            if ($commentsConfig === null) {
+                continue;
+            }
+
+            $store = $manager->resolveForConfig($commentsConfig);
+
+            if (! $store instanceof DatabaseCommentStore) {
+                continue;
+            }
+
+            $options = $commentsConfig->getDriverOptions();
+            $dedupeKey = (string) ($options['connection'] ?? '').'|'.(string) ($options['comments_table'] ?? '').'|'.($commentsConfig->tracksUnread() ? '1' : '0');
+
+            if (isset($checkedDatabaseKeys[$dedupeKey])) {
+                continue;
+            }
+
+            $checkedDatabaseKeys[$dedupeKey] = true;
+            $checkStore($store, $commentsConfig->tracksUnread(), class_basename($className));
         }
     }
 

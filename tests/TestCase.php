@@ -7,6 +7,8 @@ namespace Tabula\Tests;
 use Orchestra\Testbench\TestCase as Orchestra;
 use Tabula\Ai\AiFormattingSchemaBuilder;
 use Tabula\Ai\AiSchemaSanitizer;
+use Tabula\Comments\CommentService;
+use Tabula\Comments\Stores\DatabaseCommentStore;
 use Tabula\Drivers\Preferences\DatabasePreferenceStore;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Support\SchemaColumnCache;
@@ -23,6 +25,8 @@ abstract class TestCase extends Orchestra
         AiSchemaSanitizer::flushRequestCache();
         AiFormattingSchemaBuilder::flushRequestCache();
         DatabasePreferenceStore::flushRequestCache();
+        CommentService::flushRequestCache();
+        DatabaseCommentStore::clearTableExistsCache();
         SchemaColumnCache::clear();
 
         parent::tearDown();

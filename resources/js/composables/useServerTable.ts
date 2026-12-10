@@ -170,6 +170,7 @@ import { useEchoBroadcast } from './useEchoBroadcast'
 import { tableSearchCoordinator } from './useFederatedTableSearch'
 import { useRowLocking } from './useRowLocking'
 import { useTableActions } from './useTableActions'
+import { useTableComments } from './useTableComments'
 import { useTableExport } from './useTableExport'
 import { useTableImport } from './useTableImport'
 import { isViewModeDatePaginated, useTableAi } from './useTableAi'
@@ -5212,6 +5213,18 @@ export function useServerTable<
         return await resolvedTransport.mutateSet<TResponse>(setEndpoint, payload, writeOptions)
     }
 
+    const comments = useTableComments<TCells>({
+        schema,
+        endpoints,
+        httpClient,
+        mutateSet,
+        findRow: (rowKey) =>
+            findRowAcrossSources(rowKey) ?? pinnedRowCache.value[rowKey],
+        patchRow: (rowKey, nextRow) => connection.patchRow(rowKey, nextRow),
+        registerActiveOverlay,
+        onError: options.onError,
+    })
+
     const result: UseServerTableReturn<TCells> = {
         table,
         schema,
@@ -5480,6 +5493,7 @@ export function useServerTable<
         remeasure,
         virtualChunkStats,
         ai,
+        comments,
     }
 
     registerVirtualGridBridge<TCells>(result, {

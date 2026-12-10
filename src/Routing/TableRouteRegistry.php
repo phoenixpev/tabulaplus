@@ -24,6 +24,7 @@ use Tabula\Ai\AiChartCapabilityGate;
 use Tabula\Ai\AiConfig;
 use Tabula\Ai\AiSchemaSanitizer;
 use Tabula\Ai\ConditionalFormattingBridge;
+use Tabula\Comments\CommentService;
 use Tabula\Components\ExpandableRow;
 use Tabula\Exceptions\AmbiguousTableRouteException;
 use Tabula\Query\TablePrefill;
@@ -53,6 +54,7 @@ final class TableRouteRegistry
         private readonly Router $router,
         private readonly ?AiActionCatalogBuilder $actionCatalogBuilder = null,
         private readonly ?ConditionalFormattingBridge $formattingBridge = null,
+        private readonly ?CommentService $commentService = null,
     ) {}
 
     public function register(TableRouteDefinition $definition): void
@@ -188,6 +190,8 @@ final class TableRouteRegistry
                 'import.preview' => 'import_preview',
                 'filter.options' => 'filter_options',
                 'row.details' => 'row_details',
+                'comments.index' => 'comments',
+                'comments.mentions' => 'comment_mentions',
                 'tree.children' => 'tree_children',
                 'ai.query' => 'ai_query',
                 'ai.chart_resolve' => 'ai_chart_resolve',
@@ -214,6 +218,7 @@ final class TableRouteRegistry
         }
 
         $hasTreeView = $this->hasAuthorizedTreeView($table, $config, $request);
+        $commentUrls = $this->resolveCommentEndpointUrls($table, $config, $request, $urls);
         $aiUrls = $this->resolveAiEndpointUrls($table, $config, $request, $urls);
 
         return [
@@ -230,6 +235,8 @@ final class TableRouteRegistry
             'import' => $urls['import'] ?? null,
             'filter_options' => $urls['filter_options'] ?? null,
             'row_details' => $urls['row_details'] ?? null,
+            'comments' => $commentUrls['comments'],
+            'comment_mentions' => $commentUrls['comment_mentions'],
             'tree_children' => $hasTreeView ? ($urls['tree_children'] ?? null) : null,
             'scoped' => $urls['scoped'] ?? null,
             'ai_query' => $aiUrls['ai_query'],
@@ -290,6 +297,8 @@ final class TableRouteRegistry
                 'import.preview' => 'import_preview',
                 'filter.options' => 'filter_options',
                 'row.details' => 'row_details',
+                'comments.index' => 'comments',
+                'comments.mentions' => 'comment_mentions',
                 'tree.children' => 'tree_children',
                 'ai.query' => 'ai_query',
                 'ai.chart_resolve' => 'ai_chart_resolve',
@@ -318,6 +327,7 @@ final class TableRouteRegistry
             ? $this->generateEndpointUrl($definition->endpoints['scoped.get'], $normalizedParams)
             : null;
         $hasTreeView = $this->hasAuthorizedTreeView($table, $config, $request);
+        $commentUrls = $this->resolveCommentEndpointUrls($table, $config, $request, $urls);
         $aiUrls = $this->resolveAiEndpointUrls($table, $config, $request, $urls);
 
         return [
@@ -334,6 +344,8 @@ final class TableRouteRegistry
             'import' => $urls['import'] ?? null,
             'filter_options' => $urls['filter_options'] ?? null,
             'row_details' => $urls['row_details'] ?? null,
+            'comments' => $commentUrls['comments'],
+            'comment_mentions' => $commentUrls['comment_mentions'],
             'tree_children' => $hasTreeView ? ($urls['tree_children'] ?? null) : null,
             'scoped' => $scopedTemplate,
             'ai_query' => $aiUrls['ai_query'],
@@ -367,6 +379,37 @@ final class TableRouteRegistry
         }
 
         return false;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, string>  $urls
+     * @return array{comments: string|null, comment_mentions: string|null}
+     */
+    private function resolveCommentEndpointUrls(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        array $urls,
+    ): array {
+        if (! $config->hasComments()) {
+            return ['comments' => null, 'comment_mentions' => null];
+        }
+
+        $service = $this->commentService ?? CommentService::resolveInstance();
+
+        if (! $service->isActiveForTable($table, $config, $request)) {
+            return ['comments' => null, 'comment_mentions' => null];
+        }
+
+        $canMentions = isset($urls['comment_mentions'])
+            && $service->canCreateComments($table, $config, $request)
+            && $service->isMentionsConfiguredForTable($config);
+
+        return [
+            'comments' => $urls['comments'] ?? null,
+            'comment_mentions' => $canMentions ? $urls['comment_mentions'] : null,
+        ];
     }
 
     /**
@@ -913,6 +956,8 @@ final class TableRouteRegistry
         } elseif (in_array($routeName, [
             $definition->endpoints['row.details'] ?? null,
             $definition->endpoints['scoped.row.details'] ?? null,
+            $definition->endpoints['comments.index'] ?? null,
+            $definition->endpoints['scoped.comments.index'] ?? null,
             $definition->endpoints['tree.children'] ?? null,
             $definition->endpoints['scoped.tree.children'] ?? null,
         ], true)) {
