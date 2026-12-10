@@ -454,6 +454,21 @@ class QueryBuilderDataSource implements DataSource, SupportsOutlierProfiling
         return $this->buildScopedQuery($context, forListing: false, applyTab: true);
     }
 
+    public function buildScopedQueryForComparison(
+        TableQueryContext $context,
+        ?string $excludeFilterKey = null,
+    ): Builder {
+        $query = $this->buildScopedQuery(
+            context: $context,
+            forListing: false,
+            applyTab: true,
+            excludeFilterKey: $excludeFilterKey,
+        );
+        $this->applyReadConnection($query, $context);
+
+        return $query;
+    }
+
     /**
      * @return list<array{value: string, label: string}>
      */
@@ -497,6 +512,7 @@ class QueryBuilderDataSource implements DataSource, SupportsOutlierProfiling
         TableQueryContext $context,
         bool $forListing = true,
         bool $applyTab = true,
+        ?string $excludeFilterKey = null,
     ): Builder {
         $raw = $this->builder instanceof Closure
             ? ($this->builder)($context)
@@ -538,6 +554,10 @@ class QueryBuilderDataSource implements DataSource, SupportsOutlierProfiling
 
         foreach ($context->visibleFilters as $filter) {
             $key = $filter->getKey();
+
+            if ($excludeFilterKey !== null && $key === $excludeFilterKey) {
+                continue;
+            }
 
             if (! array_key_exists($key, $state->filters)) {
                 continue;

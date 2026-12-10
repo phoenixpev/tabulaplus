@@ -80,6 +80,8 @@ class ExportConfig
 
     protected string $onMatrixOverflow = 'fallback';
 
+    protected bool $includePeriodComparison = false;
+
     final protected function __construct()
     {
         $repo = ContainerConfig::config();
@@ -503,6 +505,18 @@ class ExportConfig
     public function shouldIncludeRelationLookups(): bool
     {
         return $this->includeRelationLookups;
+    }
+
+    public function includePeriodComparison(bool $include = true): static
+    {
+        $this->includePeriodComparison = $include;
+
+        return $this;
+    }
+
+    public function shouldIncludePeriodComparison(): bool
+    {
+        return $this->includePeriodComparison;
     }
 
     public function getMultiSelectMode(): XlsxMultiSelectMode

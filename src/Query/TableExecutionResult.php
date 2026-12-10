@@ -19,6 +19,8 @@ final readonly class TableExecutionResult
      * @param  array<string, mixed>  $charts
      * @param  array<string, mixed>|null  $debug
      * @param  array<string, int>  $tabCounts
+     * @param  array<string, mixed>|null  $comparisonMeta
+     * @param  array<string, array<string, array<string, mixed>>>  $rowComparisons
      */
     public function __construct(
         public DataSourceResult $result,
@@ -29,5 +31,7 @@ final readonly class TableExecutionResult
         public ?array $debug = null,
         public array $tabCounts = [],
         public ?TreeExecutionState $treeState = null,
+        public ?array $comparisonMeta = null,
+        public array $rowComparisons = [],
     ) {}
 }

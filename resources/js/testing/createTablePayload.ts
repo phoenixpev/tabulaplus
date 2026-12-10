@@ -6,6 +6,7 @@ import type {
     FilterSchema,
     MobileLayoutSchema,
     PaginationMode,
+    PeriodComparisonSchema,
     SearchSchema,
     SelectionConfigSchema,
     TableAiSchema,
@@ -54,6 +55,7 @@ export type TableSchemaOverrides = Partial<
         | 'filters'
         | 'conditional_formatting'
         | 'ai'
+        | 'period_comparison'
     >
 > & {
     capabilities?: Partial<TableCapabilities> | undefined
@@ -66,6 +68,7 @@ export type TableSchemaOverrides = Partial<
     filters?: FilterSchema[] | undefined
     conditional_formatting?: Partial<ConditionalFormattingConfigSchema> | null | undefined
     ai?: Partial<TableAiSchema> | null | undefined
+    period_comparison?: Partial<PeriodComparisonSchema> | null | undefined
 }
 
 export type TableDynamicOverrides = Partial<Omit<TableDynamicPayload, 'preferences'>> & {
@@ -170,6 +173,27 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_copyable_brief: false,
         ai_voice_input: false,
         ai_prompt_library: false,
+        period_comparison: false,
+    }
+}
+
+function createDefaultPeriodComparisonSchema(): PeriodComparisonSchema {
+    return {
+        enabled: true,
+        date_column: 'created_at',
+        date_filter_key: 'date',
+        allowed_modes: ['previous_period', 'mom', 'qoq', 'yoy', 'custom'],
+        default_mode: 'off',
+        default_polarity: 'higher_is_better',
+        default_format: 'delta_and_percent',
+        zero_baseline_behavior: 'na',
+        infinity_cap_percent: 999.9,
+        compare_summaries: true,
+        compare_groups: true,
+        row_comparison_enabled: false,
+        sparkline_buckets: 7,
+        max_window_days: 366,
+        allow_custom_range: true,
     }
 }
 
@@ -367,6 +391,7 @@ function buildPaginationMeta(
             ? { grid_pagination: override.grid_pagination }
             : {}),
         ...(override?.tree !== undefined ? { tree: override.tree } : {}),
+        ...(override?.comparison !== undefined ? { comparison: override.comparison } : {}),
     }
 
     if (mode === 'simple') {
@@ -626,6 +651,17 @@ export function createTablePayload(
                   ...createDefaultAiSchema(),
                   ...schemaOverride.ai,
               }
+    const resolvedPeriodComparison: PeriodComparisonSchema | null =
+        schemaOverride?.period_comparison === undefined
+            ? schemaOverride?.capabilities?.period_comparison === true
+                ? createDefaultPeriodComparisonSchema()
+                : null
+            : schemaOverride.period_comparison === null
+              ? null
+              : {
+                    ...createDefaultPeriodComparisonSchema(),
+                    ...schemaOverride.period_comparison,
+                }
 
     const resolvedPaginationMode: PaginationMode =
         overrides.meta?.mode ??
@@ -661,6 +697,7 @@ export function createTablePayload(
             : [],
         capabilities: {
             ...createDefaultCapabilities(),
+            ...(resolvedPeriodComparison !== null ? { period_comparison: true } : {}),
             ...(schemaOverride?.capabilities ?? {}),
         },
         locale: schemaOverride?.locale ?? 'en',
@@ -736,6 +773,7 @@ export function createTablePayload(
         conditional_formatting: resolvedConditionalFormatting,
         ...(schemaOverride?.formulas !== undefined ? { formulas: schemaOverride.formulas } : {}),
         ai: resolvedAi,
+        period_comparison: resolvedPeriodComparison,
     }
 
     const data = overrides.data ?? overrides.rows ?? createDefaultRows()
@@ -768,6 +806,13 @@ export function createTablePayload(
             : {}),
         ...(stateOverride?.date_period !== undefined
             ? { date_period: stateOverride.date_period }
+            : {}),
+        ...(stateOverride?.compare !== undefined ? { compare: stateOverride.compare } : {}),
+        ...(stateOverride?.compare_start !== undefined
+            ? { compare_start: stateOverride.compare_start }
+            : {}),
+        ...(stateOverride?.compare_end !== undefined
+            ? { compare_end: stateOverride.compare_end }
             : {}),
         ...(stateOverride?.view_options !== undefined
             ? { view_options: { ...stateOverride.view_options } }

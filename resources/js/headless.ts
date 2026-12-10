@@ -166,13 +166,29 @@ export {
     formatTriageHours,
 } from './utils/aiApprovalTriage'
 export {
-    copyAiExecutiveBrief,
-    extractBriefScopeChips,
     formatAiExecutiveBrief,
     formatBriefTimestamp,
     resolveBriefTitle,
     sanitizeBriefSnapshotUrl,
+    copyAiExecutiveBrief,
+    extractBriefScopeChips,
 } from './utils/aiBriefFormatter'
+export {
+    buildComparisonAriaLabel,
+    buildSparklineSrSummary,
+    computeSparklineGeometry,
+    formatComparisonDelta,
+    formatComparisonPercent,
+    formatComparisonScalarValue,
+    formatSingleMetricAriaSegment,
+    isMultiCurrencyComparison,
+    resolveComparisonModeShortLabel,
+} from './utils/comparisonSparkline'
+export type {
+    SparklineGeometry,
+    SparklineGeometryOptions,
+    SparklinePointCoord,
+} from './utils/comparisonSparkline'
 export type {
     AiExecutiveBriefInput,
     CopyAiBriefResult,

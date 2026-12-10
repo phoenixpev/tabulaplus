@@ -42,6 +42,7 @@ import {
     type PinnedLayoutOffsets,
     type PinnedSection,
 } from '../utils/gridPinning'
+import { resolveMoneyCurrency } from '../utils/cellValues'
 import { getFilterSlotNames } from '../utils/slots'
 import {
     CELL_TONE_CLASSES,
@@ -88,7 +89,17 @@ import type {
     EmptyStateSchema,
     FilterSchema,
 } from '../types/schema'
-import type { RowDetailPayload, TableGroupItem, TableRow, TableSummaryItem } from '../types/wire'
+import type {
+    ComparisonMeta,
+    ComparisonMetricPayload,
+    ComparisonSentiment,
+    ComparisonSparklinePayload,
+    RowDetailPayload,
+    SummaryComparisonPayload,
+    TableGroupItem,
+    TableRow,
+    TableSummaryItem,
+} from '../types/wire'
 import TableEmptyState from '@tabula/components/TableEmptyState.vue'
 import {
     ACTION_VARIANT_CLASSES,
@@ -104,6 +115,8 @@ import {
 
 const TableExpandableRow = defineAsyncComponent(() => import('@tabula/components/TableExpandableRow.vue'))
 const TableFilters = defineAsyncComponent(() => import('@tabula/components/TableFilters.vue'))
+const TableVarianceBadge = defineAsyncComponent(() => import('@tabula/components/TableVarianceBadge.vue'))
+const TableComparisonSparkline = defineAsyncComponent(() => import('@tabula/components/TableComparisonSparkline.vue'))
 const {
     table: tableController,
     components,
@@ -150,6 +163,7 @@ const slots = defineSlots<{
         | ((props: {
               summaries: readonly TableSummaryItem[]
               column: ColumnSchema
+              comparison?: ComparisonMeta | null | undefined
           }) => unknown)
         | undefined
     [key: `filter-${string}`]: ((props: FilterSlotProps) => unknown) | undefined
@@ -2936,6 +2950,68 @@ function renderSummaryValue(
     )
 }
 
+const showSummaryComparison = computed<boolean>(
+    () =>
+        tableController.isComparisonActive.value &&
+        tableController.schema.value.period_comparison?.compare_summaries !== false,
+)
+
+const showGroupComparison = computed<boolean>(
+    () =>
+        tableController.isComparisonActive.value &&
+        tableController.schema.value.period_comparison?.compare_groups !== false,
+)
+
+function resolveComparisonSparkline(
+    comparison: SummaryComparisonPayload | null | undefined,
+): ComparisonSparklinePayload | null {
+    if (!comparison || 'by_currency' in comparison) {
+        return null
+    }
+    return comparison.sparkline ?? null
+}
+
+function resolveComparisonSentiment(
+    comparison: SummaryComparisonPayload | null | undefined,
+): ComparisonSentiment {
+    if (!comparison || 'by_currency' in comparison) {
+        return 'neutral'
+    }
+    return comparison.sentiment
+}
+
+function getCellComparison(
+    row: TableRow<TCells>,
+    columnKey: string,
+): ComparisonMetricPayload | null {
+    if (
+        !tableController.isComparisonActive.value ||
+        tableController.schema.value.period_comparison?.row_comparison_enabled === false
+    ) {
+        return null
+    }
+    const colSchema = columnRenderMeta.value.get(columnKey)?.schema
+    if (colSchema?.component.name === 'tabula:masked-text') {
+        return null
+    }
+    return row._cell_meta?.[columnKey]?.comparison ?? null
+}
+
+function resolveCellComparisonCurrency(
+    row: TableRow<TCells>,
+    columnKey: string,
+): string | undefined {
+    const colSchema = columnRenderMeta.value.get(columnKey)?.schema
+    if (
+        colSchema &&
+        (colSchema.component.name === 'tabula:money' ||
+            colSchema.component.name === 'tabula:editable-money')
+    ) {
+        return resolveMoneyCurrency(row, colSchema, colSchema.component.props)
+    }
+    return undefined
+}
+
 useOutsideDismiss(
     () =>
         openRowGroupKey.value !== null ||
@@ -3755,41 +3831,66 @@ function onDiagnoseRowSelection(row: TableRow<TCells>): void {
                                 ]"
                             >
                                 <div class="flex flex-wrap items-center justify-between gap-2">
-                                    <button
+                                    <div
                                         v-if="colIdx === 0"
-                                        type="button"
-                                        :data-tabula-group-toggle="block.group.key"
-                                        :aria-expanded="!collapsedGroupKeys.has(block.group.key)"
-                                        class="inline-flex items-center gap-2 text-start font-semibold text-tabula-text hover:text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                                        @click="toggleGroupCollapsed(block.group.key)"
+                                        class="inline-flex flex-wrap items-center gap-1.5"
                                     >
-                                        <component
-                                            :is="
-                                                collapsedGroupKeys.has(block.group.key)
-                                                    ? chevronRightIcon
-                                                    : chevronDownIcon
-                                            "
-                                            class="h-3.5 w-3.5 shrink-0 rtl:rotate-180"
-                                        />
-                                        <span>{{ block.group.label }}</span>
-                                        <span
-                                            data-tabula-group-count
-                                            class="inline-flex items-center rounded-full bg-tabula-surface px-2 py-0.5 text-[11px] font-medium text-tabula-muted ring-1 ring-tabula-border"
+                                        <button
+                                            type="button"
+                                            :data-tabula-group-toggle="block.group.key"
+                                            :aria-expanded="!collapsedGroupKeys.has(block.group.key)"
+                                            class="inline-flex items-center gap-2 text-start font-semibold text-tabula-text hover:text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                            @click="toggleGroupCollapsed(block.group.key)"
                                         >
-                                            {{ block.group.count }}
-                                        </span>
-                                    </button>
+                                            <component
+                                                :is="
+                                                    collapsedGroupKeys.has(block.group.key)
+                                                        ? chevronRightIcon
+                                                        : chevronDownIcon
+                                                "
+                                                class="h-3.5 w-3.5 shrink-0 rtl:rotate-180"
+                                            />
+                                            <span>{{ block.group.label }}</span>
+                                            <span
+                                                data-tabula-group-count
+                                                class="inline-flex items-center rounded-full bg-tabula-surface px-2 py-0.5 text-[11px] font-medium text-tabula-muted ring-1 ring-tabula-border"
+                                            >
+                                                {{ block.group.count }}
+                                            </span>
+                                        </button>
+
+                                        <TableVarianceBadge
+                                            v-if="showGroupComparison && block.group.comparison?.count"
+                                            :comparison="block.group.comparison.count"
+                                            :schema="tableController.schema.value"
+                                            :meta="tableController.comparisonMeta.value"
+                                            variant="group"
+                                            :ui="ui"
+                                        />
+                                    </div>
 
                                     <div
                                         v-if="getGroupColumnSubtotals(block.group, col.id).length > 0"
                                         :data-tabula-group-subtotal="col.id"
-                                        class="ms-auto flex flex-wrap gap-2 font-mono text-[11px] tabular-nums text-tabula-muted"
+                                        class="ms-auto flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums text-tabula-muted"
                                     >
                                         <span
                                             v-for="item in getGroupColumnSubtotals(block.group, col.id)"
                                             :key="item.key"
+                                            class="inline-flex flex-wrap items-center gap-1"
                                         >
-                                            {{ item.label ? `${item.label}: ` : '' }}{{ renderSummaryValue(item, col) }}
+                                            <span>
+                                                {{ item.label ? `${item.label}: ` : '' }}{{ renderSummaryValue(item, col) }}
+                                            </span>
+                                            <TableVarianceBadge
+                                                v-if="showGroupComparison && item.comparison"
+                                                :comparison="item.comparison"
+                                                :column="columnRenderMeta.get(col.id)?.schema ?? resolveColumnSchema(col)"
+                                                :schema="tableController.schema.value"
+                                                :meta="tableController.comparisonMeta.value"
+                                                variant="group"
+                                                :ui="ui"
+                                            />
                                         </span>
                                     </div>
                                 </div>
@@ -4275,6 +4376,28 @@ function onDiagnoseRowSelection(row: TableRow<TCells>): void {
                                                     :is="columnRenderMeta.get(cell.column.id)?.component ?? tableController.resolveCellComponent(resolveColumnSchema(cell.column))"
                                                     v-else
                                                     v-bind="buildCellProps(cell, columnRenderMeta.get(cell.column.id)?.schema)"
+                                                />
+                                            </div>
+
+                                            <div
+                                                v-if="getCellComparison(block.row.original, cell.column.id)"
+                                                class="inline-flex shrink-0 flex-wrap items-center gap-1"
+                                            >
+                                                <TableVarianceBadge
+                                                    :comparison="getCellComparison(block.row.original, cell.column.id)!"
+                                                    :column="columnRenderMeta.get(cell.column.id)?.schema ?? resolveColumnSchema(cell.column)"
+                                                    :schema="tableController.schema.value"
+                                                    :meta="tableController.comparisonMeta.value"
+                                                    :currency="resolveCellComparisonCurrency(block.row.original, cell.column.id)"
+                                                    variant="cell"
+                                                    :ui="ui"
+                                                />
+                                                <TableComparisonSparkline
+                                                    v-if="resolveComparisonSparkline(getCellComparison(block.row.original, cell.column.id))"
+                                                    :sparkline="resolveComparisonSparkline(getCellComparison(block.row.original, cell.column.id))!"
+                                                    :sentiment="resolveComparisonSentiment(getCellComparison(block.row.original, cell.column.id))"
+                                                    :column="columnRenderMeta.get(cell.column.id)?.schema ?? resolveColumnSchema(cell.column)"
+                                                    :schema="tableController.schema.value"
                                                 />
                                             </div>
 
@@ -4827,6 +4950,7 @@ function onDiagnoseRowSelection(row: TableRow<TCells>): void {
                             :name="`summary-${col.id}`"
                             :summaries="getColumnSummaryItems(col.id)"
                             :column="columnRenderMeta.get(col.id)?.schema ?? resolveColumnSchema(col)"
+                            :comparison="tableController.comparisonMeta.value"
                         />
                         <div
                             v-else-if="getColumnSummaryItems(col.id).length > 0"
@@ -4842,6 +4966,26 @@ function onDiagnoseRowSelection(row: TableRow<TCells>): void {
                                     {{ item.label }}
                                 </span>
                                 <span>{{ renderSummaryValue(item, col) }}</span>
+                                <div
+                                    v-if="showSummaryComparison && item.comparison"
+                                    class="mt-0.5 inline-flex flex-wrap items-center gap-1.5"
+                                >
+                                    <TableVarianceBadge
+                                        :comparison="item.comparison"
+                                        :column="columnRenderMeta.get(col.id)?.schema ?? resolveColumnSchema(col)"
+                                        :schema="tableController.schema.value"
+                                        :meta="tableController.comparisonMeta.value"
+                                        variant="footer"
+                                        :ui="ui"
+                                    />
+                                    <TableComparisonSparkline
+                                        v-if="resolveComparisonSparkline(item.comparison)"
+                                        :sparkline="resolveComparisonSparkline(item.comparison)!"
+                                        :sentiment="resolveComparisonSentiment(item.comparison)"
+                                        :column="columnRenderMeta.get(col.id)?.schema ?? resolveColumnSchema(col)"
+                                        :schema="tableController.schema.value"
+                                    />
+                                </div>
                             </div>
                         </div>
                     </td>

@@ -5,6 +5,27 @@ import type {
     TableQueryState,
 } from '../types/state'
 
+const VALID_ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
+
+/**
+ * Returns true if `value` is a valid calendar ISO date string (`YYYY-MM-DD`).
+ */
+export function isValidCalendarIsoDate(value: unknown): value is string {
+    if (typeof value !== 'string' || !VALID_ISO_DATE_RE.test(value)) {
+        return false
+    }
+    const [yStr, mStr, dStr] = value.split('-')
+    const year = Number(yStr)
+    const month = Number(mStr)
+    const day = Number(dStr)
+    const date = new Date(Date.UTC(year, month - 1, day))
+    return (
+        date.getUTCFullYear() === year &&
+        date.getUTCMonth() === month - 1 &&
+        date.getUTCDate() === day
+    )
+}
+
 /**
  * Recursively checks whether a filter/query value is logically empty.
  * Handles scalars, nested arrays, Query Builder `{ combinator, rules }` AST nodes,
@@ -115,6 +136,9 @@ export function cloneQueryState(state: TableQueryState): TableQueryState {
         ...(state.date_start !== undefined ? { date_start: state.date_start } : {}),
         ...(state.date_end !== undefined ? { date_end: state.date_end } : {}),
         ...(state.date_period !== undefined ? { date_period: state.date_period } : {}),
+        ...(state.compare !== undefined ? { compare: state.compare } : {}),
+        ...(state.compare_start !== undefined ? { compare_start: state.compare_start } : {}),
+        ...(state.compare_end !== undefined ? { compare_end: state.compare_end } : {}),
         ...(viewOptions !== undefined ? { view_options: viewOptions } : {}),
     }
 }
@@ -139,6 +163,13 @@ export function toNonPaginatedQueryState(state: TableQueryState): NonPaginatedTa
         ...(state.date_start ? { date_start: state.date_start } : {}),
         ...(state.date_end ? { date_end: state.date_end } : {}),
         ...(state.date_period ? { date_period: state.date_period } : {}),
+        ...(state.compare ? { compare: state.compare } : {}),
+        ...(state.compare === 'custom' && state.compare_start
+            ? { compare_start: state.compare_start }
+            : {}),
+        ...(state.compare === 'custom' && state.compare_end
+            ? { compare_end: state.compare_end }
+            : {}),
         ...(viewOptions !== undefined ? { view_options: viewOptions } : {}),
     }
 }
@@ -224,6 +255,9 @@ export function resetFingerprint(state: TableQueryState): string {
         date_start: state.date_start ?? null,
         date_end: state.date_end ?? null,
         date_period: state.date_period ?? null,
+        compare: state.compare ?? null,
+        compare_start: state.compare_start ?? null,
+        compare_end: state.compare_end ?? null,
         ...(viewOptions !== undefined ? { view_options: viewOptions } : {}),
     })
 }

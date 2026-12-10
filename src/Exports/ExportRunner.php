@@ -22,6 +22,7 @@ use SplQueue;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
 use Tabula\Columns\FormulaColumn;
+use Tabula\Comparison\PeriodComparisonResolver;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\Cells\SelectCell;
 use Tabula\Components\Cells\TagListCell;
@@ -1053,6 +1054,67 @@ final class ExportRunner
             : [];
         $defaultParentKey = XlsxWorkbookPlanner::resolveDefaultParentKey($exportColumns, $config, $table->import());
 
+        $comparisonResolver = new PeriodComparisonResolver;
+        $resolvedComparison = $exportConfig->shouldIncludePeriodComparison()
+            ? $comparisonResolver->resolveWindowOrInactive($queryContext, $table->dataSource())
+            : ['active' => false, 'meta' => null];
+
+        if ($resolvedComparison['active'] && $exportConfig->hasMetadataHeader()) {
+            $hasComparisonHeader = false;
+
+            foreach ($metadataHeader as $metaRow) {
+                if (($metaRow[0] ?? null) === 'Comparison Period') {
+                    $hasComparisonHeader = true;
+
+                    break;
+                }
+            }
+
+            if (! $hasComparisonHeader) {
+                $modeVal = (string) ($resolvedComparison['meta']['mode'] ?? '');
+                $modeLabel = trans("tabula::tabula.comparison.modes.{$modeVal}");
+                $compareLabel = (string) ($resolvedComparison['meta']['compare_label'] ?? '');
+                $metadataHeader[] = ['Comparison Period', "{$compareLabel} ({$modeLabel})"];
+            }
+        }
+
+        /** @var list<Column<mixed>> $comparableExportColumns */
+        $comparableExportColumns = [];
+
+        if ($resolvedComparison['active'] && ($resolvedComparison['config'] ?? null)?->hasRowKeyMatcher() === true) {
+            $compDlpContext = $dlpContext ?? self::buildDlpSafetyContext($builder, $request, $exportColumns);
+
+            foreach ($exportColumns as $col) {
+                if ($col->isSensitive() || $col->isComparisonExcluded()) {
+                    continue;
+                }
+
+                $rule = $col->getComparisonRule();
+
+                if ($rule === null || ! $rule->isEnabled()) {
+                    continue;
+                }
+
+                if (! self::isColumnDlpSafe(
+                    $col,
+                    $request,
+                    $redactionPlan,
+                    $compDlpContext['sensitive_keys'],
+                    $compDlpContext['sensitive_attributes'],
+                    $compDlpContext['all_columns_by_key'],
+                    $compDlpContext['visible_key_set'],
+                    $compDlpContext['excluded_formula_set'],
+                    $compDlpContext['allowed_formula_set'],
+                )) {
+                    continue;
+                }
+
+                $comparableExportColumns[] = $col;
+            }
+        }
+
+        $comparisonHeaders = self::buildComparisonExportHeaders($comparableExportColumns);
+
         if ($normalizedFormat === 'csv') {
             $csvFallback = self::resolveCsvFallbackHeader(
                 $exportConfig,
@@ -1158,46 +1220,73 @@ final class ExportRunner
         $customDataSource = $table->dataSource();
 
         if (! $planner->hasSlotColumns() && ! $planner->hasCompanionSheets()) {
-            $headers = array_map(static fn (Column $col): string => $col->getLabel(), $exportColumns);
-            $rows = $customDataSource !== null
-                ? self::streamDataSourceRows(
-                    dataSource: $customDataSource,
+            $headers = [...array_map(static fn (Column $col): string => $col->getLabel(), $exportColumns), ...$comparisonHeaders];
+
+            if ($comparableExportColumns !== []) {
+                $rows = self::streamRowsWithPeriodComparison(
+                    customDataSource: $customDataSource,
                     table: $table,
                     config: $config,
                     queryContext: $queryContext,
+                    exportColumns: $exportColumns,
+                    comparableExportColumns: $comparableExportColumns,
+                    comparisonResolver: $comparisonResolver,
                     scope: $scope,
                     rawIds: $rawIds,
                     excludedIds: $excludedIds,
-                    exportColumns: $exportColumns,
-                    request: $request,
+                    query: $query,
+                    preloadedPageModels: $preloadedPageModels,
                     chunkSize: $chunkSize,
+                    request: $request,
                     onChunkProcessed: $onChunkProcessed,
                     redactionPlan: $redactionPlan,
                     redactionProfile: $redactionProfile,
                     formattingContext: $effectiveFormattingContext,
                     formattingRowBuffer: $effectiveFormattingBuffer,
-                    builder: $builder,
-                )
-                : self::streamEloquentRows(
-                    query: $query,
-                    columns: $exportColumns,
-                    scope: $scope,
-                    page: $queryContext->state->page,
-                    perPage: $queryContext->state->perPage,
-                    chunkSize: $chunkSize,
-                    preloadedPageModels: $preloadedPageModels,
-                    onChunk: $onChunkProcessed,
-                    table: $table,
-                    config: $config,
-                    queryContext: $queryContext,
-                    request: $request,
-                    paginationMode: $config->getPaginationMode(),
-                    redactionPlan: $redactionPlan,
-                    redactionProfile: $redactionProfile,
-                    formattingContext: $effectiveFormattingContext,
-                    formattingRowBuffer: $effectiveFormattingBuffer,
-                    builder: $builder,
+                    safeFormattingColumns: $safeFormattingColumns,
+                    dlpContext: $dlpContext,
                 );
+            } else {
+                $rows = $customDataSource !== null
+                    ? self::streamDataSourceRows(
+                        dataSource: $customDataSource,
+                        table: $table,
+                        config: $config,
+                        queryContext: $queryContext,
+                        scope: $scope,
+                        rawIds: $rawIds,
+                        excludedIds: $excludedIds,
+                        exportColumns: $exportColumns,
+                        request: $request,
+                        chunkSize: $chunkSize,
+                        onChunkProcessed: $onChunkProcessed,
+                        redactionPlan: $redactionPlan,
+                        redactionProfile: $redactionProfile,
+                        formattingContext: $effectiveFormattingContext,
+                        formattingRowBuffer: $effectiveFormattingBuffer,
+                        builder: $builder,
+                    )
+                    : self::streamEloquentRows(
+                        query: $query,
+                        columns: $exportColumns,
+                        scope: $scope,
+                        page: $queryContext->state->page,
+                        perPage: $queryContext->state->perPage,
+                        chunkSize: $chunkSize,
+                        preloadedPageModels: $preloadedPageModels,
+                        onChunk: $onChunkProcessed,
+                        table: $table,
+                        config: $config,
+                        queryContext: $queryContext,
+                        request: $request,
+                        paginationMode: $config->getPaginationMode(),
+                        redactionPlan: $redactionPlan,
+                        redactionProfile: $redactionProfile,
+                        formattingContext: $effectiveFormattingContext,
+                        formattingRowBuffer: $effectiveFormattingBuffer,
+                        builder: $builder,
+                    );
+            }
 
             $driverOptions = self::buildXlsxDriverOptions(
                 table: $table,
@@ -1255,6 +1344,12 @@ final class ExportRunner
             if ($needsPrimarySpool) {
                 $primarySpool = new XlsxSpoolBuffer;
                 $allSpools[] = $primarySpool;
+                $comparisonSpool = $comparableExportColumns !== [] ? new XlsxSpoolBuffer : null;
+
+                if ($comparisonSpool !== null) {
+                    $allSpools[] = $comparisonSpool;
+                }
+
                 /** @var array<string, int> $observedMaxSlots */
                 $observedMaxSlots = [];
 
@@ -1262,8 +1357,14 @@ final class ExportRunner
                     ? self::streamDataSourceModelChunks($customDataSource, $table, $config, $queryContext, $scope, $rawIds, $excludedIds, $chunkSize)
                     : self::streamEloquentModelChunks($query, $scope, $queryContext->state->page, $queryContext->state->perPage, $chunkSize, $preloadedPageModels, $table, $config, $queryContext, $request, $config->getPaginationMode());
 
+                $comparisonEngine = $comparableExportColumns !== [] ? new TableQueryEngine : null;
+                $rowKeyColumn = $config->getRowKey();
+
                 foreach ($chunkStream as $chunkModels) {
                     $prefetchedChildLookups = self::prefetchChildSheetLookupsForChunk($chunkModels, $planner->getChildSheetPlans(), $request);
+                    $chunkComparisons = ($comparisonEngine !== null && $comparableExportColumns !== [])
+                        ? $comparisonResolver->resolveForRowChunk($comparisonEngine, $queryContext, $chunkModels, $comparableExportColumns, $customDataSource)
+                        : [];
 
                     foreach ($chunkModels as $row) {
                         if ($effectiveFormattingContext !== null && $effectiveFormattingBuffer !== null && $dlpContext !== null) {
@@ -1294,6 +1395,15 @@ final class ExportRunner
                             $redactionProfile,
                         );
                         $primarySpool->append($extracted);
+
+                        if ($comparisonSpool !== null) {
+                            $comparisonSpool->append(self::extractComparisonCellsForRow(
+                                $row,
+                                $rowKeyColumn,
+                                $comparableExportColumns,
+                                $chunkComparisons,
+                            ));
+                        }
 
                         self::appendCompanionRowsForParent(
                             row: $row,
@@ -1330,15 +1440,29 @@ final class ExportRunner
                     }
                 }
 
-                $headers = $planner->buildPrimaryHeaders($slotCounts);
-                $rows = (static function () use ($primarySpool, $planner, $slotCounts): Generator {
+                $headers = [...$planner->buildPrimaryHeaders($slotCounts), ...$comparisonHeaders];
+                $rows = (static function () use ($primarySpool, $comparisonSpool, $planner, $slotCounts): Generator {
+                    if ($comparisonSpool === null) {
+                        foreach ($primarySpool->iterate() as $rawRow) {
+                            yield $planner->expandPrimaryRow($rawRow, $slotCounts);
+                        }
+
+                        return;
+                    }
+
+                    $compIterator = $comparisonSpool->iterate();
+                    $compIterator->rewind();
+
                     foreach ($primarySpool->iterate() as $rawRow) {
-                        yield $planner->expandPrimaryRow($rawRow, $slotCounts);
+                        $compCells = $compIterator->valid() ? $compIterator->current() : [];
+                        $compIterator->next();
+
+                        yield [...$planner->expandPrimaryRow($rawRow, $slotCounts), ...$compCells];
                     }
                 })();
             } else {
                 $slotCounts = $planner->resolveFinalSlotCounts([]);
-                $headers = $planner->buildPrimaryHeaders($slotCounts);
+                $headers = [...$planner->buildPrimaryHeaders($slotCounts), ...$comparisonHeaders];
 
                 $rows = (static function () use (
                     $customDataSource,
@@ -1366,13 +1490,21 @@ final class ExportRunner
                     $effectiveFormattingBuffer,
                     $safeFormattingColumns,
                     $dlpContext,
+                    $comparableExportColumns,
+                    $comparisonResolver,
                 ): Generator {
                     $chunkStream = $customDataSource !== null
                         ? self::streamDataSourceModelChunks($customDataSource, $table, $config, $queryContext, $scope, $rawIds, $excludedIds, $chunkSize)
                         : self::streamEloquentModelChunks($query, $scope, $queryContext->state->page, $queryContext->state->perPage, $chunkSize, $preloadedPageModels, $table, $config, $queryContext, $request, $config->getPaginationMode());
 
+                    $comparisonEngine = $comparableExportColumns !== [] ? new TableQueryEngine : null;
+                    $rowKeyColumn = $config->getRowKey();
+
                     foreach ($chunkStream as $chunkModels) {
                         $prefetchedChildLookups = self::prefetchChildSheetLookupsForChunk($chunkModels, $planner->getChildSheetPlans(), $request);
+                        $chunkComparisons = ($comparisonEngine !== null && $comparableExportColumns !== [])
+                            ? $comparisonResolver->resolveForRowChunk($comparisonEngine, $queryContext, $chunkModels, $comparableExportColumns, $customDataSource)
+                            : [];
 
                         foreach ($chunkModels as $row) {
                             if ($effectiveFormattingContext !== null && $effectiveFormattingBuffer !== null && $dlpContext !== null) {
@@ -1416,7 +1548,21 @@ final class ExportRunner
                                 allColumnsByKey: $allColumnsByKey,
                             );
 
-                            yield $planner->expandPrimaryRow($extracted, $slotCounts);
+                            $expanded = $planner->expandPrimaryRow($extracted, $slotCounts);
+
+                            if ($comparableExportColumns !== []) {
+                                yield [
+                                    ...$expanded,
+                                    ...self::extractComparisonCellsForRow(
+                                        $row,
+                                        $rowKeyColumn,
+                                        $comparableExportColumns,
+                                        $chunkComparisons,
+                                    ),
+                                ];
+                            } else {
+                                yield $expanded;
+                            }
                         }
 
                         if ($onChunkProcessed !== null) {
@@ -3116,5 +3262,181 @@ final class ExportRunner
         if ($onChunkProcessed !== null) {
             $onChunkProcessed($collection->count());
         }
+    }
+
+    /**
+     * @param  list<Column<mixed>>  $comparableExportColumns
+     * @return list<string>
+     */
+    private static function buildComparisonExportHeaders(array $comparableExportColumns): array
+    {
+        $headers = [];
+
+        foreach ($comparableExportColumns as $col) {
+            $label = $col->getLabel();
+            $headers[] = "{$label} (Prior)";
+            $headers[] = "{$label} (\u{0394})";
+            $headers[] = "{$label} (\u{0394}%)";
+        }
+
+        return $headers;
+    }
+
+    /**
+     * @param  DataSource<mixed>|null  $customDataSource
+     * @param  AbstractTable<mixed>  $table
+     * @param  list<Column<mixed>>  $exportColumns
+     * @param  list<Column<mixed>>  $comparableExportColumns
+     * @param  list<string|int>  $rawIds
+     * @param  list<string|int>  $excludedIds
+     * @param  EloquentBuilder<Model>|null  $query
+     * @param  list<Model>|null  $preloadedPageModels
+     * @param  (callable(int): void)|null  $onChunkProcessed
+     * @param  list<Column<mixed>>  $safeFormattingColumns
+     * @param  array{sensitive_keys: array<string, true>, sensitive_attributes: array<string, true>, all_columns_by_key: array<string, Column<mixed>>, visible_key_set: array<string, true>|null, excluded_formula_set: array<string, int|true>, allowed_formula_set: array<string, int|true>|null}|null  $dlpContext
+     * @return Generator<int, list<scalar|null>>
+     */
+    private static function streamRowsWithPeriodComparison(
+        ?DataSource $customDataSource,
+        AbstractTable $table,
+        TableConfig $config,
+        TableQueryContext $queryContext,
+        array $exportColumns,
+        array $comparableExportColumns,
+        PeriodComparisonResolver $comparisonResolver,
+        string $scope,
+        array $rawIds,
+        array $excludedIds,
+        ?EloquentBuilder $query,
+        ?array $preloadedPageModels,
+        int $chunkSize,
+        Request $request,
+        ?callable $onChunkProcessed,
+        ?ExportRedactionPlan $redactionPlan,
+        ?ExportRedactionProfile $redactionProfile,
+        ?ExportFormattingContext $formattingContext,
+        ?SplQueue $formattingRowBuffer,
+        array $safeFormattingColumns,
+        ?array $dlpContext,
+    ): Generator {
+        $chunkStream = $customDataSource !== null
+            ? self::streamDataSourceModelChunks($customDataSource, $table, $config, $queryContext, $scope, $rawIds, $excludedIds, $chunkSize)
+            : self::streamEloquentModelChunks($query, $scope, $queryContext->state->page, $queryContext->state->perPage, $chunkSize, $preloadedPageModels, $table, $config, $queryContext, $request, $config->getPaginationMode());
+
+        $engine = new TableQueryEngine;
+        $rowKeyColumn = $config->getRowKey();
+
+        foreach ($chunkStream as $chunkModels) {
+            $chunkComparisons = $comparisonResolver->resolveForRowChunk(
+                $engine,
+                $queryContext,
+                $chunkModels,
+                $comparableExportColumns,
+                $customDataSource,
+            );
+
+            foreach ($chunkModels as $row) {
+                if ($formattingContext !== null && $formattingRowBuffer !== null && $dlpContext !== null) {
+                    self::enqueueFormattingSnapshot(
+                        $formattingRowBuffer,
+                        $row,
+                        $table,
+                        $exportColumns,
+                        $safeFormattingColumns,
+                        $formattingContext,
+                        $request,
+                        $redactionPlan,
+                        $dlpContext['sensitive_keys'],
+                        $dlpContext['sensitive_attributes'],
+                        $dlpContext['all_columns_by_key'],
+                        $dlpContext['visible_key_set'],
+                        $dlpContext['excluded_formula_set'],
+                        $dlpContext['allowed_formula_set'],
+                    );
+                }
+
+                $baseRow = self::extractRow($row, $exportColumns, $request, $redactionPlan, $redactionProfile);
+                $compCells = self::extractComparisonCellsForRow($row, $rowKeyColumn, $comparableExportColumns, $chunkComparisons);
+
+                yield [...$baseRow, ...$compCells];
+            }
+
+            if ($onChunkProcessed !== null) {
+                $onChunkProcessed(count($chunkModels));
+            }
+        }
+    }
+
+    /**
+     * @param  list<Column<mixed>>  $comparableExportColumns
+     * @param  array<string, array<string, array<string, mixed>>>  $chunkComparisons
+     * @return list<scalar|null>
+     */
+    private static function extractComparisonCellsForRow(
+        mixed $row,
+        string $rowKeyColumn,
+        array $comparableExportColumns,
+        array $chunkComparisons,
+    ): array {
+        $rawKey = data_get($row, $rowKeyColumn);
+        $rowKeyStr = (is_int($rawKey) || is_string($rawKey)) ? (string) $rawKey : '';
+        $rowComp = $rowKeyStr !== '' ? ($chunkComparisons[$rowKeyStr] ?? []) : [];
+        $cells = [];
+
+        foreach ($comparableExportColumns as $col) {
+            $metric = $rowComp[$col->getKey()] ?? null;
+
+            if (! is_array($metric)) {
+                $cells[] = null;
+                $cells[] = null;
+                $cells[] = null;
+
+                continue;
+            }
+
+            $prior = $metric['prior'] ?? null;
+            $delta = $metric['delta'] ?? null;
+
+            $cells[] = is_int($prior) || is_float($prior) ? $prior : null;
+            $cells[] = is_int($delta) || is_float($delta) ? $delta : null;
+            $cells[] = self::formatExportDeltaPercent($metric);
+        }
+
+        return $cells;
+    }
+
+    /**
+     * @param  array<string, mixed>  $metric
+     */
+    private static function formatExportDeltaPercent(array $metric): ?string
+    {
+        $status = (string) ($metric['status'] ?? '');
+
+        if ($status === 'new') {
+            return (string) trans('tabula::tabula.comparison.status_new');
+        }
+
+        if ($status === 'zero_baseline') {
+            return (string) trans('tabula::tabula.comparison.status_na');
+        }
+
+        if ($status === 'currency_mismatch') {
+            return (string) trans('tabula::tabula.comparison.status_currency_mismatch');
+        }
+
+        if ($status === 'missing_current' || ! isset($metric['delta_percent']) || ! is_numeric($metric['delta_percent'])) {
+            return null;
+        }
+
+        $pct = (float) $metric['delta_percent'];
+        $formatted = number_format(abs($pct), 1, '.', '');
+
+        if ($status === 'capped') {
+            return ($pct >= 0.0 ? '>+' : '<-').$formatted.'%';
+        }
+
+        $sign = $pct > 0.0 ? '+' : ($pct < 0.0 ? '-' : '');
+
+        return $sign.$formatted.'%';
     }
 }

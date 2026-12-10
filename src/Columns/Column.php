@@ -23,6 +23,7 @@ use ReflectionClass;
 use ReflectionMethod;
 use ReflectionNamedType;
 use ReflectionUnionType;
+use Tabula\Comparison\ColumnComparisonRule;
 use Tabula\Components\CellComponent;
 use Tabula\Components\Cells\ActionButtonCell;
 use Tabula\Components\Cells\AvatarCell;
@@ -33,11 +34,14 @@ use Tabula\Components\Cells\TextCell;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\CustomCell;
 use Tabula\Enums\Alignment;
+use Tabula\Enums\ComparisonFormat;
+use Tabula\Enums\ComparisonPolarity;
 use Tabula\Enums\NullsPosition;
 use Tabula\Enums\PinPosition;
 use Tabula\Enums\RedactionStrategy;
 use Tabula\Enums\WrapMode;
 use Tabula\Enums\XlsxMultiSelectMode;
+use Tabula\Enums\ZeroBaselineBehavior;
 use Tabula\Exceptions\InvalidEditableColumnException;
 use Tabula\Exports\ExportValueExtractor;
 use Tabula\Exports\XlsxChildSheet;
@@ -180,6 +184,10 @@ class Column
 
     protected ?bool $conditionallyFormattable = null;
 
+    protected ?ColumnComparisonRule $comparisonRule = null;
+
+    protected bool $comparisonExcluded = false;
+
     final protected function __construct(string $key, ?string $label = null)
     {
         $this->key = $key;
@@ -205,6 +213,10 @@ class Column
     {
         if ($component instanceof MaskedTextCell && $this->conditionallyFormattable === true) {
             throw new InvalidArgumentException("MaskedTextCell column [{$this->key}] cannot be opted into conditional formatting.");
+        }
+
+        if ($component instanceof MaskedTextCell && $this->comparisonRule !== null && $this->comparisonRule->isEnabled()) {
+            throw new InvalidArgumentException("MaskedTextCell column [{$this->key}] cannot be opted into period comparisons.");
         }
 
         $this->component = $component;
@@ -766,6 +778,59 @@ class Column
         }
 
         return true;
+    }
+
+    public function comparable(
+        bool|ColumnComparisonRule $enabled = true,
+        ComparisonPolarity|string|null $polarity = null,
+        ComparisonFormat|string|null $format = null,
+        ZeroBaselineBehavior|string|null $zeroBaseline = null,
+        ?bool $sparkline = null,
+        ?string $aggregate = null,
+    ): static {
+        $wantsEnabled = $enabled instanceof ColumnComparisonRule
+            ? $enabled->isEnabled()
+            : $enabled;
+
+        if ($wantsEnabled && $this->component instanceof MaskedTextCell) {
+            throw new InvalidArgumentException("MaskedTextCell column [{$this->key}] cannot be opted into period comparisons.");
+        }
+
+        if ($enabled === false) {
+            $this->comparisonRule = null;
+            $this->comparisonExcluded = true;
+
+            return $this;
+        }
+
+        if ($enabled instanceof ColumnComparisonRule) {
+            $this->comparisonRule = $enabled;
+            $this->comparisonExcluded = ! $enabled->isEnabled();
+
+            return $this;
+        }
+
+        $this->comparisonRule = ColumnComparisonRule::make(
+            enabled: true,
+            polarity: $polarity,
+            format: $format,
+            zeroBaseline: $zeroBaseline,
+            sparkline: $sparkline,
+            aggregate: $aggregate,
+        );
+        $this->comparisonExcluded = false;
+
+        return $this;
+    }
+
+    public function getComparisonRule(): ?ColumnComparisonRule
+    {
+        return $this->comparisonRule;
+    }
+
+    public function isComparisonExcluded(): bool
+    {
+        return $this->comparisonExcluded;
     }
 
     public function getKey(): string
@@ -1780,7 +1845,7 @@ class Column
             $this->component->interactions(),
         );
 
-        return [
+        $schema = [
             'key' => $this->key,
             'label' => $this->label,
             'description' => $this->description,
@@ -1810,5 +1875,11 @@ class Column
             ],
             'meta' => $this->meta,
         ];
+
+        if ($this->comparisonRule !== null && ! $this->isSensitive()) {
+            $schema['comparison'] = $this->comparisonRule->toSchema();
+        }
+
+        return $schema;
     }
 }
