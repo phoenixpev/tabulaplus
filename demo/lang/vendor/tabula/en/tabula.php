@@ -222,4 +222,9 @@ return [
         'close_modal' => 'Close dialog',
         'close_drawer' => 'Close detail drawer',
     ],
+
+    'ai' => [
+        'clarification_group_label' => 'Clarify your request',
+        'clarification_ready' => 'Clarification options available.',
+    ],
 ];

@@ -97,6 +97,20 @@ class AiConfig
 
     protected int $voiceMaxDurationSeconds = 30;
 
+    protected bool $unitGrounding = false;
+
+    protected bool $valueHints = false;
+
+    protected int $maxValueHints = 12;
+
+    protected int $valueHintCacheTtlSeconds = 900;
+
+    protected int $valueHintMinOccurrences = 2;
+
+    protected bool $clarificationChips = false;
+
+    protected float $clarificationConfidenceThreshold = 0.6;
+
     protected bool|Closure $authorize = true;
 
     protected bool $explicitAuthorize = false;
@@ -157,6 +171,12 @@ class AiConfig
     protected bool|Closure|null $authorizeDiagnostics = null;
 
     protected bool|Closure|null $authorizeChartComposer = null;
+
+    protected bool|Closure|null $authorizeUnitGrounding = null;
+
+    protected bool|Closure|null $authorizeValueHints = null;
+
+    protected bool|Closure|null $authorizeClarificationChips = null;
 
     /** @var list<ChartType> */
     protected array $chartTypes = [
@@ -556,6 +576,26 @@ class AiConfig
             if (is_bool($allowShared)) {
                 $this->allowSharedPrompts = $allowShared;
             }
+
+            $maxValueHints = $repo->get('tabula.ai.value_hints.max_values', 12);
+            if (is_numeric($maxValueHints)) {
+                $this->maxValueHints = max(1, min(20, (int) $maxValueHints));
+            }
+
+            $valueHintTtl = $repo->get('tabula.ai.value_hints.ttl_seconds', 900);
+            if (is_numeric($valueHintTtl)) {
+                $this->valueHintCacheTtlSeconds = max(0, min(86400, (int) $valueHintTtl));
+            }
+
+            $valueHintMinOcc = $repo->get('tabula.ai.value_hints.min_occurrences', 2);
+            if (is_numeric($valueHintMinOcc)) {
+                $this->valueHintMinOccurrences = max(1, min(5, (int) $valueHintMinOcc));
+            }
+
+            $clarificationThreshold = $repo->get('tabula.ai.clarification_chips.confidence_threshold', 0.6);
+            if (is_numeric($clarificationThreshold)) {
+                $this->clarificationConfidenceThreshold = max(0.0, min(1.0, (float) $clarificationThreshold));
+            }
         }
     }
 
@@ -922,6 +962,68 @@ class AiConfig
     public function voiceMaxDurationSeconds(int $seconds): static
     {
         $this->voiceMaxDurationSeconds = max(5, min(60, $seconds));
+
+        return $this;
+    }
+
+    public function unitGrounding(bool $enabled = true): static
+    {
+        $this->unitGrounding = $enabled;
+
+        return $this;
+    }
+
+    public function valueHints(
+        bool $enabled = true,
+        ?int $maxValues = null,
+        ?int $ttlSeconds = null,
+        ?int $minOccurrences = null,
+    ): static {
+        $this->valueHints = $enabled;
+
+        if ($maxValues !== null) {
+            $this->maxValueHints = max(1, min(20, $maxValues));
+        }
+
+        if ($ttlSeconds !== null) {
+            $this->valueHintCacheTtlSeconds = max(0, min(86400, $ttlSeconds));
+        }
+
+        if ($minOccurrences !== null) {
+            $this->valueHintMinOccurrences = max(1, min(5, $minOccurrences));
+        }
+
+        return $this;
+    }
+
+    public function clarificationChips(bool $enabled = true, ?float $confidenceThreshold = null): static
+    {
+        $this->clarificationChips = $enabled;
+
+        if ($confidenceThreshold !== null) {
+            $this->clarificationConfidenceThreshold = max(0.0, min(1.0, $confidenceThreshold));
+        }
+
+        return $this;
+    }
+
+    public function authorizeUnitGrounding(bool|Closure $callback): static
+    {
+        $this->authorizeUnitGrounding = $callback;
+
+        return $this;
+    }
+
+    public function authorizeValueHints(bool|Closure $callback): static
+    {
+        $this->authorizeValueHints = $callback;
+
+        return $this;
+    }
+
+    public function authorizeClarificationChips(bool|Closure $callback): static
+    {
+        $this->authorizeClarificationChips = $callback;
 
         return $this;
     }
@@ -2324,6 +2426,41 @@ class AiConfig
         return $this->voiceMaxDurationSeconds;
     }
 
+    public function allowsUnitGrounding(): bool
+    {
+        return $this->unitGrounding;
+    }
+
+    public function allowsValueHints(): bool
+    {
+        return $this->valueHints;
+    }
+
+    public function getMaxValueHints(): int
+    {
+        return $this->maxValueHints;
+    }
+
+    public function getValueHintCacheTtlSeconds(): int
+    {
+        return $this->valueHintCacheTtlSeconds;
+    }
+
+    public function getValueHintMinOccurrences(): int
+    {
+        return $this->valueHintMinOccurrences;
+    }
+
+    public function allowsClarificationChips(): bool
+    {
+        return $this->clarificationChips;
+    }
+
+    public function getClarificationConfidenceThreshold(): float
+    {
+        return $this->clarificationConfidenceThreshold;
+    }
+
     public function isCapabilityEnabled(string $capability): bool
     {
         return match ($capability) {
@@ -2348,6 +2485,9 @@ class AiConfig
             'approval_triage' => $this->approvalTriage,
             'diagnostics' => $this->diagnostics,
             'chart_composer' => $this->chartComposer,
+            'unit_grounding' => $this->unitGrounding,
+            'value_hints' => $this->valueHints,
+            'clarification_chips' => $this->clarificationChips,
             default => false,
         };
     }
@@ -2842,6 +2982,9 @@ class AiConfig
             'approval_triage' => $this->authorizeApprovalTriage,
             'diagnostics' => $this->authorizeDiagnostics,
             'chart_composer' => $this->authorizeChartComposer,
+            'unit_grounding' => $this->authorizeUnitGrounding,
+            'value_hints' => $this->authorizeValueHints,
+            'clarification_chips' => $this->authorizeClarificationChips,
             default => null,
         };
     }

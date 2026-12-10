@@ -170,6 +170,9 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_copyable_brief: false,
         ai_voice_input: false,
         ai_prompt_library: false,
+        ai_unit_grounding: false,
+        ai_value_hints: false,
+        ai_clarification_chips: false,
     }
 }
 
@@ -237,6 +240,10 @@ function createDefaultAiSchema(): TableAiSchema {
         multi_turn: false,
         max_turns: 0,
         row_drill_down: null,
+        unit_grounding: false,
+        value_hints: false,
+        clarification_chips: false,
+        clarification_confidence_threshold: 0.6,
     }
 }
 

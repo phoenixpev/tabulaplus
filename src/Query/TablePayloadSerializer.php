@@ -675,6 +675,9 @@ final class TablePayloadSerializer
                     'ai_copyable_brief' => false,
                     'ai_voice_input' => false,
                     'ai_prompt_library' => false,
+                    'ai_unit_grounding' => false,
+                    'ai_value_hints' => false,
+                    'ai_clarification_chips' => false,
                 ];
 
                 if (array_key_exists('formula_columns_manage', $schema['capabilities'])) {
@@ -1202,6 +1205,9 @@ final class TablePayloadSerializer
         $aiCopyableBriefEnabled = false;
         $aiVoiceInputEnabled = false;
         $aiPromptLibraryEnabled = false;
+        $aiUnitGroundingEnabled = false;
+        $aiValueHintsEnabled = false;
+        $aiClarificationChipsEnabled = false;
         $aiSchema = null;
 
         $formattingBridge = $this->formattingBridge ?? new ConditionalFormattingBridge;
@@ -1293,6 +1299,12 @@ final class TablePayloadSerializer
             $aiChartComposerEnabled = AiChartCapabilityGate::isEnabled($table, $config, $aiConfig, $request, $builder);
             $aiCopyableBriefEnabled = $aiSummarizeEnabled && $aiConfig->allowsCopyableBrief();
             $aiVoiceInputEnabled = $aiQueryEnabled && $aiConfig->allowsVoiceInput();
+            $aiUnitGroundingEnabled = $aiQueryEnabled && $aiConfig->allowsUnitGrounding()
+                && PolicyResolver::authorizeAi($aiConfig, 'unit_grounding', $table, $config, $request);
+            $aiValueHintsEnabled = $aiQueryEnabled && $aiConfig->allowsValueHints()
+                && PolicyResolver::authorizeAi($aiConfig, 'value_hints', $table, $config, $request);
+            $aiClarificationChipsEnabled = $aiQueryEnabled && $aiConfig->allowsClarificationChips()
+                && PolicyResolver::authorizeAi($aiConfig, 'clarification_chips', $table, $config, $request);
 
             $hasExpandableRow = $rowComponent instanceof ExpandableRow;
             $linkBusMode = $aiConfig->getRowDrillDownLinkBusMode();
@@ -1401,6 +1413,10 @@ final class TablePayloadSerializer
                     'multi_turn' => $aiMultiTurnEnabled,
                     'max_turns' => $aiMultiTurnEnabled ? $aiConfig->getMaxTurns() : 0,
                     'row_drill_down' => $rowDrillDownSchema,
+                    'unit_grounding' => $aiUnitGroundingEnabled,
+                    'value_hints' => $aiValueHintsEnabled,
+                    'clarification_chips' => $aiClarificationChipsEnabled,
+                    'clarification_confidence_threshold' => $aiConfig->getClarificationConfidenceThreshold(),
                 ];
 
                 if ($aiBatchEditsEnabled) {
@@ -1585,6 +1601,9 @@ final class TablePayloadSerializer
             'ai_copyable_brief' => $aiCopyableBriefEnabled,
             'ai_voice_input' => $aiVoiceInputEnabled,
             'ai_prompt_library' => $aiPromptLibraryEnabled,
+            'ai_unit_grounding' => $aiUnitGroundingEnabled,
+            'ai_value_hints' => $aiValueHintsEnabled,
+            'ai_clarification_chips' => $aiClarificationChipsEnabled,
         ];
 
         $formulasSchema = null;
