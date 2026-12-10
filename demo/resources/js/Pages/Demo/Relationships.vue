@@ -15,6 +15,7 @@ import type {
     RelationshipsNestedProductsTableCells,
     RelationshipsNotesTableCells,
     RelationshipsOrdersTableCells,
+    RelationshipsXlsxModesTableCells,
 } from '@/types/tabula'
 
 defineOptions({
@@ -25,9 +26,10 @@ type OrdersCells = TabulaCellRecord<RelationshipsOrdersTableCells>
 type NotesCells = TabulaCellRecord<RelationshipsNotesTableCells>
 type LabelsCells = TabulaCellRecord<RelationshipsLabelsTableCells>
 type NestedProductsCells = TabulaCellRecord<RelationshipsNestedProductsTableCells>
+type XlsxModesCells = TabulaCellRecord<RelationshipsXlsxModesTableCells>
 type AnyRelationshipPayload = TableInitialPayload<Record<string, unknown>>
 
-type RelationshipTabKey = 'orders' | 'notes' | 'labels' | 'nested'
+type RelationshipTabKey = 'orders' | 'notes' | 'labels' | 'nested' | 'xlsxModes'
 
 interface RelationshipTabMeta {
     key: RelationshipTabKey
@@ -89,7 +91,44 @@ const RELATIONSHIP_TABS: readonly RelationshipTabMeta[] = [
         ],
         lookupSheets: ['Ref_Categories', 'Ref_Subcategories'],
     },
+    {
+        key: 'xlsxModes',
+        label: 'XLSX Multi-Select (FEAT-11)',
+        badge: 'Slots · ChildSheet · Matrix',
+        summary:
+            'Switch between XlsxMultiSelectMode::Slots (Order Tags [1..5]), ChildSheet (Rel_OrderItems & Rel_OrderTags), Matrix (Matrix_Tags), and Delimited layouts with freezeHeaderRow(), autoFilter(), Ref_* lookup worksheets, and round-trip multi-sheet import.',
+        relations: [
+            'XlsxMultiSelectMode::Slots',
+            'XlsxChildSheet (Rel_OrderItems / Rel_OrderTags)',
+            'XlsxMultiSelectMode::Matrix (Matrix_Tags)',
+        ],
+        lookupSheets: ['Ref_Teams', 'Ref_Tags', 'Rel_OrderItems', 'Rel_OrderTags', 'Matrix_Tags'],
+    },
 ]
+
+const XLSX_LAYOUT_MODES = [
+    {
+        mode: 'slots',
+        title: 'Slots Layout',
+        api: 'XlsxMultiSelectMode::Slots / exportSlots(3, 5)',
+        description:
+            'Expands tags into Order Tags [1], Order Tags [2], Order Tags [3] columns with Ref_Tags OOXML dropdown validation per slot.',
+    },
+    {
+        mode: 'child_sheet',
+        title: 'ChildSheet Layout',
+        api: 'XlsxMultiSelectMode::ChildSheet / XlsxChildSheet',
+        description:
+            'Normalizes 1:N order items and M:N tags onto dedicated Rel_OrderItems and Rel_OrderTags worksheets linked by Order #.',
+    },
+    {
+        mode: 'matrix',
+        title: 'Matrix Layout',
+        api: 'XlsxMultiSelectMode::Matrix / exportMatrix()',
+        description:
+            'Builds a pivot Matrix_Tags worksheet with boolean membership indicators for each order and tag slug.',
+    },
+] as const
 
 const props = defineProps<{
     relationshipsOrdersTable: TableInitialPayload<OrdersCells>
@@ -99,6 +138,7 @@ const props = defineProps<{
     relationshipsNotesTable?: TableInitialPayload<NotesCells> | undefined
     relationshipsLabelsTable?: TableInitialPayload<LabelsCells> | undefined
     relationshipsNestedProductsTable?: TableInitialPayload<NestedProductsCells> | undefined
+    relationshipsXlsxModesTable?: TableInitialPayload<XlsxModesCells> | undefined
     transport?: TableTransport<any> | undefined
 }>()
 
@@ -119,6 +159,8 @@ const activePayload = computed<AnyRelationshipPayload | undefined>(() => {
             return props.labelsTable ?? props.relationshipsLabelsTable
         case 'nested':
             return props.nestedProductsTable ?? props.relationshipsNestedProductsTable
+        case 'xlsxModes':
+            return props.relationshipsXlsxModesTable
     }
 })
 
@@ -188,7 +230,7 @@ function onTabKeydown(event: KeyboardEvent, index: number): void {
                     M8 Relationships Showcase
                 </span>
                 <span class="text-xs font-medium text-slate-600">
-                    12 Relationship Types · 36 Live Columns · Multi-Sheet XLSX Ref_* Dropdowns · CSV &amp; XLSX Import
+                    12 Relationship Types · 42 Live Columns · Multi-Sheet XLSX Ref_* Dropdowns · Slots / ChildSheet / Matrix
                 </span>
             </div>
             <h1 class="text-2xl font-semibold tracking-tight text-slate-900">
@@ -197,7 +239,7 @@ function onTabKeydown(event: KeyboardEvent, index: number): void {
             <p class="max-w-3xl text-sm text-slate-600">
                 Explore three live column/cell examples for all 11 Eloquent relationship types plus nested
                 <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">categories → subcategories</code>
-                across four showcase tables, complete with multi-sheet
+                and <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">FEAT-11</code> XLSX multi-select layouts across five showcase tables, complete with multi-sheet
                 <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">.xlsx</code>
                 exports (<code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">Ref_*</code> lookup dropdowns) and round-trip CSV/XLSX imports.
             </p>
@@ -323,6 +365,29 @@ function onTabKeydown(event: KeyboardEvent, index: number): void {
                         </div>
                     </div>
                 </aside>
+
+                <section
+                    v-if="activeTab === 'xlsxModes'"
+                    data-testid="xlsx-modes-explainer"
+                    aria-label="XLSX multi-select worksheet layouts"
+                    class="grid grid-cols-1 gap-3 md:grid-cols-3"
+                >
+                    <article
+                        v-for="item in XLSX_LAYOUT_MODES"
+                        :key="item.mode"
+                        :data-xlsx-mode-card="item.mode"
+                        class="space-y-1.5 rounded-xl border border-slate-200 bg-white p-3.5 text-xs shadow-2xs"
+                    >
+                        <div class="flex flex-wrap items-center justify-between gap-1.5">
+                            <h2 class="font-semibold text-slate-900">{{ item.title }}</h2>
+                            <span class="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-800">
+                                {{ item.mode }}
+                            </span>
+                        </div>
+                        <code class="block font-mono text-[11px] text-slate-700">{{ item.api }}</code>
+                        <p class="text-slate-600">{{ item.description }}</p>
+                    </article>
+                </section>
 
                 <DataTable
                     v-if="activePayload"

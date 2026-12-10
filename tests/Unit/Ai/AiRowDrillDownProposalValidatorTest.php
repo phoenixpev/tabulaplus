@@ -499,10 +499,38 @@ final class AiRowDrillDownProposalValidatorTest extends TestCase
         $data = $recorded[0][0]->data();
         $systemText = (string) ($data['systemInstruction']['parts'][0]['text'] ?? '');
         $sentSchema = json_decode(json_encode($data['generationConfig']['responseJsonSchema'] ?? null, JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
-        $expectedSchema = json_decode(json_encode($schema->toOutputJsonSchema(), JSON_THROW_ON_ERROR), true, 512, JSON_THROW_ON_ERROR);
 
         $this->assertStringContainsString('Row drill-down & cross-table focus', $systemText);
         $this->assertStringContainsString('Grid-level query patching is disabled', $systemText);
-        $this->assertSame($expectedSchema, $sentSchema);
+        $this->assertSame(['type' => 'object'], $sentSchema['properties']['row_drill_down']['properties']['filter_state'] ?? null);
+        $this->assertSame(['type' => 'array'], $sentSchema['properties']['row_drill_down']['properties']['sort'] ?? null);
+        $this->assertSame(['line_items', null], $sentSchema['properties']['row_drill_down']['properties']['sub_table_key']['enum'] ?? null);
+
+        $stack = [$sentSchema];
+        while ($stack !== []) {
+            $node = array_pop($stack);
+            if (! is_array($node)) {
+                continue;
+            }
+            if (array_is_list($node)) {
+                foreach ($node as $item) {
+                    $stack[] = $item;
+                }
+
+                continue;
+            }
+            foreach (['maxLength', 'maxItems', 'minimum', 'maximum', 'format'] as $prunedKey) {
+                $this->assertArrayNotHasKey($prunedKey, $node);
+            }
+            foreach ($node as $key => $value) {
+                if ($key === 'properties' && is_array($value)) {
+                    foreach ($value as $propSchema) {
+                        $stack[] = $propSchema;
+                    }
+                } else {
+                    $stack[] = $value;
+                }
+            }
+        }
     }
 }

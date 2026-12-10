@@ -65,7 +65,7 @@ class DemoUnpaginatedShowcaseTest extends TestCase
                 ->assertOk()
                 ->assertInertia(function (Assert $page) use ($shouldExist, &$schema, &$stressSchema): void {
                     $page->component('Demo/Unpaginated', shouldExist: $shouldExist)
-                        ->has('demoNav', 18)
+                        ->has('demoNav', 21)
                         ->where('demoNav.16', [
                             'key' => 'unpaginated',
                             'label' => 'All Rows (No Pagination)',

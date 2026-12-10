@@ -136,23 +136,74 @@ final class GeminiAiFormattingDriverTest extends TestCase
         $this->assertSame(205, $response->usage?->totalTokens);
         $this->assertSame('gemini-3.5-flash-lite-001', $response->model);
 
-        Http::assertSent(static function (HttpClientRequest $sent) use ($request): bool {
+        Http::assertSent(function (HttpClientRequest $sent): bool {
             $data = $sent->data();
             $systemText = (string) ($data['systemInstruction']['parts'][0]['text'] ?? '');
             $userText = (string) ($data['contents'][0]['parts'][0]['text'] ?? '');
-            $expectedSchema = json_decode(
-                json_encode($request->schema->toOutputJsonSchema($request->maxProposedRules), JSON_THROW_ON_ERROR),
-                true,
-                512,
-                JSON_THROW_ON_ERROR,
-            );
+            $schema = $data['generationConfig']['responseJsonSchema'] ?? null;
 
-            return $sent->hasHeader('x-goog-api-key', 'secret-gemini-fmt-key')
-                && ! str_contains($sent->url(), 'key=')
-                && str_contains($systemText, 'conditional formatting rule author')
-                && ! str_contains($systemText, 'Highlight pending orders')
-                && str_contains($userText, 'Highlight pending orders')
-                && ($data['generationConfig']['responseJsonSchema'] ?? null) === $expectedSchema;
+            $this->assertTrue($sent->hasHeader('x-goog-api-key', 'secret-gemini-fmt-key'));
+            $this->assertStringNotContainsString('key=', $sent->url());
+            $this->assertStringContainsString('conditional formatting rule author', $systemText);
+            $this->assertStringNotContainsString('Highlight pending orders', $systemText);
+            $this->assertStringContainsString('Highlight pending orders', $userText);
+            $this->assertIsArray($schema);
+            $this->assertSame(['explanation', 'proposed_rules', 'confidence', 'ambiguities'], $schema['required'] ?? null);
+
+            $ruleProps = $schema['properties']['proposed_rules']['items']['properties'] ?? [];
+            $this->assertSame(['type' => ['string', 'null']], $ruleProps['target_column'] ?? null);
+            $this->assertSame(['cell', 'row'], $ruleProps['scope']['enum'] ?? null);
+
+            $condition = $ruleProps['condition'] ?? [];
+            $this->assertSame(['combinator', 'rules'], $condition['required'] ?? null);
+            $this->assertSame(['and', 'or'], $condition['properties']['combinator']['enum'] ?? null);
+
+            $condItemProps = $condition['properties']['rules']['items']['properties'] ?? [];
+            $this->assertSame(
+                ['field', 'operator', 'value_type', 'value', 'compare_column', 'combinator', 'rules'],
+                array_keys($condItemProps),
+            );
+            $this->assertSame(['type' => 'string'], $condItemProps['field'] ?? null);
+            $this->assertSame(['type' => 'string'], $condItemProps['operator'] ?? null);
+            $this->assertSame(['literal', 'column'], $condItemProps['value_type']['enum'] ?? null);
+            $this->assertSame(['type' => ['string', 'null']], $condItemProps['compare_column'] ?? null);
+
+            $styleProps = $ruleProps['style']['properties'] ?? [];
+            $this->assertSame(['success', 'info', 'warning', 'danger', 'neutral', 'muted', null], $styleProps['tone']['enum'] ?? null);
+            $this->assertSame(['emerald', 'sky', 'amber', 'rose', 'indigo', 'violet', 'teal', 'slate', null], $styleProps['palette']['enum'] ?? null);
+            $this->assertSame(['subtle', 'tinted', 'border_start'], $styleProps['emphasis']['enum'] ?? null);
+            $this->assertSame(['normal', 'medium', 'semibold', 'bold', null], $styleProps['font_weight']['enum'] ?? null);
+            $this->assertSame(['none', 'line_through', 'underline', null], $styleProps['text_decoration']['enum'] ?? null);
+            $this->assertSame(['dot', 'icon', 'badge'], $styleProps['indicator']['properties']['type']['enum'] ?? null);
+
+            $stack = [$schema];
+            while ($stack !== []) {
+                $node = array_pop($stack);
+                if (! is_array($node)) {
+                    continue;
+                }
+                if (array_is_list($node)) {
+                    foreach ($node as $item) {
+                        $stack[] = $item;
+                    }
+
+                    continue;
+                }
+                foreach (['minItems', 'maxItems', 'minLength', 'maxLength', 'minimum', 'maximum', 'anyOf', 'oneOf'] as $prunedKey) {
+                    $this->assertArrayNotHasKey($prunedKey, $node);
+                }
+                foreach ($node as $key => $value) {
+                    if ($key === 'properties' && is_array($value)) {
+                        foreach ($value as $propSchema) {
+                            $stack[] = $propSchema;
+                        }
+                    } else {
+                        $stack[] = $value;
+                    }
+                }
+            }
+
+            return true;
         });
     }
 
@@ -208,6 +259,108 @@ final class GeminiAiFormattingDriverTest extends TestCase
             $this->assertSame(502, $e->httpStatus);
             $this->assertStringNotContainsString($secretKey, (string) $e->detail);
         }
+    }
+
+    public function test_formatting_schema_simplifies_depth_1_depth_3_and_empty_fields_safely(): void
+    {
+        Http::fake([
+            '*' => Http::response([
+                'candidates' => [[
+                    'finishReason' => 'STOP',
+                    'content' => ['parts' => [[
+                        'text' => json_encode([
+                            'explanation' => 'No rules.',
+                            'proposed_rules' => [],
+                            'confidence' => 0.9,
+                            'ambiguities' => [],
+                        ], JSON_THROW_ON_ERROR),
+                    ]]],
+                ]],
+            ], 200),
+        ]);
+
+        $driver = new GeminiAiDriver(apiKey: 'secret-fmt-depth-key');
+
+        // 1. Depth 1 (no anyOf in DTO schema) with cell scope & column comparison enabled.
+        $depth1Schema = new AiFormattingSchema(
+            tableName: 'orders',
+            locale: 'en',
+            timezone: 'UTC',
+            currentDate: '2026-12-09',
+            fields: [
+                ['key' => 'status', 'label' => 'Status', 'type' => 'enum', 'operators' => ['equals'], 'column_compare_operators' => ['equals']],
+            ],
+            allowRowScope: true,
+            allowCellScope: true,
+            allowColumnComparison: true,
+            maxConditionDepth: 1,
+            maxPredicatesPerRule: 5,
+            schemaHash: 'fmt_d1',
+        );
+
+        // 2. Depth 3 (nested 3-level anyOf in DTO schema).
+        $depth3Schema = new AiFormattingSchema(
+            tableName: 'orders',
+            locale: 'en',
+            timezone: 'UTC',
+            currentDate: '2026-12-09',
+            fields: [
+                ['key' => 'status', 'label' => 'Status', 'type' => 'enum', 'operators' => ['equals'], 'column_compare_operators' => ['equals']],
+                ['key' => 'amount_cents', 'label' => 'Amount', 'type' => 'number', 'operators' => ['gt'], 'column_compare_operators' => ['gt']],
+            ],
+            allowRowScope: true,
+            allowCellScope: true,
+            allowColumnComparison: true,
+            maxConditionDepth: 3,
+            maxPredicatesPerRule: 20,
+            schemaHash: 'fmt_d3',
+        );
+
+        // 3. Empty fields even with cell scope & column comparison enabled -> target_column/compare_column stay null.
+        $emptyFieldsSchema = new AiFormattingSchema(
+            tableName: 'orders',
+            locale: 'en',
+            timezone: 'UTC',
+            currentDate: '2026-12-09',
+            fields: [],
+            allowRowScope: true,
+            allowCellScope: true,
+            allowColumnComparison: true,
+            maxConditionDepth: 2,
+            maxPredicatesPerRule: 5,
+            schemaHash: 'fmt_empty',
+        );
+
+        foreach ([$depth1Schema, $depth3Schema, $emptyFieldsSchema] as $schema) {
+            $driver->proposeFormattingRules(new AiFormattingRequest(
+                tableName: 'orders',
+                prompt: 'Highlight high orders',
+                schema: $schema,
+                existingRules: [],
+                mergeMode: 'merge',
+                maxProposedRules: 5,
+                maxOutputTokens: 1024,
+            ));
+        }
+
+        $recorded = Http::recorded();
+        $this->assertCount(3, $recorded);
+
+        foreach ([0, 1] as $idx) {
+            $sentSchema = $recorded[$idx][0]->data()['generationConfig']['responseJsonSchema'] ?? [];
+            $ruleProps = $sentSchema['properties']['proposed_rules']['items']['properties'] ?? [];
+            $this->assertSame(['type' => ['string', 'null']], $ruleProps['target_column'] ?? null);
+            $condItemProps = $ruleProps['condition']['properties']['rules']['items']['properties'] ?? [];
+            $this->assertSame(['literal', 'column'], $condItemProps['value_type']['enum'] ?? null);
+            $this->assertSame(['type' => ['string', 'null']], $condItemProps['compare_column'] ?? null);
+            $this->assertArrayNotHasKey('anyOf', $ruleProps['condition']['properties']['rules']['items'] ?? []);
+            $this->assertArrayNotHasKey('maxItems', $sentSchema['properties']['proposed_rules'] ?? []);
+            $this->assertArrayNotHasKey('minItems', $ruleProps['condition']['properties']['rules'] ?? []);
+        }
+
+        $emptyRuleProps = $recorded[2][0]->data()['generationConfig']['responseJsonSchema']['properties']['proposed_rules']['items']['properties'] ?? [];
+        $this->assertSame(['type' => 'null'], $emptyRuleProps['target_column'] ?? null);
+        $this->assertSame(['type' => 'null'], $emptyRuleProps['condition']['properties']['rules']['items']['properties']['compare_column'] ?? null);
     }
 
     private function makeRequest(): AiFormattingRequest

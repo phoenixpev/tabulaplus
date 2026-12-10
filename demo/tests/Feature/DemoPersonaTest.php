@@ -32,7 +32,7 @@ class DemoPersonaTest extends TestCase
                     'name' => 'Guest Visitor',
                     'email' => null,
                 ])
-                ->has('demoNav', 18)
+                ->has('demoNav', 21)
                 ->where('demoNav.0', [
                     'key' => 'orders',
                     'label' => 'Core Orders',
@@ -144,6 +144,33 @@ class DemoPersonaTest extends TestCase
                     'href' => '/demo/ai-assistant',
                     'milestone' => 'AI',
                     'description' => 'NL Query, Executive Summary, Import Assist & Command Palette',
+                    'status' => 'live',
+                    'active' => false,
+                ])
+                ->where('demoNav.18', [
+                    'key' => 'governance',
+                    'label' => 'Governance & Approvals',
+                    'href' => '/demo/governance',
+                    'milestone' => 'GOV',
+                    'description' => 'Export DLP Governance, Bulk Dry-Run Impact & Multi-Stage Approvals',
+                    'status' => 'live',
+                    'active' => false,
+                ])
+                ->where('demoNav.19', [
+                    'key' => 'automation-and-schema',
+                    'label' => 'Automation & Schema',
+                    'href' => '/demo/automation-and-schema',
+                    'milestone' => 'AUTO',
+                    'description' => 'Self-Service Schedules, Threshold Alerts, Formatting & Custom Schema',
+                    'status' => 'live',
+                    'active' => false,
+                ])
+                ->where('demoNav.20', [
+                    'key' => 'planning',
+                    'label' => 'TreeGrid & Gantt',
+                    'href' => '/demo/planning',
+                    'milestone' => 'PLAN',
+                    'description' => 'Hierarchical TreeGrid Rollups & Interactive Resource Gantt Planning',
                     'status' => 'live',
                     'active' => false,
                 ])
@@ -381,6 +408,36 @@ class DemoPersonaTest extends TestCase
                 ->where('demoNav.16.active', false)
                 ->where('demoNav.17.status', 'live')
                 ->where('demoNav.17.active', true)
+                ->where('demoNav.18.active', false)
+            );
+
+        $this->get('/demo/governance')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Governance', shouldExist: is_file(resource_path('js/Pages/Demo/Governance.vue')))
+                ->where('demoNav.17.active', false)
+                ->where('demoNav.18.status', 'live')
+                ->where('demoNav.18.active', true)
+                ->where('demoNav.19.active', false)
+            );
+
+        $this->get('/demo/automation-and-schema')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/AutomationAndSchema', shouldExist: is_file(resource_path('js/Pages/Demo/AutomationAndSchema.vue')))
+                ->where('demoNav.18.active', false)
+                ->where('demoNav.19.status', 'live')
+                ->where('demoNav.19.active', true)
+                ->where('demoNav.20.active', false)
+            );
+
+        $this->get('/demo/planning')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Planning', shouldExist: is_file(resource_path('js/Pages/Demo/Planning.vue')))
+                ->where('demoNav.19.active', false)
+                ->where('demoNav.20.status', 'live')
+                ->where('demoNav.20.active', true)
             );
     }
 }

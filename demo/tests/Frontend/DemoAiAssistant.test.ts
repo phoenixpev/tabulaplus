@@ -10,10 +10,30 @@ import {
     createTableRow,
 } from '@tabula/testing'
 import AiAssistantPage from '@/Pages/Demo/AiAssistant.vue'
-import { DEMO_THEME_PRESETS, type TabulaCellRecord } from '@/types/demo'
+import {
+    DEMO_THEME_PRESETS,
+    type DemoAiTokenUsageSummary,
+    type DemoPersonaRole,
+    type DemoSharedPageProps,
+    type TabulaCellRecord,
+} from '@/types/demo'
 import type { AiAssistantShowcaseTableCells } from '@/types/tabula'
 
 type AiAssistantCells = TabulaCellRecord<AiAssistantShowcaseTableCells>
+
+const inertiaMocks = vi.hoisted(() => ({
+    page: {
+        url: '/demo/ai-assistant',
+        props: {
+            appName: 'Tabula Showcase',
+            demoPersona: {
+                role: 'admin' as DemoPersonaRole,
+                name: 'Admin User',
+                email: 'admin@tabula.test',
+            },
+        } as DemoSharedPageProps,
+    },
+}))
 
 vi.mock('@inertiajs/vue3', () => ({
     Head: defineComponent({
@@ -28,6 +48,7 @@ vi.mock('@inertiajs/vue3', () => ({
             return () => null
         },
     }),
+    usePage: () => inertiaMocks.page,
     router: {
         post: vi.fn(),
         get: vi.fn(),
@@ -52,7 +73,10 @@ function makeOrderRow(id: number): TableRow<AiAssistantCells> {
                 currency: 'USD',
                 amount_cents: 65000,
                 items_count: 3,
+                notes: 'Priority review',
                 ordered_at: '2026-12-01T10:00:00Z',
+                unit_ticket_usd: '$216.67',
+                margin_estimate: '$182.00',
             },
         },
         id - 1,
@@ -63,6 +87,7 @@ function makeAiPayload(
     options: {
         examplePrompts?: string[]
         omitAiSchema?: boolean
+        allExtensions?: boolean
     } = {},
 ): TableInitialPayload<AiAssistantCells> {
     return createTablePayload<AiAssistantCells>({
@@ -89,6 +114,50 @@ function makeAiPayload(
                           'Completed software orders from last 30 days grouped by currency',
                       ],
                       allow_row_sample: false,
+                      ...(options.allExtensions
+                          ? {
+                                column_visibility: true,
+                                pin_rows: true,
+                                actions: true,
+                                bulk_actions: true,
+                                batch_edits: true,
+                                conditional_formatting: true,
+                                saved_views: true,
+                                formula_columns: true,
+                                export_prefill: true,
+                                schedule_prefill: true,
+                                alert_prefill: true,
+                                quick_create: true,
+                                compare_rows: true,
+                                view_navigation: true,
+                                multi_turn: true,
+                                outlier_investigation: true,
+                                column_layout: true,
+                                row_drill_down: {
+                                    enabled: true,
+                                    can_open_detail: true,
+                                    link_bus_mode: 'enabled' as const,
+                                    presentation: 'inline' as const,
+                                    detail_tabs: [{ key: 'overview', label: 'Overview' }],
+                                    sub_tables: [{ key: 'items', label: 'Items' }],
+                                    linked_tables: [],
+                                },
+                                approval_triage: true,
+                                diagnostics: true,
+                                what_if_simulation: true,
+                                copyable_brief: true,
+                                prompt_library: {
+                                    enabled: true,
+                                    can_save: true,
+                                    can_share: true,
+                                    max_saved_prompts: 25,
+                                    code_prompt_count: 2,
+                                },
+                                chart_composer: true,
+                                multi_language: true,
+                                voice_input: true,
+                            }
+                          : {}),
                   },
             capabilities: {
                 ai_query: true,
@@ -155,7 +224,10 @@ function makeAiPayload(
     })
 }
 
-function mountAiAssistantPage(payload = makeAiPayload()) {
+function mountAiAssistantPage(
+    payload = makeAiPayload(),
+    aiTokenUsageSummary?: DemoAiTokenUsageSummary,
+) {
     const queryClient = new QueryClient({
         defaultOptions: {
             queries: {
@@ -170,6 +242,7 @@ function mountAiAssistantPage(payload = makeAiPayload()) {
     return mount(AiAssistantPage, {
         props: {
             aiAssistantTable: payload,
+            ...(aiTokenUsageSummary !== undefined ? { aiTokenUsageSummary } : {}),
             transport: createMockTransport<TableRow<AiAssistantCells>>(),
         },
         global: {
@@ -319,6 +392,189 @@ describe('Demo/AiAssistant.vue', () => {
             expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-csv')
         } finally {
             wrapper.unmount()
+        }
+    })
+
+    it('renders 24 AI capabilities explorer, live token budget metering, RTL/voice guide, and cleans up capability/locale timers', async () => {
+        const writeText = vi.fn().mockResolvedValue(undefined)
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText },
+        })
+        vi.useFakeTimers()
+
+        const tokenUsage: DemoAiTokenUsageSummary = {
+            enabled: true,
+            tenant_scope: 'team:1',
+            user_daily_limit: 250000,
+            user_daily_used: 14250,
+            tenant_daily_limit: 1000000,
+            tenant_daily_used: 38900,
+            request_count: 24,
+            warning_threshold_percent: 80,
+        }
+
+        const wrapper = mountAiAssistantPage(makeAiPayload({ allExtensions: true }), tokenUsage)
+        await flushPromises()
+
+        try {
+            const budgetPanel = wrapper.get('[data-testid="ai-token-budget-panel"]')
+            expect(budgetPanel.text()).toContain('team:1')
+            expect(budgetPanel.text()).toContain('14,250 / 250,000')
+            expect(budgetPanel.text()).toContain('38,900 / 1,000,000')
+            expect(budgetPanel.text()).toContain('24')
+
+            const matrix = wrapper.get('[data-testid="ai-capability-matrix"]')
+            expect(matrix.findAll('[data-ai-capability]')).toHaveLength(24)
+            expect(matrix.text()).toContain('24 of 24 extensions active')
+
+            await matrix.get('button[data-ai-cap-group="insights"]').trigger('click')
+            expect(matrix.findAll('[data-ai-capability]')).toHaveLength(5)
+            expect(matrix.find('[data-ai-capability="FEAT-29"]').exists()).toBe(true)
+
+            const copyWhatIf = matrix.get('[data-testid="copy-capability-prompt-FEAT-29"]')
+            await copyWhatIf.trigger('click')
+            await flushPromises()
+            expect(copyWhatIf.text()).toBe('Copied')
+
+            const localeGuide = wrapper.get('[data-testid="ai-multilang-voice-guide"]')
+            expect(localeGuide.text()).toContain('اعرض الطلبات المعلقة')
+            expect(localeGuide.text()).toContain('FEAT-34')
+
+            const localePromptAttrs = localeGuide.findAll('p[lang]').map((el) => ({
+                lang: el.attributes('lang'),
+                dir: el.attributes('dir'),
+            }))
+            expect(localePromptAttrs).toEqual([
+                { lang: 'ar', dir: 'rtl' },
+                { lang: 'es', dir: 'ltr' },
+                { lang: 'fr', dir: 'ltr' },
+                { lang: 'de', dir: 'ltr' },
+            ])
+
+            await matrix.get('button[data-ai-cap-group="experience"]').trigger('click')
+            const feat33Arabic = matrix.get('[data-ai-capability="FEAT-33"] span[lang="ar"]')
+            expect(feat33Arabic.attributes('dir')).toBe('rtl')
+            expect(feat33Arabic.text()).toContain('اعرض الطلبات المعلقة')
+            expect(matrix.find('[data-ai-capability="FEAT-31"] span[lang]').exists()).toBe(false)
+
+            await localeGuide.get('button[data-copy-locale="ar"]').trigger('click')
+            await flushPromises()
+            expect(writeText).toHaveBeenCalledWith(expect.stringContaining('اعرض الطلبات المعلقة'))
+        } finally {
+            wrapper.unmount()
+            expect(vi.getTimerCount()).toBe(0)
+        }
+    })
+
+    it('handles token budget threshold warnings, >100% clamping, zero-limit safety, and omitted summary', async () => {
+        const highUsage: DemoAiTokenUsageSummary = {
+            enabled: true,
+            tenant_scope: 'team:2',
+            user_daily_limit: 0,
+            user_daily_used: 500,
+            tenant_daily_limit: 1000,
+            tenant_daily_used: 1400,
+            request_count: 99,
+            warning_threshold_percent: 75,
+        }
+
+        const highWrapper = mountAiAssistantPage(makeAiPayload({ allExtensions: true }), highUsage)
+        await flushPromises()
+
+        try {
+            const panel = highWrapper.get('[data-testid="ai-token-budget-panel"]')
+            expect(panel.html()).toContain('bg-amber-50')
+            expect(panel.text()).toContain('Warning threshold: 75%')
+            expect(panel.text()).toContain('500 / 0 (0%)')
+            expect(panel.text()).toContain('1,400 / 1,000 (100%)')
+            expect(panel.html()).not.toContain('NaN%')
+            expect(panel.html()).not.toContain('Infinity%')
+        } finally {
+            highWrapper.unmount()
+        }
+
+        // Omitting aiTokenUsageSummary hides panel and marks FEAT-35 inactive (23 of 24)
+        const noBudgetWrapper = mountAiAssistantPage(makeAiPayload({ allExtensions: true }))
+        await flushPromises()
+        try {
+            expect(noBudgetWrapper.find('[data-testid="ai-token-budget-panel"]').exists()).toBe(false)
+            expect(noBudgetWrapper.get('[data-testid="ai-capability-matrix"]').text()).toContain(
+                '23 of 24 extensions active',
+            )
+            expect(
+                noBudgetWrapper.get('[data-ai-capability="FEAT-35"]').text(),
+            ).toContain('Schema Off')
+        } finally {
+            noBudgetWrapper.unmount()
+        }
+    })
+
+    it('partitions all 24 AI extensions across 5 groups, displays Manager+/Sign-In/Schema Off badges, detects SpeechRecognition, and catches clipboard rejection', async () => {
+        const writeText = vi.fn().mockRejectedValue(new Error('Clipboard blocked by policy'))
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText },
+        })
+        vi.stubGlobal('SpeechRecognition', function MockSpeechRecognition() {})
+        vi.useFakeTimers()
+
+        const payload = makeAiPayload({ allExtensions: true })
+        if (payload.schema.ai) {
+            payload.schema.ai.actions = false
+            payload.schema.ai.bulk_actions = false
+            payload.schema.ai.saved_views = false
+            payload.schema.ai.column_visibility = false
+        }
+
+        const tokenUsage: DemoAiTokenUsageSummary = {
+            enabled: true,
+            tenant_scope: 'team:1',
+            user_daily_limit: 250000,
+            user_daily_used: 1000,
+            tenant_daily_limit: 1000000,
+            tenant_daily_used: 1000,
+            request_count: 1,
+            warning_threshold_percent: 80,
+        }
+
+        const wrapper = mountAiAssistantPage(payload, tokenUsage)
+        await flushPromises()
+
+        try {
+            const matrix = wrapper.get('[data-testid="ai-capability-matrix"]')
+            const seenCodes = new Set<string>()
+            for (const group of ['layout', 'mutations', 'authoring', 'insights', 'experience'] as const) {
+                await matrix.get(`button[data-ai-cap-group="${group}"]`).trigger('click')
+                const cards = matrix.findAll('[data-ai-capability]')
+                expect(cards.length).toBeGreaterThan(0)
+                for (const card of cards) {
+                    const code = card.attributes('data-ai-capability')
+                    if (code) {
+                        seenCodes.add(code)
+                    }
+                }
+            }
+            expect(seenCodes.size).toBe(24)
+
+            await matrix.get('button[data-ai-cap-group="all"]').trigger('click')
+            expect(matrix.get('[data-ai-capability="FEAT-14"]').text()).toContain('Manager+')
+            expect(matrix.get('[data-ai-capability="FEAT-17"]').text()).toContain('Sign-In')
+            expect(matrix.get('[data-ai-capability="FEAT-12"]').text()).toContain('Schema Off')
+
+            expect(wrapper.get('[data-testid="ai-multilang-voice-guide"]').text()).toContain(
+                'Supported in this browser',
+            )
+
+            await wrapper.get('[data-testid="copy-example-prompt-0"]').trigger('click')
+            await flushPromises()
+            expect(wrapper.get('[data-testid="ai-helper-notice"]').text()).toContain(
+                'Clipboard write permission was denied.',
+            )
+        } finally {
+            vi.unstubAllGlobals()
+            wrapper.unmount()
+            expect(vi.getTimerCount()).toBe(0)
         }
     })
 })

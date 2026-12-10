@@ -60,7 +60,7 @@ class DemoEnterpriseShowcaseTest extends TestCase
             ->assertOk()
             ->assertInertia(function (Assert $page) use ($shouldExist, &$props): void {
                 $page->component('Demo/Enterprise', shouldExist: $shouldExist)
-                    ->has('demoNav', 18)
+                    ->has('demoNav', 21)
                     ->where('demoNav.12', [
                         'key' => 'enterprise',
                         'label' => 'Enterprise & Policy',
@@ -88,7 +88,8 @@ class DemoEnterpriseShowcaseTest extends TestCase
                         'throttle' => '120,1',
                     ])
                     ->has('policyMatrix', 4)
-                    ->has('cliCommands', 12)
+                    ->has('cliCommands', 15)
+                    ->has('generatorExamples', 2)
                     ->where('policyTable.schema.name', 'policy_orders')
                     ->where('policyTable.schema.url_param_prefix', 'ent_policy')
                     ->where('policyTable.schema.inertia_prop', 'policyTable')
@@ -153,10 +154,13 @@ class DemoEnterpriseShowcaseTest extends TestCase
         $this->assertContains('auto_columns_orders', $eventTables);
 
         $commandNames = array_column($props['cliCommands'], 'command');
-        $this->assertCount(12, $commandNames);
+        $this->assertCount(15, $commandNames);
         $this->assertContains('tabula:doctor', $commandNames);
         $this->assertContains('tabula:types', $commandNames);
         $this->assertContains('tabula:run-scheduled-exports', $commandNames);
+        $this->assertContains('tabula:generate', $commandNames);
+        $this->assertContains('tabula:run-alerts', $commandNames);
+        $this->assertContains('tabula:approvals:check-sla', $commandNames);
     }
 
     public function test_order_policy_enforces_exact_role_permissions_across_guest_viewer_manager_and_admin(): void
@@ -713,5 +717,67 @@ class DemoEnterpriseShowcaseTest extends TestCase
         $this->assertSame('[REDACTED]', $actionEvent['details']['nested']['tax-id']);
         $this->assertSame('[REDACTED]', $actionEvent['details']['nested']['deep']['client_secret']);
         $this->assertSame('[REDACTED]', $actionEvent['details']['nested']['deep']['api_token']);
+    }
+
+    public function test_feat10_artisan_schema_scaffolding_commands_run_cleanly_in_dry_run_and_expose_15_cli_commands(): void
+    {
+        $this->seed(DemoShowcaseSeeder::class);
+
+        $props = [];
+        $this->get('/demo/enterprise')
+            ->assertOk()
+            ->assertInertia(function (Assert $page) use (&$props): void {
+                $page->has('cliCommands', 15)
+                    ->has('generatorExamples', 2);
+                $props = $page->toArray()['props'];
+            });
+
+        $commandNames = array_column($props['cliCommands'], 'command');
+        $this->assertCount(15, array_unique($commandNames));
+        $this->assertContains('tabula:generate', $commandNames);
+        $this->assertContains('make:table', $commandNames);
+        $this->assertContains('tabula:run-alerts', $commandNames);
+        $this->assertContains('tabula:approvals:check-sla', $commandNames);
+
+        $makeTableRef = collect($props['cliCommands'])->firstWhere('command', 'make:table');
+        $this->assertIsArray($makeTableRef);
+        $this->assertStringContainsString('--table=', (string) ($makeTableRef['signature'] ?? ''));
+        $this->assertStringContainsString('--from-table=', (string) ($makeTableRef['signature'] ?? ''));
+
+        // Execute live dry-run schema introspection against SQLite without touching app/Tables
+        $generatedDryRunTarget = app_path('Tables/DryRunOrdersGeneratedTable.php');
+        $makeTableDryRunTarget = app_path('Tables/DryRunPlanningPreviewTable.php');
+        $this->assertFileDoesNotExist($generatedDryRunTarget);
+        $this->assertFileDoesNotExist($makeTableDryRunTarget);
+
+        $this->artisan('tabula:generate', [
+            'table' => 'orders',
+            '--name' => 'DryRunOrdersGeneratedTable',
+            '--with-relations' => true,
+            '--with-filters' => true,
+            '--with-actions' => true,
+            '--dry-run' => true,
+        ])->assertSuccessful();
+
+        $this->assertFileDoesNotExist($generatedDryRunTarget);
+
+        $this->artisan('make:table', [
+            'name' => 'DryRunPlanningPreviewTable',
+            '--table' => 'demo_planning_tasks',
+            '--with-relations' => true,
+            '--dry-run' => true,
+        ])->assertSuccessful();
+
+        $this->assertFileDoesNotExist($makeTableDryRunTarget);
+
+        // Adversarial boundary: nonexistent database table fails cleanly without generating files
+        $this->artisan('tabula:generate', [
+            'table' => 'nonexistent_schema_table_xyz',
+            '--dry-run' => true,
+        ])->assertFailed();
+
+        // Governance & Alert artisan commands execute cleanly
+        $this->artisan('tabula:approvals:check-sla')->assertSuccessful();
+        $this->artisan('tabula:run-alerts', ['--dry-run' => true])->assertSuccessful();
     }
 }

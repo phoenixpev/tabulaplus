@@ -1,7 +1,21 @@
 import type { PageProps } from '@inertiajs/core'
-import type { DataTableUiClasses } from '@tabula'
+import type { DataTableUiClasses, TableInitialPayload, TableRow, TableTransport } from '@tabula'
 import type { CountStrategy, TransportMode } from '@tabula/headless'
 import type { OrderCategory, OrderStatus } from '@/types/orders'
+import type {
+    AiAssistantShowcaseTableCells,
+    AutoColumnsOrdersTableCells,
+    AutomationAndSchemaOrdersTableCells,
+    GovernanceApprovalsTableCells,
+    GovernanceOrdersTableCells,
+    PlanningWbsTableCells,
+    PolicyOrdersTableCells,
+    RelationshipsLabelsTableCells,
+    RelationshipsNestedProductsTableCells,
+    RelationshipsNotesTableCells,
+    RelationshipsOrdersTableCells,
+    RelationshipsXlsxModesTableCells,
+} from '@/types/tabula'
 
 /**
  * Mapped object alias preserving exact properties of generated `tabula.d.ts` cell interfaces
@@ -137,6 +151,9 @@ export type DemoPageKey =
     | 'infiniteScroll'
     | 'unpaginated'
     | 'aiAssistant'
+    | 'governance'
+    | 'automationAndSchema'
+    | 'planning'
 
 export type UnpaginatedTabKey = 'orders' | 'stress'
 export type UnpaginatedSliceSize = 500 | 1000 | 2500 | 5000
@@ -453,6 +470,165 @@ export interface DemoGuardrailsConfig {
     throttle: string
 }
 
+export interface DemoGeneratorExample {
+    title: string
+    command: string
+    summary: string
+    generated_snippet: string
+}
+
+export interface DemoExportAuditItem {
+    id: string
+    table_name: string
+    actor_id: string
+    format: string
+    status: string
+    row_count: number
+    redaction_profile: string | null
+    redacted_columns: string[]
+    reason_code: string | null
+    reason_note: string | null
+    approval_status: string
+    created_at: string | null
+}
+
+export interface DemoExportApprovalItem {
+    id: string
+    table_name: string
+    owner_id: string
+    status: string
+    row_count: number
+    format: string
+    reason_code: string | null
+    reason_note: string | null
+    decided_by: string | null
+    decision_note: string | null
+    decided_at: string | null
+    expires_at: string
+    created_at: string | null
+}
+
+export interface DemoApprovalQueueItem {
+    id: string
+    chain_key: string
+    subject_type: string
+    subject_id: string
+    status: string
+    current_stage_key: string | null
+    submitted_by_label: string | null
+    submission_note: string | null
+    stage_due_at: string | null
+    steps_count: number
+    latest_decision: string | null
+    created_at: string | null
+}
+
+export interface DemoGovernanceTelemetry {
+    export_audits: DemoExportAuditItem[]
+    export_approvals: DemoExportApprovalItem[]
+    approval_requests: DemoApprovalQueueItem[]
+    quota_events_count: number
+}
+
+export interface DemoCustomFieldSummary {
+    id: string
+    key: string
+    label: string
+    type: string
+    storage_mode: string
+    storage_target: string
+    filterable: boolean
+    editable: boolean
+}
+
+export interface DemoFormulaSummary {
+    id: string
+    key: string
+    label: string
+    expression: string
+    format: string
+    sql_sortable: boolean
+}
+
+export interface DemoAlertRunSummary {
+    id: string
+    alert_name: string
+    metric_key: string
+    outcome: string
+    value: number | null
+    evaluated_at: string
+}
+
+export interface DemoAutomationAndSchemaSummary {
+    custom_fields: DemoCustomFieldSummary[]
+    formula_columns: DemoFormulaSummary[]
+    scheduled_exports_count: number
+    alerts_count: number
+    recent_alert_runs: DemoAlertRunSummary[]
+}
+
+export interface DemoAiTokenUsageSummary {
+    enabled: boolean
+    tenant_scope: string
+    user_daily_limit: number
+    user_daily_used: number
+    tenant_daily_limit: number
+    tenant_daily_used: number
+    request_count: number
+    warning_threshold_percent: number | null
+}
+
+export interface GovernancePageProps {
+    governanceOrdersTable: TableInitialPayload<TabulaCellRecord<GovernanceOrdersTableCells>>
+    governanceApprovalsTable: TableInitialPayload<TabulaCellRecord<GovernanceApprovalsTableCells>>
+    governanceTelemetry: DemoGovernanceTelemetry
+    transport?: TableTransport<TableRow<TabulaCellRecord<GovernanceOrdersTableCells>>> | undefined
+    approvalsTransport?: TableTransport<TableRow<TabulaCellRecord<GovernanceApprovalsTableCells>>> | undefined
+}
+
+export interface AutomationAndSchemaPageProps {
+    automationAndSchemaTable: TableInitialPayload<TabulaCellRecord<AutomationAndSchemaOrdersTableCells>>
+    schemaSummary: DemoAutomationAndSchemaSummary
+    transport?: TableTransport<TableRow<TabulaCellRecord<AutomationAndSchemaOrdersTableCells>>> | undefined
+}
+
+export interface PlanningPageProps {
+    planningWbsTable: TableInitialPayload<TabulaCellRecord<PlanningWbsTableCells>>
+    transport?: TableTransport<TableRow<TabulaCellRecord<PlanningWbsTableCells>>> | undefined
+}
+
+export interface DemoEnterprisePageProps {
+    policyTable: TableInitialPayload<TabulaCellRecord<PolicyOrdersTableCells>>
+    autoColumnsTable: TableInitialPayload<TabulaCellRecord<AutoColumnsOrdersTableCells>>
+    encoderMode?: DemoEnterpriseEncoderMode | undefined
+    guardrailsConfig?: DemoGuardrailsConfig | undefined
+    hookTelemetry?: DemoHookTelemetry | undefined
+    policyMatrix?: DemoPolicyMatrixRow[] | undefined
+    recentEvents?: DemoObservabilityEvent[] | undefined
+    cliCommands?: DemoCliCommandRef[] | undefined
+    generatorExamples?: DemoGeneratorExample[] | undefined
+    transport?: TableTransport<TableRow<TabulaCellRecord<PolicyOrdersTableCells>>> | undefined
+    autoColumnsTransport?: TableTransport<TableRow<TabulaCellRecord<AutoColumnsOrdersTableCells>>> | undefined
+}
+
+export interface DemoRelationshipsPageProps {
+    relationshipsOrdersTable: TableInitialPayload<TabulaCellRecord<RelationshipsOrdersTableCells>>
+    notesTable?: TableInitialPayload<TabulaCellRecord<RelationshipsNotesTableCells>> | undefined
+    labelsTable?: TableInitialPayload<TabulaCellRecord<RelationshipsLabelsTableCells>> | undefined
+    nestedProductsTable?: TableInitialPayload<TabulaCellRecord<RelationshipsNestedProductsTableCells>> | undefined
+    relationshipsNotesTable?: TableInitialPayload<TabulaCellRecord<RelationshipsNotesTableCells>> | undefined
+    relationshipsLabelsTable?: TableInitialPayload<TabulaCellRecord<RelationshipsLabelsTableCells>> | undefined
+    relationshipsNestedProductsTable?: TableInitialPayload<TabulaCellRecord<RelationshipsNestedProductsTableCells>> | undefined
+    relationshipsXlsxModesTable?: TableInitialPayload<TabulaCellRecord<RelationshipsXlsxModesTableCells>> | undefined
+    transport?: TableTransport<any> | undefined
+}
+
+export interface DemoAiAssistantPageProps {
+    aiAssistantTable: TableInitialPayload<TabulaCellRecord<AiAssistantShowcaseTableCells>>
+    aiTokenUsageSummary?: DemoAiTokenUsageSummary | undefined
+    transport?: TableTransport<TableRow<TabulaCellRecord<AiAssistantShowcaseTableCells>>> | undefined
+}
+
 export interface DemoFeatureChecklistProps {
     title?: string | undefined
     groups: readonly DemoFeatureGroup[]
@@ -652,6 +828,33 @@ export const DEFAULT_DEMO_NAV: DemoNavItem[] = [
         href: '/demo/ai-assistant',
         milestone: 'AI',
         description: 'NL Query, Executive Summary, Import Assist & Command Palette',
+        status: 'live',
+        active: false,
+    },
+    {
+        key: 'governance',
+        label: 'Governance & Approvals',
+        href: '/demo/governance',
+        milestone: 'GOV',
+        description: 'Export DLP Governance, Bulk Dry-Run Impact & Multi-Stage Approvals',
+        status: 'live',
+        active: false,
+    },
+    {
+        key: 'automation-and-schema',
+        label: 'Automation & Schema',
+        href: '/demo/automation-and-schema',
+        milestone: 'AUTO',
+        description: 'Self-Service Schedules, Threshold Alerts, Formatting & Custom Schema',
+        status: 'live',
+        active: false,
+    },
+    {
+        key: 'planning',
+        label: 'TreeGrid & Gantt',
+        href: '/demo/planning',
+        milestone: 'PLAN',
+        description: 'Hierarchical TreeGrid Rollups & Interactive Resource Gantt Planning',
         status: 'live',
         active: false,
     },

@@ -22,12 +22,14 @@ import type {
     RelationshipsNestedProductsTableCells,
     RelationshipsNotesTableCells,
     RelationshipsOrdersTableCells,
+    RelationshipsXlsxModesTableCells,
 } from '@/types/tabula'
 
 type OrdersCells = TabulaCellRecord<RelationshipsOrdersTableCells>
 type NotesCells = TabulaCellRecord<RelationshipsNotesTableCells>
 type LabelsCells = TabulaCellRecord<RelationshipsLabelsTableCells>
 type NestedCells = TabulaCellRecord<RelationshipsNestedProductsTableCells>
+type XlsxModesCells = TabulaCellRecord<RelationshipsXlsxModesTableCells>
 
 vi.mock('@inertiajs/vue3', () => ({
     Head: defineComponent({
@@ -320,6 +322,64 @@ function makeNestedProductsPayload(options: {
     })
 }
 
+function makeXlsxModesPayload(options: {
+    importTemplate?: string | null
+    importsNull?: boolean
+} = {}): TableInitialPayload<XlsxModesCells> {
+    const importTemplate =
+        options.importTemplate !== undefined
+            ? options.importTemplate
+            : '/demo/relationships/xlsx-modes/import/template'
+
+    return createTablePayload<XlsxModesCells>({
+        schema: {
+            name: 'relationships_xlsx_modes',
+            inertia_prop: 'relationshipsXlsxModesTable',
+            url_param_prefix: 'rel_xlsx',
+            transport: 'tanstack-query',
+            pagination_mode: 'offset',
+            imports: options.importsNull
+                ? null
+                : {
+                      formats: ['csv', 'xlsx'],
+                      max_rows: 1000,
+                      max_file_size_kb: 2048,
+                      columns: [{ key: 'order_number', label: 'Order #', required: true, default: null }],
+                  },
+        },
+        columns: [
+            createColumnSchema({ key: 'order_number', label: 'Order #', sortable: true }),
+            createColumnSchema({ key: 'team_id', label: 'Team' }),
+            createColumnSchema({ key: 'customer.name', label: 'Customer' }),
+            createColumnSchema({ key: 'status', label: 'Status' }),
+            createColumnSchema({ key: 'amount_cents', label: 'Amount' }),
+            createColumnSchema({ key: 'tags', label: 'Order Tags' }),
+        ],
+        data: [
+            createTableRow<XlsxModesCells>({
+                _key: 'xlsx-1',
+                cells: {
+                    order_number: 'ORD-XLSX-0001',
+                    team_id: 'north-america',
+                    'customer.name': 'Ada Lovelace',
+                    status: 'processing',
+                    amount_cents: 45000,
+                    tags: ['vip', 'urgent'],
+                },
+            }),
+        ],
+        endpoints: {
+            page: '/demo/relationships',
+            get: '/demo/relationships/xlsx-modes',
+            set: '/demo/relationships/xlsx-modes/set',
+            export: '/demo/relationships/xlsx-modes/export',
+            import_template: importTemplate,
+            import_preview: '/demo/relationships/xlsx-modes/import/preview',
+            import: '/demo/relationships/xlsx-modes/import',
+        },
+    })
+}
+
 function mountRelationshipsPage(options: {
     importTemplate?: string | null
     importsNull?: boolean
@@ -332,17 +392,20 @@ function mountRelationshipsPage(options: {
     const notesPayload = makeNotesPayload(options)
     const labelsPayload = makeLabelsPayload(options)
     const nestedPayload = options.nestedProductsPayload ?? makeNestedProductsPayload(options)
+    const xlsxModesPayload = makeXlsxModesPayload(options)
 
     const secondaryProps = options.useAliasPropNames
         ? {
               relationshipsNotesTable: notesPayload,
               relationshipsLabelsTable: labelsPayload,
               relationshipsNestedProductsTable: nestedPayload,
+              relationshipsXlsxModesTable: xlsxModesPayload,
           }
         : {
               notesTable: notesPayload,
               labelsTable: labelsPayload,
               nestedProductsTable: nestedPayload,
+              relationshipsXlsxModesTable: xlsxModesPayload,
           }
 
     return mount(DemoRelationshipsPage, {
@@ -398,7 +461,7 @@ describe('Demo/Relationships.vue', () => {
         }
     })
 
-    it('switches cleanly across all 4 relationship tables via click and keyboard and updates XLSX template links', async () => {
+    it('switches cleanly across all 5 relationship tables via click and keyboard and updates XLSX template links', async () => {
         const wrapper = mountRelationshipsPage()
 
         try {
@@ -406,7 +469,7 @@ describe('Demo/Relationships.vue', () => {
 
             const tablist = wrapper.get('[data-testid="relationships-tablist"]')
             const tabs = tablist.findAll('button[role="tab"]')
-            expect(tabs).toHaveLength(4)
+            expect(tabs).toHaveLength(5)
 
             const expectedCases = [
                 {
@@ -437,6 +500,13 @@ describe('Demo/Relationships.vue', () => {
                     templateHref: '/demo/relationships/nested-products/import/template?format=xlsx',
                     relationMarker: 'Nested (categories.subcategories)',
                 },
+                {
+                    key: 'xlsxModes',
+                    tableName: 'relationships_xlsx_modes',
+                    rowMarker: 'ORD-XLSX-0001',
+                    templateHref: '/demo/relationships/xlsx-modes/import/template?format=xlsx',
+                    relationMarker: 'XlsxMultiSelectMode::Slots',
+                },
             ] as const
 
             for (const testCase of expectedCases) {
@@ -461,6 +531,10 @@ describe('Demo/Relationships.vue', () => {
                 expect(templateLink.attributes('href')).toBe(testCase.templateHref)
                 expect(templateLink.attributes('download')).toBeDefined()
             }
+
+            expect(wrapper.get('[data-testid="xlsx-modes-explainer"]').text()).toContain('Slots Layout')
+            expect(wrapper.get('[data-testid="xlsx-modes-explainer"]').text()).toContain('ChildSheet Layout')
+            expect(wrapper.get('[data-testid="xlsx-modes-explainer"]').text()).toContain('Matrix Layout')
 
             // Keyboard navigation: Home -> ArrowRight -> End -> ArrowLeft
             const nestedTab = tablist.get('button[data-relationship-tab="nested"]')
@@ -487,15 +561,15 @@ describe('Demo/Relationships.vue', () => {
             })
             await flushPromises()
             expect(
-                tablist.get('button[data-relationship-tab="nested"]').attributes('aria-selected'),
+                tablist.get('button[data-relationship-tab="xlsxModes"]').attributes('aria-selected'),
             ).toBe('true')
 
-            await tablist.get('button[data-relationship-tab="nested"]').trigger('keydown', {
+            await tablist.get('button[data-relationship-tab="xlsxModes"]').trigger('keydown', {
                 key: 'ArrowLeft',
             })
             await flushPromises()
             expect(
-                tablist.get('button[data-relationship-tab="labels"]').attributes('aria-selected'),
+                tablist.get('button[data-relationship-tab="nested"]').attributes('aria-selected'),
             ).toBe('true')
         } finally {
             wrapper.unmount()
@@ -807,6 +881,46 @@ describe('Demo/Relationships.vue', () => {
             expect(readonlyModal?.textContent).toContain('Electronics > Audio')
             expect(readonlyModal?.querySelector('button[aria-label^="Remove "]')).toBeNull()
             expect(readonlyModal?.querySelector('[data-tabula-multiselect-modal-option]')).toBeNull()
+        } finally {
+            wrapper.unmount()
+        }
+    })
+
+    it('degrades gracefully on xlsxModes tab when relationshipsXlsxModesTable is omitted and wraps keyboard tab navigation to xlsxModes', async () => {
+        const queryClient = createTestQueryClient()
+        const wrapper = mount(DemoRelationshipsPage, {
+            attachTo: document.body,
+            props: {
+                relationshipsOrdersTable: makeOrdersPayload(),
+                transport: createMockTransport<TableRow<Record<string, unknown>>>(),
+            },
+            global: {
+                plugins: [
+                    [VueQueryPlugin, { queryClient }],
+                    [TabulaPlugin, { themes: DEMO_THEME_PRESETS }],
+                ],
+            },
+        })
+        await flushPromises()
+
+        try {
+            const ordersTab = wrapper.get('button[data-relationship-tab="orders"]')
+            const xlsxModesTab = wrapper.get('button[data-relationship-tab="xlsxModes"]')
+
+            await ordersTab.trigger('keydown', { key: 'End' })
+            await flushPromises()
+            await nextTick()
+
+            expect(xlsxModesTab.attributes('aria-selected')).toBe('true')
+            expect(wrapper.find('[data-testid="xlsx-modes-explainer"]').exists()).toBe(true)
+            expect(wrapper.findAll('[data-xlsx-mode-card]')).toHaveLength(3)
+            expect(wrapper.find('[data-testid="xlsx-import-template-link"]').exists()).toBe(false)
+            expect(wrapper.find('[data-testid="xlsx-import-template-readonly"]').exists()).toBe(true)
+            expect(wrapper.find('[data-tabula-table="relationships_xlsx_modes"]').exists()).toBe(false)
+
+            await xlsxModesTab.trigger('keydown', { key: 'ArrowRight' })
+            await flushPromises()
+            expect(ordersTab.attributes('aria-selected')).toBe('true')
         } finally {
             wrapper.unmount()
         }

@@ -242,6 +242,7 @@ class OrdersApiTest extends TestCase
         Order::factory()->create([
             'order_number' => 'ORD-111',
             'customer_name' => 'No Digit Match',
+            'customer_email' => 'nodigit@example.test',
         ]);
 
         $this->getJson('/api/orders?search=0')

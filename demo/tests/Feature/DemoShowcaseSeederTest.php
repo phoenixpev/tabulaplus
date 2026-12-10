@@ -20,6 +20,7 @@ use App\Models\OrderAttachment;
 use App\Models\OrderComment;
 use App\Models\OrderItem;
 use App\Models\OrderNote;
+use App\Models\PlanningTask;
 use App\Models\Product;
 use App\Models\ShipmentProfile;
 use App\Models\Tag;
@@ -75,10 +76,36 @@ class DemoShowcaseSeederTest extends TestCase
         $this->assertTrue(Schema::hasTable('catalog_category_product'));
         $this->assertTrue(Schema::hasTable('catalog_category_subcategory'));
         $this->assertTrue(Schema::hasTable('catalog_product_subcategory'));
+        $this->assertTrue(Schema::hasTable('tabula_export_audits'));
+        $this->assertTrue(Schema::hasTable('tabula_export_approvals'));
+        $this->assertTrue(Schema::hasTable('tabula_export_quota_events'));
+        $this->assertTrue(Schema::hasTable('tabula_approval_requests'));
+        $this->assertTrue(Schema::hasTable('tabula_approval_steps'));
+        $this->assertTrue(Schema::hasTable('tabula_scheduled_exports'));
+        $this->assertTrue(Schema::hasTable('tabula_table_alerts'));
+        $this->assertTrue(Schema::hasTable('tabula_alert_runs'));
+        $this->assertTrue(Schema::hasTable('tabula_custom_fields'));
+        $this->assertTrue(Schema::hasTable('tabula_formula_columns'));
+        $this->assertTrue(Schema::hasTable('tabula_ai_prompt_templates'));
+        $this->assertTrue(Schema::hasTable('tabula_ai_token_usage'));
+        $this->assertTrue(Schema::hasTable('demo_planning_tasks'));
 
-        // SQLite DDL inside RefreshDatabase transaction rollback test: ensure 2 relationships + 4 tabula_* + 9 showcase migrations roll back and re-run.
-        $this->artisan('migrate:rollback', ['--step' => 15])->assertExitCode(0);
+        // SQLite DDL inside RefreshDatabase transaction rollback test: ensure 13 FEAT + 2 relationships + 4 tabula_* + 9 showcase migrations roll back and re-run.
+        $this->artisan('migrate:rollback', ['--step' => 28])->assertExitCode(0);
 
+        $this->assertFalse(Schema::hasTable('demo_planning_tasks'));
+        $this->assertFalse(Schema::hasTable('tabula_ai_token_usage'));
+        $this->assertFalse(Schema::hasTable('tabula_ai_prompt_templates'));
+        $this->assertFalse(Schema::hasTable('tabula_formula_columns'));
+        $this->assertFalse(Schema::hasTable('tabula_custom_fields'));
+        $this->assertFalse(Schema::hasTable('tabula_alert_runs'));
+        $this->assertFalse(Schema::hasTable('tabula_table_alerts'));
+        $this->assertFalse(Schema::hasTable('tabula_scheduled_exports'));
+        $this->assertFalse(Schema::hasTable('tabula_approval_steps'));
+        $this->assertFalse(Schema::hasTable('tabula_approval_requests'));
+        $this->assertFalse(Schema::hasTable('tabula_export_quota_events'));
+        $this->assertFalse(Schema::hasTable('tabula_export_approvals'));
+        $this->assertFalse(Schema::hasTable('tabula_export_audits'));
         $this->assertFalse(Schema::hasTable('catalog_product_subcategory'));
         $this->assertFalse(Schema::hasTable('catalog_category_subcategory'));
         $this->assertFalse(Schema::hasTable('catalog_category_product'));
@@ -141,6 +168,19 @@ class DemoShowcaseSeederTest extends TestCase
         $this->assertTrue(Schema::hasTable('catalog_category_product'));
         $this->assertTrue(Schema::hasTable('catalog_category_subcategory'));
         $this->assertTrue(Schema::hasTable('catalog_product_subcategory'));
+        $this->assertTrue(Schema::hasTable('tabula_export_audits'));
+        $this->assertTrue(Schema::hasTable('tabula_export_approvals'));
+        $this->assertTrue(Schema::hasTable('tabula_export_quota_events'));
+        $this->assertTrue(Schema::hasTable('tabula_approval_requests'));
+        $this->assertTrue(Schema::hasTable('tabula_approval_steps'));
+        $this->assertTrue(Schema::hasTable('tabula_scheduled_exports'));
+        $this->assertTrue(Schema::hasTable('tabula_table_alerts'));
+        $this->assertTrue(Schema::hasTable('tabula_alert_runs'));
+        $this->assertTrue(Schema::hasTable('tabula_custom_fields'));
+        $this->assertTrue(Schema::hasTable('tabula_formula_columns'));
+        $this->assertTrue(Schema::hasTable('tabula_ai_prompt_templates'));
+        $this->assertTrue(Schema::hasTable('tabula_ai_token_usage'));
+        $this->assertTrue(Schema::hasTable('demo_planning_tasks'));
     }
 
     public function test_factories_work_with_zero_arguments_and_models_wire_relationships(): void
@@ -335,6 +375,45 @@ class DemoShowcaseSeederTest extends TestCase
         DB::table('catalog_product_subcategory')->delete();
         $this->seed(DemoRelationshipsSeeder::class);
         $this->assertSame(0, Product::query()->doesntHave('subcategories')->count());
+
+        // FEAT-01..35 DemoPlanningAndGovernanceSeeder exact counts & relational invariants
+        $this->assertSame(24, PlanningTask::query()->count());
+        $this->assertSame(4, PlanningTask::query()->whereNull('parent_id')->count());
+        $this->assertSame(2, PlanningTask::query()->where('is_milestone', true)->count());
+
+        $allTasks = PlanningTask::query()->get()->keyBy('id');
+        foreach ($allTasks as $task) {
+            if ($task->parent_id !== null) {
+                $this->assertNotSame($task->id, $task->parent_id);
+                $this->assertTrue($allTasks->has($task->parent_id));
+            }
+            if ($task->depends_on_id !== null) {
+                $this->assertNotSame($task->id, $task->depends_on_id);
+                $this->assertTrue($allTasks->has($task->depends_on_id));
+            }
+            $this->assertNotNull($task->team_id);
+            $this->assertNotNull($task->assignee_id);
+            $this->assertNotNull($task->starts_at);
+            $this->assertNotNull($task->ends_at);
+            $this->assertLessThanOrEqual($task->ends_at->getTimestamp(), $task->starts_at->getTimestamp());
+            if ($task->is_milestone) {
+                $this->assertSame($task->starts_at->format('Y-m-d H:i:s'), $task->ends_at->format('Y-m-d H:i:s'));
+            }
+        }
+
+        $this->assertSame(4, DB::table('tabula_export_audits')->count());
+        $this->assertSame(2, DB::table('tabula_export_approvals')->count());
+        $this->assertSame(2, DB::table('tabula_export_quota_events')->count());
+        $this->assertSame(6, DB::table('tabula_approval_requests')->count());
+        $this->assertSame(5, DB::table('tabula_approval_steps')->count());
+        $this->assertSame(2, DB::table('tabula_scheduled_exports')->count());
+        $this->assertSame(2, DB::table('tabula_table_alerts')->count());
+        $this->assertSame(4, DB::table('tabula_alert_runs')->count());
+        $this->assertSame(3, DB::table('tabula_custom_fields')->count());
+        $this->assertSame(2, DB::table('tabula_formula_columns')->where('table_name', 'automation_schema_orders')->count());
+        $this->assertSame(2, DB::table('tabula_formula_columns')->where('table_name', 'ai_assistant_showcase')->count());
+        $this->assertSame(4, DB::table('tabula_ai_prompt_templates')->count());
+        $this->assertSame(4, DB::table('tabula_ai_token_usage')->count());
     }
 
     public function test_demo_showcase_seeder_is_deterministic_across_fresh_database_runs(): void
@@ -354,8 +433,25 @@ class DemoShowcaseSeederTest extends TestCase
             'product_subcategories' => Product::query()->with('subcategories')->orderBy('sku')->get()->mapWithKeys(
                 static fn (Product $p): array => [$p->sku => $p->subcategories->pluck('slug')->sort()->values()->all()],
             )->all(),
+            'planning_tasks' => PlanningTask::query()->orderBy('wbs_code')->get(['wbs_code', 'title', 'phase', 'status', 'is_milestone', 'estimated_hours', 'budget_cents'])->toArray(),
+            'custom_fields' => DB::table('tabula_custom_fields')->orderBy('key')->pluck('label', 'key')->all(),
+            'formulas' => DB::table('tabula_formula_columns')->orderBy('table_name')->orderBy('key')->pluck('expression', 'key')->all(),
+            'ai_prompts' => DB::table('tabula_ai_prompt_templates')->orderBy('id')->pluck('template', 'title')->all(),
         ];
 
+        DB::table('tabula_ai_token_usage')->delete();
+        DB::table('tabula_ai_prompt_templates')->delete();
+        DB::table('tabula_formula_columns')->delete();
+        DB::table('tabula_custom_fields')->delete();
+        DB::table('tabula_alert_runs')->delete();
+        DB::table('tabula_table_alerts')->delete();
+        DB::table('tabula_scheduled_exports')->delete();
+        DB::table('tabula_approval_steps')->delete();
+        DB::table('tabula_approval_requests')->delete();
+        DB::table('tabula_export_quota_events')->delete();
+        DB::table('tabula_export_approvals')->delete();
+        DB::table('tabula_export_audits')->delete();
+        PlanningTask::query()->delete();
         DB::table('catalog_product_subcategory')->delete();
         DB::table('catalog_category_product')->delete();
         DB::table('catalog_category_subcategory')->delete();
@@ -394,6 +490,10 @@ class DemoShowcaseSeederTest extends TestCase
             'product_subcategories' => Product::query()->with('subcategories')->orderBy('sku')->get()->mapWithKeys(
                 static fn (Product $p): array => [$p->sku => $p->subcategories->pluck('slug')->sort()->values()->all()],
             )->all(),
+            'planning_tasks' => PlanningTask::query()->orderBy('wbs_code')->get(['wbs_code', 'title', 'phase', 'status', 'is_milestone', 'estimated_hours', 'budget_cents'])->toArray(),
+            'custom_fields' => DB::table('tabula_custom_fields')->orderBy('key')->pluck('label', 'key')->all(),
+            'formulas' => DB::table('tabula_formula_columns')->orderBy('table_name')->orderBy('key')->pluck('expression', 'key')->all(),
+            'ai_prompts' => DB::table('tabula_ai_prompt_templates')->orderBy('id')->pluck('template', 'title')->all(),
         ];
 
         $this->assertSame($firstSnapshot, $secondSnapshot);

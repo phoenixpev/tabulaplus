@@ -41,6 +41,7 @@ use Tabula\Enums\ExecutionMode;
 use Tabula\Enums\ExpandMode;
 use Tabula\Enums\PaginationMode;
 use Tabula\Enums\TransportMode;
+use Tabula\Enums\XlsxMultiSelectMode;
 use Tabula\Exports\ExportConfig;
 use Tabula\Exports\XlsxLookupSheet;
 use Tabula\Imports\ImportColumn;
@@ -539,6 +540,14 @@ final class RelationshipsOrdersTable extends AbstractTable
             ->formats(['csv', 'xlsx'])
             ->mode(ExecutionMode::Sync)
             ->includeRelationLookups(true)
+            ->freezeHeaderRow(true)
+            ->autoFilter(true)
+            ->allowMultiSelectModeSelection([
+                XlsxMultiSelectMode::Delimited,
+                XlsxMultiSelectMode::Slots,
+                XlsxMultiSelectMode::ChildSheet,
+                XlsxMultiSelectMode::Matrix,
+            ])
             ->filename('tabula-relationships-orders')
             ->lookupSheets($this->sharedLookupSheets())
             ->authorize(true);

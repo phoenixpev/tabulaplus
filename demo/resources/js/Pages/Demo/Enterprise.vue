@@ -20,6 +20,7 @@ import DemoLayout from '@/Layouts/DemoLayout.vue'
 import type {
     DemoCliCommandRef,
     DemoEnterpriseEncoderMode,
+    DemoGeneratorExample,
     DemoGuardrailsConfig,
     DemoHookTelemetry,
     DemoObservabilityEvent,
@@ -196,6 +197,29 @@ const ENTERPRISE_BLUEPRINTS: readonly EnterpriseBlueprintCard[] = [
     },
 ]
 
+const DEFAULT_GENERATOR_EXAMPLES: readonly DemoGeneratorExample[] = [
+    {
+        title: 'Generate OrdersTable from live SQLite schema',
+        command: 'php artisan tabula:generate orders --with-relations --with-filters --with-actions --dry-run',
+        summary:
+            'Introspects columns, foreign keys (BelongsTo Team/Customer), enum casts, searchable indexes, and starter filters.',
+        generated_snippet: `TextColumn::make('order_number', 'Order Number')->sortable()->searchable(),
+TextColumn::make('team.name', 'Team')->sortable(),
+TextColumn::make('customer.name', 'Customer')->sortable(),
+EnumColumn::make('status', 'Status')->sortable()->component(EnumCell::make()),
+MoneyColumn::make('amount_cents', 'Amount')->inCents()->currency('USD')->sortable(),`,
+    },
+    {
+        title: 'Scaffold PlanningTasks table with make:table --table=',
+        command: 'php artisan make:table PlanningTasksTable --table=demo_planning_tasks --with-relations --route --page=Planning/Index --dry-run',
+        summary:
+            'Produces the Table class, Route::table() registration, and Vue 3 <DataTable> Inertia component stub.',
+        generated_snippet: `Route::table('/planning-tasks', PlanningTasksTable::class)
+    ->name('planning-tasks')
+    ->withPage('Planning/Index');`,
+    },
+]
+
 const props = withDefaults(
     defineProps<{
         policyTable: TableInitialPayload<PolicyCells>
@@ -206,6 +230,7 @@ const props = withDefaults(
         policyMatrix?: DemoPolicyMatrixRow[] | undefined
         recentEvents?: DemoObservabilityEvent[] | undefined
         cliCommands?: DemoCliCommandRef[] | undefined
+        generatorExamples?: DemoGeneratorExample[] | undefined
         transport?: TableTransport<TableRow<PolicyCells>> | undefined
         autoColumnsTransport?: TableTransport<TableRow<AutoColumnsCells>> | undefined
     }>(),
@@ -230,6 +255,7 @@ const props = withDefaults(
         policyMatrix: () => [],
         recentEvents: () => [],
         cliCommands: () => [],
+        generatorExamples: () => [],
     },
 )
 
@@ -251,7 +277,12 @@ const isTestingIdempotency = shallowRef(false)
 const idempotencyResults = shallowRef<readonly IdempotencyAttemptResult[]>([])
 const idempotencyError = shallowRef<string | null>(null)
 
+const resolvedGeneratorExamples = computed<readonly DemoGeneratorExample[]>(() =>
+    props.generatorExamples.length > 0 ? props.generatorExamples : DEFAULT_GENERATOR_EXAMPLES,
+)
+
 const copiedBlueprintId = shallowRef<string | null>(null)
+const copiedGeneratorKey = shallowRef<string | null>(null)
 let copyTimer: ReturnType<typeof setTimeout> | undefined
 
 watch(
@@ -622,11 +653,32 @@ async function copyBlueprint(card: EnterpriseBlueprintCard): Promise<void> {
     try {
         await navigator.clipboard.writeText(card.code)
         copiedBlueprintId.value = card.id
+        copiedGeneratorKey.value = null
         if (copyTimer !== undefined) {
             clearTimeout(copyTimer)
         }
         copyTimer = setTimeout(() => {
             copiedBlueprintId.value = null
+            copyTimer = undefined
+        }, 1800)
+    } catch {
+        // Ignore clipboard denial gracefully.
+    }
+}
+
+async function copyGeneratorText(key: string, text: string): Promise<void> {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+        return
+    }
+    try {
+        await navigator.clipboard.writeText(text)
+        copiedGeneratorKey.value = key
+        copiedBlueprintId.value = null
+        if (copyTimer !== undefined) {
+            clearTimeout(copyTimer)
+        }
+        copyTimer = setTimeout(() => {
+            copiedGeneratorKey.value = null
             copyTimer = undefined
         }, 1800)
     } catch {
@@ -1310,7 +1362,7 @@ function getSwitchButtonClass(active: boolean): string {
             </section>
         </div>
 
-        <!-- 12 Artisan CLI Commands -->
+        <!-- 15 Artisan CLI Commands -->
         <section
             data-testid="cli-commands-panel"
             aria-label="Tabula Artisan CLI commands reference"
@@ -1322,7 +1374,7 @@ function getSwitchButtonClass(active: boolean): string {
                         Artisan CLI Suite
                     </h2>
                     <p class="text-xs text-slate-600">
-                        All commands registered in <code class="font-mono text-slate-800">TabulaServiceProvider</code> for scaffolding, type generation, diagnostics, schema export, and maintenance.
+                        All commands registered in <code class="font-mono text-slate-800">TabulaServiceProvider</code> for scaffolding, schema-to-table generation, type generation, diagnostics, alerts, approval SLA checks, and maintenance.
                     </p>
                 </div>
                 <span class="rounded-full bg-indigo-50 px-2.5 py-0.5 font-mono text-xs font-semibold text-indigo-800 ring-1 ring-inset ring-indigo-200/80">
@@ -1351,6 +1403,74 @@ function getSwitchButtonClass(active: boolean): string {
                     <code class="block overflow-x-auto rounded bg-slate-900 px-2.5 py-1.5 font-mono text-[11px] text-slate-100">
                         {{ cmd.signature }}
                     </code>
+                </article>
+            </div>
+        </section>
+
+        <!-- FEAT-10 Schema-to-Table Generator Live Preview -->
+        <section
+            data-testid="generator-examples-panel"
+            aria-label="Artisan schema-to-table generator examples"
+            class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5"
+        >
+            <div class="flex flex-wrap items-center justify-between gap-2 pb-4">
+                <div class="space-y-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <span class="rounded bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-indigo-800 ring-1 ring-inset ring-indigo-200/80">
+                            FEAT-10
+                        </span>
+                        <h2 class="text-base font-semibold text-slate-900">
+                            Artisan Schema-to-Table Generator
+                        </h2>
+                    </div>
+                    <p class="text-xs text-slate-600">
+                        Introspect live database tables with <code class="font-mono text-slate-800">php artisan tabula:generate</code> or <code class="font-mono text-slate-800">make:table --table=</code> to emit Pint-clean columns, relations, filters, routes, and Vue pages.
+                    </p>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <article
+                    v-for="(example, idx) in resolvedGeneratorExamples"
+                    :key="example.title"
+                    :data-generator-example="idx"
+                    class="flex flex-col overflow-hidden rounded-lg border border-slate-200 bg-slate-50/70"
+                >
+                    <div class="flex items-start justify-between gap-2 border-b border-slate-200 bg-white px-3.5 py-2.5">
+                        <div class="min-w-0 space-y-0.5">
+                            <h3 class="text-xs font-semibold text-slate-900">
+                                {{ example.title }}
+                            </h3>
+                            <p class="text-[11px] text-slate-600">
+                                {{ example.summary }}
+                            </p>
+                        </div>
+                        <button
+                            type="button"
+                            :data-copy-generator-cmd="idx"
+                            class="inline-flex min-h-7 shrink-0 items-center rounded border border-slate-300 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 hover:bg-slate-50"
+                            @click="copyGeneratorText(`cmd-${idx}`, example.command)"
+                        >
+                            {{ copiedGeneratorKey === `cmd-${idx}` ? 'Copied CMD' : 'Copy CMD' }}
+                        </button>
+                    </div>
+                    <div class="border-b border-slate-200 bg-slate-900 px-3.5 py-2">
+                        <code class="block overflow-x-auto font-mono text-[11px] text-emerald-300">
+                            {{ example.command }}
+                        </code>
+                    </div>
+                    <div class="flex items-center justify-between gap-2 bg-slate-100/80 px-3.5 py-1.5 text-[11px] text-slate-600">
+                        <span class="font-medium">Generated output preview</span>
+                        <button
+                            type="button"
+                            :data-copy-generator-snippet="idx"
+                            class="inline-flex min-h-6 items-center rounded border border-slate-300 bg-white px-2 py-0.5 text-[10px] font-medium text-slate-700 hover:bg-slate-50"
+                            @click="copyGeneratorText(`snippet-${idx}`, example.generated_snippet)"
+                        >
+                            {{ copiedGeneratorKey === `snippet-${idx}` ? 'Copied' : 'Copy Snippet' }}
+                        </button>
+                    </div>
+                    <pre class="mt-auto overflow-x-auto bg-slate-950 p-3.5 font-mono text-[11px] leading-relaxed text-slate-100"><code>{{ example.generated_snippet }}</code></pre>
                 </article>
             </div>
         </section>

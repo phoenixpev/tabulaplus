@@ -23,6 +23,7 @@ use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Inertia\Testing\AssertableInertia as Assert;
+use PHPUnit\Framework\Attributes\RunInSeparateProcess;
 use ReflectionMethod;
 use RuntimeException;
 use Tabula\Enums\CountStrategy;
@@ -449,6 +450,7 @@ class StressQueryPlanRegressionTest extends TestCase
         $this->assertSame(1, StressShipment::withTrashed()->where('status', 'exception')->count());
     }
 
+    #[RunInSeparateProcess]
     public function test_cli_stress_benchmark_outputs_valid_json_with_all_nine_scenarios(): void
     {
         $this->seedStressRows(600);

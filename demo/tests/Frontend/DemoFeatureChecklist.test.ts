@@ -20,17 +20,20 @@ import DemoFeatureChecklist, {
 import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
 import ActionsPage from '@/Pages/Demo/Actions.vue'
 import AiAssistantPage from '@/Pages/Demo/AiAssistant.vue'
+import AutomationAndSchemaPage from '@/Pages/Demo/AutomationAndSchema.vue'
 import ComponentsPage from '@/Pages/Demo/Components.vue'
 import DetailsAndQueryingPage from '@/Pages/Demo/DetailsAndQuerying.vue'
 import EnterprisePage from '@/Pages/Demo/Enterprise.vue'
 import ExtendingPage from '@/Pages/Demo/Extending.vue'
 import ExtensionsPage from '@/Pages/Demo/Extensions.vue'
+import GovernancePage from '@/Pages/Demo/Governance.vue'
 import HeadlessPage from '@/Pages/Demo/Headless.vue'
 import InfiniteScrollPage from '@/Pages/Demo/InfiniteScroll.vue'
 import OrdersPage from '@/Pages/Demo/Orders.vue'
 import PaginatedPagesPage, {
     resetPaginatedPagesShowcaseState,
 } from '@/Pages/Demo/PaginatedPages.vue'
+import PlanningPage from '@/Pages/Demo/Planning.vue'
 import PrefillPage from '@/Pages/Demo/Prefill.vue'
 import RelationshipsPage from '@/Pages/Demo/Relationships.vue'
 import StressTestPage from '@/Pages/Demo/StressTest.vue'
@@ -53,14 +56,18 @@ import type {
     ActionsShowcaseTableCells,
     AiAssistantShowcaseTableCells,
     AutoColumnsOrdersTableCells,
+    AutomationAndSchemaOrdersTableCells,
     ComponentsCatalogTableCells,
     CustomersDashboardTableCells,
     DetailsAndQueryingTableCells,
     ExtendingShowcaseTableCells,
     ExtensionsShowcaseTableCells,
+    GovernanceApprovalsTableCells,
+    GovernanceOrdersTableCells,
     InfiniteScrollOrdersTableCells,
     InvoicesDashboardTableCells,
     PaginatedPagesOrdersTableCells,
+    PlanningWbsTableCells,
     PolicyOrdersTableCells,
     PrefillShowcaseTableCells,
     ProductsCollectionTableCells,
@@ -160,6 +167,9 @@ const ALL_DEMO_PAGE_KEYS: readonly DemoPageKey[] = [
     'infiniteScroll',
     'unpaginated',
     'aiAssistant',
+    'governance',
+    'automationAndSchema',
+    'planning',
 ]
 
 function createTestQueryClient(): QueryClient {
@@ -344,7 +354,7 @@ describe('DemoFeatureChecklist.vue', () => {
 })
 
 describe('DEMO_PAGE_FEATURES catalog and Headless isolation', () => {
-    it('defines non-empty verified feature groups for all 19 demo pages', () => {
+    it('defines non-empty verified feature groups for all 22 demo pages', () => {
         expect(Object.keys(DEMO_PAGE_FEATURES).sort()).toEqual([...ALL_DEMO_PAGE_KEYS].sort())
 
         for (const key of ALL_DEMO_PAGE_KEYS) {
@@ -387,7 +397,7 @@ describe('DEMO_PAGE_FEATURES catalog and Headless isolation', () => {
     })
 })
 
-describe('All 19 Demo pages render DemoFeatureChecklist', () => {
+describe('All 22 Demo pages render DemoFeatureChecklist', () => {
     beforeEach(() => {
         window.history.replaceState({}, '', '/demo/orders')
         resetPaginatedPagesShowcaseState()
@@ -875,6 +885,76 @@ describe('All 19 Demo pages render DemoFeatureChecklist', () => {
             wrapper,
             'aiAssistant',
             '[data-tabula-table="ai_assistant_showcase"]',
+        )
+    })
+
+    it('renders retracted checklist on Governance.vue', async () => {
+        type OrdersCells = TabulaCellRecord<GovernanceOrdersTableCells>
+        type ApprovalsCells = TabulaCellRecord<GovernanceApprovalsTableCells>
+        const wrapper = mountWithPlugins(GovernancePage, {
+            governanceOrdersTable: makeSmokePayload<OrdersCells>(
+                'governance_orders',
+                'governanceOrdersTable',
+                '/demo/governance',
+            ),
+            governanceApprovalsTable: makeSmokePayload<ApprovalsCells>(
+                'governance_approvals',
+                'governanceApprovalsTable',
+                '/demo/governance/approvals',
+            ),
+            governanceTelemetry: {
+                export_audits: [],
+                export_approvals: [],
+                approval_requests: [],
+                quota_events_count: 0,
+            },
+            transport: createMockTransport<TableRow<OrdersCells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            wrapper,
+            'governance',
+            '[data-tabula-table="governance_orders"]',
+        )
+    })
+
+    it('renders retracted checklist on AutomationAndSchema.vue', async () => {
+        type Cells = TabulaCellRecord<AutomationAndSchemaOrdersTableCells>
+        const wrapper = mountWithPlugins(AutomationAndSchemaPage, {
+            automationAndSchemaTable: makeSmokePayload<Cells>(
+                'automation_schema_orders',
+                'automationAndSchemaTable',
+                '/demo/automation-and-schema',
+            ),
+            schemaSummary: {
+                custom_fields: [],
+                formula_columns: [],
+                scheduled_exports_count: 0,
+                alerts_count: 0,
+                recent_alert_runs: [],
+            },
+            transport: createMockTransport<TableRow<Cells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            wrapper,
+            'automationAndSchema',
+            '[data-tabula-table="automation_schema_orders"]',
+        )
+    })
+
+    it('renders retracted checklist on Planning.vue', async () => {
+        type Cells = TabulaCellRecord<PlanningWbsTableCells>
+        const wrapper = mountWithPlugins(PlanningPage, {
+            planningWbsTable: makeSmokePayload<Cells>(
+                'planning_wbs',
+                'planningWbsTable',
+                '/demo/planning',
+            ),
+            transport: createMockTransport<TableRow<Cells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            wrapper,
+            'planning',
+            '[data-tabula-table="planning_wbs"]',
         )
     })
 })
