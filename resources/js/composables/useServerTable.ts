@@ -2153,6 +2153,9 @@ export function useServerTable<
         setDraftFormattingRules,
         saveFormattingRules,
         canEditFormattingRules,
+        countFormattingRuleMatches: (rule) => countFormattingRuleMatches(rule),
+        getFormattingMatchedRowCount: () => evaluatedFormatting.value.size,
+        getFormattingRowCount: () => rows.value.length,
         activeViewId: activeViewId as Readonly<typeof activeViewId>,
         saveFormulaColumn: async (payload) => {
             const setEndpoint = liveEndpoints.value.set

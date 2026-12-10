@@ -313,6 +313,7 @@ export interface TableEndpoints {
     ai_quick_create?: string | null | undefined
     ai_investigate?: string | null | undefined
     ai_what_if?: string | null | undefined
+    ai_impact_preview?: string | null | undefined
     ai_approval_triage?: string | null | undefined
     ai_diagnose?: string | null | undefined
     ai_chart_resolve?: string | null | undefined
@@ -1867,6 +1868,7 @@ export interface AiQueryProposalResponse<
     cached: boolean
     /** Present ONLY in JSON when a validated workflow pre-fill was proposed; omitted otherwise. */
     prefill?: AiWorkflowPrefill | null | undefined
+    impact_preview?: AiProposalImpactPreview | null | undefined
     response_locale?: string | null | undefined
     response_dir?: 'ltr' | 'rtl' | null | undefined
 }
@@ -2549,6 +2551,8 @@ export interface AiFormattingRequestPayload {
     prompt: string
     merge_mode?: 'merge' | 'replace' | undefined
     existing_rules?: readonly ConditionalFormattingRule[] | undefined
+    state?: Partial<TableQueryState> | undefined
+    include_impact_preview?: boolean | undefined
 }
 
 export interface AiFormattingDroppedRule {
@@ -2574,6 +2578,61 @@ export interface AiFormattingProposalResponse {
     ambiguities: string[]
     dropped_rules: AiFormattingDroppedRule[]
     cached: boolean
+    impact_preview?: AiProposalImpactPreview | null | undefined
+}
+
+export type AiImpactPreviewKind =
+    | 'query'
+    | 'conditional_formatting'
+    | 'batch_edits'
+    | 'action'
+
+export type AiImpactPreviewStatus = 'ready' | 'redacted' | 'timeout' | 'unavailable'
+
+export type AiImpactPreviewUnavailableReason =
+    | 'sensitive_predicate'
+    | 'timeout'
+    | 'capability_disabled'
+    | 'data_source_unsupported'
+    | 'count_failed'
+
+export interface AiImpactPreviewPerRuleCount {
+    key: string
+    label: string
+    matched: number
+    total: number
+}
+
+export interface AiImpactPreviewAffectedColumn {
+    key: string
+    label: string
+    kind: 'filter' | 'group' | 'column' | 'field'
+    changed: boolean
+}
+
+/** Additive, opt-in preview of what an AI proposal will match before Apply. */
+export interface AiProposalImpactPreview {
+    kind: AiImpactPreviewKind
+    status: AiImpactPreviewStatus
+    matched_count: number | null
+    total_count: number | null
+    delta_vs_current: number | null
+    per_rule_counts: AiImpactPreviewPerRuleCount[]
+    affected_column_summary: AiImpactPreviewAffectedColumn[]
+    truncated: boolean
+    unavailable_reason: AiImpactPreviewUnavailableReason | null
+    computed_at: string
+    cached: boolean
+}
+
+export interface AiImpactPreviewRequestPayload {
+    kind: 'conditional_formatting'
+    state?: Partial<TableQueryState> | undefined
+    rules: readonly ConditionalFormattingRule[]
+}
+
+export interface AiImpactPreviewResponse {
+    impact_preview: AiProposalImpactPreview
 }
 
 export interface AiFormulaExistingDraft {

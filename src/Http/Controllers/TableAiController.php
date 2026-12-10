@@ -22,6 +22,7 @@ use Tabula\Ai\AiChartCapabilityGate;
 use Tabula\Ai\AiCompareRowsSettingsResolver;
 use Tabula\Ai\AiConfig;
 use Tabula\Ai\AiHistorySanitizer;
+use Tabula\Ai\AiImpactPreviewResolver;
 use Tabula\Ai\AiQueryProposalValidator;
 use Tabula\Ai\AiWhatIfSimulationValidator;
 use Tabula\Ai\Bridges\AiApprovalBridge;
@@ -30,6 +31,7 @@ use Tabula\Ai\Formulas\AiFormulaBridge;
 use Tabula\Ai\Prompts\AiPromptInterpolator;
 use Tabula\Ai\Prompts\AiPromptLibraryService;
 use Tabula\Ai\TableAiService;
+use Tabula\Columns\Column;
 use Tabula\Components\ExpandableRow;
 use Tabula\Enums\TableDensity;
 use Tabula\Enums\WrapMode;
@@ -40,12 +42,14 @@ use Tabula\Exceptions\AiTokenBudgetExceededException;
 use Tabula\Exceptions\InvalidAiTriageHandoffTokenException;
 use Tabula\Exceptions\TableQueryTimeoutException;
 use Tabula\Exports\ExportConfig;
+use Tabula\Formatting\ConditionalFormattingSanitizer;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Imports\ImportConfig;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\PolicyResolver;
 use Tabula\Support\Bcp47Locale;
 use Tabula\Support\ContainerConfig;
+use Tabula\TableBuilder;
 use Tabula\TableConfig;
 
 /**
@@ -71,6 +75,7 @@ final class TableAiController
         private readonly ?AiFormulaBridge $formulaBridge = null,
         private readonly ?AiHistorySanitizer $historySanitizer = null,
         private readonly ?AiPromptLibraryService $promptLibraryService = null,
+        private readonly ?AiImpactPreviewResolver $impactPreviewResolver = null,
     ) {}
 
     public function query(Request $request): Response|Responsable
@@ -1418,6 +1423,8 @@ final class TableAiController
                 'prompt' => ['required', 'string'],
                 'merge_mode' => ['nullable', 'string', 'in:merge,replace'],
                 'existing_rules' => ['sometimes', 'array', 'max:50'],
+                'state' => ['sometimes', 'array'],
+                'include_impact_preview' => ['sometimes', 'boolean'],
             ]);
 
             if ($validator->fails()) {
@@ -1438,9 +1445,93 @@ final class TableAiController
                 rawPrompt: (string) $validated['prompt'],
                 rawExistingRules: $existingRules,
                 mergeMode: $mergeMode,
+                rawCurrentState: is_array($validated['state'] ?? null) ? $validated['state'] : [],
+                includeImpactPreview: (bool) ($validated['include_impact_preview'] ?? false),
             );
 
             return response()->json($proposal->toArray());
+        });
+    }
+
+    public function impactPreview(Request $request): Response|Responsable
+    {
+        return $this->registry->dispatchAuthorized(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->handleImpactPreviewForTable($table, $request),
+            checkContract: true,
+        );
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    public function handleImpactPreviewForTable(AbstractTable $table, Request $request): JsonResponse
+    {
+        return $this->executeAiAction($request, function () use ($table, $request): JsonResponse {
+            $config = $table->resolveConfig();
+            $aiConfig = $config->getAiConfig();
+            $bridge = $this->formattingBridge ?? new ConditionalFormattingBridge;
+
+            if (! $aiConfig instanceof AiConfig
+                || ! $aiConfig->allowsDryRunPreview()
+                || ! $bridge->isFeaturePresent()
+                || ! $bridge->allowsConditionalFormatting($config)
+                || ! $aiConfig->allowsConditionalFormatting()) {
+                return $this->aiNotFoundResponse();
+            }
+
+            if (! $bridge->canManageConditionalFormatting($config, $request)
+                || ! PolicyResolver::authorizeAi($aiConfig, 'conditional_formatting', $table, $config, $request)) {
+                return $this->aiUnauthorizedResponse();
+            }
+
+            $validator = Validator::make($request->all(), [
+                'kind' => ['required', 'string', 'in:conditional_formatting'],
+                'state' => ['sometimes', 'array'],
+                'rules' => ['required', 'array', 'max:50'],
+            ]);
+
+            if ($validator->fails()) {
+                throw new ValidationException($validator);
+            }
+
+            /** @var array<string, mixed> $validated */
+            $validated = $validator->validated();
+            /** @var array<string, mixed> $state */
+            $state = is_array($validated['state'] ?? null) ? $validated['state'] : [];
+
+            $builder = TableBuilder::resolve($table, $config, $request);
+            $visibleColumns = array_values(array_filter(
+                $builder->columns(),
+                static fn (Column $col): bool => $col->isVisible($request),
+            ));
+
+            $rules = ConditionalFormattingSanitizer::validateOrFail(
+                rawRules: $validated['rules'],
+                config: $config,
+                visibleColumns: $visibleColumns,
+                builder: $builder,
+                errorPrefix: 'rules',
+                request: $request,
+            );
+
+            $queryState = $this->aiService->normalizeImpactState($table, $config, $state, $request);
+
+            $resolver = $this->impactPreviewResolver
+                ?? (Container::getInstance()->bound(AiImpactPreviewResolver::class)
+                    ? Container::getInstance()->make(AiImpactPreviewResolver::class)
+                    : new AiImpactPreviewResolver);
+
+            $preview = $resolver->forConditionalFormatting(
+                table: $table,
+                config: $config,
+                aiConfig: $aiConfig,
+                validatedRules: $rules,
+                state: $queryState,
+                request: $request,
+            );
+
+            return response()->json(['impact_preview' => $preview->toArray()]);
         });
     }
 

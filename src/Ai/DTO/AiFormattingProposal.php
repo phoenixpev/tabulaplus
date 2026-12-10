@@ -25,6 +25,7 @@ final readonly class AiFormattingProposal
         public array $droppedRules,
         public bool $cached,
         public ?AiTokenUsage $usage = null,
+        public ?AiProposalImpactPreview $impactPreview = null,
     ) {}
 
     public function withCached(bool $cached): self
@@ -40,6 +41,24 @@ final readonly class AiFormattingProposal
             droppedRules: $this->droppedRules,
             cached: $cached,
             usage: $this->usage,
+            impactPreview: $this->impactPreview,
+        );
+    }
+
+    public function withImpactPreview(?AiProposalImpactPreview $preview): self
+    {
+        return new self(
+            proposalId: $this->proposalId,
+            schemaHash: $this->schemaHash,
+            mergeMode: $this->mergeMode,
+            proposedRules: $this->proposedRules,
+            explanation: $this->explanation,
+            confidence: $this->confidence,
+            ambiguities: $this->ambiguities,
+            droppedRules: $this->droppedRules,
+            cached: $this->cached,
+            usage: $this->usage,
+            impactPreview: $preview,
         );
     }
 
@@ -48,7 +67,7 @@ final readonly class AiFormattingProposal
      */
     public function toArray(): array
     {
-        return [
+        $payload = [
             'proposal_id' => $this->proposalId,
             'schema_hash' => $this->schemaHash,
             'merge_mode' => $this->mergeMode,
@@ -59,5 +78,11 @@ final readonly class AiFormattingProposal
             'dropped_rules' => $this->droppedRules,
             'cached' => $this->cached,
         ];
+
+        if ($this->impactPreview !== null) {
+            $payload['impact_preview'] = $this->impactPreview->toArray();
+        }
+
+        return $payload;
     }
 }

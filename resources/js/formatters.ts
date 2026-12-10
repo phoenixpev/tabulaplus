@@ -1120,6 +1120,15 @@ const DEFAULT_I18N: Record<string, string> = {
     'ai.prompts_share_with_team': 'Share with team',
     'ai.prompts_saved_notice': 'Prompt saved to library.',
     'ai.prompts_deleted_notice': 'Prompt removed from library.',
+    'ai.impact.loading': 'Counting rows…',
+    'ai.impact.matches_same': ':matched of :total rows match',
+    'ai.impact.matches_fewer': ':matched rows match · :delta fewer than now',
+    'ai.impact.matches_more': ':matched rows match · :delta more than now',
+    'ai.impact.redacted': 'Row count hidden: this filter targets a protected column',
+    'ai.impact.timeout': 'Row count skipped (query timeout)',
+    'ai.impact.unavailable': 'Row count unavailable',
+    'ai.impact.truncated': 'Counted the first :rows rows',
+    'ai.impact.recount_cta': 'Count all rows',
 }
 
 export function getCachedNumberFormatter(
@@ -1589,6 +1598,20 @@ export function translate(
     }
 
     const fallback = DEFAULT_I18N[key] ?? key
+    return interpolateParams(fallback, params)
+}
+
+export function translateWithFallback(
+    schema: TableSchema | null | undefined,
+    pluginTranslator: TabulaTranslator | undefined,
+    key: string,
+    fallback: string,
+    params?: Record<string, string | number>,
+): string {
+    const resolved = translate(schema, pluginTranslator, key, params)
+    if (resolved !== key) {
+        return resolved
+    }
     return interpolateParams(fallback, params)
 }
 

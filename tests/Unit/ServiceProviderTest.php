@@ -578,12 +578,24 @@ final class ServiceProviderTest extends TestCase
             'what_if_filter_affected',
             'what_if_handoff_batch_edit',
             'what_if_handoff_bulk_action',
+            'impact',
         ];
 
         $actualKeys = array_keys($ai);
         $this->assertSame([], array_values(array_diff($expectedKeys, $actualKeys)), 'Missing ai translation keys');
         $this->assertSame([], array_values(array_diff($actualKeys, $expectedKeys)), 'Unexpected extra ai translation keys');
-        $this->assertCount(403, $ai);
+        $this->assertCount(404, $ai);
+        $this->assertSame([
+            'loading',
+            'matches_same',
+            'matches_fewer',
+            'matches_more',
+            'redacted',
+            'timeout',
+            'unavailable',
+            'truncated',
+            'recount_cta',
+        ], array_keys($ai['impact']));
 
         foreach ([
             'diagnostics_label',

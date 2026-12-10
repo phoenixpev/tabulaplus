@@ -18,6 +18,8 @@ use Tabula\Support\ContainerConfig;
 
 /**
  * Fluent per-table configuration for opt-in schema-constrained AI capabilities, guardrails, privacy, and caching.
+ *
+ * Note: `dryRunPreview()` intentionally has no separate authorizer; previews inherit the target capability's own authorizer.
  */
 class AiConfig
 {
@@ -96,6 +98,14 @@ class AiConfig
     protected bool $voiceAutoSubmitToPreview = false;
 
     protected int $voiceMaxDurationSeconds = 30;
+
+    protected bool $dryRunPreview = false;
+
+    protected int $dryRunPreviewMaxScanRows = 5000;
+
+    protected ?int $dryRunPreviewMaxExecutionMs = null;
+
+    protected int $dryRunPreviewCacheTtlSeconds = 0;
 
     protected bool|Closure $authorize = true;
 
@@ -556,6 +566,21 @@ class AiConfig
             if (is_bool($allowShared)) {
                 $this->allowSharedPrompts = $allowShared;
             }
+
+            $dryRunMaxScan = $repo->get('tabula.ai.dry_run_preview.max_scan_rows', 5000);
+            if (is_numeric($dryRunMaxScan)) {
+                $this->dryRunPreviewMaxScanRows = max(100, min(50_000, (int) $dryRunMaxScan));
+            }
+
+            $dryRunMaxMs = $repo->get('tabula.ai.dry_run_preview.max_execution_ms');
+            if (is_numeric($dryRunMaxMs) && (int) $dryRunMaxMs > 0) {
+                $this->dryRunPreviewMaxExecutionMs = max(100, min(5_000, (int) $dryRunMaxMs));
+            }
+
+            $dryRunCacheTtl = $repo->get('tabula.ai.dry_run_preview.cache_ttl_seconds', 0);
+            if (is_numeric($dryRunCacheTtl)) {
+                $this->dryRunPreviewCacheTtlSeconds = max(0, min(600, (int) $dryRunCacheTtl));
+            }
         }
     }
 
@@ -922,6 +947,33 @@ class AiConfig
     public function voiceMaxDurationSeconds(int $seconds): static
     {
         $this->voiceMaxDurationSeconds = max(5, min(60, $seconds));
+
+        return $this;
+    }
+
+    /**
+     * Opt-in read-only impact previews (row-match counts) for AI proposals before Apply.
+     * Defaults: 5000 scanned rows, statement timeout inherited from tabula.guardrails, no caching.
+     */
+    public function dryRunPreview(
+        bool $enabled = true,
+        ?int $maxScanRows = null,
+        ?int $maxExecutionMs = null,
+        ?int $cacheTtlSeconds = null,
+    ): static {
+        $this->dryRunPreview = $enabled;
+
+        if ($maxScanRows !== null) {
+            $this->dryRunPreviewMaxScanRows = max(100, min(50_000, $maxScanRows));
+        }
+
+        if ($maxExecutionMs !== null) {
+            $this->dryRunPreviewMaxExecutionMs = max(100, min(5_000, $maxExecutionMs));
+        }
+
+        if ($cacheTtlSeconds !== null) {
+            $this->dryRunPreviewCacheTtlSeconds = max(0, min(600, $cacheTtlSeconds));
+        }
 
         return $this;
     }
@@ -2324,6 +2376,40 @@ class AiConfig
         return $this->voiceMaxDurationSeconds;
     }
 
+    public function allowsDryRunPreview(): bool
+    {
+        return $this->dryRunPreview;
+    }
+
+    public function getDryRunPreviewMaxScanRows(): int
+    {
+        return $this->dryRunPreviewMaxScanRows;
+    }
+
+    /**
+     * Explicit per-table override, else the global statement timeout, else null (no timeout).
+     */
+    public function getDryRunPreviewMaxExecutionMs(): ?int
+    {
+        if ($this->dryRunPreviewMaxExecutionMs !== null) {
+            return $this->dryRunPreviewMaxExecutionMs;
+        }
+
+        $global = ContainerConfig::int('tabula.guardrails.max_execution_ms', 0, min: 0);
+
+        return $global > 0 ? $global : null;
+    }
+
+    public function getDryRunPreviewCacheTtlSeconds(): int
+    {
+        if ($this->dryRunPreviewCacheTtlSeconds > 0) {
+            return $this->dryRunPreviewCacheTtlSeconds;
+        }
+
+        // Deliberately does NOT inherit cache_ttl_seconds: counts go stale faster than proposals.
+        return 0;
+    }
+
     public function isCapabilityEnabled(string $capability): bool
     {
         return match ($capability) {
@@ -2348,6 +2434,7 @@ class AiConfig
             'approval_triage' => $this->approvalTriage,
             'diagnostics' => $this->diagnostics,
             'chart_composer' => $this->chartComposer,
+            'dry_run_preview' => $this->dryRunPreview,
             default => false,
         };
     }

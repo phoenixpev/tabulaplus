@@ -269,6 +269,7 @@ final class PendingTableRoute
         $aiQuickCreateUri = $baseUri === '' ? 'ai/quick-create' : "{$baseUri}/ai/quick-create";
         $aiInvestigateUri = $baseUri === '' ? 'ai/investigate' : "{$baseUri}/ai/investigate";
         $aiWhatIfUri = $baseUri === '' ? 'ai/what-if' : "{$baseUri}/ai/what-if";
+        $aiImpactPreviewUri = $baseUri === '' ? 'ai/impact-preview' : "{$baseUri}/ai/impact-preview";
         $aiApprovalTriageUri = $baseUri === '' ? 'ai/approval-triage' : "{$baseUri}/ai/approval-triage";
         $aiDiagnoseUri = $baseUri === '' ? 'ai/diagnose' : "{$baseUri}/ai/diagnose";
         $aiPromptsUri = $baseUri === '' ? 'ai/prompts' : "{$baseUri}/ai/prompts";
@@ -321,6 +322,7 @@ final class PendingTableRoute
             $aiQuickCreateUri,
             $aiInvestigateUri,
             $aiWhatIfUri,
+            $aiImpactPreviewUri,
             $aiApprovalTriageUri,
             $aiDiagnoseUri,
             $aiPromptsUri,
@@ -542,6 +544,12 @@ final class PendingTableRoute
                 $endpoints['ai.what_if'] = (string) $aiWhatIfRoute->getName();
             }
 
+            if ($enabled['ai.impact_preview']) {
+                $aiImpactPreviewRoute = $this->router->post($aiImpactPreviewUri, [TableAiController::class, 'impactPreview'])->name('ai.impact_preview');
+                $this->applyRouteOptions($aiImpactPreviewRoute, 'ai.impact_preview', $getThrottle, $aiThrottle);
+                $endpoints['ai.impact_preview'] = (string) $aiImpactPreviewRoute->getName();
+            }
+
             if ($enabled['ai.approval_triage']) {
                 $aiApprovalTriageRoute = $this->router->post($aiApprovalTriageUri, [TableAiController::class, 'approvalTriage'])->name('ai.approval_triage');
                 $this->applyRouteOptions($aiApprovalTriageRoute, 'ai.approval_triage', $getThrottle, $aiThrottle);
@@ -647,6 +655,7 @@ final class PendingTableRoute
             'scoped.ai.quick_create' => ['post', "{$scopedUri}/ai/quick-create", 'aiQuickCreate'],
             'scoped.ai.investigate' => ['post', "{$scopedUri}/ai/investigate", 'aiInvestigate'],
             'scoped.ai.what_if' => ['post', "{$scopedUri}/ai/what-if", 'aiWhatIf'],
+            'scoped.ai.impact_preview' => ['post', "{$scopedUri}/ai/impact-preview", 'aiImpactPreview'],
             'scoped.ai.approval_triage' => ['post', "{$scopedUri}/ai/approval-triage", 'aiApprovalTriage'],
             'scoped.ai.diagnose' => ['post', "{$scopedUri}/ai/diagnose", 'aiDiagnose'],
             'scoped.ai.prompts.index' => ['get', "{$scopedUri}/ai/prompts", 'aiPromptsIndex'],
@@ -710,6 +719,7 @@ final class PendingTableRoute
             'ai.quick_create' => true,
             'ai.investigate' => true,
             'ai.what_if' => true,
+            'ai.impact_preview' => true,
             'ai.approval_triage' => true,
             'ai.diagnose' => true,
             'ai.prompts.index' => true,
@@ -749,6 +759,7 @@ final class PendingTableRoute
             'scoped.ai.quick_create' => true,
             'scoped.ai.investigate' => true,
             'scoped.ai.what_if' => true,
+            'scoped.ai.impact_preview' => true,
             'scoped.ai.approval_triage' => true,
             'scoped.ai.diagnose' => true,
             'scoped.ai.prompts.index' => true,
@@ -802,6 +813,7 @@ final class PendingTableRoute
             $enabled['ai.quick_create'] = $aiGroupEnabled || in_array('ai.quick_create', $this->only, true);
             $enabled['ai.investigate'] = $aiGroupEnabled || in_array('ai.investigate', $this->only, true);
             $enabled['ai.what_if'] = $aiGroupEnabled || in_array('ai.what_if', $this->only, true);
+            $enabled['ai.impact_preview'] = $aiGroupEnabled || in_array('ai.impact_preview', $this->only, true);
             $enabled['ai.approval_triage'] = $aiGroupEnabled || in_array('ai.approval_triage', $this->only, true);
             $enabled['ai.diagnose'] = $aiGroupEnabled || in_array('ai.diagnose', $this->only, true);
             $enabled['ai.prompts.index'] = $aiPromptsGroupEnabled || in_array('ai.prompts.index', $this->only, true);
@@ -930,6 +942,7 @@ final class PendingTableRoute
             'ai.quick_create',
             'ai.investigate',
             'ai.what_if',
+            'ai.impact_preview',
             'ai.approval_triage',
             'ai.diagnose',
             'ai.prompts.index',
@@ -967,6 +980,7 @@ final class PendingTableRoute
             $enabled['ai.quick_create'] = false;
             $enabled['ai.investigate'] = false;
             $enabled['ai.what_if'] = false;
+            $enabled['ai.impact_preview'] = false;
             $enabled['ai.approval_triage'] = false;
             $enabled['ai.diagnose'] = false;
             $enabled['ai.prompts.index'] = false;
@@ -986,6 +1000,7 @@ final class PendingTableRoute
             $enabled['scoped.ai.quick_create'] = false;
             $enabled['scoped.ai.investigate'] = false;
             $enabled['scoped.ai.what_if'] = false;
+            $enabled['scoped.ai.impact_preview'] = false;
             $enabled['scoped.ai.approval_triage'] = false;
             $enabled['scoped.ai.diagnose'] = false;
             $enabled['scoped.ai.prompts.index'] = false;
@@ -1008,6 +1023,7 @@ final class PendingTableRoute
             $enabled['scoped.ai.quick_create'] = false;
             $enabled['scoped.ai.investigate'] = false;
             $enabled['scoped.ai.what_if'] = false;
+            $enabled['scoped.ai.impact_preview'] = false;
             $enabled['scoped.ai.approval_triage'] = false;
             $enabled['scoped.ai.diagnose'] = false;
             $enabled['scoped.ai.prompts.index'] = false;
@@ -1135,6 +1151,7 @@ final class PendingTableRoute
             'ai.quick_create',
             'ai.investigate',
             'ai.what_if',
+            'ai.impact_preview',
             'ai.diagnose',
             'ai.prompts.index',
             'ai.prompts.store',
@@ -1150,6 +1167,7 @@ final class PendingTableRoute
             'scoped.ai.quick_create',
             'scoped.ai.investigate',
             'scoped.ai.what_if',
+            'scoped.ai.impact_preview',
             'scoped.ai.diagnose',
             'scoped.ai.prompts.index',
             'scoped.ai.prompts.store',
