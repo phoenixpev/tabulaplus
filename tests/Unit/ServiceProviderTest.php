@@ -89,6 +89,7 @@ final class ServiceProviderTest extends TestCase
             'automations',
             'scheduled_reports',
             'alerts',
+            'change_history',
         ] as $topLevelKey) {
             $this->assertArrayHasKey($topLevelKey, $config);
         }
@@ -103,6 +104,10 @@ final class ServiceProviderTest extends TestCase
         $this->assertSame('null', Tabula::config('alerts.driver'));
         $this->assertSame(5, Tabula::config('automations.max_consecutive_failures'));
         $this->assertSame(5, Tabula::config('automations.test_throttle_per_minute'));
+        $this->assertFalse(Tabula::config('change_history.enabled'));
+        $this->assertSame('null', Tabula::config('change_history.driver'));
+        $this->assertSame('60,1', Tabula::config('routing.history_throttle'));
+        $this->assertSame('30,1', Tabula::config('routing.history_revert_throttle'));
     }
 
     public function test_registers_generate_table_command_without_eager_generator_bindings(): void
@@ -131,6 +136,7 @@ final class ServiceProviderTest extends TestCase
         $schedCallback = static fn (): string => 'sched';
         $alertCallback = static fn (): string => 'alert';
         $channelCallback = static fn (): string => 'channel';
+        $historyCallback = static fn (): string => 'history';
 
         Tabula::extendPreferenceDriver('redis', $prefCallback);
         Tabula::extendStateDriver('cookie', $stateCallback);
@@ -139,6 +145,7 @@ final class ServiceProviderTest extends TestCase
         Tabula::extendScheduledExportDriver('custom_sched', $schedCallback);
         Tabula::extendAlertDriver('custom_alert', $alertCallback);
         Tabula::extendDeliveryChannel('slack', $channelCallback);
+        Tabula::extendChangeHistoryDriver('custom_history', $historyCallback);
 
         $this->assertSame(['redis' => $prefCallback], Tabula::preferenceDriverExtensions());
         $this->assertSame(['cookie' => $stateCallback], Tabula::stateDriverExtensions());
@@ -147,6 +154,7 @@ final class ServiceProviderTest extends TestCase
         $this->assertSame(['custom_sched' => $schedCallback], Tabula::scheduledExportDriverExtensions());
         $this->assertSame(['custom_alert' => $alertCallback], Tabula::alertDriverExtensions());
         $this->assertSame(['slack' => $channelCallback], Tabula::deliveryChannelExtensions());
+        $this->assertSame(['custom_history' => $historyCallback], Tabula::changeHistoryDriverExtensions());
     }
 
     public function test_loads_english_translations_under_tabula_namespace(): void
@@ -668,6 +676,7 @@ final class ServiceProviderTest extends TestCase
             'tabula-approvals-migrations',
             'tabula-ai-prompt-library-migrations',
             'tabula-ai-token-budgets-migration',
+            'tabula-change-history-migrations',
             'tabula-stubs',
         ];
 
@@ -708,6 +717,8 @@ final class ServiceProviderTest extends TestCase
             $this->assertStringNotContainsString('create_tabula_ai_prompt_templates_table', $to);
             $this->assertStringNotContainsString('create_tabula_ai_token_usage_table', $from);
             $this->assertStringNotContainsString('create_tabula_ai_token_usage_table', $to);
+            $this->assertStringNotContainsString('create_tabula_change_history_table', $from);
+            $this->assertStringNotContainsString('create_tabula_change_history_table', $to);
         }
 
         $aiPromptMigrations = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, 'tabula-ai-prompt-library-migrations');
@@ -723,6 +734,15 @@ final class ServiceProviderTest extends TestCase
         $this->assertNotSame(
             substr(basename($promptDestination), 0, 17),
             substr(basename($destination), 0, 17),
+        );
+
+        $historyMigrations = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, 'tabula-change-history-migrations');
+        $this->assertCount(1, $historyMigrations);
+        $historyDestination = array_values($historyMigrations)[0];
+        $this->assertStringEndsWith('_create_tabula_change_history_table.php', $historyDestination);
+        $this->assertNotSame(
+            substr(basename($destination), 0, 17),
+            substr(basename($historyDestination), 0, 17),
         );
     }
 

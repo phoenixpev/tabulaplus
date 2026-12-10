@@ -21,6 +21,7 @@ use Tabula\Actions\BulkEditAction;
 use Tabula\Ai\AiActionResolver;
 use Tabula\Events\TableActionExecuted;
 use Tabula\Filters\Filter;
+use Tabula\History\ChangeHistoryContext;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Query\TableExecutionContext;
 use Tabula\Query\TableQueryContext;
@@ -127,6 +128,9 @@ final class RunBulkActionJob implements ShouldQueue
                 endpoint: 'action',
             );
 
+            $request->attributes->set('tabula.table', $table);
+            $request->attributes->set('tabula.config', $config);
+
             $query = $executor->buildBulkTargetQuery(
                 table: $table,
                 config: $config,
@@ -204,6 +208,7 @@ final class RunBulkActionJob implements ShouldQueue
                         context: $actionContext,
                         connectionName: $connectionName,
                         inlineFailureLimit: max(0, 100 - count($partialAggregate['failures'])),
+                        batchId: $this->batchId,
                     );
 
                     $partialAggregate = $executor->mergePartialFailureSummaries($partialAggregate, $chunkSummary);
@@ -218,6 +223,8 @@ final class RunBulkActionJob implements ShouldQueue
                     return;
                 }
 
+                $historyPrep = $executor->prepareActionHistorySnapshots($table, $config, $eligible, $request);
+
                 $executeChunk = function () use ($action, $eligible, $request, $actionContext, &$lastResult): void {
                     $result = $action->execute($eligible, $this->validatedInput, $request, $actionContext);
 
@@ -226,10 +233,28 @@ final class RunBulkActionJob implements ShouldQueue
                     }
                 };
 
-                if ($action->isTransactional()) {
-                    ($connectionName !== null ? DB::connection($connectionName) : DB::connection())->transaction($executeChunk);
-                } else {
-                    $executeChunk();
+                ChangeHistoryContext::suppressingObserver($request, static function () use ($action, $connectionName, $executeChunk): void {
+                    if ($action->isTransactional()) {
+                        ($connectionName !== null ? DB::connection($connectionName) : DB::connection())->transaction($executeChunk);
+                    } else {
+                        $executeChunk();
+                    }
+                });
+
+                if ($historyPrep !== null) {
+                    $executor->recordExecutedBatchHistory(
+                        historyPrep: $historyPrep,
+                        table: $table,
+                        config: $config,
+                        action: $action,
+                        models: $eligible,
+                        event: 'bulk_action',
+                        validatedInput: $this->validatedInput,
+                        request: $request,
+                        batchId: $this->batchId,
+                        meta: $this->actionMeta,
+                        outcome: $lastResult,
+                    );
                 }
 
                 foreach ($eligible as $model) {

@@ -239,3 +239,9 @@ export const TableAiImpactSummary = defineAsyncComponent(
 export const TableAiCompoundCard = defineAsyncComponent(
     () => import('@tabula/components/TableAiCompoundCard.vue'),
 )
+export const TableChangeHistoryDrawer = defineAsyncComponent(
+    () => import('@tabula/components/TableChangeHistoryDrawer.vue'),
+)
+export const TableChangeHistoryPanel = defineAsyncComponent(
+    () => import('@tabula/components/TableChangeHistoryPanel.vue'),
+)

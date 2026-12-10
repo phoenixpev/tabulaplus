@@ -17,6 +17,7 @@ import type {
 import type { ActionSchema } from '../types/schema'
 import type {
     ApprovalTrailSectionData,
+    ChangeHistorySectionData,
     RowDetailPayload,
     RowDetailSection,
     TableInitialPayload,
@@ -38,6 +39,21 @@ const EmbeddedDataTable = defineAsyncComponent(() => import('@tabula/components/
 const TableApprovalTrail = defineAsyncComponent(
     () => import('@tabula/components/TableApprovalTrail.vue'),
 )
+const TableChangeHistoryPanel = defineAsyncComponent(
+    () => import('@tabula/components/TableChangeHistoryPanel.vue'),
+)
+
+function extractChangeHistoryData(section: RowDetailSection): ChangeHistorySectionData {
+    const raw = isPlainRecord(section.data) ? section.data : {}
+    return {
+        per_page:
+            typeof raw['per_page'] === 'number' && Number.isFinite(raw['per_page'])
+                ? raw['per_page']
+                : 20,
+        show_point_in_time_diff: raw['show_point_in_time_diff'] !== false,
+        lazy: raw['lazy'] !== false,
+    }
+}
 
 interface DetailNestedTab {
     key: string
@@ -204,6 +220,17 @@ const approvalTrailBySectionKey = computed<ReadonlyMap<string, ApprovalTrailSect
     }
     return map
 })
+
+function canRenderChangeHistorySection(section: RowDetailSection): boolean {
+    if (section.type !== 'change_history') {
+        return false
+    }
+    return (
+        tableState.schema.value.capabilities.change_history !== false &&
+        tableState.schema.value.change_history?.enabled === true &&
+        Boolean(tableState.endpoints.value.row_history)
+    )
+}
 
 const unreferencedSubTables = computed<Array<[string, TableInitialPayload]>>(() => {
     const subTables = detail.value?.sub_tables
@@ -538,6 +565,24 @@ async function onDetailAction(action: ActionSchema): Promise<void> {
                                             :timezone="tableState.schema.value.timezone"
                                         />
                                     </div>
+                                    <div
+                                        v-else-if="canRenderChangeHistorySection(childSection)"
+                                        :data-tabula-detail-section="childSection.key"
+                                        class="space-y-2"
+                                    >
+                                        <h5
+                                            v-if="childSection.title"
+                                            class="text-xs font-semibold uppercase tracking-wide text-tabula-muted"
+                                        >
+                                            {{ childSection.title }}
+                                        </h5>
+                                        <TableChangeHistoryPanel
+                                            :table="tableState"
+                                            :row-key="row._key"
+                                            :section-data="extractChangeHistoryData(childSection)"
+                                            :ui="ui"
+                                        />
+                                    </div>
                                     <TableDetailSection
                                         v-else
                                         :table="tableState"
@@ -571,6 +616,25 @@ async function onDetailAction(action: ActionSchema): Promise<void> {
                             :data="approvalTrailBySectionKey.get(section.key)!"
                             :locale="tableState.schema.value.locale"
                             :timezone="tableState.schema.value.timezone"
+                        />
+                    </div>
+
+                    <div
+                        v-else-if="canRenderChangeHistorySection(section)"
+                        :data-tabula-detail-section="section.key"
+                        class="space-y-2"
+                    >
+                        <h5
+                            v-if="section.title"
+                            class="text-xs font-semibold uppercase tracking-wide text-tabula-muted"
+                        >
+                            {{ section.title }}
+                        </h5>
+                        <TableChangeHistoryPanel
+                            :table="tableState"
+                            :row-key="row._key"
+                            :section-data="extractChangeHistoryData(section)"
+                            :ui="ui"
                         />
                     </div>
 

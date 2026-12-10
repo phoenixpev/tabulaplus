@@ -17,6 +17,8 @@ use Tabula\Contracts\AiPromptLibraryStore;
 use Tabula\Contracts\AiTokenBudgetStore;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Exports\ScheduledExport;
+use Tabula\History\ChangeHistoryManager;
+use Tabula\History\Drivers\ArrayChangeHistoryDriver;
 
 /**
  * Central package manager for contract versioning, configuration lookup, and custom driver extensions.
@@ -77,6 +79,9 @@ class TabulaManager
 
     /** @var array<string, TableAlert> */
     private array $registeredAlerts = [];
+
+    /** @var array<string, Closure> */
+    private array $changeHistoryDriverExtensions = [];
 
     public function __construct(
         private readonly Container $app,
@@ -425,6 +430,57 @@ class TabulaManager
     public function clearRegisteredAlerts(): static
     {
         $this->registeredAlerts = [];
+
+        return $this;
+    }
+
+    public function extendChangeHistoryDriver(string $driver, Closure $callback): static
+    {
+        $this->changeHistoryDriverExtensions[strtolower(trim($driver))] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function changeHistoryDriverExtensions(): array
+    {
+        return $this->changeHistoryDriverExtensions;
+    }
+
+    public function fakeChangeHistory(?ArrayChangeHistoryDriver $driver = null): ArrayChangeHistoryDriver
+    {
+        $manager = $this->app->bound(ChangeHistoryManager::class)
+            ? $this->app->make(ChangeHistoryManager::class)
+            : new ChangeHistoryManager($this);
+
+        if (! $this->app->bound(ChangeHistoryManager::class)) {
+            $this->app->instance(ChangeHistoryManager::class, $manager);
+        }
+
+        $instance = $manager->fake($driver);
+
+        if ($this->app->bound('config')) {
+            /** @var ConfigRepository $repository */
+            $repository = $this->app->make('config');
+            $repository->set('tabula.change_history.driver', 'array');
+        }
+
+        return $instance;
+    }
+
+    public function clearFakeChangeHistory(): static
+    {
+        if ($this->app->bound(ChangeHistoryManager::class)) {
+            $this->app->make(ChangeHistoryManager::class)->clearFake();
+        }
+
+        if ($this->app->bound('config') && $this->config('change_history.driver') === 'array') {
+            /** @var ConfigRepository $repository */
+            $repository = $this->app->make('config');
+            $repository->set('tabula.change_history.driver', 'null');
+        }
 
         return $this;
     }

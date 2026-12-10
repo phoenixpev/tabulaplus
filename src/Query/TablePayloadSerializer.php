@@ -67,6 +67,7 @@ use Tabula\Formulas\FormulaColumnsConfig;
 use Tabula\Formulas\FormulaParser;
 use Tabula\Formulas\FormulaReferenceResolver;
 use Tabula\Grouping\RowGroup;
+use Tabula\History\ChangeHistorySerializer;
 use Tabula\Routing\SubTableScopeToken;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
@@ -113,6 +114,7 @@ final class TablePayloadSerializer
         private readonly ?ConditionalFormattingBridge $formattingBridge = null,
         private readonly ?SnapshotManager $snapshotManager = null,
         private readonly ?AiPromptLibraryManager $promptLibraryManager = null,
+        private readonly ?ChangeHistorySerializer $changeHistorySerializer = null,
     ) {}
 
     public static function flushRequestCache(?Request $request = null): void
@@ -289,6 +291,14 @@ final class TablePayloadSerializer
             ? hash('sha256', json_encode($state->filters, JSON_THROW_ON_ERROR))
             : '';
 
+        $history = $config->getChangeHistoryConfig();
+        $historySig = $history !== null
+            ? (PolicyResolver::authorizeChangeHistoryView($history, $table, $config, $request) ? 'chv1' : 'chv0')
+                .(PolicyResolver::authorizeChangeHistoryRevert($history, $table, $config, $request) ? 'r1' : 'r0')
+                .($history->shouldShowIp($request) ? 'ip1' : 'ip0')
+                .($history->shouldShowUserAgent($request) ? 'ua1' : 'ua0')
+            : 'ch-';
+
         $cacheKey = implode("\0", [
             spl_object_id($this),
             spl_object_id($table),
@@ -308,6 +318,7 @@ final class TablePayloadSerializer
             $config->allowsConditionalFormatting()
                 ? ($config->canManageConditionalFormatting($request) ? 'cf1' : 'cf0')
                 : 'cf-',
+            $historySig,
         ]);
 
         $bucket = self::$schemaCache[$request] ?? [];
@@ -580,6 +591,7 @@ final class TablePayloadSerializer
             $schema['command_palette'] = false;
             $schema['conditional_formatting'] = null;
             $schema['ai'] = null;
+            $schema['change_history'] = null;
 
             if (is_array($schema['row_component'] ?? null)) {
                 $schema['row_component']['interactions'] = [];
@@ -687,6 +699,7 @@ final class TablePayloadSerializer
                     'ai_compound_proposals' => false,
                     'ai_transient_highlights' => false,
                     'ai_column_resize' => false,
+                    'change_history' => false,
                 ];
 
                 if (array_key_exists('formula_columns_manage', $schema['capabilities'])) {
@@ -882,6 +895,10 @@ final class TablePayloadSerializer
             }
         }
 
+        if (is_array($payload['detail']['sections'] ?? null)) {
+            $payload['detail']['sections'] = $this->stripChangeHistoryDetailSections($payload['detail']['sections']);
+        }
+
         $payload['endpoints'] = [
             'page' => null,
             'get' => $embedGetUrl ?? '',
@@ -919,6 +936,9 @@ final class TablePayloadSerializer
             'ai_prompts' => null,
             'ai_prompt_item' => null,
             'ai_feedback' => null,
+            'row_history' => null,
+            'row_history_snapshot' => null,
+            'row_history_revert' => null,
         ];
 
         return $payload;
@@ -1611,6 +1631,12 @@ final class TablePayloadSerializer
             }
         }
 
+        $historyConfig = $config->getChangeHistoryConfig();
+        $changeHistorySchema = ($historyConfig !== null && $endpoint !== 'embed')
+            ? $this->resolveChangeHistorySerializer()->buildSchemaPayload($table, $config, $builder, $request)
+            : null;
+        $changeHistoryEnabled = $changeHistorySchema !== null;
+
         $capabilities = [
             'search' => $searchConfig !== null,
             'multi_sort' => $config->allowsMultiSort(),
@@ -1685,6 +1711,7 @@ final class TablePayloadSerializer
             'ai_compound_proposals' => $aiCompoundProposalsEnabled,
             'ai_transient_highlights' => $aiTransientHighlightsEnabled,
             'ai_column_resize' => $aiColumnResizeEnabled,
+            'change_history' => $changeHistoryEnabled,
         ];
 
         $formulasSchema = null;
@@ -1790,6 +1817,7 @@ final class TablePayloadSerializer
                 )
                 : null,
             'ai' => $aiSchema,
+            'change_history' => $changeHistorySchema,
         ];
 
         if ($formulasSchema !== null) {
@@ -3162,6 +3190,13 @@ final class TablePayloadSerializer
         }
 
         $sections = $this->filterUnauthorizedSubTableSections($detail->toSectionsArray(), $blockedSubTableKeys);
+        $historyConfig = $config->getChangeHistoryConfig();
+        $allowHistorySection = $historyConfig !== null
+            && PolicyResolver::authorizeChangeHistoryView($historyConfig, $table, $config, $request, $row);
+
+        if (! $allowHistorySection) {
+            $sections = $this->stripChangeHistoryDetailSections($sections);
+        }
 
         return [
             'row_key' => $encodedRowKey,
@@ -3484,6 +3519,61 @@ final class TablePayloadSerializer
         return $container->bound(AiPromptLibraryManager::class)
             ? $container->make(AiPromptLibraryManager::class)
             : new AiPromptLibraryManager;
+    }
+
+    private function resolveChangeHistorySerializer(): ChangeHistorySerializer
+    {
+        if ($this->changeHistorySerializer !== null) {
+            return $this->changeHistorySerializer;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(ChangeHistorySerializer::class)
+            ? $container->make(ChangeHistorySerializer::class)
+            : new ChangeHistorySerializer;
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $sections
+     * @return list<array<string, mixed>>
+     */
+    private function stripChangeHistoryDetailSections(array $sections): array
+    {
+        $filtered = [];
+
+        foreach ($sections as $section) {
+            if (! is_array($section)) {
+                continue;
+            }
+
+            $type = $section['type'] ?? null;
+
+            if ($type === 'change_history') {
+                continue;
+            }
+
+            if ($type === 'tabs' && is_array($section['data']['tabs'] ?? null)) {
+                $tabs = [];
+
+                foreach ($section['data']['tabs'] as $tabEntry) {
+                    if (! is_array($tabEntry)) {
+                        continue;
+                    }
+
+                    $tabEntry['sections'] = is_array($tabEntry['sections'] ?? null)
+                        ? $this->stripChangeHistoryDetailSections($tabEntry['sections'])
+                        : [];
+                    $tabs[] = $tabEntry;
+                }
+
+                $section['data']['tabs'] = $tabs;
+            }
+
+            $filtered[] = $section;
+        }
+
+        return $filtered;
     }
 
     /**

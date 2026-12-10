@@ -307,6 +307,9 @@ export interface TableEndpoints {
     import: string | null
     filter_options: string | null
     row_details: string | null
+    row_history?: string | null | undefined
+    row_history_snapshot?: string | null | undefined
+    row_history_revert?: string | null | undefined
     tree_children?: string | null | undefined
     scoped: string | null
     ai_query?: string | null | undefined
@@ -1161,6 +1164,7 @@ export interface RowDetailSection {
         | 'sub_table'
         | 'component'
         | 'approval_trail'
+        | 'change_history'
         | 'tabs'
         | (string & {})
     data: Record<string, unknown>
@@ -3007,4 +3011,129 @@ export interface AiRoutedProposalResponse<
         what_if?: AiWhatIfSimulationResponse
     }
     partial_failures: readonly AiRoutedPartialFailure[]
+}
+
+export type ChangeHistoryEventType =
+    | 'created'
+    | 'inline_edit'
+    | 'batch_edit'
+    | 'action'
+    | 'bulk_action'
+    | 'approval'
+    | 'revert_field'
+    | 'restore_snapshot'
+    | 'eloquent_created'
+    | 'eloquent_updated'
+    | 'eloquent_restored'
+    | 'external'
+    | (string & {})
+
+export interface ChangeHistoryActorPayload {
+    id: string | null
+    label: string
+}
+
+export interface ChangeHistoryFieldDiffPayload {
+    field: string
+    label: string
+    old_value: unknown
+    new_value: unknown
+    old_display: string | null
+    new_display: string | null
+    redacted: boolean
+    redacted_label: string | null
+    revertible: boolean
+}
+
+export interface ChangeHistoryApprovalLinkPayload {
+    request_id: string
+    chain_key: string | null
+    status?: 'pending' | 'approved' | 'rejected' | 'cancelled' | null | undefined
+    external_reference_url?: string | null | undefined
+}
+
+export interface ChangeHistoryEntryPayload {
+    id: string
+    event: ChangeHistoryEventType
+    occurred_at: string
+    actor: ChangeHistoryActorPayload
+    ip_address?: string | null | undefined
+    user_agent?: string | null | undefined
+    reason?: string | null | undefined
+    ticket_id?: string | null | undefined
+    batch_id?: string | null | undefined
+    reverted_from_entry_id?: string | null | undefined
+    approval?: ChangeHistoryApprovalLinkPayload | null | undefined
+    changes: ChangeHistoryFieldDiffPayload[]
+    can_restore_snapshot: boolean
+}
+
+export interface ChangeHistoryListResponse {
+    row_key: string
+    version: string | null
+    heading: string | null
+    entries: ChangeHistoryEntryPayload[]
+    next_cursor: string | null
+    has_more: boolean
+    available_actors: Array<{ id: string; label: string }>
+    available_events: ChangeHistoryEventType[]
+    permissions: {
+        can_revert_field: boolean
+        can_restore_version: boolean
+    }
+}
+
+export interface PointInTimeFieldComparison {
+    field: string
+    label: string
+    snapshot_value: unknown
+    snapshot_display: string | null
+    compare_value: unknown
+    compare_display: string | null
+    changed: boolean
+    redacted: boolean
+    redacted_label: string | null
+    revertible: boolean
+    reconstructed: boolean
+}
+
+export interface ChangeHistorySnapshotResponse {
+    row_key: string
+    version: string | null
+    target_entry_id: string
+    target_occurred_at: string
+    compare_entry_id: string | null
+    compare_occurred_at: string
+    truncated: boolean
+    walked_entries: number
+    can_restore_snapshot: boolean
+    fields: PointInTimeFieldComparison[]
+}
+
+export interface ChangeHistoryRevertRequestPayload {
+    entry_id: string
+    mode: 'field' | 'snapshot'
+    field?: string | undefined
+    target?: 'before' | 'after' | undefined
+    fields?: string[] | undefined
+    version: string | null
+    reason?: string | null | undefined
+    ticket_id?: string | null | undefined
+}
+
+export interface ChangeHistoryRevertResponse<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    status: 'reverted' | 'pending_approval'
+    message: string
+    row?: TableRow<TCells> | null | undefined
+    entry?: ChangeHistoryEntryPayload | null | undefined
+    approval_request_id?: string | null | undefined
+    approval_chain_key?: string | null | undefined
+}
+
+export interface ChangeHistorySectionData {
+    per_page: number
+    show_point_in_time_diff: boolean
+    lazy: boolean
 }

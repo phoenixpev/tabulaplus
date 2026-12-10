@@ -60,6 +60,9 @@ const TableViewsBar = defineAsyncComponent(() => import('@tabula/components/Tabl
 const TableExportModal = defineAsyncComponent(() => import('@tabula/components/TableExportModal.vue'))
 const TableImportModal = defineAsyncComponent(() => import('@tabula/components/TableImportModal.vue'))
 const TableSlideOverDrawer = defineAsyncComponent(() => import('@tabula/components/TableSlideOverDrawer.vue'))
+const TableChangeHistoryDrawer = defineAsyncComponent(
+    () => import('@tabula/components/TableChangeHistoryDrawer.vue'),
+)
 const TableChartStrip = defineAsyncComponent(() => import('@tabula/components/TableChartStrip.vue'))
 const TableCommandPalette = defineAsyncComponent(() => import('@tabula/components/TableCommandPalette.vue'))
 const TableRealtimeBanner = defineAsyncComponent(() => import('@tabula/components/TableRealtimeBanner.vue'))
@@ -182,6 +185,7 @@ const hasOpenedAiCompound = shallowRef(false)
 const isAiWhatIfOpen = shallowRef(false)
 const hasOpenedAiWhatIf = shallowRef(false)
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
+const hasOpenedChangeHistoryDrawer = shallowRef(tableState.changeHistory.activeRowKey.value !== null)
 const hasOpenedActionModal = shallowRef(
     tableState.pendingInteractionConfirm.value !== null ||
         tableState.pendingActionDialog.value !== null,
@@ -216,6 +220,16 @@ watch(
     (nextKey) => {
         if (nextKey !== null) {
             hasOpenedDrawer.value = true
+        }
+    },
+    { flush: 'sync' },
+)
+
+watch(
+    () => tableState.changeHistory.activeRowKey.value,
+    (nextKey) => {
+        if (nextKey !== null) {
+            hasOpenedChangeHistoryDrawer.value = true
         }
     },
     { flush: 'sync' },
@@ -1673,6 +1687,11 @@ function onRootKeydown(event: KeyboardEvent): void {
                 <slot name="row-detail" v-bind="slotProps" />
             </template>
         </TableSlideOverDrawer>
+        <TableChangeHistoryDrawer
+            v-if="hasOpenedChangeHistoryDrawer"
+            :table="tableState"
+            :ui="effectiveUi"
+        />
         <TableExportModal
             v-if="hasOpenedExport"
             :table="tableState"

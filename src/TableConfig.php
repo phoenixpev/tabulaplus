@@ -32,6 +32,8 @@ use Tabula\Enums\TableDensity;
 use Tabula\Enums\TransportMode;
 use Tabula\Formatting\ConditionalFormattingConfig;
 use Tabula\Formulas\FormulaColumnsConfig;
+use Tabula\History\ChangeHistoryConfig;
+use Tabula\History\ChangeHistoryManager;
 use Tabula\Plugins\CustomFieldsPlugin;
 use Tabula\Plugins\FormulaColumnsPlugin;
 use Tabula\Security\TableGuardrails;
@@ -304,6 +306,8 @@ class TableConfig
     private bool|Closure $formattingAuthorize = true;
 
     private ?AiConfig $aiConfig = null;
+
+    private ?ChangeHistoryConfig $changeHistory = null;
 
     private bool $rowComparison = false;
 
@@ -1759,6 +1763,63 @@ class TableConfig
     public function getAiConfig(): ?AiConfig
     {
         return $this->aiConfig;
+    }
+
+    public function changeHistory(ChangeHistoryConfig|Closure|bool $config = true): self
+    {
+        if ($config === false) {
+            $this->changeHistory = ChangeHistoryConfig::make()->enabled(false);
+
+            return $this;
+        }
+
+        if ($config === true) {
+            $this->changeHistory = ($this->changeHistory ?? ChangeHistoryConfig::make())->enabled(true);
+
+            return $this;
+        }
+
+        if ($config instanceof Closure) {
+            $instance = $this->changeHistory ?? ChangeHistoryConfig::make();
+            $config($instance);
+            $this->changeHistory = $instance->enabled(true);
+
+            return $this;
+        }
+
+        $this->changeHistory = $config;
+
+        return $this;
+    }
+
+    public function getChangeHistoryConfig(): ?ChangeHistoryConfig
+    {
+        if ($this->changeHistory !== null) {
+            return $this->changeHistory->isEnabled() ? $this->changeHistory : null;
+        }
+
+        if (ContainerConfig::bool('tabula.change_history.enabled', false)) {
+            $driver = strtolower(trim(ContainerConfig::string('tabula.change_history.driver', 'null')));
+            $container = Container::getInstance();
+            $hasFake = $container->bound(ChangeHistoryManager::class)
+                && $container->make(ChangeHistoryManager::class)->hasFake();
+
+            if ($driver !== 'null' || $hasFake) {
+                return ChangeHistoryConfig::fromContainerConfig();
+            }
+        }
+
+        return null;
+    }
+
+    public function hasChangeHistory(): bool
+    {
+        return $this->getChangeHistoryConfig() !== null;
+    }
+
+    public function isChangeHistoryExplicitlyDisabled(): bool
+    {
+        return $this->changeHistory !== null && ! $this->changeHistory->isEnabled();
     }
 
     /**

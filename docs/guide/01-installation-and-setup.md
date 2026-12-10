@@ -246,11 +246,12 @@ Publish individual asset groups with `php artisan vendor:publish --tag=<tag>`:
 | `tabula-approvals-migrations` | 2 optional `.php.stub` migrations (`tabula_approval_requests` & `tabula_approval_steps`) | `database/migrations/YYYY_MM_DD_HHMMSS_create_tabula_approval_*.php` |
 | `tabula-ai-prompt-library-migrations` | Optional `create_tabula_ai_prompt_templates_table.php.stub` *(for `database` prompt library driver only)* | `database/migrations/YYYY_MM_DD_HHMMSS_create_tabula_ai_prompt_templates_table.php` |
 | `tabula-ai-token-budgets-migration` | `create_tabula_ai_token_usage_table.php.stub` *(optional; only when using the `'database'` token budget store)* | `database/migrations/YYYY_MM_DD_HHMMSS_create_tabula_ai_token_usage_table.php` |
+| `tabula-change-history-migrations` | Optional `create_tabula_change_history_table.php.stub` *(only when using the `'database'` change history driver)* | `database/migrations/YYYY_MM_DD_HHMMSS_create_tabula_change_history_table.php` |
 | `tabula-components` | `resources/js/components` | `resources/js/vendor/tabula/components` |
 | `tabula-lang` | `lang/` | `lang/vendor/tabula` |
 | `tabula-stubs` | `stubs/` | `stubs/tabula` |
 
-The 4 core, 3 optional export governance, 3 optional automation, 2 optional custom-field / formula-column, 2 optional multi-stage approval, and 2 optional AI (prompt library and token budget rollup) database migration schemas are documented in [Database Driver Migrations](06-views-drivers-exports-and-imports.md#database-driver-migrations).
+The 4 core, 3 optional export governance, 3 optional automation, 2 optional custom-field / formula-column, 2 optional multi-stage approval, 2 optional AI (prompt library and token budget rollup), and 1 optional change-history (`tabula_change_history`) database migration schemas are documented in [Database Driver Migrations](06-views-drivers-exports-and-imports.md#database-driver-migrations).
 
 ---
 
