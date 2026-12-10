@@ -14,6 +14,7 @@ use Tabula\Exports\ExportStatusManager;
 use Tabula\Exports\Governance\ExportApprovalManager;
 use Tabula\Exports\Governance\ExportAuditLogger;
 use Tabula\Exports\Governance\ExportQuotaManager;
+use Tabula\History\ChangeHistoryManager;
 use Tabula\Imports\ImportPreviewService;
 use Tabula\Jobs\RunBulkActionJob;
 use Tabula\Snapshots\SnapshotManager;
@@ -38,6 +39,7 @@ final class PruneCommand extends Command
         ApprovalManager $approvalManager,
         ?AlertManager $alerts = null,
         ?AiTokenBudgetManager $tokenBudgets = null,
+        ?ChangeHistoryManager $changeHistory = null,
     ): int {
         $prunedExportApprovals = $exportApprovals->pruneExpired();
         $prunedExports = $exports->pruneExpired();
@@ -49,6 +51,7 @@ final class PruneCommand extends Command
         $prunedAlertRuns = $alerts?->pruneRuns() ?? 0;
         $prunedWorkflowApprovals = $this->pruneApprovals($approvalManager);
         $prunedTokenUsage = 0;
+        $prunedChangeHistory = $changeHistory?->pruneConfiguredRetention() ?? 0;
 
         if ($tokenBudgets !== null && ContainerConfig::string('tabula.ai.token_budgets.store', 'cache') === 'database') {
             $retentionDays = ContainerConfig::int('tabula.ai.token_budgets.stores.database.retention_days', 90, 0);
@@ -73,6 +76,10 @@ final class PruneCommand extends Command
                 $prunedQuotaEvents,
                 $prunedAuditRows,
             );
+        }
+
+        if ($prunedChangeHistory > 0) {
+            $message .= sprintf(' Change history: %d record(s).', $prunedChangeHistory);
         }
 
         $this->info($message);

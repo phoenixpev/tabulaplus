@@ -35,6 +35,7 @@ use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ExpandableRow;
 use Tabula\Exports\ExportConfig;
 use Tabula\Exports\ScheduledReportConfig;
+use Tabula\History\ChangeHistoryConfig;
 use Tabula\Imports\ImportConfig;
 use Tabula\Support\ContainerConfig;
 use Tabula\TableConfig;
@@ -972,6 +973,113 @@ final class PolicyResolver
         }
 
         return true;
+    }
+
+    public static function authorizeChangeHistoryView(
+        ChangeHistoryConfig $history,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $row = null,
+    ): bool {
+        if ($history->hasExplicitViewAuthorize()) {
+            return $history->isViewAuthorized($request, $row);
+        }
+
+        if ($config->usesPolicy()) {
+            return self::authorizeChangeHistoryAbility(
+                request: $request,
+                config: $config,
+                table: $table,
+                primaryAbility: 'viewChangeHistory',
+                fallbackAbility: $row === null ? 'viewAny' : 'view',
+                row: $row,
+                schemaFallbackUsesSchemaLevel: false,
+            );
+        }
+
+        return true;
+    }
+
+    public static function authorizeChangeHistoryRevert(
+        ChangeHistoryConfig $history,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $row = null,
+        ?string $columnKey = null,
+    ): bool {
+        if (! $history->allowsFieldRevert() && ! $history->allowsVersionRestore()) {
+            return false;
+        }
+
+        if ($history->hasExplicitRevertAuthorize()) {
+            return $history->isRevertAuthorized($request, $row, $columnKey);
+        }
+
+        if ($config->usesPolicy()) {
+            return self::authorizeChangeHistoryAbility(
+                request: $request,
+                config: $config,
+                table: $table,
+                primaryAbility: 'revertChangeHistory',
+                fallbackAbility: 'update',
+                row: $row,
+                schemaFallbackUsesSchemaLevel: true,
+            );
+        }
+
+        return $request->user() !== null || $config->allowsGuestMutations();
+    }
+
+    private static function authorizeChangeHistoryAbility(
+        Request $request,
+        TableConfig $config,
+        AbstractTable $table,
+        string $primaryAbility,
+        string $fallbackAbility,
+        mixed $row,
+        bool $schemaFallbackUsesSchemaLevel,
+    ): bool {
+        [$modelClass, $failed] = $row instanceof Model
+            ? [$row::class, false]
+            : self::resolveModelClass($table);
+
+        if ($failed) {
+            return false;
+        }
+
+        $policy = self::resolvePolicyInstance($request, $config, $modelClass);
+
+        if ($policy !== null) {
+            if (self::resolvePolicyBeforeMeta($policy::class)['exists']) {
+                $before = self::invokePolicyBefore($policy, $request->user(), $primaryAbility);
+
+                if (is_bool($before)) {
+                    return $before;
+                }
+
+                if ($before instanceof AccessResponse) {
+                    return $before->allowed();
+                }
+            }
+
+            if (self::resolvePolicyMethodMeta($policy::class, $primaryAbility)['exists']) {
+                return $row === null
+                    ? self::allowsSchemaLevel($request, $config, $table, $primaryAbility)
+                    : self::allows($request, $config, $table, $primaryAbility, $row);
+            }
+        }
+
+        if (Gate::has($primaryAbility)) {
+            return self::allows($request, $config, $table, $primaryAbility, $row);
+        }
+
+        if ($row === null && $schemaFallbackUsesSchemaLevel) {
+            return self::allowsSchemaLevel($request, $config, $table, $fallbackAbility);
+        }
+
+        return self::allows($request, $config, $table, $fallbackAbility, $row);
     }
 
     public static function authorizeKanbanMoveForSchema(

@@ -104,6 +104,7 @@ Inside any `AbstractTable` method, read immutable request scope via `$this->cont
 | **Interactive Power UX** | `allowRowPinning(false)`, `pinRowWhen(Closure $predicate, string $position = 'top')`, `commandPalette(false)`, `contextMenu(false)`, `allowClipboardCopy(false)`, `reorderable(string $column = 'sort_order', ?Closure $authorize = null, ?Closure $saveUsing = null, bool $allowWhileFiltered = false)` |
 | **Live & Collaborative** | `poll(int $seconds, bool $pauseWhenHidden = true, array $include = [])`, `lockOnEdit(int $ttlSeconds = 60, int $heartbeatSeconds = 20, bool $blockOtherEditors = false, bool $enabled = true)`, `listen(string\|Closure $channel, array $events = ['updated', 'created', 'deleted'], BroadcastMode $mode = BroadcastMode::Banner)` |
 | **v2 Embed, Caching & AI** | `publicEmbed(bool $enabled = true, int $defaultTtlMinutes = 60, bool $stripSensitiveColumns = true, ?Closure $authorizeSnapshot = null)`, `cache(int $ttlSeconds = 60, array $tags = [], bool $varyByUser = true, ?string $store = null)`, `ai(AiConfig\|Closure\|bool $config = true)` *(opt-in schema-constrained AI assistant; see [Schema-Constrained AI Assistant](07-details-view-modes-and-power-ux.md#schema-constrained-ai-assistant-tableconfigai))* |
+| **Change History & Revert** | `changeHistory(ChangeHistoryConfig\|Closure\|bool $config = true)` *(opt-in field-level audit timeline, point-in-time row diff, and optional field/snapshot revert; see [Opt-In Field-Level Change History](07-details-view-modes-and-power-ux.md#opt-in-field-level-change-history-row-diff--revert-tableconfigchangehistory))* |
 
 </details>
 
@@ -135,7 +136,7 @@ Route::table('/demo/teams/{team:slug}/orders', OrdersTable::class)
 - `name(string $prefix)` — overrides default prefix `"tables.{$table->name()}"`.
 - `middleware(array|string $middleware)` — appends route middleware on top of `config('tabula.routing.middleware', ['web'])`.
 - `endpointMiddleware(string $endpoint, array|string $middleware)` — adds middleware to a single named endpoint (e.g., `'export'`).
-- `only(array $endpoints)` / `except(array $endpoints)` — restrict registered endpoints; shorthand helpers: `withoutSet()`, `withoutActions()`, `withoutExports()`, `withoutImports()`, `withoutAi()`.
+- `only(array $endpoints)` / `except(array $endpoints)` — restrict registered endpoints; shorthand helpers: `withoutSet()`, `withoutActions()`, `withoutExports()`, `withoutImports()`, `withoutAi()`, `withoutChangeHistory()`.
 - `where(array|string $name, ?string $expression = null)`, `domain(?string $domain)`, `scopeBindings(bool $enabled = true)`.
 - `withPage(string $component, ?Closure $props = null, ?string $propKey = null)` — switches to Mode B and merges extra Inertia props alongside the serialized table payload (`propKey` defaults to `TableConfig::inertiaPropName()`, or `"{$table->name()}Table"`).
 - `prefill(TablePrefill|Closure $prefill)` — binds route-level initial query/row/draft state (see [Pre-Filled Tables](05-actions-selection-and-prefill.md#pre-filled-tables-tableprefill)).
@@ -170,6 +171,9 @@ Every mounted `Route::table('/orders', OrdersTable::class)` registers the follow
 | `import.status` | `GET {uri}/import/{importId}` | `TableImportController@status` |
 | `filter.options` | `GET {uri}/filters/{filter}/options` | `TableFilterOptionsController` (`tabula.routing.filter_options_throttle`) |
 | `row.details` | `GET {uri}/row/{rowKey}/details` | `TableRowDetailController` |
+| `row.history` *(opt-in)* | `GET {uri}/row/{rowKey}/history` | `TableChangeHistoryController@index` (registered only when `hasChangeHistory()` is true or explicitly listed via `only(['history'])`; throttled via `tabula.routing.history_throttle`) |
+| `row.history.snapshot` *(opt-in)* | `GET {uri}/row/{rowKey}/history/snapshot` | `TableChangeHistoryController@snapshot` (point-in-time diff against live row or another entry; throttled via `tabula.routing.history_throttle`) |
+| `row.history.revert` *(opt-in)* | `POST {uri}/row/{rowKey}/history/revert` | `TableChangeHistoryController@revert` (single-field revert or snapshot restore with `Idempotency-Key`, `RowLockManager`, `_version`, and optional `ApprovalChain`; throttled via `tabula.routing.history_revert_throttle`) |
 | `tree.children` | `GET {uri}/tree/{rowKey}/children` | `TableTreeChildrenController` (lazy hierarchical branch loading for `TreeGridView`) |
 | `ai.query` | `POST {uri}/ai/query` | `TableAiController@query` (query proposals, column visibility/layout `ui_patch`, rule-based AI row pinning, AI row comparison, workflow `prefill`, multi-turn history, opt-in `rowDrillDown()` proposals, opt-in `chartComposer()` specs, and raw `prompt` or `{ template_id, template_params }`; throttled via `tabula.routing.ai_throttle` or `AiConfig::throttle()`) |
 | `ai.chart_resolve` | `POST {uri}/ai/chart-resolve` | `TableAiController@resolveChart` (zero-LLM, zero daily AI quota; throttled via `guardrails()->throttle()`, `AiConfig::throttle()`, or `tabula.routing.ai_throttle`) |
@@ -190,7 +194,7 @@ Every mounted `Route::table('/orders', OrdersTable::class)` registers the follow
 | `ai.prompts.store` | `POST {uri}/ai/prompts` | `TableAiController@storePrompt` (persists personal/team saved prompt templates when writable store is enabled) |
 | `ai.prompts.update` | `PATCH {uri}/ai/prompts/{promptId}` | `TableAiController@updatePrompt` |
 | `ai.prompts.destroy` | `DELETE {uri}/ai/prompts/{promptId}` | `TableAiController@destroyPrompt` |
-| `scoped.*` | `{uri}/scoped/{scope}/...` | `TableSubTableController` mirrors `get`, `set`, `lock.release`, `tree.children`, `action`, `action.preview`, `action.modal`, `action.status`, `export*`, `import*`, `filter.options`, `row.details`, `ai.query`, `ai.chart_resolve`, `ai.summarize`, `ai.import_assist`, `ai.action.propose`, `ai.action.items`, `ai.batch_edits`, `ai.conditional_formatting`, `ai.formula`, `ai.saved_views`, `ai.quick_create`, `ai.investigate`, `ai.what_if`, `ai.approval_triage`, `ai.diagnose`, `ai.prompts.*` |
+| `scoped.*` | `{uri}/scoped/{scope}/...` | `TableSubTableController` mirrors `get`, `set`, `lock.release`, `tree.children`, `action`, `action.preview`, `action.modal`, `action.status`, `export*`, `import*`, `filter.options`, `row.details`, `row.history`, `row.history.snapshot`, `row.history.revert`, `ai.query`, `ai.chart_resolve`, `ai.summarize`, `ai.import_assist`, `ai.action.propose`, `ai.action.items`, `ai.batch_edits`, `ai.conditional_formatting`, `ai.formula`, `ai.saved_views`, `ai.quick_create`, `ai.investigate`, `ai.what_if`, `ai.approval_triage`, `ai.diagnose`, `ai.prompts.*` |
 
 </details>
 

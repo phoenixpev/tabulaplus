@@ -97,6 +97,7 @@ import {
     getRowCellInvoker,
     getVisibleRowActions as filterVisibleRowActions,
     handleRowSurfaceClick,
+    isRowHistoryActionVisible,
     openRowDetail,
     resolveRowActionDisabledReason,
     resolveRowActionLabel,
@@ -170,6 +171,7 @@ const arrowUpIcon = computed(() => resolveIcon('arrowUp', plugin.icons))
 const arrowDownIcon = computed(() => resolveIcon('arrowDown', plugin.icons))
 const lockIcon = computed(() => resolveIcon('lock', plugin.icons))
 const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
+const clockIcon = computed(() => resolveIcon('clock', plugin.icons))
 
 const isMinimal = computed(() => isMinimalTheme(tableController.schema.value))
 
@@ -211,8 +213,16 @@ const isSlideOverDetail = computed(
     () => tableController.schema.value.row_component?.presentation === 'slide_over',
 )
 
+const rowHistoryActionEnabled = computed(() =>
+    isRowHistoryActionVisible(
+        tableController.schema.value,
+        tableController.endpoints.value,
+        'row_actions',
+    ),
+)
+
 const rowActionsEnabled = computed(
-    () => tableController.schema.value.row_actions.length > 0,
+    () => tableController.schema.value.row_actions.length > 0 || rowHistoryActionEnabled.value,
 )
 
 const headerGroups = computed(() =>
@@ -2898,6 +2908,11 @@ async function triggerRowAction(action: ActionSchema, row: TableRow<TCells>): Pr
     await tableController.triggerAction(action, 'row', row)
 }
 
+function onOpenRowHistory(rowKey: string): void {
+    closeAllRowActionMenus()
+    void tableController.changeHistory.openDrawer(rowKey)
+}
+
 function isRowExpandedInGrid(rowKey: string): boolean {
     const exp = tableController.expanded.value
     return exp === true || exp[rowKey] === true
@@ -4364,7 +4379,10 @@ function onDiagnoseRowSelection(row: TableRow<TCells>): void {
                                         class="relative z-[1] inline-flex items-center justify-end"
                                     >
                                         <div
-                                            v-if="getFlattenedRowActions(block.row.original).length > 0"
+                                            v-if="
+                                                getFlattenedRowActions(block.row.original).length > 0 ||
+                                                rowHistoryActionEnabled
+                                            "
                                             data-tabula-row-action-group
                                             class="relative inline-block"
                                         >
@@ -4373,7 +4391,10 @@ function onDiagnoseRowSelection(row: TableRow<TCells>): void {
                                                 data-tabula-stop-row-click
                                                 data-tabula-action-menu
                                                 :data-tabula-row-actions-menu="block.row.original._key"
-                                                :disabled="lockedByOtherKeys.has(block.row.original._key)"
+                                                :disabled="
+                                                    getFlattenedRowActions(block.row.original).length > 0 &&
+                                                    lockedByOtherKeys.has(block.row.original._key)
+                                                "
                                                 aria-haspopup="menu"
                                                 :aria-expanded="
                                                     openRowActionsMenuKey === block.row.original._key
@@ -4463,6 +4484,25 @@ function onDiagnoseRowSelection(row: TableRow<TCells>): void {
                                                 >
                                                     <span>{{
                                                         resolveRowActionLabel(child, block.row.original)
+                                                    }}</span>
+                                                </button>
+                                                <button
+                                                    v-if="rowHistoryActionEnabled"
+                                                    type="button"
+                                                    role="menuitem"
+                                                    data-tabula-stop-row-click
+                                                    data-tabula-row-history="true"
+                                                    class="flex w-full items-center gap-2 text-start text-xs text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                                    :class="densityRowActionMenuItemPadding"
+                                                    @click.stop="onOpenRowHistory(block.row.original._key)"
+                                                >
+                                                    <component :is="clockIcon" class="h-3.5 w-3.5 shrink-0 text-tabula-muted" />
+                                                    <span>{{
+                                                        translate(
+                                                            tableController.schema.value,
+                                                            plugin.t,
+                                                            'history.view_history',
+                                                        )
                                                     }}</span>
                                                 </button>
                                             </div>
@@ -4646,6 +4686,38 @@ function onDiagnoseRowSelection(row: TableRow<TCells>): void {
                                                 }}</span>
                                             </button>
                                         </template>
+                                        <button
+                                            v-if="rowHistoryActionEnabled"
+                                            type="button"
+                                            data-tabula-stop-row-click
+                                            data-tabula-row-history="true"
+                                            :aria-label="
+                                                translate(
+                                                    tableController.schema.value,
+                                                    plugin.t,
+                                                    'history.view_history',
+                                                )
+                                            "
+                                            :title="
+                                                translate(
+                                                    tableController.schema.value,
+                                                    plugin.t,
+                                                    'history.view_history',
+                                                )
+                                            "
+                                            class="inline-flex items-center justify-center gap-1 rounded border border-tabula-border bg-tabula-surface font-medium text-tabula-text transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
+                                            :class="densityRowActionButtonClasses"
+                                            @click.stop="onOpenRowHistory(block.row.original._key)"
+                                        >
+                                            <component :is="clockIcon" class="h-3.5 w-3.5 shrink-0" />
+                                            <span>{{
+                                                translate(
+                                                    tableController.schema.value,
+                                                    plugin.t,
+                                                    'history.view_history',
+                                                )
+                                            }}</span>
+                                        </button>
                                     </div>
                                 </td>
                             </tr>

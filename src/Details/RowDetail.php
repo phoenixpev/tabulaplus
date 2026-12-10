@@ -272,6 +272,28 @@ final class RowDetail
         return $this;
     }
 
+    public function changeHistory(
+        ?string $heading = 'Change History',
+        ?string $key = null,
+        int $perPage = 20,
+        bool $showPointInTimeDiff = true,
+    ): self {
+        $sectionKey = $key ?? 'change_history';
+
+        $this->addSection(new DetailSection(
+            key: $this->uniqueSectionKey($sectionKey),
+            title: $heading,
+            type: 'change_history',
+            data: [
+                'per_page' => max(1, min(100, $perPage)),
+                'show_point_in_time_diff' => $showPointInTimeDiff,
+                'lazy' => true,
+            ],
+        ));
+
+        return $this;
+    }
+
     public function getHeading(): ?string
     {
         return $this->heading;

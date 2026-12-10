@@ -13,6 +13,7 @@ use Illuminate\Support\Str;
 use Tabula\AbstractTable;
 use Tabula\Http\Controllers\TableActionController;
 use Tabula\Http\Controllers\TableAiController;
+use Tabula\Http\Controllers\TableChangeHistoryController;
 use Tabula\Http\Controllers\TableEmbedController;
 use Tabula\Http\Controllers\TableExportController;
 use Tabula\Http\Controllers\TableFilterOptionsController;
@@ -26,6 +27,7 @@ use Tabula\Http\Controllers\TableSubTableController;
 use Tabula\Http\Controllers\TableTreeChildrenController;
 use Tabula\Query\TablePrefill;
 use Tabula\Support\ContainerConfig;
+use Tabula\TableConfig;
 
 /**
  * Fluent route builder returned by Route::table() supporting Mode A (API-only) and Mode B (Inertia page + data).
@@ -217,6 +219,11 @@ final class PendingTableRoute
         return $this->except(['ai']);
     }
 
+    public function withoutChangeHistory(): self
+    {
+        return $this->except(['history']);
+    }
+
     public function register(): void
     {
         if ($this->registered) {
@@ -255,6 +262,9 @@ final class PendingTableRoute
         $importStatusUri = "{$importUri}/{importId}";
         $filterOptionsUri = $baseUri === '' ? 'filters/{filter}/options' : "{$baseUri}/filters/{filter}/options";
         $rowDetailsUri = $baseUri === '' ? 'row/{rowKey}/details' : "{$baseUri}/row/{rowKey}/details";
+        $rowHistoryUri = $baseUri === '' ? 'row/{rowKey}/history' : "{$baseUri}/row/{rowKey}/history";
+        $rowHistorySnapshotUri = "{$rowHistoryUri}/snapshot";
+        $rowHistoryRevertUri = "{$rowHistoryUri}/revert";
         $treeChildrenUri = $baseUri === '' ? 'tree/{rowKey}/children' : "{$baseUri}/tree/{rowKey}/children";
         $aiQueryUri = $baseUri === '' ? 'ai/query' : "{$baseUri}/ai/query";
         $aiChartResolveUri = $baseUri === '' ? 'ai/chart-resolve' : "{$baseUri}/ai/chart-resolve";
@@ -275,7 +285,7 @@ final class PendingTableRoute
         $aiPromptItemUri = "{$aiPromptsUri}/{promptId}";
         $scopedUri = $baseUri === '' ? 'scoped/{scope}' : "{$baseUri}/scoped/{scope}";
 
-        $enabled = $this->resolveEnabledEndpoints();
+        $enabled = $this->resolveEnabledEndpoints($tableConfig);
         $ownAttributes = $this->buildOwnGroupAttributes($localName);
 
         $groupAttributes = $this->router->getGroupStack() === $this->capturedGroupStack || $this->capturedLastGroup === []
@@ -307,6 +317,9 @@ final class PendingTableRoute
             $importStatusUri,
             $filterOptionsUri,
             $rowDetailsUri,
+            $rowHistoryUri,
+            $rowHistorySnapshotUri,
+            $rowHistoryRevertUri,
             $treeChildrenUri,
             $aiQueryUri,
             $aiChartResolveUri,
@@ -456,6 +469,24 @@ final class PendingTableRoute
                 $rowDetailsRoute = $this->router->get($rowDetailsUri, TableRowDetailController::class)->name('row.details');
                 $this->applyRouteOptions($rowDetailsRoute, 'row.details', $getThrottle);
                 $endpoints['row.details'] = (string) $rowDetailsRoute->getName();
+            }
+
+            if ($enabled['row.history']) {
+                $rowHistoryRoute = $this->router->get($rowHistoryUri, [TableChangeHistoryController::class, 'index'])->name('row.history');
+                $this->applyRouteOptions($rowHistoryRoute, 'row.history', $getThrottle);
+                $endpoints['row.history'] = (string) $rowHistoryRoute->getName();
+            }
+
+            if ($enabled['row.history.snapshot']) {
+                $rowHistorySnapshotRoute = $this->router->get($rowHistorySnapshotUri, [TableChangeHistoryController::class, 'snapshot'])->name('row.history.snapshot');
+                $this->applyRouteOptions($rowHistorySnapshotRoute, 'row.history.snapshot', $getThrottle);
+                $endpoints['row.history.snapshot'] = (string) $rowHistorySnapshotRoute->getName();
+            }
+
+            if ($enabled['row.history.revert']) {
+                $rowHistoryRevertRoute = $this->router->post($rowHistoryRevertUri, [TableChangeHistoryController::class, 'revert'])->name('row.history.revert');
+                $this->applyRouteOptions($rowHistoryRevertRoute, 'row.history.revert', $getThrottle);
+                $endpoints['row.history.revert'] = (string) $rowHistoryRevertRoute->getName();
             }
 
             if ($enabled['tree.children']) {
@@ -633,6 +664,9 @@ final class PendingTableRoute
             'scoped.import.status' => ['get', "{$scopedUri}/import/{importId}", 'importStatus'],
             'scoped.filter.options' => ['get', "{$scopedUri}/filters/{filter}/options", 'filterOptions'],
             'scoped.row.details' => ['get', "{$scopedUri}/row/{rowKey}/details", 'rowDetails'],
+            'scoped.row.history' => ['get', "{$scopedUri}/row/{rowKey}/history", 'rowHistory'],
+            'scoped.row.history.snapshot' => ['get', "{$scopedUri}/row/{rowKey}/history/snapshot", 'rowHistorySnapshot'],
+            'scoped.row.history.revert' => ['post', "{$scopedUri}/row/{rowKey}/history/revert", 'rowHistoryRevert'],
             'scoped.tree.children' => ['get', "{$scopedUri}/tree/{rowKey}/children", 'treeChildren'],
             'scoped.ai.query' => ['post', "{$scopedUri}/ai/query", 'aiQuery'],
             'scoped.ai.chart_resolve' => ['post', "{$scopedUri}/ai/chart-resolve", 'aiChartResolve'],
@@ -672,8 +706,10 @@ final class PendingTableRoute
     /**
      * @return array<string, bool>
      */
-    private function resolveEnabledEndpoints(): array
+    private function resolveEnabledEndpoints(TableConfig $tableConfig): array
     {
+        $historyDefault = $tableConfig->hasChangeHistory();
+
         $enabled = [
             'page' => $this->hasPage,
             'get' => true,
@@ -696,6 +732,9 @@ final class PendingTableRoute
             'import.status' => true,
             'filter.options' => true,
             'row.details' => true,
+            'row.history' => $historyDefault,
+            'row.history.snapshot' => $historyDefault,
+            'row.history.revert' => $historyDefault,
             'tree.children' => true,
             'ai.query' => true,
             'ai.chart_resolve' => true,
@@ -735,6 +774,9 @@ final class PendingTableRoute
             'scoped.import.status' => true,
             'scoped.filter.options' => true,
             'scoped.row.details' => true,
+            'scoped.row.history' => $historyDefault,
+            'scoped.row.history.snapshot' => $historyDefault,
+            'scoped.row.history.revert' => $historyDefault,
             'scoped.tree.children' => true,
             'scoped.ai.query' => true,
             'scoped.ai.chart_resolve' => true,
@@ -765,6 +807,10 @@ final class PendingTableRoute
             $enabled['lock.release'] = $enabled['set'] || in_array('lock.release', $this->only, true);
             $enabled['filter.options'] = in_array('filter.options', $this->only, true);
             $enabled['row.details'] = in_array('row.details', $this->only, true);
+            $historyGroupEnabled = in_array('history', $this->only, true) || in_array('row.history', $this->only, true);
+            $enabled['row.history'] = $historyGroupEnabled;
+            $enabled['row.history.snapshot'] = $historyGroupEnabled || in_array('row.history.snapshot', $this->only, true);
+            $enabled['row.history.revert'] = $historyGroupEnabled || in_array('row.history.revert', $this->only, true);
             $enabled['tree.children'] = in_array('tree.children', $this->only, true);
 
             $actionGroupEnabled = in_array('action', $this->only, true);
@@ -813,6 +859,13 @@ final class PendingTableRoute
             $scopedAiWildcard = in_array('scoped.ai.*', $this->only, true);
 
             foreach (array_keys($enabled) as $ep) {
+                if (str_starts_with($ep, 'scoped.row.history')) {
+                    $baseKey = substr($ep, strlen('scoped.'));
+                    $enabled[$ep] = ($scopedEnabled && $enabled[$baseKey]) || in_array($ep, $this->only, true);
+
+                    continue;
+                }
+
                 if (str_starts_with($ep, 'scoped.')) {
                     $enabled[$ep] = $scopedEnabled
                         || ($scopedAiWildcard && str_starts_with($ep, 'scoped.ai.'))
@@ -916,6 +969,9 @@ final class PendingTableRoute
             'import.status',
             'filter.options',
             'row.details',
+            'row.history',
+            'row.history.snapshot',
+            'row.history.revert',
             'tree.children',
             'ai.query',
             'ai.chart_resolve',
@@ -1016,6 +1072,15 @@ final class PendingTableRoute
             $enabled['scoped.ai.prompts.destroy'] = false;
         }
 
+        if (in_array('history', $this->except, true)) {
+            $enabled['row.history'] = false;
+            $enabled['row.history.snapshot'] = false;
+            $enabled['row.history.revert'] = false;
+            $enabled['scoped.row.history'] = false;
+            $enabled['scoped.row.history.snapshot'] = false;
+            $enabled['scoped.row.history.revert'] = false;
+        }
+
         if (in_array('scoped', $this->except, true)) {
             foreach (array_keys($enabled) as $ep) {
                 if (str_starts_with($ep, 'scoped.')) {
@@ -1084,6 +1149,22 @@ final class PendingTableRoute
 
         if (in_array($endpoint, ['get', 'scoped.get', 'tree.children', 'scoped.tree.children'], true) && $getThrottle !== null) {
             $route->middleware("throttle:{$getThrottle}");
+        }
+
+        if (in_array($endpoint, ['row.history', 'row.history.snapshot', 'scoped.row.history', 'scoped.row.history.snapshot'], true)) {
+            $throttle = $this->resolveConfiguredThrottle('tabula.routing.history_throttle', '60,1');
+
+            if ($throttle !== null) {
+                $route->middleware("throttle:{$throttle}");
+            }
+        }
+
+        if (in_array($endpoint, ['row.history.revert', 'scoped.row.history.revert'], true)) {
+            $throttle = $this->resolveConfiguredThrottle('tabula.routing.history_revert_throttle', '30,1');
+
+            if ($throttle !== null) {
+                $route->middleware("throttle:{$throttle}");
+            }
         }
 
         if (in_array($endpoint, ['action.preview', 'scoped.action.preview'], true)) {

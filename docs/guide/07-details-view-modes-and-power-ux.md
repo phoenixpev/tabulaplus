@@ -44,7 +44,7 @@ public function rowComponent(): ?ExpandableRow
 
 Inside `OrderItemsTable::query()`, read the parent model via `$this->context()->parent('order')`, which `ScopedTableResolver` and `TableContext::withBoundParent()` bind automatically when resolving each sub-table link. `SubTableScopeToken` mints an AES-256-CTR + HMAC-SHA256-SIV `tb_sc_` token whose associated data (AAD) binds to `(rootTableName, routeScope)` (with optional `bind_row_keys_to_user` actor binding on the embedded `tb1_` `row_key` tokens) and enforces `config('tabula.expandable.max_nesting_depth', 2)`. All sub-table GET/SET/Action/Export/Import requests route automatically through `{uri}/scoped/{scope}/...` (`TableSubTableController`), preventing tampered parent IDs from leaking sibling records.
 
-Row details can also include custom registered Vue panels via `->component('app:order-map', [...])`, an approval timeline via `->approvalTrail($chain)` (`<TableApprovalTrail>`), nested `->tabs([...])`, plus scoped `->actions([...])`.
+Row details can also include custom registered Vue panels via `->component('app:order-map', [...])`, an approval timeline via `->approvalTrail($chain)` (`<TableApprovalTrail>`), an embedded lazy field-level change history feed via `->changeHistory(perPage: 20, showPointInTimeDiff: true)` (`<TableChangeHistoryPanel>`), nested `->tabs([...])`, plus scoped `->actions([...])`.
 
 ---
 
@@ -584,6 +584,44 @@ $config->ai(static function (AiConfig $ai): void {
 - **Tenant resolution precedence:** `AiConfig::tenantResolver()` → `Tabula::resolveTenantUsing()` → `config('tabula.ai.token_budgets.tenant_resolver')` → `PreferenceManager::resolveTenantScope()` (`tabula.preferences.drivers.database.scope_resolver`).
 - **Atomic reserve & reconcile lifecycle:** Before calling the `TableAiDriver`, `AiTokenBudgetEnforcer` estimates input tokens (`AiTokenEstimator`), runs an all-or-nothing pre-flight `reserve()` across applicable windows (`AiTokenBudgetStore` using atomic cache locks in `'cache'` or `SELECT ... FOR UPDATE` row locks in `'database'`), and reconciles actual driver `AiTokenUsage` (or byte-length fallback estimates with `estimated: true` when a driver omits usage) in `reconcile()`. Failed upstream calls release the reservation without billing, and response-cache hits bypass driver calls and token charges.
 - **Custom stores & `429` UX:** Register custom backends via `Tabula::extendAiTokenBudgetStore('redis', fn ($app, array $cfg) => ...)` implementing `Tabula\Contracts\AiTokenBudgetStore`. Breached limits throw `AiTokenBudgetExceededException` (HTTP `429`, `code: 'ai_token_budget_exceeded'`, `Retry-After` header, `scope`, `reset_at`, `retry_after`), rendered by `<TableAiAssistantBar>`, `<TableAiSummaryDrawer>`, and `<TableAiImportSuggestions>` as localized budget-reset alerts with `data-tabula-ai-budget-exceeded="<scope>"`.
+
+---
+
+## Opt-In Field-Level Change History, Row Diff & Revert (`TableConfig::changeHistory()`)
+
+Field-level change history is **100% opt-in**: tables without `$config->changeHistory(...)` (or with `tabula.change_history.driver === 'null'`) register zero `row.history*` routes, execute zero extra SQL queries on reads or writes, emit `capabilities.change_history === false`, `schema.change_history === null`, and `endpoints.row_history* === null`, and return HTTP `404` if probed.
+
+```php
+use App\Tables\OrdersTable;
+use Illuminate\Http\Request;
+use Tabula\History\ChangeHistoryConfig;
+use Tabula\TableConfig;
+
+public function configure(TableConfig $config): void
+{
+    $config->changeHistory(function (ChangeHistoryConfig $ch): void {
+        $ch->driver('database')
+            ->perPage(20)
+            ->pointInTimeDiff(true)
+            ->maxSnapshotWalkEntries(500)
+            ->onlyColumns(['status', 'amount_cents', 'notes'])
+            ->redactColumns(['notes'])
+            ->allowFieldRevert(['status', 'amount_cents'])
+            ->allowVersionRestore(true)
+            ->requireRevertReason(true, minLength: 8)
+            ->showIp(fn (Request $req): bool => $req->user()?->is_admin ?? false)
+            ->anonymizeIp(true)
+            ->viewAuthorize(fn (Request $req): bool => $req->user() !== null)
+            ->revertAuthorize(fn (Request $req): bool => $req->user()?->can('revert', OrdersTable::class) ?? false)
+            ->drawerWidth('xl');
+    });
+}
+```
+
+- **Automatic Tabula write capture & Octane-safe deduplication:** `ChangeHistoryRecorder` records structured field diffs automatically across inline cell edits, batch edits (sharing a per-request ULID `batch_id`), `quickCreate()`, view-mode mutations (`KanbanView`, `CalendarView`, `GanttView`), synchronous/queued row, detail, and bulk actions, FEAT-03 approval stage/completion transitions (`ApprovalLifecycleHistoryListener`), and reverts (`revert_field`, `restore_snapshot`). `ChangeHistoryContext` stores per-request suppression state in a `WeakMap<Request, ...>` flushed on Octane `RequestTerminated`. To capture out-of-band Eloquent writes (`eloquent_created`, `eloquent_updated`, `eloquent_restored`), add `Tabula\History\Concerns\TracksTabulaChangeHistory` on the model (uses `static::registerModelEvent()` and automatically skips Tabula-managed transactions so entries are never duplicated). Read-only `MaskedTextCell` `'reveal'` interactions never record history entries.
+- **Two-stage privacy & redaction firewall:** Hidden/unauthorized columns and `default_excluded_attributes` are stripped both at storage time and at read time (`hideEmptyEntriesAfterFiltering(true)` omits entries with zero remaining visible changes). Columns using `MaskedTextCell`, `Column::sensitive()`, or `redactColumns()` default to redacted storage (`old_value: null`, `new_value: null`, `old_hash`/`new_hash` SHA-256 digests, and `redacted_label: 'Changed (redacted)'`); explicit opt-in reveal requires `storeRedactedForSensitive(false)`, `allowUnredactedHistory()`, `MaskedTextCell::revealable()` authorization, and dispatches `TableSensitiveValueRevealed`. IP address and User-Agent recording/display are independent, with optional `anonymizeIp(true)` masking IPv4 `/24` and IPv6 `/48`. Cross-tenant probes fail closed with HTTP `404`.
+- **Point-in-time diff reconstruction & bounded safety:** `PointInTimeSnapshotReconstructor` walks newer entries backward from live model state (`GET {uri}/row/{rowKey}/history/snapshot?entry_id=...&compare_entry_id=...`) cleanly up to `maxSnapshotWalkEntries` (default `500`, hard max `2000`), setting `truncated: true` and disabling `can_restore_snapshot` / snapshot restore (`422 snapshot_truncated`) when the cap is reached.
+- **Guarded revert & FEAT-03 approval integration:** Reverts (`POST {uri}/row/{rowKey}/history/revert`) enforce `viewChangeHistory` / `revertChangeHistory` authorization (`403`) BEFORE `RowLockManager::otherHolder()` (`423`, `code: 'row_locked'`) and `_version` checks (`409 Conflict` with fresh row), wrap writes in `IdempotencyStore` (`'history.revert'`), validate field allowlists, disallow redacted/computed/PK/version columns (`422 field_not_revertible`), reuse `ComponentInteraction` validation rules (`422`), support custom `revertUsing(...)` writers, or queue multi-stage changes via `$ch->routeRevertsThroughApproval($chain, when: ...)` returning `202 Accepted` (`status: 'pending_approval'`, storing `meta['tabula_revert']` executed atomically by `ApplyApprovedRevertListener` on `ApprovalChainCompleted`). Both `<TableChangeHistoryDrawer>` and `<TableChangeHistoryPanel>` load asynchronously via `defineAsyncComponent()` with `0 KB` initial bundle cost when unused and are stripped from signed `publicEmbed()` payloads.
 
 > **Security, Events & Testing:** See [AI Assistant Privacy & Proposal Validation](09-security-datasources-cli-and-testing.md#ai-assistant-privacy--proposal-validation), [Observability & Laravel Pulse](09-security-datasources-cli-and-testing.md#observability--laravel-pulse), and [Testing AI Tables (`Tabula::fakeAi()`)](09-security-datasources-cli-and-testing.md#testing-ai-tables-tabulafakeai).
 

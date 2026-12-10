@@ -109,6 +109,10 @@ import type {
     BatchComponentInteractionResponse,
     BulkActionBatchStatus,
     BulkActionDryRunResponse,
+    ChangeHistoryEntryPayload,
+    ChangeHistoryEventType,
+    ChangeHistoryRevertResponse,
+    ChangeHistorySnapshotResponse,
     ComponentInteractionError,
     ComponentInteractionResponse,
     ConditionalFormattingRule,
@@ -307,6 +311,8 @@ export interface DataTableUiClasses {
     quickCreateAiBanner?: string | undefined
     aiOutlierCards?: string | undefined
     aiWhatIfDrawer?: string | undefined
+    historyDrawer?: string | undefined
+    historyPanel?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -1280,6 +1286,64 @@ export interface UseTableAiReturn<
     cancelAiRequests: () => void
 }
 
+export interface ChangeHistoryFilterState {
+    column: string | null
+    actorId: string | null
+    event: string | null
+    from: string | null
+    to: string | null
+}
+
+export interface UseChangeHistoryReturn<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    isEnabled: ComputedRef<boolean>
+    activeRowKey: Readonly<Ref<string | null>>
+    entries: Readonly<Ref<readonly ChangeHistoryEntryPayload[]>>
+    heading: Readonly<Ref<string | null>>
+    rowVersion: Readonly<Ref<string | null>>
+    isLoading: Readonly<Ref<boolean>>
+    isLoadingMore: Readonly<Ref<boolean>>
+    isReverting: Readonly<Ref<boolean>>
+    error: Readonly<Ref<string | null>>
+    hasMore: Readonly<Ref<boolean>>
+    filters: Readonly<Ref<ChangeHistoryFilterState>>
+    availableActors: Readonly<Ref<readonly { id: string; label: string }[]>>
+    availableEvents: Readonly<Ref<readonly ChangeHistoryEventType[]>>
+    canRevertField: ComputedRef<boolean>
+    canRestoreVersion: ComputedRef<boolean>
+    activeSnapshot: Readonly<Ref<ChangeHistorySnapshotResponse | null>>
+    isLoadingSnapshot: Readonly<Ref<boolean>>
+    snapshotError: Readonly<Ref<string | null>>
+    conflictMessage: Readonly<Ref<string | null>>
+    lockedBy: Readonly<Ref<RowLockInfo | null>>
+    revertError: Readonly<Ref<string | null>>
+    revertFieldErrors: Readonly<Ref<Record<string, string[]>>>
+    statusAnnouncement: Readonly<Ref<string>>
+    openDrawer: (rowKey: string) => Promise<void>
+    closeDrawer: () => void
+    loadForRow: (rowKey: string, resetFilters?: boolean) => Promise<void>
+    loadMore: () => Promise<void>
+    setFilter: (patch: Partial<ChangeHistoryFilterState>) => Promise<void>
+    resetFilters: () => Promise<void>
+    loadPointInTimeDiff: (entryId: string, compareEntryId?: string | null) => Promise<void>
+    clearPointInTimeDiff: () => void
+    clearRevertFeedback: () => void
+    revertField: (input: {
+        entryId: string
+        field: string
+        target?: 'before' | 'after'
+        reason?: string | null
+        ticketId?: string | null
+    }) => Promise<ChangeHistoryRevertResponse<TCells>>
+    restoreSnapshot: (input: {
+        entryId: string
+        fields?: string[]
+        reason?: string | null
+        ticketId?: string | null
+    }) => Promise<ChangeHistoryRevertResponse<TCells>>
+}
+
 export interface UseServerTableReturn<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 > {
@@ -1590,6 +1654,7 @@ export interface UseServerTableReturn<
     remeasure: () => void
     virtualChunkStats: ComputedRef<VirtualChunkStats>
     ai: UseTableAiReturn<TCells>
+    changeHistory: UseChangeHistoryReturn<TCells>
 }
 
 export interface FormulaInputPayload {

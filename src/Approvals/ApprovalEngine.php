@@ -643,7 +643,7 @@ final class ApprovalEngine
                     overdueNotifiedAt: null,
                     completedAt: $completedAt,
                     version: $existing !== null ? $existing->version + 1 : 1,
-                    meta: [],
+                    meta: is_array($context->config['meta'] ?? null) ? $context->config['meta'] : [],
                 );
 
                 if ($existing === null) {
