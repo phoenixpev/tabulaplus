@@ -33,6 +33,9 @@ class AiConfig
 
     protected ?string $driver = null;
 
+    /** @var array<string, string> */
+    protected array $modelTiers = [];
+
     protected bool $query = true;
 
     protected bool $summarize = false;
@@ -569,6 +572,61 @@ class AiConfig
         $this->driver = is_string($driver) && trim($driver) !== '' ? trim($driver) : null;
 
         return $this;
+    }
+
+    /**
+     * Per-table capability -> tier ('routing'|'fast'|'reasoning') or literal model id.
+     * Passing null clears the override for that capability.
+     */
+    public function modelTier(string $capability, AiModelTier|string|null $tierOrModel): static
+    {
+        $key = strtolower(trim($capability));
+
+        if (preg_match('/^[a-z_]{2,32}$/', $key) !== 1) {
+            throw new InvalidArgumentException("Invalid AI capability [{$capability}] in modelTier().");
+        }
+
+        $value = $tierOrModel instanceof AiModelTier ? $tierOrModel->value : $tierOrModel;
+        $value = is_string($value) ? trim($value) : null;
+
+        if ($value === null || $value === '') {
+            unset($this->modelTiers[$key]);
+
+            return $this;
+        }
+
+        if (AiModelTier::tryFromLoose($value) === null
+            && preg_match(AiModelTierResolver::MODEL_PATTERN, $value) !== 1) {
+            throw new InvalidArgumentException("Invalid AI model tier or id [{$value}] for [{$key}].");
+        }
+
+        $this->modelTiers[$key] = $value;
+
+        return $this;
+    }
+
+    public function getModelTier(string $capability): ?string
+    {
+        return $this->modelTiers[strtolower(trim($capability))] ?? null;
+    }
+
+    /** @return array<string, string> */
+    public function getModelTiers(): array
+    {
+        return $this->modelTiers;
+    }
+
+    /**
+     * Effective model id for a capability, or null to keep drivers.<driver>.model untouched.
+     */
+    public function modelFor(string $capability, ?string $driver = null): ?string
+    {
+        return (new AiModelTierResolver)->resolve($this, $capability, $driver);
+    }
+
+    public function modelTierName(string $capability): ?string
+    {
+        return (new AiModelTierResolver)->resolveTierName($this, $capability);
     }
 
     public function query(bool $enabled = true): static

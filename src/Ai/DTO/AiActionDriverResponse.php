@@ -25,5 +25,6 @@ final readonly class AiActionDriverResponse
         public array $ambiguities = [],
         public ?AiTokenUsage $usage = null,
         public ?string $model = null,
+        public bool $schemaFallback = false,
     ) {}
 }

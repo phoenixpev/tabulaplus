@@ -525,6 +525,67 @@ return [
                 ],
             ],
         ],
+        /*
+        |----------------------------------------------------------------------
+        | Per-Capability Model Tiering (FEAT-48) — inert when all null/[]
+        |----------------------------------------------------------------------
+        | Resolution order: AiConfig::modelTier() -> capabilities.<capability>
+        | -> tiers.<default tier for capability> -> default -> null (driver default).
+        */
+        'model_tiers' => [
+            'default' => env('TABULA_AI_MODEL_DEFAULT'), // null = use drivers.<driver>.model
+
+            'tiers' => [
+                'routing' => env('TABULA_AI_MODEL_ROUTING'),     // cheap, small structured JSON
+                'fast' => env('TABULA_AI_MODEL_FAST'),           // bulk / summarization
+                'reasoning' => env('TABULA_AI_MODEL_REASONING'), // simulation / investigation
+            ],
+
+            // Per-capability override. Value is a tier name ('fast') or a literal model id.
+            'capabilities' => [
+                // 'query' => 'routing',
+                // 'what_if_simulation' => 'reasoning',
+                // 'summarize' => 'gemini-3.5-flash',
+            ],
+        ],
+        /*
+        |----------------------------------------------------------------------
+        | Telemetry Events & Optional Outcome Feedback (FEAT-48)
+        |----------------------------------------------------------------------
+        */
+        'telemetry' => [
+            // Dispatches TableAiProposalGenerated + TableAiSchemaFallbackTriggered.
+            'enabled' => (bool) env('TABULA_AI_TELEMETRY_ENABLED', false),
+
+            // Enables POST .../ai/feedback (applied | undone | discarded).
+            'feedback' => (bool) env('TABULA_AI_FEEDBACK_ENABLED', false),
+
+            // How long a proposal_id stays pingable. Bounded 5..1440.
+            'feedback_ttl_minutes' => 30,
+
+            // Registry cache store; null inherits tabula.ai.cache_store -> tabula.cache.store.
+            'cache_store' => null,
+
+            // Reserved: no raw-prompt persistence code path exists in v1.
+            'redact_prompts' => true,
+        ],
+        /*
+        |----------------------------------------------------------------------
+        | Golden Prompt Eval Harness (FEAT-48) — console only
+        |----------------------------------------------------------------------
+        */
+        'eval' => [
+            'path' => base_path('tabula/ai-evals'),
+            'default_dataset' => 'golden',
+            'max_cases' => 200,
+            'fail_on_regression' => true,
+            'thresholds' => [
+                'min_accuracy' => null,                // 0.0..1.0
+                'max_schema_fallback_rate' => null,    // 0.0..1.0
+                'max_p95_latency_ms' => null,
+                'max_total_tokens' => null,
+            ],
+        ],
         'drivers' => [
             'null' => [],
             'array' => [],
@@ -557,6 +618,7 @@ return [
         'ai_action_propose_throttle' => 20,
         'ai_action_items_throttle' => 60,
         'ai_approval_triage_throttle' => null,
+        'ai_feedback_throttle' => '60,1',
     ],
 
     /*

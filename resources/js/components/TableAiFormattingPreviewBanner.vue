@@ -155,12 +155,40 @@ function formatDroppedReason(reason: AiFormattingDroppedRule['reason']): string 
     return tf(`ai.formatting.dropped_reason.${reason}`, DROPPED_REASON_FALLBACKS[reason])
 }
 
+async function onSaveFormatting(): Promise<void> {
+    if (isSaving.value) {
+        return
+    }
+    const proposalId = activeProposal.value?.proposal_id
+    const saved = await props.table.ai.saveAiFormattingProposal()
+    if (saved) {
+        props.table.ai.sendAiFeedback(proposalId, 'applied')
+    }
+}
+
+function onDiscardFormatting(): void {
+    const proposalId = activeProposal.value?.proposal_id
+    props.table.ai.discardAiFormattingProposal()
+    props.table.ai.sendAiFeedback(proposalId, 'discarded')
+}
+
+async function onUndoFormatting(): Promise<void> {
+    if (isSaving.value) {
+        return
+    }
+    const proposalId = props.table.ai.lastSavedFormattingProposalId.value
+    const undone = await props.table.ai.undoLastAiFormatting()
+    if (undone) {
+        props.table.ai.sendAiFeedback(proposalId, 'undone')
+    }
+}
+
 function onEscape(): void {
     if (isSaving.value) {
         return
     }
     if (isPreviewMode.value) {
-        props.table.ai.discardAiFormattingProposal()
+        onDiscardFormatting()
         return
     }
     if (isSavedMode.value) {
@@ -317,7 +345,7 @@ function onEscape(): void {
                     data-tabula-ai-formatting-save
                     :disabled="isSaving || allProposedExcluded"
                     class="inline-flex min-h-9 items-center gap-1.5 rounded-md bg-tabula-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                    @click="void props.table.ai.saveAiFormattingProposal()"
+                    @click="void onSaveFormatting()"
                 >
                     <component :is="checkIcon" aria-hidden="true" class="h-3.5 w-3.5" />
                     <span>{{ tf('ai.formatting.save_rules', 'Save Rules') }}</span>
@@ -337,7 +365,7 @@ function onEscape(): void {
                     data-tabula-ai-formatting-discard
                     :disabled="isSaving"
                     class="inline-flex min-h-9 items-center rounded-md px-2.5 py-1.5 text-xs font-medium text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                    @click="props.table.ai.discardAiFormattingProposal()"
+                    @click="onDiscardFormatting()"
                 >
                     {{ tf('ai.formatting.discard', 'Discard') }}
                 </button>
@@ -386,7 +414,7 @@ function onEscape(): void {
                         type="button"
                         data-tabula-ai-formatting-undo
                         class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                        @click="void props.table.ai.undoLastAiFormatting()"
+                        @click="void onUndoFormatting()"
                     >
                         <component :is="undoIcon" aria-hidden="true" class="h-3.5 w-3.5 text-tabula-muted" />
                         <span>{{ tf('ai.formatting.undo', 'Undo') }}</span>

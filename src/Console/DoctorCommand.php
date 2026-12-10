@@ -11,9 +11,15 @@ use Illuminate\Http\Request;
 use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
+use Tabula\Ai\AiConfig;
+use Tabula\Ai\AiManager;
+use Tabula\Ai\AiModelTier;
+use Tabula\Ai\AiModelTierResolver;
+use Tabula\Ai\Drivers\NullAiDriver;
 use Tabula\Columns\Column;
 use Tabula\Columns\ComputedColumn;
 use Tabula\Components\ExpandableRow;
+use Tabula\Contracts\AiModelOverridable;
 use Tabula\Enums\ActionType;
 use Tabula\Enums\PaginationMode;
 use Tabula\Exceptions\AmbiguousTableRouteException;
@@ -101,6 +107,7 @@ final class DoctorCommand extends Command
         }
 
         $this->checkGlobalCacheStores($classes, $warnings);
+        $this->checkAiModelTiering($classes, $warnings);
         $this->checkPackageJsonPeerDeps($classes, $errors, $warnings);
 
         if ($classes === []) {
@@ -500,6 +507,130 @@ final class DoctorCommand extends Command
 
             if (in_array($driver, ['array', 'file'], true)) {
                 $warnings[] = "Non-shared cache driver [{$driver}] configured for [{$configPath}] in production.";
+            }
+        }
+    }
+
+    /**
+     * @param  list<class-string<AbstractTable>>  $classes
+     * @param  list<string>  $warnings
+     */
+    private function checkAiModelTiering(array $classes, array &$warnings): void
+    {
+        $hasGlobalTiering = false;
+        $defaultModel = config('tabula.ai.model_tiers.default');
+
+        if (is_string($defaultModel) && trim($defaultModel) !== '') {
+            $hasGlobalTiering = true;
+            $trimmed = trim($defaultModel);
+
+            if (AiModelTier::tryFromLoose($trimmed) === null
+                && preg_match(AiModelTierResolver::MODEL_PATTERN, $trimmed) !== 1) {
+                $warnings[] = "Invalid model id or tier [{$trimmed}] configured at [tabula.ai.model_tiers.default].";
+            }
+        }
+
+        $tiers = config('tabula.ai.model_tiers.tiers', []);
+
+        if (is_array($tiers)) {
+            foreach ($tiers as $tierKey => $modelId) {
+                if (AiModelTier::tryFromLoose((string) $tierKey) === null) {
+                    $warnings[] = "Unknown tier name [{$tierKey}] configured under [tabula.ai.model_tiers.tiers].";
+
+                    continue;
+                }
+
+                if (is_string($modelId) && trim($modelId) !== '') {
+                    $hasGlobalTiering = true;
+                    $trimmed = trim($modelId);
+
+                    if (preg_match(AiModelTierResolver::MODEL_PATTERN, $trimmed) !== 1) {
+                        $warnings[] = "Invalid model id [{$trimmed}] configured at [tabula.ai.model_tiers.tiers.{$tierKey}].";
+                    }
+                }
+            }
+        }
+
+        $capabilities = config('tabula.ai.model_tiers.capabilities', []);
+
+        if (is_array($capabilities)) {
+            foreach ($capabilities as $cap => $value) {
+                if (! is_string($value) || trim($value) === '') {
+                    continue;
+                }
+
+                $hasGlobalTiering = true;
+                $trimmed = trim($value);
+
+                if (AiModelTier::tryFromLoose($trimmed) === null
+                    && preg_match(AiModelTierResolver::MODEL_PATTERN, $trimmed) !== 1) {
+                    $warnings[] = "Invalid model id or tier [{$trimmed}] configured at [tabula.ai.model_tiers.capabilities.{$cap}].";
+                }
+            }
+        }
+
+        if (config('tabula.ai.telemetry.redact_prompts', true) !== true) {
+            $warnings[] = 'tabula.ai.telemetry.redact_prompts must remain true in v1.';
+        }
+
+        if (! $this->laravel->bound(AiManager::class)) {
+            return;
+        }
+
+        /** @var AiManager $aiManager */
+        $aiManager = $this->laravel->make(AiManager::class);
+        $globalDriverName = strtolower(trim((string) config('tabula.ai.driver', 'null')));
+        $globalNonOverridableWarned = false;
+
+        if ($hasGlobalTiering && $globalDriverName !== '' && $globalDriverName !== 'null') {
+            try {
+                $driver = $aiManager->driver($globalDriverName);
+
+                if (! $driver instanceof NullAiDriver && ! $driver instanceof AiModelOverridable) {
+                    $warnings[] = "AI model_tiers configured, but global AI driver [{$globalDriverName}] does not implement AiModelOverridable.";
+                    $globalNonOverridableWarned = true;
+                }
+            } catch (Throwable) {
+                // Driver unavailability is reported elsewhere.
+            }
+        }
+
+        foreach ($classes as $className) {
+            /** @var AbstractTable<mixed> $table */
+            $table = $this->laravel->make($className);
+            $config = $table->resolveConfig();
+            $aiConfig = $config->getAiConfig();
+
+            if (! $aiConfig instanceof AiConfig) {
+                continue;
+            }
+
+            if ($aiConfig->getModelTiers() === [] && ! $hasGlobalTiering) {
+                continue;
+            }
+
+            $tableDriver = $aiConfig->getDriver();
+            $inheritsGlobalDriver = ! is_string($tableDriver) || trim($tableDriver) === '';
+
+            if ($inheritsGlobalDriver && $globalNonOverridableWarned) {
+                continue;
+            }
+
+            $driverName = $aiManager->resolveDriverName($config);
+
+            if ($driverName === 'null') {
+                continue;
+            }
+
+            try {
+                $driver = $aiManager->driver($driverName);
+
+                if (! $driver instanceof NullAiDriver && ! $driver instanceof AiModelOverridable) {
+                    $short = class_basename($className);
+                    $warnings[] = "{$short}: model_tiers configured, but AI driver [{$driverName}] does not implement AiModelOverridable.";
+                }
+            } catch (Throwable) {
+                // Ignore unconfigured drivers here.
             }
         }
     }

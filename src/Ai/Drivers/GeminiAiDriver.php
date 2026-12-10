@@ -10,6 +10,7 @@ use InvalidArgumentException;
 use JsonException;
 use SensitiveParameter;
 use stdClass;
+use Tabula\Ai\AiModelTierResolver;
 use Tabula\Ai\DTO\AiActionDriverResponse;
 use Tabula\Ai\DTO\AiActionRequest;
 use Tabula\Ai\DTO\AiApprovalTriageDriverResponse;
@@ -39,6 +40,7 @@ use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Ai\DTO\AiTokenUsage;
 use Tabula\Ai\DTO\AiWhatIfSimulationDriverResponse;
 use Tabula\Ai\DTO\AiWhatIfSimulationRequest;
+use Tabula\Contracts\AiModelOverridable;
 use Tabula\Contracts\ConditionalFormattingAiDriver;
 use Tabula\Contracts\DiagnosticsAiDriver;
 use Tabula\Contracts\OutlierInvestigationAiDriver;
@@ -60,7 +62,7 @@ use Throwable;
 /**
  * Opt-in Google Gemini REST driver using x-goog-api-key authentication and structured Draft 2020-12 JSON schemas.
  */
-final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, DiagnosticsAiDriver, OutlierInvestigationAiDriver, SupportsAiQuickCreate, SupportsAiSavedViews, TableAiActionDriver, TableAiApprovalTriageDriver, TableAiBatchEditDriver, TableAiDriver, TableAiFormulaDriver, TableAiSimulationDriver
+final readonly class GeminiAiDriver implements AiModelOverridable, ConditionalFormattingAiDriver, DiagnosticsAiDriver, OutlierInvestigationAiDriver, SupportsAiQuickCreate, SupportsAiSavedViews, TableAiActionDriver, TableAiApprovalTriageDriver, TableAiBatchEditDriver, TableAiDriver, TableAiFormulaDriver, TableAiSimulationDriver
 {
     /** @var list<string> */
     private const array BLOCKED_FINISH_REASONS = [
@@ -127,6 +129,28 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
         private float $temperature = 0.1,
         private int $maxOutputTokens = 2048,
     ) {}
+
+    public function withModel(string $model): static
+    {
+        $clean = trim($model);
+
+        if (preg_match(AiModelTierResolver::MODEL_PATTERN, $clean) !== 1) {
+            throw new InvalidArgumentException('Gemini model identifier contains invalid characters.');
+        }
+
+        return new self(
+            apiKey: $this->apiKey,
+            model: $clean,
+            baseUrl: $this->baseUrl,
+            name: $this->name,
+            projectName: $this->projectName,
+            projectNumber: $this->projectNumber,
+            timeoutSeconds: $this->timeoutSeconds,
+            connectTimeoutSeconds: $this->connectTimeoutSeconds,
+            temperature: $this->temperature,
+            maxOutputTokens: $this->maxOutputTokens,
+        );
+    }
 
     public function translateQuery(AiQueryRequest $request): AiQueryDriverResponse
     {
@@ -355,6 +379,7 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
             proposedPrefill: $proposedPrefill,
             proposedRowDrillDown: $proposedRowDrillDown,
             chartProposal: $chartProposal,
+            schemaFallback: $result['schema_fallback'],
         );
     }
 
@@ -473,6 +498,7 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
             usage: $result['usage'],
             model: $result['model'],
             responseLocale: $responseLocale,
+            schemaFallback: $result['schema_fallback'],
         );
     }
 
@@ -573,6 +599,7 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
             warnings: $warnings,
             usage: $result['usage'],
             model: $result['model'],
+            schemaFallback: $result['schema_fallback'],
         );
     }
 
@@ -664,6 +691,7 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
             ambiguities: $ambiguities,
             usage: $result['usage'],
             model: $result['model'],
+            schemaFallback: $result['schema_fallback'],
         );
     }
 
@@ -778,6 +806,7 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
             warnings: $warnings,
             usage: $result['usage'],
             model: $result['model'],
+            schemaFallback: $result['schema_fallback'],
         );
     }
 
@@ -834,6 +863,7 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
             cards: $cards,
             usage: $result['usage'],
             model: $result['model'],
+            schemaFallback: $result['schema_fallback'],
         );
     }
 
@@ -920,6 +950,7 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
             filterChips: $filterChips,
             usage: $result['usage'],
             model: $result['model'],
+            schemaFallback: $result['schema_fallback'],
         );
     }
 
@@ -1023,6 +1054,7 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
             confidence: max(0.0, min(1.0, (float) $data['confidence'])),
             usage: $result['usage'],
             model: $result['model'],
+            schemaFallback: $result['schema_fallback'],
         );
     }
 
@@ -1107,6 +1139,7 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
             ambiguities: $ambiguities,
             usage: $result['usage'],
             model: $result['model'],
+            schemaFallback: $result['schema_fallback'],
         );
     }
 
@@ -1204,6 +1237,7 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
             ambiguities: $ambiguities,
             usage: $result['usage'],
             model: $result['model'],
+            schemaFallback: $result['schema_fallback'],
         );
     }
 
@@ -1272,6 +1306,7 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
             ambiguities: $ambiguities,
             usage: $result['usage'],
             model: $result['model'],
+            schemaFallback: $result['schema_fallback'],
         );
     }
 
@@ -1367,6 +1402,7 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
             ambiguities: $ambiguities,
             usage: $result['usage'],
             model: $result['model'],
+            schemaFallback: $result['schema_fallback'],
         );
     }
 
@@ -1460,13 +1496,14 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
             ambiguities: $ambiguities,
             usage: $result['usage'],
             model: $result['model'],
+            schemaFallback: $result['schema_fallback'],
         );
     }
 
     /**
      * @param  array<string, mixed>  $responseJsonSchema
      * @param  list<array{role: 'user'|'model', parts: list<array{text: string}>}>  $priorContents
-     * @return array{data: array<string, mixed>, usage: AiTokenUsage|null, model: string}
+     * @return array{data: array<string, mixed>, usage: AiTokenUsage|null, model: string, schema_fallback: bool}
      */
     private function requestStructuredOutput(
         string $systemText,
@@ -1509,10 +1546,12 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
 
         [$response, $body] = $this->sendGenerateContentRequest($url, $headers, $payload, $model, $apiKey);
         $priorUsage = null;
+        $schemaFallback = false;
 
         // Wide tables or deeply combined AI capabilities can exceed Gemini's constrained-decoding FSM state cap;
         // fall back once to plain JSON mode while PHP validators continue enforcing all constraints authoritatively.
         if ($this->isSchemaStateExplosionError($response, $body)) {
+            $schemaFallback = true;
             $priorUsage = is_array($body) ? $this->extractUsage($body) : null;
             unset($payload['generationConfig']['responseJsonSchema']);
             [$response, $body] = $this->sendGenerateContentRequest($url, $headers, $payload, $model, $apiKey);
@@ -1626,6 +1665,7 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
             'data' => $decoded,
             'usage' => $this->mergeTokenUsage($priorUsage, $this->extractUsage($body)),
             'model' => $modelVersion,
+            'schema_fallback' => $schemaFallback,
         ];
     }
 

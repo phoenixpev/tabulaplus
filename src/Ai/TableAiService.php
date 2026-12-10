@@ -90,7 +90,9 @@ use Tabula\Contracts\TableAiSimulationDriver;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Enums\TableDensity;
 use Tabula\Enums\WrapMode;
+use Tabula\Events\TableAiProposalGenerated;
 use Tabula\Events\TableAiQueryExecuted;
+use Tabula\Events\TableAiSchemaFallbackTriggered;
 use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
 use Tabula\Exceptions\AiRateLimitException;
@@ -179,6 +181,8 @@ final class TableAiService
         private readonly AiChartProposalValidator $chartProposalValidator = new AiChartProposalValidator,
         private readonly AiChartComposerService $chartComposer = new AiChartComposerService,
         private readonly ?AiTokenBudgetEnforcer $budgetEnforcer = null,
+        private readonly ?AiModelTierResolver $modelTierResolver = null,
+        private readonly ?AiProposalFeedbackService $proposalFeedback = null,
     ) {
         $this->outlierProfiler = $outlierProfiler ?? new AiOutlierProfiler($this->engine, $this->sanitizer);
         $this->outlierValidator = $outlierValidator ?? new AiOutlierInvestigationValidator($this->proposalValidator, $this->engine);
@@ -385,7 +389,7 @@ final class TableAiService
                         compareSettings: $compareSettings,
                         initialCapability: $initialCapability,
                         driverName: $driverName,
-                        modelName: $this->resolveDriverModel($driverName),
+                        modelName: $this->resolveModelFor($aiConfig, $initialCapability, $driverName),
                         actorId: $actorId,
                         promptHash: $promptHash,
                         normalizedPinnedRows: $normalizedPinnedRows,
@@ -399,7 +403,7 @@ final class TableAiService
             }
         }
 
-        $driver = $this->resolveNonNullDriver($driverName, $table, $initialCapability, $actorId, $promptHash, $start, $request, historyTurnCount: $historyTurnCount, promptTemplateId: $promptTemplateId);
+        $driver = $this->resolveNonNullDriver($driverName, $table, $initialCapability, $actorId, $promptHash, $start, $request, historyTurnCount: $historyTurnCount, promptTemplateId: $promptTemplateId, aiConfig: $aiConfig);
         $this->enforceDailyLimit($table, $aiConfig, $initialCapability, $driverName, $actorId, $promptHash, $start, $request, historyTurnCount: $historyTurnCount, promptTemplateId: $promptTemplateId);
 
         $aiRequest = new AiQueryRequest(
@@ -482,7 +486,7 @@ final class TableAiService
             $cacheRepo->put($cacheKey, $proposal->toCacheArray(), now()->addSeconds($cacheTtl));
         }
 
-        $resolvedModel = $driverResponse->model ?? $this->resolveDriverModel($driverName);
+        $resolvedModel = $driverResponse->model ?? $this->resolveModelFor($aiConfig, $initialCapability, $driverName);
 
         return $this->finalizeQueryProposal(
             table: $table,
@@ -603,13 +607,15 @@ final class TableAiService
                     usage: null,
                     status: 'ok',
                     request: $request,
+                    proposalId: $proposal->proposalId,
+                    aiConfig: $aiConfig,
                 );
 
                 return $proposal;
             }
         }
 
-        $driver = $this->resolveNonNullDriver($driverName, $table, 'saved_views', $actorId, $promptHash, $start, $request);
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'saved_views', $actorId, $promptHash, $start, $request, aiConfig: $aiConfig);
 
         if (! $driver instanceof SupportsAiSavedViews) {
             $this->dispatchEvent($table, 'saved_views', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
@@ -689,6 +695,11 @@ final class TableAiService
             usage: $effectiveUsage ?? $proposal->usage,
             status: 'ok',
             request: $request,
+            proposalId: $proposal->proposalId,
+            aiConfig: $aiConfig,
+            modelName: $driverResponse->model ?? $this->resolveModelFor($aiConfig, 'saved_views', $driverName),
+            modelTier: $this->resolveModelTierName($aiConfig, 'saved_views'),
+            explicitModel: true,
         );
 
         return $proposal;
@@ -847,6 +858,11 @@ final class TableAiService
             historyTurnCount: $historyTurnCount,
             prefillKind: $proposal->prefill?->kind,
             promptTemplateId: $promptTemplateId,
+            proposalId: $proposal->proposalId,
+            aiConfig: $aiConfig,
+            modelName: $modelName,
+            modelTier: $this->resolveModelTierName($aiConfig, $initialCapability),
+            explicitModel: true,
         );
 
         return $proposal;
@@ -879,6 +895,28 @@ final class TableAiService
             return 'pin_rows';
         }
 
+        if ($proposal->patch === []
+            && $proposal->uiPatch === []
+            && $proposal->prefill === null
+            && $proposal->chartProposal !== null
+            && $proposal->compareRowsRule === null
+            && $proposal->rowPinRule === null
+            && $proposal->rowDrillDownRule === null
+        ) {
+            return 'chart_composer';
+        }
+
+        if ($proposal->patch === []
+            && $proposal->uiPatch === []
+            && $proposal->prefill === null
+            && $proposal->rowDrillDownRule !== null
+            && $proposal->compareRowsRule === null
+            && $proposal->rowPinRule === null
+            && $proposal->chartProposal === null
+        ) {
+            return 'row_drill_down';
+        }
+
         if (! $canQuery && $proposal->compareRowsRule !== null) {
             return 'compare_rows';
         }
@@ -889,6 +927,14 @@ final class TableAiService
 
         if (! $canQuery && $proposal->rowDrillDownRule !== null) {
             return 'row_drill_down';
+        }
+
+        if (! $canQuery && $proposal->chartProposal !== null) {
+            return 'chart_composer';
+        }
+
+        if (! $canQuery && $proposal->prefill !== null) {
+            return "{$proposal->prefill->kind}_prefill";
         }
 
         return $initialCapability;
@@ -920,7 +966,7 @@ final class TableAiService
         $driverName = $this->aiManager->resolveDriverName($config);
 
         // Fail fast before running aggregate SQL queries when no AI driver is configured.
-        $driver = $this->resolveNonNullDriver($driverName, $table, 'summarize', $actorId, $promptHash, $start, $request, promptTemplateId: $promptTemplateId);
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'summarize', $actorId, $promptHash, $start, $request, promptTemplateId: $promptTemplateId, aiConfig: $aiConfig);
 
         $cacheTtl = $aiConfig->getSummaryCacheTtlSeconds();
         $cacheRepo = $cacheTtl > 0 ? $this->resolveCacheRepository($aiConfig) : null;
@@ -1208,7 +1254,7 @@ final class TableAiService
         ], JSON_THROW_ON_ERROR));
 
         $driverName = $this->aiManager->resolveDriverName($config);
-        $driver = $this->resolveNonNullDriver($driverName, $table, 'import_assist', $actorId, $promptHash, $start, $request);
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'import_assist', $actorId, $promptHash, $start, $request, aiConfig: $aiConfig);
         $this->enforceDailyLimit($table, $aiConfig, 'import_assist', $driverName, $actorId, $promptHash, $start, $request);
 
         $metered = $this->executeMeteredDriverCall(
@@ -1420,7 +1466,7 @@ final class TableAiService
         $driverName = $this->aiManager->resolveDriverName($config);
 
         // Fail fast before executing distribution profiling SQL when driver is unconfigured or lacks capability.
-        $driver = $this->resolveNonNullDriver($driverName, $table, 'outlier_investigation', $actorId, $promptHash, $start, $request);
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'outlier_investigation', $actorId, $promptHash, $start, $request, aiConfig: $aiConfig);
 
         if (! $driver instanceof OutlierInvestigationAiDriver) {
             $this->dispatchEvent($table, 'outlier_investigation', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
@@ -1706,7 +1752,7 @@ final class TableAiService
             return $result;
         }
 
-        $driver = $this->resolveNonNullSimulationDriver($driverName, $table, $actorId, $promptHash, $start, $request);
+        $driver = $this->resolveNonNullSimulationDriver($driverName, $table, $actorId, $promptHash, $start, $request, aiConfig: $aiConfig);
         $currentState = $this->normalizeContextState($table, $config, $rawCurrentState, $request);
 
         $cacheTtl = $aiConfig->getWhatIfSimulationCacheTtlSeconds();
@@ -1909,7 +1955,7 @@ final class TableAiService
         $promptExistingValues = $this->filterVisibleQuickCreateExistingValues($quickCreate, $existingValues);
 
         $driverName = $this->aiManager->resolveDriverName($config);
-        $driver = $this->resolveNonNullDriver($driverName, $table, 'quick_create', $actorId, $promptHash, $start, $request);
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'quick_create', $actorId, $promptHash, $start, $request, aiConfig: $aiConfig);
 
         if (! $driver instanceof SupportsAiQuickCreate) {
             $this->dispatchEvent($table, 'quick_create', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
@@ -1954,6 +2000,8 @@ final class TableAiService
                     usage: null,
                     status: 'ok',
                     request: $request,
+                    proposalId: $proposal->proposalId,
+                    aiConfig: $aiConfig,
                 );
 
                 return $proposal;
@@ -2025,6 +2073,11 @@ final class TableAiService
             usage: $effectiveUsage ?? $proposal->usage,
             status: 'ok',
             request: $request,
+            proposalId: $proposal->proposalId,
+            aiConfig: $aiConfig,
+            modelName: $driverResponse->model ?? $this->resolveModelFor($aiConfig, 'quick_create', $driverName),
+            modelTier: $this->resolveModelTierName($aiConfig, 'quick_create'),
+            explicitModel: true,
         );
 
         return $proposal;
@@ -2149,7 +2202,7 @@ final class TableAiService
         $currentState = $this->normalizeContextState($table, $config, $rawCurrentState, $request);
         $driverName = $this->aiManager->resolveDriverName($config);
 
-        $driver = $this->resolveNonNullDriver($driverName, $table, 'action_propose', $actorId, $promptHash, $start, $request);
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'action_propose', $actorId, $promptHash, $start, $request, aiConfig: $aiConfig);
 
         if (! $driver instanceof TableAiActionDriver) {
             $this->dispatchEvent($table, 'action_propose', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
@@ -2263,6 +2316,11 @@ final class TableAiService
             usage: $effectiveUsage ?? $proposal->usage,
             status: 'ok',
             request: $request,
+            proposalId: $proposal->proposalId,
+            aiConfig: $aiConfig,
+            modelName: $driverResponse->model ?? $this->resolveModelFor($aiConfig, 'action_propose', $driverName),
+            modelTier: $this->resolveModelTierName($aiConfig, 'action_propose'),
+            explicitModel: true,
         );
 
         return $proposal;
@@ -2386,6 +2444,8 @@ final class TableAiService
                         usage: null,
                         status: 'ok',
                         request: $request,
+                        proposalId: $hydrated->proposalId,
+                        aiConfig: $aiConfig,
                     );
 
                     return $hydrated;
@@ -2393,7 +2453,7 @@ final class TableAiService
             }
         }
 
-        $driver = $this->resolveNonNullDriver($driverName, $table, 'conditional_formatting', $actorId, $promptHash, $start, $request);
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'conditional_formatting', $actorId, $promptHash, $start, $request, aiConfig: $aiConfig);
 
         if (! $driver instanceof ConditionalFormattingAiDriver) {
             $this->dispatchEvent($table, 'conditional_formatting', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
@@ -2486,6 +2546,11 @@ final class TableAiService
             usage: $effectiveUsage ?? $proposal->usage,
             status: 'ok',
             request: $request,
+            proposalId: $proposal->proposalId,
+            aiConfig: $aiConfig,
+            modelName: $driverResponse->model ?? $this->resolveModelFor($aiConfig, 'conditional_formatting', $driverName),
+            modelTier: $this->resolveModelTierName($aiConfig, 'conditional_formatting'),
+            explicitModel: true,
         );
 
         return $proposal;
@@ -2578,7 +2643,7 @@ final class TableAiService
         $driverName = $this->aiManager->resolveDriverName($config);
 
         // Fail fast before running DB queries when no driver or batch-edit capability is configured.
-        $driver = $this->resolveNonNullDriver($driverName, $table, 'batch_edits', $actorId, $promptHash, $start, $request);
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'batch_edits', $actorId, $promptHash, $start, $request, aiConfig: $aiConfig);
 
         if (! $driver instanceof TableAiBatchEditDriver) {
             $this->dispatchEvent($table, 'batch_edits', $driverName, $actorId, $promptHash, false, $start, [], null, 'error', $request);
@@ -2691,6 +2756,11 @@ final class TableAiService
             usage: $effectiveUsage ?? $result->usage,
             status: $result->drafts === [] ? 'empty' : 'ok',
             request: $request,
+            proposalId: $result->drafts === [] ? null : $result->proposalId,
+            aiConfig: $aiConfig,
+            modelName: $driverResponse->model ?? $this->resolveModelFor($aiConfig, 'batch_edits', $driverName),
+            modelTier: $this->resolveModelTierName($aiConfig, 'batch_edits'),
+            explicitModel: true,
         );
 
         return $result;
@@ -2801,21 +2871,7 @@ final class TableAiService
                     request: $request,
                 );
 
-                $this->dispatchEvent(
-                    table: $table,
-                    capability: 'formula_columns',
-                    driver: $driverName,
-                    actorId: $actorId,
-                    promptHash: $promptHash,
-                    cacheHit: true,
-                    startHrTime: $start,
-                    droppedFields: $validated->droppedFields,
-                    usage: null,
-                    status: 'ok',
-                    request: $request,
-                );
-
-                return new AiFormulaProposal(
+                $proposal = new AiFormulaProposal(
                     proposalId: (string) Str::ulid(),
                     label: $validated->label,
                     expression: $validated->expression,
@@ -2837,10 +2893,28 @@ final class TableAiService
                     schemaHash: $schema->schemaHash,
                     usage: null,
                 );
+
+                $this->dispatchEvent(
+                    table: $table,
+                    capability: 'formula_columns',
+                    driver: $driverName,
+                    actorId: $actorId,
+                    promptHash: $promptHash,
+                    cacheHit: true,
+                    startHrTime: $start,
+                    droppedFields: $validated->droppedFields,
+                    usage: null,
+                    status: 'ok',
+                    request: $request,
+                    proposalId: $proposal->proposalId,
+                    aiConfig: $aiConfig,
+                );
+
+                return $proposal;
             }
         }
 
-        $driver = $this->resolveNonNullFormulaDriver($driverName, $table, $actorId, $promptHash, $start, $request);
+        $driver = $this->resolveNonNullFormulaDriver($driverName, $table, $actorId, $promptHash, $start, $request, aiConfig: $aiConfig);
         $this->enforceDailyLimit($table, $aiConfig, 'formula_columns', $driverName, $actorId, $promptHash, $start, $request);
 
         $aiRequest = new AiFormulaRequest(
@@ -2913,21 +2987,7 @@ final class TableAiService
             request: $request,
         );
 
-        $this->dispatchEvent(
-            table: $table,
-            capability: 'formula_columns',
-            driver: $driverName,
-            actorId: $actorId,
-            promptHash: $promptHash,
-            cacheHit: false,
-            startHrTime: $start,
-            droppedFields: $validated->droppedFields,
-            usage: $effectiveUsage ?? $validated->usage,
-            status: 'ok',
-            request: $request,
-        );
-
-        return new AiFormulaProposal(
+        $proposal = new AiFormulaProposal(
             proposalId: (string) Str::ulid(),
             label: $validated->label,
             expression: $validated->expression,
@@ -2949,6 +3009,27 @@ final class TableAiService
             schemaHash: $schema->schemaHash,
             usage: $validated->usage,
         );
+
+        $this->dispatchEvent(
+            table: $table,
+            capability: 'formula_columns',
+            driver: $driverName,
+            actorId: $actorId,
+            promptHash: $promptHash,
+            cacheHit: false,
+            startHrTime: $start,
+            droppedFields: $validated->droppedFields,
+            usage: $effectiveUsage ?? $validated->usage,
+            status: 'ok',
+            request: $request,
+            proposalId: $proposal->proposalId,
+            aiConfig: $aiConfig,
+            modelName: $driverResponse->model ?? $this->resolveModelFor($aiConfig, 'formula_columns', $driverName),
+            modelTier: $this->resolveModelTierName($aiConfig, 'formula_columns'),
+            explicitModel: true,
+        );
+
+        return $proposal;
     }
 
     /**
@@ -2995,7 +3076,7 @@ final class TableAiService
         $state = $this->requestValidator->validateQueryStateArray($table, $config, $rawState, $request);
 
         // Fail fast before executing SQL aggregation when no AI driver is configured.
-        $driver = $this->resolveNonNullDriver($driverName, $table, 'approval_triage', $actorId, $promptHash, $start, $request);
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'approval_triage', $actorId, $promptHash, $start, $request, aiConfig: $aiConfig);
 
         $cacheTtl = $aiConfig->getApprovalTriageCacheTtlSeconds();
         $cacheRepo = $cacheTtl > 0 ? $this->resolveCacheRepository($aiConfig) : null;
@@ -3253,7 +3334,7 @@ final class TableAiService
         }
 
         // Natural-language extraction requires an active DiagnosticsAiDriver.
-        $driver = $this->resolveDiagnosticsDriver($driverName, $table, $actorId, $promptHash, $start, $request);
+        $driver = $this->resolveDiagnosticsDriver($driverName, $table, $actorId, $promptHash, $start, $request, aiConfig: $aiConfig);
         $schema = $this->sanitizer->buildSchema($table, $config, $aiConfig, $request);
         $lookupColumns = $missingEngine->resolveLookupColumnsSpec($table, $config, $aiConfig, $request);
         $authorizedActions = $actionEngine->resolveAuthorizedActionsSpec($table, $config, $request);
@@ -3506,7 +3587,7 @@ final class TableAiService
     ): array {
         $this->guardNotEmbedRequest($request);
 
-        $model = $this->resolveDriverModel($driverName);
+        $model = $this->resolveModelFor($aiConfig, $capability, $driverName);
 
         try {
             $reservation = $this->budgetEnforcer?->reserveOrFail(
@@ -3551,6 +3632,22 @@ final class TableAiService
                 : $driverUsage;
 
             $reconciled = true;
+
+            $this->dispatchProposalTelemetry(
+                table: $table,
+                aiConfig: $aiConfig,
+                request: $request,
+                capability: $capability,
+                driverName: $driverName,
+                actorId: $actorId,
+                promptHash: $promptHash,
+                startHrTime: $startHrTime,
+                usage: $effectiveUsage,
+                actualModel: $actualModel,
+                driverResponse: $driverResponse,
+                historyTurnCount: $historyTurnCount,
+                promptTemplateId: $promptTemplateId,
+            );
 
             return [
                 'response' => $driverResponse,
@@ -3648,15 +3745,20 @@ final class TableAiService
         Request $request,
         int $historyTurnCount = 0,
         ?string $promptTemplateId = null,
+        ?AiConfig $aiConfig = null,
     ): TableAiDriver {
+        $modelOverride = $aiConfig !== null
+            ? ($this->modelTierResolver ?? new AiModelTierResolver)->resolve($aiConfig, $capability, $driverName)
+            : null;
+
         try {
-            $driver = $this->aiManager->driver($driverName);
+            $driver = $this->aiManager->driver($driverName, $modelOverride);
         } catch (AiDriverUnavailableException $e) {
             $this->dispatchEvent($table, $capability, $driverName, $actorId, $promptHash, false, $startHrTime, [], null, 'error', $request, historyTurnCount: $historyTurnCount, promptTemplateId: $promptTemplateId);
 
             throw $e->withContext(
                 provider: $e->provider ?? $driverName,
-                model: $e->model ?? $this->resolveDriverModel($driverName),
+                model: $e->model ?? ($aiConfig !== null ? $this->resolveModelFor($aiConfig, $capability, $driverName) : $this->resolveDriverModel($driverName)),
             );
         }
 
@@ -3679,8 +3781,9 @@ final class TableAiService
         string $promptHash,
         int $startHrTime,
         Request $request,
+        ?AiConfig $aiConfig = null,
     ): TableAiFormulaDriver {
-        $driver = $this->resolveNonNullDriver($driverName, $table, 'formula_columns', $actorId, $promptHash, $startHrTime, $request);
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'formula_columns', $actorId, $promptHash, $startHrTime, $request, aiConfig: $aiConfig);
 
         if (! $driver instanceof TableAiFormulaDriver) {
             $this->dispatchEvent($table, 'formula_columns', $driverName, $actorId, $promptHash, false, $startHrTime, [], null, 'error', $request);
@@ -3688,7 +3791,7 @@ final class TableAiService
             throw AiDriverUnavailableException::unsupportedCapability(
                 driver: $driverName,
                 capability: 'formula_columns',
-                model: $this->resolveDriverModel($driverName),
+                model: $aiConfig !== null ? $this->resolveModelFor($aiConfig, 'formula_columns', $driverName) : $this->resolveDriverModel($driverName),
             );
         }
 
@@ -3705,8 +3808,9 @@ final class TableAiService
         string $promptHash,
         int $startHrTime,
         Request $request,
+        ?AiConfig $aiConfig = null,
     ): TableAiSimulationDriver {
-        $driver = $this->resolveNonNullDriver($driverName, $table, 'what_if_simulation', $actorId, $promptHash, $startHrTime, $request);
+        $driver = $this->resolveNonNullDriver($driverName, $table, 'what_if_simulation', $actorId, $promptHash, $startHrTime, $request, aiConfig: $aiConfig);
 
         if (! $driver instanceof TableAiSimulationDriver) {
             $this->dispatchEvent($table, 'what_if_simulation', $driverName, $actorId, $promptHash, false, $startHrTime, [], null, 'error', $request);
@@ -3714,7 +3818,7 @@ final class TableAiService
             throw AiDriverUnavailableException::unsupportedCapability(
                 driver: $driverName,
                 capability: 'what_if_simulation',
-                model: $this->resolveDriverModel($driverName),
+                model: $aiConfig !== null ? $this->resolveModelFor($aiConfig, 'what_if_simulation', $driverName) : $this->resolveDriverModel($driverName),
             );
         }
 
@@ -3731,15 +3835,20 @@ final class TableAiService
         string $promptHash,
         int $startHrTime,
         Request $request,
+        ?AiConfig $aiConfig = null,
     ): DiagnosticsAiDriver {
+        $modelOverride = $aiConfig !== null
+            ? ($this->modelTierResolver ?? new AiModelTierResolver)->resolve($aiConfig, 'diagnostics', $driverName)
+            : null;
+
         try {
-            $driver = $this->aiManager->driver($driverName);
+            $driver = $this->aiManager->driver($driverName, $modelOverride);
         } catch (AiDriverUnavailableException $e) {
             $this->dispatchEvent($table, 'diagnostics', $driverName, $actorId, $promptHash, false, $startHrTime, [], null, 'error', $request);
 
             throw $e->withContext(
                 provider: $e->provider ?? $driverName,
-                model: $e->model ?? $this->resolveDriverModel($driverName),
+                model: $e->model ?? ($aiConfig !== null ? $this->resolveModelFor($aiConfig, 'diagnostics', $driverName) : $this->resolveDriverModel($driverName)),
             );
         }
 
@@ -3749,7 +3858,7 @@ final class TableAiService
             throw AiDriverUnavailableException::unsupportedCapability(
                 driver: $driverName,
                 capability: 'diagnostics',
-                model: $this->resolveDriverModel($driverName),
+                model: $aiConfig !== null ? $this->resolveModelFor($aiConfig, 'diagnostics', $driverName) : $this->resolveDriverModel($driverName),
             );
         }
 
@@ -4001,6 +4110,22 @@ final class TableAiService
             reason: 'upstream_error',
             detail: $e->getMessage(),
         );
+    }
+
+    private function resolveModelFor(AiConfig $aiConfig, string $capability, string $driverName): ?string
+    {
+        $resolver = $this->modelTierResolver ?? new AiModelTierResolver;
+        $override = $resolver->resolve($aiConfig, $capability, $driverName);
+
+        return $override ?? $this->resolveDriverModel($driverName);
+    }
+
+    /**
+     * @return 'routing'|'fast'|'reasoning'|'custom'|null
+     */
+    private function resolveModelTierName(AiConfig $aiConfig, string $capability): ?string
+    {
+        return ($this->modelTierResolver ?? new AiModelTierResolver)->resolveTierName($aiConfig, $capability);
     }
 
     private function resolveDriverModel(string $driverName): ?string
@@ -5584,37 +5709,150 @@ final class TableAiService
         int $historyTurnCount = 0,
         ?string $prefillKind = null,
         ?string $promptTemplateId = null,
+        ?string $proposalId = null,
+        ?AiConfig $aiConfig = null,
+        ?string $modelName = null,
+        ?string $modelTier = null,
+        bool $explicitModel = false,
     ): void {
         $container = Container::getInstance();
         $configRepo = ContainerConfig::config();
 
-        if ($configRepo === null || ! $container->bound('events')) {
-            return;
+        if ($configRepo !== null
+            && $container->bound('events')
+            && $configRepo->get('tabula.observability.events', true) === true
+        ) {
+            $durationMs = round((hrtime(true) - $startHrTime) / 1_000_000, 3);
+
+            $container->make('events')->dispatch(new TableAiQueryExecuted(
+                tableClass: $table::class,
+                tableName: $table->name(),
+                capability: $capability,
+                driver: $driver,
+                actorId: $actorId,
+                promptHash: $promptHash,
+                cacheHit: $cacheHit,
+                durationMs: $durationMs,
+                droppedFields: $droppedFields,
+                usage: $usage,
+                status: $status,
+                user: $request->user(),
+                historyTurnCount: $historyTurnCount,
+                prefillKind: $prefillKind,
+                promptTemplateId: $promptTemplateId,
+            ));
         }
 
-        if ($configRepo->get('tabula.observability.events', true) !== true) {
+        if ($status === 'ok' && $proposalId !== null && $aiConfig !== null) {
+            $feedbackService = $this->resolveProposalFeedbackService();
+
+            if ($feedbackService !== null && $feedbackService->isEnabled()) {
+                $feedbackService->remember(
+                    table: $table,
+                    aiConfig: $aiConfig,
+                    request: $request,
+                    capability: $capability,
+                    driver: $driver,
+                    model: $explicitModel ? $modelName : ($modelName ?? $this->resolveModelFor($aiConfig, $capability, $driver)),
+                    modelTier: $explicitModel ? $modelTier : ($modelTier ?? $this->resolveModelTierName($aiConfig, $capability)),
+                    promptHash: $promptHash,
+                    proposalId: $proposalId,
+                    prefillKind: $prefillKind,
+                );
+            }
+        }
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function dispatchProposalTelemetry(
+        AbstractTable $table,
+        AiConfig $aiConfig,
+        Request $request,
+        string $capability,
+        string $driverName,
+        string $actorId,
+        string $promptHash,
+        int $startHrTime,
+        ?AiTokenUsage $usage,
+        ?string $actualModel,
+        mixed $driverResponse,
+        int $historyTurnCount = 0,
+        ?string $promptTemplateId = null,
+    ): void {
+        $container = Container::getInstance();
+        $configRepo = ContainerConfig::config();
+
+        if ($configRepo === null
+            || ! $container->bound('events')
+            || $configRepo->get('tabula.ai.telemetry.enabled', false) !== true
+        ) {
             return;
         }
 
         $durationMs = round((hrtime(true) - $startHrTime) / 1_000_000, 3);
+        $model = $actualModel ?? $this->resolveModelFor($aiConfig, $capability, $driverName);
+        $tierName = $this->resolveModelTierName($aiConfig, $capability);
+        $schemaFallback = is_object($driverResponse)
+            && property_exists($driverResponse, 'schemaFallback')
+            && $driverResponse->schemaFallback === true;
+        $tenantId = AiTenantResolver::resolve($aiConfig, $request, preferenceManager: $this->preferenceManager);
 
-        $container->make('events')->dispatch(new TableAiQueryExecuted(
+        $events = $container->make('events');
+
+        $events->dispatch(new TableAiProposalGenerated(
             tableClass: $table::class,
             tableName: $table->name(),
             capability: $capability,
-            driver: $driver,
+            driver: $driverName,
+            model: $model,
+            modelTier: $tierName,
             actorId: $actorId,
+            tenantId: $tenantId,
             promptHash: $promptHash,
-            cacheHit: $cacheHit,
+            cacheHit: false,
             durationMs: $durationMs,
-            droppedFields: $droppedFields,
             usage: $usage,
-            status: $status,
+            droppedFields: [],
+            schemaFallback: $schemaFallback,
             user: $request->user(),
             historyTurnCount: $historyTurnCount,
-            prefillKind: $prefillKind,
             promptTemplateId: $promptTemplateId,
         ));
+
+        if ($schemaFallback) {
+            $events->dispatch(new TableAiSchemaFallbackTriggered(
+                tableClass: $table::class,
+                tableName: $table->name(),
+                capability: $capability,
+                driver: $driverName,
+                model: $model,
+                actorId: $actorId,
+                tenantId: $tenantId,
+                promptHash: $promptHash,
+                durationMs: $durationMs,
+                fallbackReason: 'schema_state_explosion',
+                user: $request->user(),
+            ));
+        }
+    }
+
+    private function resolveProposalFeedbackService(): ?AiProposalFeedbackService
+    {
+        if ($this->proposalFeedback !== null) {
+            return $this->proposalFeedback;
+        }
+
+        $container = Container::getInstance();
+
+        if ($container->bound(AiProposalFeedbackService::class)) {
+            $resolved = $container->make(AiProposalFeedbackService::class);
+
+            return $resolved instanceof AiProposalFeedbackService ? $resolved : null;
+        }
+
+        return new AiProposalFeedbackService($this->preferenceManager, $this->actorResolver);
     }
 
     private function resolveHistorySanitizer(): AiHistorySanitizer
