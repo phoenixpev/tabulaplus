@@ -170,6 +170,7 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_copyable_brief: false,
         ai_voice_input: false,
         ai_prompt_library: false,
+        ai_dry_run_preview: false,
     }
 }
 
@@ -841,6 +842,7 @@ export function createTablePayload(
         ai_quick_create: '/tabula/test-table/ai/quick-create',
         ai_investigate: '/tabula/test-table/ai/investigate',
         ai_what_if: '/tabula/test-table/ai/what-if',
+        ai_impact_preview: '/tabula/test-table/ai/impact-preview',
         ai_approval_triage: '/tabula/test-table/ai/approval-triage',
         ai_diagnose: '/tabula/test-table/ai/diagnose',
         ai_chart_resolve: '/tabula/test-table/ai/chart-resolve',

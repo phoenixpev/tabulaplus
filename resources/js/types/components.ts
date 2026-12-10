@@ -90,6 +90,7 @@ import type {
     AiOutlierInvestigationResponse,
     AiPromptSavePayload,
     AiPromptTemplateSchema,
+    AiProposalImpactPreview,
     AiQueryIntent,
     AiQueryPatch,
     AiQueryProposalResponse,
@@ -938,6 +939,11 @@ export interface UseTableAiOptions<
         | ((rules: readonly ConditionalFormattingRule[]) => Promise<boolean | void>)
         | undefined
     canEditFormattingRules?: Readonly<Ref<boolean>> | undefined
+    countFormattingRuleMatches?:
+        | ((rule: ConditionalFormattingRule) => number | null)
+        | undefined
+    getFormattingMatchedRowCount?: (() => number | null) | undefined
+    getFormattingRowCount?: (() => number) | undefined
     activeViewId?: Readonly<Ref<string | null>> | undefined
     saveFormulaColumn?: ((payload: FormulaSaveSetPayload) => Promise<boolean | void>) | undefined
     getActiveViewId?: (() => string | null) | undefined
@@ -1015,6 +1021,17 @@ export interface UseTableAiReturn<
     canPromptLibrary: ComputedRef<boolean>
     canSavePrompts: ComputedRef<boolean>
     canSharePrompts: ComputedRef<boolean>
+    canImpactPreview: ComputedRef<boolean>
+    canRecountFormattingImpact: ComputedRef<boolean>
+    queryImpactPreview: ComputedRef<AiProposalImpactPreview | null>
+    batchEditImpactPreview: ComputedRef<AiProposalImpactPreview | null>
+    actionImpactPreview: ComputedRef<AiProposalImpactPreview | null>
+    formattingImpactPreview: ComputedRef<AiProposalImpactPreview | null>
+    formattingImpactRecount: Readonly<Ref<AiProposalImpactPreview | null>>
+    impactPreviewStatus: Readonly<Ref<'idle' | 'loading' | 'ready' | 'error'>>
+    recountFormattingImpact: (
+        rules: readonly ConditionalFormattingRule[],
+    ) => Promise<AiProposalImpactPreview | null>
     queryStatus: Readonly<Ref<AiQueryStatus>>
     prompt: Readonly<Ref<string>>
     proposal: Readonly<Ref<AiQueryProposalResponse<TCells> | null>>

@@ -177,4 +177,9 @@ export type {
     AiExecutiveBriefInput,
     CopyAiBriefResult,
 } from './utils/aiBriefFormatter'
+export {
+    applyImpactDelta,
+    buildActionImpactPreview,
+    buildBatchEditImpactPreview,
+} from './utils/aiImpactPreview'
 export type * from './types/index'
