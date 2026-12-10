@@ -111,6 +111,7 @@ import type {
     SaveViewInput,
     ServerTableColumnMeta,
     ServerTableFeatures,
+    TabulaTranslator,
     UpdateViewInput,
     UseServerTableOptions,
     UseServerTableReturn,
@@ -165,6 +166,7 @@ import {
     useClientPreferences,
 } from './useClientPreferences'
 import { useBatchCellEditing } from './useBatchCellEditing'
+import { useBreakGlassReveal } from './useBreakGlassReveal'
 import { useComponentInteractions } from './useComponentInteractions'
 import { useEchoBroadcast } from './useEchoBroadcast'
 import { tableSearchCoordinator } from './useFederatedTableSearch'
@@ -1280,6 +1282,8 @@ export function useServerTable<
                 pinnedRowCache.value = extractInitialPinnedRowCache(nextInitial.data)
                 composedCharts.value = []
                 chartRefreshEpoch++
+                breakGlass.cancelRevealPrompt()
+                breakGlass.remaskAll()
             }
             prevRowSnapshots =
                 options.flashUpdatedRows === false
@@ -1743,6 +1747,17 @@ export function useServerTable<
         rows,
         findExternalRow,
         transport: resolvedTransport,
+    })
+
+    const translator: TabulaTranslator = (key, params) =>
+        translate(liveSchema.value, pluginContext.t, key, params)
+
+    const breakGlass = useBreakGlassReveal<TCells>({
+        schema,
+        endpoints,
+        rows,
+        httpClient,
+        t: translator,
     })
 
     const visibleExportColumnKeys = computed<string[]>(() =>
@@ -4170,6 +4185,7 @@ export function useServerTable<
             isCommandPaletteOpen.value ||
             interactions.busyCells.value.size > 0 ||
             interactions.pendingInteractionConfirm.value !== null ||
+            breakGlass.pendingRequest.value !== null ||
             tableActions.pendingActionDialog.value !== null ||
             ai.actionProposal.value !== null ||
             tableActions.managedModal.value !== null ||
@@ -4329,6 +4345,7 @@ export function useServerTable<
             ai.actionProposal.value !== null ||
             tableActions.managedModal.value !== null ||
             interactions.pendingInteractionConfirm.value !== null ||
+            breakGlass.pendingRequest.value !== null ||
             activeDrawerRowKey.value !== null ||
             activeOverlays.value.size > 0
         ) {
@@ -5480,6 +5497,7 @@ export function useServerTable<
         remeasure,
         virtualChunkStats,
         ai,
+        breakGlass,
     }
 
     registerVirtualGridBridge<TCells>(result, {

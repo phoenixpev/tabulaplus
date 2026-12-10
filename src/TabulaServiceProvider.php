@@ -116,6 +116,9 @@ use Tabula\Routing\SubTableScopeToken;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Search\SearchQueryApplier;
 use Tabula\Security\ActorResolver;
+use Tabula\Security\BreakGlass\PiiRevealAuditManager;
+use Tabula\Security\BreakGlass\PiiRevealRateLimiterManager;
+use Tabula\Security\BreakGlass\StepUpAuthEvaluator;
 use Tabula\Security\DeterministicEncryptedRowKeyEncoder;
 use Tabula\Security\IdempotencyStore;
 use Tabula\Security\PlainRowKeyEncoder;
@@ -365,6 +368,15 @@ final class TabulaServiceProvider extends ServiceProvider
             RowLockManager::class,
             static fn (Container $app): RowLockManager => new RowLockManager($app->make(ActorResolver::class)),
         );
+        $this->app->singleton(
+            PiiRevealAuditManager::class,
+            static fn (Container $app): PiiRevealAuditManager => new PiiRevealAuditManager($app->make(TabulaManager::class)),
+        );
+        $this->app->singleton(
+            PiiRevealRateLimiterManager::class,
+            static fn (Container $app): PiiRevealRateLimiterManager => new PiiRevealRateLimiterManager($app->make(TabulaManager::class)),
+        );
+        $this->app->singleton(StepUpAuthEvaluator::class);
         $this->app->singleton(
             TableResponseCache::class,
             static fn (Container $app): TableResponseCache => new TableResponseCache(
@@ -970,6 +982,18 @@ final class TabulaServiceProvider extends ServiceProvider
         self::$publishGroups['tabula-ai-token-budgets-migration'] = $aiBudgetPublishes;
 
         foreach ($aiBudgetPublishes as $from => $to) {
+            self::$publishes[self::class][$from] = $to;
+        }
+
+        $breakGlassStub = 'create_tabula_pii_reveal_audits_table.php.stub';
+        $breakGlassTimestamp = date('Y_m_d_His', $baseTimestamp + $offset + 2);
+        $breakGlassTarget = str_replace('.php.stub', '.php', $breakGlassStub);
+        $breakGlassPublishes = [
+            __DIR__."/../database/migrations/{$breakGlassStub}" => $this->app->databasePath("migrations/{$breakGlassTimestamp}_{$breakGlassTarget}"),
+        ];
+        self::$publishGroups['tabula-break-glass-migrations'] = $breakGlassPublishes;
+
+        foreach ($breakGlassPublishes as $from => $to) {
             self::$publishes[self::class][$from] = $to;
         }
 

@@ -26,6 +26,7 @@ import type {
 import type {
     ActionConfirmSchema,
     ActionSchema,
+    BreakGlassRevealSchema,
     ColumnAlignment,
     ColumnGroupSchema,
     ColumnSchema,
@@ -107,6 +108,7 @@ import type {
     AiWorkflowPrefill,
     BatchComponentInteractionItem,
     BatchComponentInteractionResponse,
+    BreakGlassQuotaStatus,
     BulkActionBatchStatus,
     BulkActionDryRunResponse,
     ComponentInteractionError,
@@ -307,6 +309,7 @@ export interface DataTableUiClasses {
     quickCreateAiBanner?: string | undefined
     aiOutlierCards?: string | undefined
     aiWhatIfDrawer?: string | undefined
+    breakGlassModal?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -1590,6 +1593,70 @@ export interface UseServerTableReturn<
     remeasure: () => void
     virtualChunkStats: ComputedRef<VirtualChunkStats>
     ai: UseTableAiReturn<TCells>
+    breakGlass: UseBreakGlassRevealReturn
+}
+
+export interface PendingBreakGlassRevealRequest {
+    rowKey: string
+    columnKey: string
+    columnLabel: string
+    maskedValue?: string | undefined
+    config: BreakGlassRevealSchema
+    triggerEl?: HTMLElement | null | undefined
+}
+
+export interface ActiveBreakGlassReveal {
+    rowKey: string
+    columnKey: string
+    auditId: string
+    value: string | null
+    ttlSeconds: number
+    expiresAt: string
+    expiresAtMs: number
+    allowCopy: boolean
+    auditCopy: boolean
+    blurOnWindowLoseFocus: boolean
+    remaskOnPrint: boolean
+}
+
+export type BreakGlassQuotaInfo = BreakGlassQuotaStatus
+
+export interface BreakGlassRevealSubmitInput {
+    reasonCode?: string | null | undefined
+    reasonNote?: string | null | undefined
+}
+
+export interface UseBreakGlassRevealOptions<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    schema: ComputedRef<TableSchema> | Readonly<Ref<TableSchema>>
+    endpoints: ComputedRef<TableEndpoints> | Readonly<Ref<TableEndpoints>>
+    rows: ComputedRef<readonly TableRow<TCells>[]> | Readonly<Ref<readonly TableRow<TCells>[]>>
+    httpClient: TableHttpClient
+    t?: TabulaTranslator | undefined
+}
+
+export interface UseBreakGlassRevealReturn {
+    pendingRequest: Readonly<Ref<PendingBreakGlassRevealRequest | null>>
+    activeReveals: Readonly<Ref<ReadonlyMap<string, ActiveBreakGlassReveal>>>
+    isSubmitting: Readonly<Ref<boolean>>
+    submitError: Readonly<Ref<string | null>>
+    validationErrors: Readonly<Ref<Record<string, string[]>>>
+    stepUpRequired: Readonly<Ref<boolean>>
+    reauthUrl: Readonly<Ref<string | null>>
+    lastQuota: Readonly<Ref<BreakGlassQuotaInfo | null>>
+    copiedCellKey: Readonly<Ref<string | null>>
+    nowMs: Readonly<Ref<number>>
+    openRevealPrompt: (request: PendingBreakGlassRevealRequest) => void
+    cancelRevealPrompt: () => void
+    validateReveal: (
+        input?: BreakGlassRevealSubmitInput & { validateOnly?: string[] | undefined },
+    ) => Promise<boolean>
+    submitReveal: (input?: BreakGlassRevealSubmitInput) => Promise<ActiveBreakGlassReveal | null>
+    remask: (rowKey: string, columnKey: string) => void
+    remaskAll: () => void
+    getReveal: (rowKey: string, columnKey: string) => ActiveBreakGlassReveal | null
+    auditCopy: (rowKey: string, columnKey: string) => Promise<void>
 }
 
 export interface FormulaInputPayload {

@@ -16,6 +16,7 @@ use Tabula\Exports\Governance\ExportAuditLogger;
 use Tabula\Exports\Governance\ExportQuotaManager;
 use Tabula\Imports\ImportPreviewService;
 use Tabula\Jobs\RunBulkActionJob;
+use Tabula\Security\BreakGlass\PiiRevealAuditManager;
 use Tabula\Snapshots\SnapshotManager;
 use Tabula\Support\ContainerConfig;
 
@@ -38,6 +39,7 @@ final class PruneCommand extends Command
         ApprovalManager $approvalManager,
         ?AlertManager $alerts = null,
         ?AiTokenBudgetManager $tokenBudgets = null,
+        ?PiiRevealAuditManager $piiRevealAudits = null,
     ): int {
         $prunedExportApprovals = $exportApprovals->pruneExpired();
         $prunedExports = $exports->pruneExpired();
@@ -46,6 +48,7 @@ final class PruneCommand extends Command
         $prunedBatches = RunBulkActionJob::pruneBatches();
         $prunedQuotaEvents = $quotas->pruneExpired();
         $prunedAuditRows = $audits->pruneConfiguredRetention();
+        $prunedBreakGlassAudits = $piiRevealAudits?->pruneConfiguredRetention() ?? 0;
         $prunedAlertRuns = $alerts?->pruneRuns() ?? 0;
         $prunedWorkflowApprovals = $this->pruneApprovals($approvalManager);
         $prunedTokenUsage = 0;
@@ -73,6 +76,10 @@ final class PruneCommand extends Command
                 $prunedQuotaEvents,
                 $prunedAuditRows,
             );
+        }
+
+        if ($prunedBreakGlassAudits > 0) {
+            $message .= sprintf(' Break-glass: %d audit record(s).', $prunedBreakGlassAudits);
         }
 
         $this->info($message);

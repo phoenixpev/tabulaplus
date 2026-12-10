@@ -20,6 +20,7 @@ use Tabula\Http\Controllers\TableGetController;
 use Tabula\Http\Controllers\TableImportController;
 use Tabula\Http\Controllers\TableLockController;
 use Tabula\Http\Controllers\TablePageController;
+use Tabula\Http\Controllers\TableRevealController;
 use Tabula\Http\Controllers\TableRowDetailController;
 use Tabula\Http\Controllers\TableSetController;
 use Tabula\Http\Controllers\TableSubTableController;
@@ -217,6 +218,11 @@ final class PendingTableRoute
         return $this->except(['ai']);
     }
 
+    public function withoutReveal(): self
+    {
+        return $this->except(['reveal']);
+    }
+
     public function register(): void
     {
         if ($this->registered) {
@@ -256,6 +262,8 @@ final class PendingTableRoute
         $filterOptionsUri = $baseUri === '' ? 'filters/{filter}/options' : "{$baseUri}/filters/{filter}/options";
         $rowDetailsUri = $baseUri === '' ? 'row/{rowKey}/details' : "{$baseUri}/row/{rowKey}/details";
         $treeChildrenUri = $baseUri === '' ? 'tree/{rowKey}/children' : "{$baseUri}/tree/{rowKey}/children";
+        $revealUri = $baseUri === '' ? 'reveal' : "{$baseUri}/reveal";
+        $revealCopyUri = "{$revealUri}/copy";
         $aiQueryUri = $baseUri === '' ? 'ai/query' : "{$baseUri}/ai/query";
         $aiChartResolveUri = $baseUri === '' ? 'ai/chart-resolve' : "{$baseUri}/ai/chart-resolve";
         $aiSummarizeUri = $baseUri === '' ? 'ai/summarize' : "{$baseUri}/ai/summarize";
@@ -308,6 +316,8 @@ final class PendingTableRoute
             $filterOptionsUri,
             $rowDetailsUri,
             $treeChildrenUri,
+            $revealUri,
+            $revealCopyUri,
             $aiQueryUri,
             $aiChartResolveUri,
             $aiSummarizeUri,
@@ -462,6 +472,18 @@ final class PendingTableRoute
                 $treeChildrenRoute = $this->router->get($treeChildrenUri, TableTreeChildrenController::class)->name('tree.children');
                 $this->applyRouteOptions($treeChildrenRoute, 'tree.children', $getThrottle);
                 $endpoints['tree.children'] = (string) $treeChildrenRoute->getName();
+            }
+
+            if ($enabled['reveal']) {
+                $revealRoute = $this->router->post($revealUri, [TableRevealController::class, 'reveal'])->name('reveal');
+                $this->applyRouteOptions($revealRoute, 'reveal', $getThrottle);
+                $endpoints['reveal'] = (string) $revealRoute->getName();
+            }
+
+            if ($enabled['reveal.copy']) {
+                $revealCopyRoute = $this->router->post($revealCopyUri, [TableRevealController::class, 'copy'])->name('reveal.copy');
+                $this->applyRouteOptions($revealCopyRoute, 'reveal.copy', $getThrottle);
+                $endpoints['reveal.copy'] = (string) $revealCopyRoute->getName();
             }
 
             if ($enabled['ai.query']) {
@@ -634,6 +656,8 @@ final class PendingTableRoute
             'scoped.filter.options' => ['get', "{$scopedUri}/filters/{filter}/options", 'filterOptions'],
             'scoped.row.details' => ['get', "{$scopedUri}/row/{rowKey}/details", 'rowDetails'],
             'scoped.tree.children' => ['get', "{$scopedUri}/tree/{rowKey}/children", 'treeChildren'],
+            'scoped.reveal' => ['post', "{$scopedUri}/reveal", 'reveal'],
+            'scoped.reveal.copy' => ['post', "{$scopedUri}/reveal/copy", 'revealCopy'],
             'scoped.ai.query' => ['post', "{$scopedUri}/ai/query", 'aiQuery'],
             'scoped.ai.chart_resolve' => ['post', "{$scopedUri}/ai/chart-resolve", 'aiChartResolve'],
             'scoped.ai.summarize' => ['post', "{$scopedUri}/ai/summarize", 'aiSummarize'],
@@ -697,6 +721,8 @@ final class PendingTableRoute
             'filter.options' => true,
             'row.details' => true,
             'tree.children' => true,
+            'reveal' => true,
+            'reveal.copy' => true,
             'ai.query' => true,
             'ai.chart_resolve' => true,
             'ai.summarize' => true,
@@ -736,6 +762,8 @@ final class PendingTableRoute
             'scoped.filter.options' => true,
             'scoped.row.details' => true,
             'scoped.tree.children' => true,
+            'scoped.reveal' => true,
+            'scoped.reveal.copy' => true,
             'scoped.ai.query' => true,
             'scoped.ai.chart_resolve' => true,
             'scoped.ai.summarize' => true,
@@ -766,6 +794,10 @@ final class PendingTableRoute
             $enabled['filter.options'] = in_array('filter.options', $this->only, true);
             $enabled['row.details'] = in_array('row.details', $this->only, true);
             $enabled['tree.children'] = in_array('tree.children', $this->only, true);
+
+            $revealGroupEnabled = in_array('reveal', $this->only, true);
+            $enabled['reveal'] = $revealGroupEnabled;
+            $enabled['reveal.copy'] = $revealGroupEnabled || in_array('reveal.copy', $this->only, true);
 
             $actionGroupEnabled = in_array('action', $this->only, true);
             $enabled['action'] = $actionGroupEnabled;
@@ -838,6 +870,18 @@ final class PendingTableRoute
             $enabled['lock.release'] = false;
             $enabled['scoped.set'] = false;
             $enabled['scoped.lock.release'] = false;
+        }
+
+        if (in_array('reveal', $this->except, true)) {
+            $enabled['reveal'] = false;
+            $enabled['reveal.copy'] = false;
+            $enabled['scoped.reveal'] = false;
+            $enabled['scoped.reveal.copy'] = false;
+        }
+
+        if (in_array('reveal.copy', $this->except, true)) {
+            $enabled['reveal.copy'] = false;
+            $enabled['scoped.reveal.copy'] = false;
         }
 
         if (in_array('action', $this->except, true)) {
@@ -1104,6 +1148,22 @@ final class PendingTableRoute
 
         if (in_array($endpoint, ['filter.options', 'scoped.filter.options'], true)) {
             $throttle = $this->resolveConfiguredThrottle('tabula.routing.filter_options_throttle', '60,1');
+
+            if ($throttle !== null) {
+                $route->middleware("throttle:{$throttle}");
+            }
+        }
+
+        if (in_array($endpoint, ['reveal', 'scoped.reveal'], true)) {
+            $throttle = $this->resolveConfiguredThrottle('tabula.routing.reveal_throttle', '30,1');
+
+            if ($throttle !== null) {
+                $route->middleware("throttle:{$throttle}");
+            }
+        }
+
+        if (in_array($endpoint, ['reveal.copy', 'scoped.reveal.copy'], true)) {
+            $throttle = $this->resolveConfiguredThrottle('tabula.routing.reveal_copy_throttle', '60,1');
 
             if ($throttle !== null) {
                 $route->middleware("throttle:{$throttle}");

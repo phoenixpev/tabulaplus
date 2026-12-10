@@ -103,6 +103,7 @@ export interface TableCapabilities {
     ai_copyable_brief?: boolean | undefined
     ai_voice_input?: boolean | undefined
     ai_prompt_library?: boolean | undefined
+    break_glass_reveal?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -270,6 +271,36 @@ export interface ApprovalStatusCellSchemaProps {
     show_quorum_count: boolean
     compact: boolean
     stage_count: number
+}
+
+export interface BreakGlassReasonCodeSchema {
+    code: string
+    label: string
+    requires_note: boolean
+}
+
+export interface BreakGlassRevealSchema {
+    ttl_seconds: number
+    reason_required: boolean
+    reason_min_length: number
+    reason_max_length: number
+    reason_codes: BreakGlassReasonCodeSchema[]
+    allow_custom_note: boolean
+    allow_copy: boolean
+    audit_copy: boolean
+    require_recent_auth: boolean
+    rate_limit: { max: number | null; decay_seconds: number; scope: string } | null
+    blur_on_window_lose_focus: boolean
+    remask_on_print: boolean
+}
+
+export interface MaskedTextCellSchemaProps {
+    monospace?: boolean | undefined
+    copyable?: boolean | undefined
+    empty_text?: string | null | undefined
+    revealable?: boolean | undefined
+    auto_hide_seconds?: number | undefined
+    break_glass?: BreakGlassRevealSchema | null | undefined
 }
 
 export type IncludeSection = 'schema' | 'counts' | 'summaries' | 'groups' | 'charts' | 'rows'

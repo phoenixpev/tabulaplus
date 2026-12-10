@@ -170,6 +170,7 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_copyable_brief: false,
         ai_voice_input: false,
         ai_prompt_library: false,
+        break_glass_reveal: false,
     }
 }
 
@@ -828,6 +829,8 @@ export function createTablePayload(
         import: '/tabula/test-table/import',
         filter_options: '/tabula/test-table/filters/{filter}/options',
         row_details: '/tabula/test-table/row/{rowKey}/details',
+        reveal: null,
+        reveal_copy: null,
         scoped: null,
         ai_query: '/tabula/test-table/ai/query',
         ai_summarize: '/tabula/test-table/ai/summarize',

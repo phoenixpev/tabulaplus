@@ -103,6 +103,13 @@ final class ServiceProviderTest extends TestCase
         $this->assertSame('null', Tabula::config('alerts.driver'));
         $this->assertSame(5, Tabula::config('automations.max_consecutive_failures'));
         $this->assertSame(5, Tabula::config('automations.test_throttle_per_minute'));
+        $this->assertSame('30,1', Tabula::config('routing.reveal_throttle'));
+        $this->assertSame('60,1', Tabula::config('routing.reveal_copy_throttle'));
+        $this->assertSame(30, Tabula::config('security.break_glass.default_ttl_seconds'));
+        $this->assertSame(300, Tabula::config('security.break_glass.max_ttl_seconds'));
+        $this->assertSame('log', Tabula::config('security.break_glass.audit_store'));
+        $this->assertSame('tabula_pii_reveal_audits', Tabula::config('security.break_glass.audit_table'));
+        $this->assertSame('cache', Tabula::config('security.break_glass.rate_limit.driver'));
     }
 
     public function test_registers_generate_table_command_without_eager_generator_bindings(): void
@@ -629,6 +636,7 @@ final class ServiceProviderTest extends TestCase
             'tabula-approvals-migrations',
             'tabula-ai-prompt-library-migrations',
             'tabula-ai-token-budgets-migration',
+            'tabula-break-glass-migrations',
             'tabula-stubs',
         ];
 
@@ -669,7 +677,13 @@ final class ServiceProviderTest extends TestCase
             $this->assertStringNotContainsString('create_tabula_ai_prompt_templates_table', $to);
             $this->assertStringNotContainsString('create_tabula_ai_token_usage_table', $from);
             $this->assertStringNotContainsString('create_tabula_ai_token_usage_table', $to);
+            $this->assertStringNotContainsString('create_tabula_pii_reveal_audits_table', $from);
+            $this->assertStringNotContainsString('create_tabula_pii_reveal_audits_table', $to);
         }
+
+        $breakGlassMigrations = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, 'tabula-break-glass-migrations');
+        $this->assertCount(1, $breakGlassMigrations);
+        $this->assertStringEndsWith('_create_tabula_pii_reveal_audits_table.php', array_values($breakGlassMigrations)[0]);
 
         $aiPromptMigrations = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, 'tabula-ai-prompt-library-migrations');
         $this->assertCount(1, $aiPromptMigrations);
@@ -704,6 +718,13 @@ final class ServiceProviderTest extends TestCase
         $fakeStore = Tabula::fakeAiTokenBudgetStore();
         $this->assertSame('array', config('tabula.ai.token_budgets.store'));
         $this->assertInstanceOf(ArrayAiTokenBudgetStore::class, $fakeStore);
+
+        $auditExt = static fn (): string => 'audit';
+        $rateExt = static fn (): string => 'limiter';
+        Tabula::extendPiiRevealAuditStore('siem', $auditExt);
+        Tabula::extendPiiRevealRateLimiter('redis_bg', $rateExt);
+        $this->assertSame(['siem' => $auditExt], Tabula::piiRevealAuditStoreExtensions());
+        $this->assertSame(['redis_bg' => $rateExt], Tabula::piiRevealRateLimiterExtensions());
     }
 
     public function test_table_context_is_immutable_and_extracts_route_parameters(): void
