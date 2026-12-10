@@ -224,9 +224,9 @@ final class DemoEnterpriseController extends Controller
             ],
             [
                 'command' => 'make:table',
-                'signature' => 'php artisan make:table {name} {--model=} {--route} {--force}',
+                'signature' => 'php artisan make:table {name} {--model=} {--table=} {--from-table=} {--with-relations} {--with-filters} {--route} {--force}',
                 'category' => 'Scaffolding',
-                'description' => 'Create a new Tabula table class',
+                'description' => 'Create a new Tabula table class from a model, schema introspection (--table/--from-table), or blank stub',
             ],
             [
                 'command' => 'make:table-component',
@@ -287,6 +287,62 @@ final class DemoEnterpriseController extends Controller
                 'signature' => 'php artisan tabula:run-scheduled-exports {--schedule=} {--force} {--sync} {--now=}',
                 'category' => 'Maintenance',
                 'description' => 'Evaluate and dispatch due scheduled recurring Tabula table exports',
+            ],
+            [
+                'command' => 'tabula:generate',
+                'signature' => 'php artisan tabula:generate {table} {--name=} {--model=} {--with-relations} {--with-filters} {--with-actions} {--route} {--page=} {--dry-run}',
+                'category' => 'Scaffolding',
+                'description' => 'Generate a Pint-clean, index-aware AbstractTable directly from a database table schema',
+            ],
+            [
+                'command' => 'tabula:run-alerts',
+                'signature' => 'php artisan tabula:run-alerts {--alert=} {--table=} {--tenant=} {--dry-run} {--force} {--sync} {--now=}',
+                'category' => 'Automations',
+                'description' => 'Evaluate and dispatch due threshold and delta table alerts',
+            ],
+            [
+                'command' => 'tabula:approvals:check-sla',
+                'signature' => 'php artisan tabula:approvals:check-sla {--chain=} {--table=*} {--path=*}',
+                'category' => 'Governance',
+                'description' => 'Detect overdue multi-stage approval stages and trigger SLA escalation hooks',
+            ],
+        ];
+    }
+
+    /**
+     * Curated Artisan schema generator preview examples for FEAT-10 on /demo/enterprise.
+     *
+     * @return list<array{
+     *     title: string,
+     *     command: string,
+     *     summary: string,
+     *     generated_snippet: string,
+     * }>
+     */
+    public function generatorExamples(): array
+    {
+        return [
+            [
+                'title' => 'Generate OrdersTable from live SQLite schema',
+                'command' => 'php artisan tabula:generate orders --with-relations --with-filters --with-actions --dry-run',
+                'summary' => 'Introspects columns, foreign keys (BelongsTo Team/Customer), enum casts, searchable indexes, and starter filters.',
+                'generated_snippet' => <<<'PHP'
+                TextColumn::make('order_number', 'Order Number')->sortable()->searchable(),
+                TextColumn::make('team.name', 'Team')->sortable(),
+                TextColumn::make('customer.name', 'Customer')->sortable(),
+                EnumColumn::make('status', 'Status')->sortable()->component(EnumCell::make()),
+                MoneyColumn::make('amount_cents', 'Amount')->inCents()->currency('USD')->sortable(),
+                PHP,
+            ],
+            [
+                'title' => 'Scaffold PlanningTasks table with make:table --table=',
+                'command' => 'php artisan make:table PlanningTasksTable --table=demo_planning_tasks --with-relations --route --page=Planning/Index --dry-run',
+                'summary' => 'Produces the Table class, Route::table() registration, and Vue 3 <DataTable> Inertia component stub.',
+                'generated_snippet' => <<<'PHP'
+                Route::table('/planning-tasks', PlanningTasksTable::class)
+                    ->name('planning-tasks')
+                    ->withPage('Planning/Index');
+                PHP,
             ],
         ];
     }

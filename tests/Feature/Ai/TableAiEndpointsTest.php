@@ -1286,6 +1286,141 @@ final class TableAiEndpointsTest extends TestCase
             AllMergedAiFixtures::reset();
         }
     }
+
+    public function test_gemini_driver_end_to_end_simplifies_merged_schema_and_recovers_from_http_400_state_explosion(): void
+    {
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-09T12:00:00Z'));
+        FakeApprovalSupport::migrateApprovalTables();
+        AiApprovalBridge::resetForTesting();
+        TablePayloadSerializer::flushRequestCache();
+        AllMergedAiFixtures::reset();
+
+        try {
+            $order = Order::create([
+                'order_number' => 'ORD-GEM-1',
+                'status' => 'pending',
+                'amount_cents' => 150000,
+                'currency' => 'USD',
+            ]);
+
+            $chain = FakeApprovalChain::make('merged_chain')
+                ->stages([FakeApprovalStage::make('finance', 'Finance')->authorize(static fn (): bool => true)]);
+            AllMergedAiFixtures::$chain = $chain;
+            FakeApprovalSupport::seedPendingDbRequest($order, 'merged_chain', 'finance');
+            FakeApprovalSupport::activate(
+                new FakeApprovalManager,
+                static fn ($t, $c, $ai, $req, $action): bool => $action->isAiCallable(),
+            );
+
+            $secretKey = 'secret-merged-gemini-e2e-key';
+            config()->set('tabula.ai.driver', 'gemini');
+            config()->set('tabula.ai.drivers.gemini.api_key', $secretKey);
+            config()->set('tabula.ai.drivers.gemini.model', 'gemini-3.5-flash-lite');
+
+            $budgetStore = Tabula::fakeAiTokenBudgetStore();
+            Event::fake([TableAiQueryExecuted::class, TableAiTokenUsageRecorded::class]);
+
+            Http::fakeSequence()
+                // Call 1: succeeds on simplified schema.
+                ->push([
+                    'modelVersion' => 'gemini-3.5-flash-lite-001',
+                    'candidates' => [[
+                        'finishReason' => 'STOP',
+                        'content' => ['parts' => [[
+                            'text' => json_encode([
+                                'explanation' => 'Focused pending order with chart.',
+                                'proposed_state' => ['filters' => ['status' => 'pending']],
+                                'row_drill_down' => [
+                                    'action' => 'both',
+                                    'filter_state' => ['status' => 'pending'],
+                                    'detail_tab' => 'overview',
+                                    'target_linked_tables' => ['invoices'],
+                                ],
+                                'chart_proposal' => [
+                                    'chart_type' => 'bar',
+                                    'x_column' => 'status',
+                                    'aggregate' => 'count',
+                                    'title' => 'Pending Orders',
+                                ],
+                                'confidence' => 0.94,
+                                'ambiguities' => [],
+                            ], JSON_THROW_ON_ERROR),
+                        ]]],
+                    ]],
+                    'usageMetadata' => ['promptTokenCount' => 120, 'candidatesTokenCount' => 60, 'totalTokenCount' => 180],
+                ], 200)
+                // Call 2 attempt 1: HTTP 400 schema state explosion -> triggers plain JSON fallback.
+                ->push([
+                    'error' => [
+                        'code' => 400,
+                        'status' => 'INVALID_ARGUMENT',
+                        'message' => 'The specified schema produces a constraint that has too many states for serving.',
+                    ],
+                    'usageMetadata' => ['promptTokenCount' => 40, 'candidatesTokenCount' => 0, 'totalTokenCount' => 40],
+                ], 400)
+                // Call 2 attempt 2: succeeds without responseJsonSchema.
+                ->push([
+                    'modelVersion' => 'gemini-3.5-flash-lite-001',
+                    'candidates' => [[
+                        'finishReason' => 'STOP',
+                        'content' => ['parts' => [[
+                            'text' => json_encode([
+                                'explanation' => 'Filtered paid orders via JSON fallback.',
+                                'proposed_state' => ['filters' => ['status' => 'paid']],
+                                'confidence' => 0.89,
+                                'ambiguities' => [],
+                            ], JSON_THROW_ON_ERROR),
+                        ]]],
+                    ]],
+                    'usageMetadata' => ['promptTokenCount' => 110, 'candidatesTokenCount' => 50, 'totalTokenCount' => 160],
+                ], 200);
+
+            Route::table('/orders-all-merged-gemini', AllMergedFeaturesOrdersTable::class)->name('orders.all_merged_gemini');
+            $actor = new GenericUser(['id' => 901, 'role' => 'admin']);
+
+            $res1 = $this->actingAs($actor)->postJson('/orders-all-merged-gemini/ai/query', [
+                'prompt' => 'Show pending orders and focus row with chart',
+                'linked_tables' => ['invoices'],
+            ])->assertOk();
+
+            $res1->assertJsonPath('patch.filters.status', 'pending')
+                ->assertJsonPath('row_drill_down.matched', true)
+                ->assertJsonPath('row_drill_down.target.primary_label', 'ORD-GEM-1')
+                ->assertJsonPath('chart_proposal.title', 'Pending Orders');
+
+            $res2 = $this->actingAs($actor)->postJson('/orders-all-merged-gemini/ai/query', [
+                'prompt' => 'Show paid orders',
+            ])->assertOk();
+
+            $res2->assertJsonPath('patch.filters.status', 'paid');
+
+            Event::assertDispatched(TableAiTokenUsageRecorded::class, static fn (TableAiTokenUsageRecorded $e): bool => $e->capability === 'query'
+                && $e->billableTokens === 200
+                && $e->actorId === 'user:901');
+            $this->assertSame(0, $budgetStore->activeReservationsCount());
+
+            $recorded = Http::recorded();
+            $this->assertCount(3, $recorded);
+
+            $sentSchema1 = $recorded[0][0]->data()['generationConfig']['responseJsonSchema'] ?? [];
+            $this->assertSame(['type' => 'object'], $sentSchema1['properties']['row_drill_down']['properties']['filter_state'] ?? null);
+            $this->assertSame(['type' => 'array'], $sentSchema1['properties']['row_drill_down']['properties']['sort'] ?? null);
+            $this->assertArrayNotHasKey('maxItems', $sentSchema1['properties']['proposed_state']['properties']['sort'] ?? []);
+
+            $fallbackAttempt1 = $recorded[1][0]->data()['generationConfig'] ?? [];
+            $fallbackAttempt2 = $recorded[2][0]->data()['generationConfig'] ?? [];
+            $this->assertSame('application/json', $fallbackAttempt1['responseMimeType'] ?? null);
+            $this->assertArrayHasKey('responseJsonSchema', $fallbackAttempt1);
+            $this->assertSame('application/json', $fallbackAttempt2['responseMimeType'] ?? null);
+            $this->assertArrayNotHasKey('responseJsonSchema', $fallbackAttempt2);
+        } finally {
+            DB::disableQueryLog();
+            CarbonImmutable::setTestNow();
+            AiApprovalBridge::resetForTesting();
+            TablePayloadSerializer::flushRequestCache();
+            AllMergedAiFixtures::reset();
+        }
+    }
 }
 
 final class NoAiOrdersTable extends AbstractTable

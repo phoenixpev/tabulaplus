@@ -66,7 +66,7 @@ class DemoStressTestShowcaseTest extends TestCase
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Demo/StressTest', shouldExist: $shouldExist)
-                ->has('demoNav', 18)
+                ->has('demoNav', 21)
                 ->where('demoNav.14', [
                     'key' => 'stress-test',
                     'label' => '1M+ Stress Test',

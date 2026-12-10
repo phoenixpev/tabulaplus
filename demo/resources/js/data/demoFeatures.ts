@@ -959,6 +959,12 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
                     description:
                         'Download ?format=xlsx import templates with Ref_* dropdowns, dry-run Sheet 1 preview, and upsert all relationship kinds cleanly.',
                 },
+                {
+                    name: 'XLSX Multi-Select Layouts: Slots, ChildSheet & Matrix (FEAT-11)',
+                    api: 'XlsxMultiSelectMode::Slots | ChildSheet | Matrix / XlsxChildSheet / XlsxLookupSheet',
+                    description:
+                        'Switch between Slots (Order Tags [1..5]), ChildSheet (Rel_OrderItems & Rel_OrderTags), Matrix (Matrix_Tags), and Delimited layouts with freezeHeaderRow(), autoFilter(), and round-trip import.',
+                },
             ],
         },
     ],
@@ -1044,10 +1050,10 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
                         'Capture query timing, action mutations, and cell interaction events in a bounded live feed as you interact.',
                 },
                 {
-                    name: '12 Artisan CLI Commands',
-                    api: 'tabula:types / tabula:doctor / tabula:inspect / tabula:schema / tabula:fixtures',
+                    name: '15 Artisan CLI Commands & Schema Generator (FEAT-10)',
+                    api: 'tabula:generate / make:table --table= / tabula:run-alerts / tabula:approvals:check-sla',
                     description:
-                        'Reference all 12 package setup, scaffolding, contract export, diagnostics, and maintenance commands.',
+                        'Reference all 15 setup, database-to-table generation (tabula:generate, make:table --table=), contract export, diagnostics, alerts, approval SLA checks, and maintenance commands.',
                 },
                 {
                     name: 'ScoutDataSource, Read-Replica & TabulaPlugin',
@@ -1366,65 +1372,247 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
 
     aiAssistant: [
         {
-            category: 'Natural Language Query & Command Palette',
+            category: 'NL Query, Navigation & Layout (FEAT-09, FEAT-12, FEAT-13, FEAT-22, FEAT-25, FEAT-26)',
             items: [
                 {
-                    name: 'Ask AI Natural-Language Query Bar',
-                    api: "AiConfig::driver('gemini')->query(true)->examplePrompts()",
+                    name: 'Ask AI Natural-Language Query & Multi-Turn Refinement (FEAT-09, FEAT-23)',
+                    api: "AiConfig::driver('gemini')->query(true)->multiTurn(true, 5)",
                     description:
-                        'Convert plain-English prompts into server-validated filters, sorts, search, and row grouping with toggleable chips, confidence score, and undo.',
+                        'Convert plain-English prompts into server-validated filters, sorts, search, and row grouping with 5-turn conversation refinement, confidence score, and undo.',
                 },
                 {
-                    name: 'Server-Validated Allowlists & System Context',
-                    api: 'AiQueryValidator / AiConfig::systemContext()',
+                    name: 'Column Visibility, Layout, Density & Row Pinning (FEAT-12, FEAT-13, FEAT-25)',
+                    api: 'columnVisibility(true) / columnLayout(true) / pinRows(true, 10)',
                     description:
-                        'Strip unmapped or raw SQL fields before applying patches and pass filter-multiplier guidance to the AI driver via systemContext().',
+                        'Let AI show/hide columns, reorder or pin columns left/right, adjust density or wrap modes, and pin up to 10 matching rows.',
                 },
                 {
-                    name: 'Cmd/Ctrl+K Command Palette AI',
-                    api: 'TableConfig::commandPalette(true) / TableCommandPalette',
+                    name: 'View-Mode Navigation & Row Drill-Down Link Bus (FEAT-22, FEAT-26)',
+                    api: 'viewNavigation(true) / rowDrillDown(true) / rowDrillDownLinkBus(true)',
                     description:
-                        'Press Cmd/Ctrl+K (or click the toolbar button) to run Ask AI directly from unmatched command queries or open the summary drawer.',
+                        'Switch between Table, Grid, Kanban, Calendar, and Gantt windows via AI or jump straight into row detail tabs, line-item sub-tables, and linked tables.',
+                },
+                {
+                    name: 'Cmd/Ctrl+K Command Palette AI & PII Stripping',
+                    api: 'TableConfig::commandPalette(true) / MaskedTextCell / AiSchemaSanitizer',
+                    description:
+                        'Run Ask AI directly from Cmd/Ctrl+K while excluding masked customer.tax_id values from AI schemas, summaries, and charts.',
                 },
             ],
         },
         {
-            category: 'Executive Summary & PII Stripping',
+            category: 'Actions, Edits, Quick-Create & Triage (FEAT-14, FEAT-15, FEAT-20, FEAT-21, FEAT-27)',
             items: [
                 {
-                    name: 'Aggregates-Only Executive Summary Drawer',
-                    api: 'AiConfig::summarize(true) / allowRowSample(false)',
+                    name: 'Confirmed Row & Bulk Actions + Compare Rows (FEAT-14, FEAT-21)',
+                    api: 'actions(true) / bulkActions(true) / compareRows(true)',
                     description:
-                        'Generate headlines, bullet takeaways, severity-tagged anomalies, and follow-up prompts strictly from column summaries, tab counts, and charts.',
+                        'Propose mark_processing or bulk_flag_priority actions with dry-run affected-item previews and human confirmation, or compare 2–4 rows side by side.',
                 },
                 {
-                    name: 'Masked Tax ID PII Exclusion',
-                    api: 'MaskedTextCell::revealable(auditEvent: true) / AiSchemaSanitizer',
+                    name: 'Staged Inline Batch Cell Edits (FEAT-15)',
+                    api: 'batchEdits(true, 100, false) / allowBatchCellEditing(true)',
                     description:
-                        'Mask customer.tax_id in table cells (revealable for 15s by Admin or Manager) while excluding tax_id from AI schemas, summaries, and aggregates.',
+                        'Stage validated inline note or quantity edits across matching or selected rows in reviewable draft batches before committing.',
                 },
                 {
-                    name: 'Live Summaries, Tabs, Grouping & Charts',
-                    api: 'MoneyColumn::summarize() / groupByOptions() / ChartSeries',
+                    name: 'Quick-Create Pre-Fill & Approval Queue Triage (FEAT-20, FEAT-27)',
+                    api: 'quickCreate(true) / approvalTriage(true, ApprovalChain)',
                     description:
-                        'Inspect currency-grouped totals, average/min/max summaries, 5 status count tabs, 4 row-grouping dimensions, and Donut/Bar/Line charts.',
+                        'Parse unstructured order snippets into validated Quick-Create fields or triage overdue Stage 1/Stage 2 approval items.',
                 },
             ],
         },
         {
-            category: 'AI Import Assist & Mapping',
+            category: 'Formatting, Formulas, Views & Pre-Fills (FEAT-16, FEAT-17, FEAT-18, FEAT-19, FEAT-32)',
             items: [
                 {
-                    name: 'Schema-Only Header Mapping Suggestions',
-                    api: 'AiConfig::importAssist(true) / ImportConfig',
+                    name: 'Conditional Formatting, Saved Views & Formula Authoring (FEAT-16, FEAT-17, FEAT-18)',
+                    api: 'conditionalFormatting(true) / savedViews(true) / formulaColumns(true)',
                     description:
-                        'Upload CSV or XLSX files with mismatched headers and click Suggest mappings with AI to map headers using column rules without sending cell data.',
+                        'Author conditional formatting rules, compose reusable saved views, and validate AST/SQL formula columns from plain-English descriptions.',
                 },
                 {
-                    name: 'Normalization Hints & Upsert Commit',
-                    api: "AiImportAssistResponse / upsertBy(['order_number'])",
+                    name: 'Pre-Fill Exports, Schedules & Threshold Alerts (FEAT-19)',
+                    api: 'exportPrefill(true) / schedulePrefill(true) / alertPrefill(true)',
                     description:
-                        'Review AI normalization hints and warnings inside the Import modal before previewing and upserting rows across 9 validated order columns.',
+                        'Pre-populate Export, Self-Service Scheduled Report, and Threshold Alert modals directly from natural-language intent.',
+                },
+                {
+                    name: 'Dynamic Chart Composer & Schema-Only Import Assist (FEAT-09, FEAT-32)',
+                    api: 'chartComposer(true) / importAssist(true) / allowRowSample(false)',
+                    description:
+                        'Compose dynamic Donut/Bar/Line/Area charts on demand and map mismatched CSV/XLSX headers without sending raw cell values.',
+                },
+            ],
+        },
+        {
+            category: 'Diagnostics, What-If, Prompt Library, Voice & Metering (FEAT-24, FEAT-28..35)',
+            items: [
+                {
+                    name: 'Outlier Investigation, Diagnostics & What-If Simulation (FEAT-24, FEAT-28, FEAT-29)',
+                    api: 'outlierInvestigation(true) / diagnostics(true) / whatIfSimulation(true)',
+                    description:
+                        'Detect anomalous order totals, diagnose missing or disabled rows/actions, and simulate deterministic discount or volume impact scenarios.',
+                },
+                {
+                    name: 'Aggregates-Only Summary & Copyable Brief (FEAT-09, FEAT-30)',
+                    api: 'summarize(true) / copyableBrief(true) / shareableSnapshots(true)',
+                    description:
+                        'Generate aggregates-only executive summaries and copy formatted Markdown/HTML briefs paired with optional shareable snapshots.',
+                },
+                {
+                    name: 'Saved Prompt Library, Multi-Language RTL & Voice Input (FEAT-31, FEAT-33, FEAT-34)',
+                    api: 'promptLibrary(true) / multiLanguage(true, match_prompt) / voiceInput(true)',
+                    description:
+                        'Run parameterized team/personal prompt templates, receive localized replies across en/es/fr/de/ar/pt-BR with RTL support, and dictate prompts via voice.',
+                },
+                {
+                    name: 'Per-Tenant & Per-User Token Budgets (FEAT-35)',
+                    api: 'AiTokenBudgetConfig::make(true)->userDaily(250000)->tenantDaily(1000000)',
+                    description:
+                        'Track daily/monthly weighted token consumption per actor and tenant in tabula_ai_token_usage with 80% warning thresholds.',
+                },
+            ],
+        },
+    ],
+
+    governance: [
+        {
+            category: 'Export Governance & DLP (FEAT-01)',
+            items: [
+                {
+                    name: 'DLP Redaction Profiles & Column Protection',
+                    api: 'ExportRedactionProfile / RedactionStrategy::Mask | Omit | Allow',
+                    description:
+                        'Apply Standard Masked (masks customer_email, omits customer.tax_id) or Admin Privileged Unmasked profiles automatically per actor.',
+                },
+                {
+                    name: 'Required Export Reasons & Metadata Audit Headers',
+                    api: 'ExportReasonConfig::presets()->requireNoteWhenPreset()->includeInMetadataHeader(true)',
+                    description:
+                        'Enforce justification presets (compliance_audit requires detailed note) and embed Reason, Redaction Profile, and Export Fingerprint in exports.',
+                },
+                {
+                    name: 'Per-Actor / Per-Tenant Quotas & Export Approvals',
+                    api: 'ExportQuotaConfig / ExportApprovalConfig::rowThreshold(25)->disallowSelfApproval(true)',
+                    description:
+                        'Enforce hourly/daily row and job limits, queue exports >= 25 rows into pending_approval, record tabula_export_audits, and enforce separation of duties.',
+                },
+            ],
+        },
+        {
+            category: 'Bulk Dry-Run & Multi-Stage Approvals (FEAT-02, FEAT-03)',
+            items: [
+                {
+                    name: 'Bulk-Action Dry-Run & Impact Preview (FEAT-02)',
+                    api: 'BulkAction::dryRun(DryRunConfig::make()->skipWhen()->warnWhen()->blockWhen()->requirePreview(true))',
+                    description:
+                        'Preview affected order counts, monetary volume, skipped cancelled rows, and >=15% rebate warnings with signed impact_token commit protection.',
+                },
+                {
+                    name: '2-Stage Maker-Checker Approval Chain (FEAT-03)',
+                    api: 'ApprovalChain::make()->stages([manager_review, finance_director])->preventSelfApproval()',
+                    description:
+                        'Route orders through Stage 1 (Manager/Admin) and Stage 2 (Admin Finance Director) with SLA deadlines and maker-checker self-approval blocking.',
+                },
+                {
+                    name: 'Submit, Withdraw & Review Actions',
+                    api: 'ApprovalPlugin / SubmitForApprovalAction / WithdrawApprovalAction',
+                    description:
+                        'Submit Processing/Cancelled orders for approval, withdraw back to Processing, or review pending requests directly from the Approval Queue tab.',
+                },
+            ],
+        },
+    ],
+
+    automationAndSchema: [
+        {
+            category: 'Self-Service Reports & Threshold Alerts (FEAT-04)',
+            items: [
+                {
+                    name: 'Self-Service Scheduled Exports',
+                    api: 'ExportConfig::selfServiceSchedules(ScheduledReportConfig::make()->allowRunNow(true))',
+                    description:
+                        'Create, pause/resume, edit, delete, and Run Now recurring CSV/XLSX reports scoped to allowed recipient domains (tabula.test).',
+                },
+                {
+                    name: 'Threshold & Delta Table Alerts',
+                    api: 'AbstractTable::alerts() / AlertConfig::metrics([rowCount, sum, avg])->allowDeltaConditions(true)',
+                    description:
+                        'Monitor order count, revenue sum, and average order size with dry-run Test Alert checks, cooldowns, recovery notices, and tabula_alert_runs history.',
+                },
+            ],
+        },
+        {
+            category: 'Conditional Formatting, Custom Fields & Formulas (FEAT-06, FEAT-08)',
+            items: [
+                {
+                    name: 'User-Configurable Conditional Formatting (FEAT-06)',
+                    api: 'TableConfig::allowConditionalFormatting(true) / ConditionalFormattingRule',
+                    description:
+                        'Combine starter PresetView rules (VIP > $2,500, Cancelled line-through) with live user-authored row and cell formatting rules.',
+                },
+                {
+                    name: 'Database Tenant Custom Fields (FEAT-08)',
+                    api: 'DatabaseCustomFieldProvider / CustomFieldsConfig::allowedJsonColumns([metadata])',
+                    description:
+                        'Expose seeded JSON custom fields (po_reference, risk_tier, vip_priority) with search, filtering, exports, and persona-gated inline editing.',
+                },
+                {
+                    name: 'AST-Validated Formula Columns (FEAT-08)',
+                    api: 'DatabaseFormulaColumnProvider / FormulaColumnsConfig::allowSqlCompilation(true)',
+                    description:
+                        'Inspect SQL-sortable computed formulas (avg_item_value, priority_score) and validate, create, update, or delete custom expressions live.',
+                },
+            ],
+        },
+    ],
+
+    planning: [
+        {
+            category: 'Hierarchical Tree-Grid View (FEAT-05)',
+            items: [
+                {
+                    name: 'Lazy Adjacency Tree & Subtree Expansion',
+                    api: 'TreeGridView::make()->parentColumn(parent_id)->lazy(25)->defaultExpandedDepth(1)',
+                    description:
+                        'Render multi-level WBS initiatives, workstreams, and tasks with on-demand /demo/planning/tree/{rowKey}/children subtree loading.',
+                },
+                {
+                    name: 'Parent Rollup Aggregates',
+                    api: 'TreeRollup::make(Aggregate::Sum | Aggregate::Avg)',
+                    description:
+                        'Roll up child budget_cents, estimated_hours, and actual_hours sums plus average progress_percent onto parent initiatives and workstreams.',
+                },
+                {
+                    name: 'Transactional Drag-to-Reparent & Undo',
+                    api: 'TreeGridView::reparentable()->allowUndo(true, 30)',
+                    description:
+                        'Drag tasks across workstreams (Manager/Admin) with transactional persistence and a 30-second undo banner.',
+                },
+            ],
+        },
+        {
+            category: 'Resource Planning & Interactive Gantt (FEAT-07)',
+            items: [
+                {
+                    name: 'Timeline Bars, Milestones & Dependencies',
+                    api: 'GanttView::make()->milestoneWhen()->dependsOnColumn(depends_on_id)',
+                    description:
+                        'Visualize task start/end bars, progress fills, milestone diamonds (WBS-4.2.M), and dependency arrows across initiatives.',
+                },
+                {
+                    name: 'Resource Capacity Lanes & Overload Warnings',
+                    api: 'resourceColumn(team_id, team.name)->resourceCapacity(40.0, week)->overloadThresholds(0.85, 1.0)',
+                    description:
+                        'Group tasks by Resource Team lanes and highlight capacity warning (85%) and overload (100%) thresholds against 40h/week limits.',
+                },
+                {
+                    name: 'Reschedule, Resize, Reassign & Zoom Windows',
+                    api: 'onReschedule() / onResize() / onReassign() / allowedPeriods([day, week, month, quarter])',
+                    description:
+                        'Drag bars to reschedule, drag edges to resize, drag across team lanes to reassign (Manager/Admin), and switch Day/Week/Month/Quarter zoom.',
                 },
             ],
         },

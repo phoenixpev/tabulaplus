@@ -1,6 +1,12 @@
 <?php
 
 declare(strict_types=1);
+use Tabula\Automations\Channels\MailDeliveryChannel;
+use Tabula\Automations\Channels\NotificationDeliveryChannel;
+use Tabula\Automations\Mail\ScheduledExportReadyMail;
+use Tabula\Automations\Mail\TableAlertTriggeredMail;
+use Tabula\Automations\Notifications\ScheduledExportReadyNotification;
+use Tabula\Automations\Notifications\TableAlertTriggeredNotification;
 use Tabula\Exports\Drivers\CsvExportDriver;
 use Tabula\Exports\Drivers\OpenSpoutXlsxDriver;
 
@@ -27,7 +33,7 @@ return [
         'force_write_after_mutation' => true,
         'per_page' => 10,
         'per_page_options' => [10, 25, 50],
-        'max_page' => null,
+        'max_page' => null, // null = unlimited pages, or integer >= 1 to cap maximum offset page
         'clamp_out_of_range_page' => false,
         'multi_sort' => false,
         'max_sort_columns' => 3,
@@ -39,6 +45,14 @@ return [
         'tab_counts' => 'auto',
         'strict_api_validation' => true,
         'invalid_web_query_behavior' => 'fallback',
+        'url_history_mode' => 'replace',
+        'pin_selected_rows' => true,
+        'date_window_max_rows' => 500,
+        'top_scrollbar' => false,
+        'max_height' => null,
+        'virtualize' => false,
+        'virtual_chunk_size' => 200,
+        'virtual_row_height' => null,
     ],
 
     /*
@@ -48,6 +62,17 @@ return [
     */
     'expandable' => [
         'max_nesting_depth' => 2,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Hierarchical / Tree-Grid View
+    |--------------------------------------------------------------------------
+    */
+    'tree' => [
+        'max_depth_limit' => 20,
+        'max_eager_nodes_limit' => 10000,
+        'max_children_per_page' => 500,
     ],
 
     /*
@@ -62,6 +87,13 @@ return [
         'max_rows' => 25000,
         'auto_queue_threshold' => 1000,
         'ttl_minutes' => 60,
+        'require_scoped_auto_lookups' => false,
+        'xlsx' => [
+            'max_sheets' => 20,
+            'max_child_rows' => 100000,
+            'max_matrix_cells' => 500000,
+            'max_uncompressed_xml_bytes' => 52428800,
+        ],
     ],
     'snapshots' => [
         'driver' => 'database',
@@ -85,8 +117,23 @@ return [
     'charts' => [
         'max_buckets' => 60,
     ],
+    'formatting' => [
+        'enabled' => false,
+        'max_rules_per_view' => 20,
+        'max_condition_depth' => 2,
+        'max_predicates_per_rule' => 10,
+        'max_in_values' => 50,
+    ],
     'actions' => [
         'allowed_artisan_commands' => null,
+        'dry_run' => [
+            'token_ttl_seconds' => 300,
+            'max_evaluated_rows' => 2000,
+            'hard_max_evaluated_rows' => 10000,
+            'default_sample_limit' => 5,
+            'hard_max_sample_limit' => 25,
+            'read_only_transaction' => true,
+        ],
     ],
     'cache' => [
         'store' => null,
@@ -126,22 +173,97 @@ return [
     ],
     'queue' => [
         'tenancy_initializer' => null,
+        'tenancy_finalizer' => null,
     ],
 
     /*
     |--------------------------------------------------------------------------
-    | TypeScript Codegen & Dev Telemetry
+    | Automations (Scheduled Reports & Threshold Alerts)
+    |--------------------------------------------------------------------------
+    */
+    'automations' => [
+        'owner_active_resolver' => null,
+        'max_consecutive_failures' => 5,
+        'test_throttle_per_minute' => 5,
+        'channels' => [
+            'mail' => [
+                'driver' => MailDeliveryChannel::class,
+                'attach_under_bytes' => 5 * 1024 * 1024,
+                'mailable' => ScheduledExportReadyMail::class,
+                'alert_mailable' => TableAlertTriggeredMail::class,
+            ],
+            'notification' => [
+                'driver' => NotificationDeliveryChannel::class,
+                'notification' => ScheduledExportReadyNotification::class,
+                'alert_notification' => TableAlertTriggeredNotification::class,
+            ],
+        ],
+    ],
+
+    'scheduled_reports' => [
+        'driver' => env('TABULA_SCHEDULED_REPORTS_DRIVER', 'database'),
+        'max_per_user_per_table' => 5,
+        'max_per_tenant' => null,
+        'min_interval_minutes' => 60,
+        'max_recipients' => 5,
+        'allow_run_now' => true,
+        'drivers' => [
+            'database' => [
+                'connection' => null,
+                'table' => 'tabula_scheduled_exports',
+                'scope_resolver' => null,
+            ],
+        ],
+    ],
+
+    'alerts' => [
+        'driver' => env('TABULA_ALERTS_DRIVER', 'database'),
+        'definitions' => [],
+        'max_per_user_per_table' => 10,
+        'max_per_tenant' => null,
+        'min_interval_minutes' => 60,
+        'default_cooldown_minutes' => 60,
+        'min_cooldown_minutes' => 15,
+        'max_recipients' => 5,
+        'max_execution_ms' => 5000,
+        'run_history_retention_days' => 30,
+        'queue' => [
+            'connection' => null,
+            'queue' => 'default',
+        ],
+        'drivers' => [
+            'database' => [
+                'connection' => null,
+                'alerts_table' => 'tabula_table_alerts',
+                'runs_table' => 'tabula_alert_runs',
+                'scope_resolver' => null,
+            ],
+        ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | TypeScript Codegen, Schema Generator & Dev Telemetry
     |--------------------------------------------------------------------------
     */
     'typegen' => [
         'paths' => [app_path('Tables')],
         'output' => resource_path('js/types/tabula.d.ts'),
     ],
+    'generator' => [
+        'table_namespace' => 'App\\Tables',
+        'table_path' => null, // Defaults to app_path('Tables') at runtime
+        'model_paths' => null, // Defaults to [app_path('Models')] at runtime
+        'extra_sensitive_patterns' => [],
+        'async_options_row_threshold' => 50,
+        'default_per_page' => 25,
+        'per_page_options' => [10, 25, 50, 100],
+    ],
     'debug' => env('TABULA_DEBUG', true),
 
     /*
     |--------------------------------------------------------------------------
-    | Preferences & Saved Views Store Driver
+    | User Preferences & Saved Views Store Driver
     |--------------------------------------------------------------------------
     | Supported: "null", "client", "session", "database", or custom driver name
     */
@@ -199,6 +321,12 @@ return [
         'max_rows' => 100000,
         'sanitize_formulas' => true,
         'schedules' => [],
+        'xlsx' => [
+            'max_slots' => 50,
+            'max_matrix_options' => 100,
+            'default_lookup_limit' => 500,
+            'max_validation_rows' => 1000,
+        ],
         'queue' => [
             'connection' => null,
             'queue' => 'default',
@@ -218,6 +346,30 @@ return [
             'xlsx' => [
                 'driver' => OpenSpoutXlsxDriver::class,
                 'sheet_name' => 'Export',
+            ],
+        ],
+        'governance' => [
+            'enabled' => env('TABULA_EXPORT_GOVERNANCE', false),
+            'hash_salt' => env('TABULA_EXPORT_HASH_SALT'),
+            'tenant_resolver' => null,
+            'quota_store' => env('TABULA_EXPORT_QUOTA_STORE', 'database'),
+            'quota_cache_store' => null,
+            'quota_database_connection' => null,
+            'quota_table' => 'tabula_export_quota_events',
+            'quota_fail_closed' => true,
+            'approval_store' => env('TABULA_EXPORT_APPROVAL_STORE', 'database'),
+            'approval_cache_store' => null,
+            'approval_database_connection' => null,
+            'approval_table' => 'tabula_export_approvals',
+            'approval_ttl_minutes' => 1440,
+            'audit_store' => env('TABULA_EXPORT_AUDIT_STORE', 'database'),
+            'audit_database_connection' => null,
+            'audit_table' => 'tabula_export_audits',
+            'audit_retention_days' => null,
+            'defaults' => [
+                'reason' => null,
+                'quota' => null,
+                'approval' => null,
             ],
         ],
     ],
@@ -246,11 +398,133 @@ return [
         'driver' => env('TABULA_AI_DRIVER', 'null'),
         'expose_error_details' => (bool) env('TABULA_AI_EXPOSE_ERROR_DETAILS', false),
         'max_prompt_length' => 500,
+        'max_quick_create_snippet_length' => 2000,
         'max_output_tokens' => 1024,
+        'multi_turn_max_turns' => 5,
+        'max_pin_rows' => 10,
+        'max_compare_rows' => 4,
+        'batch_edit_max_changes' => null,
         'cache_store' => null,
         'cache_ttl_seconds' => 300,
         'summary_cache_ttl_seconds' => 120,
+        'quick_create_cache_ttl_seconds' => 0,
+        'outlier_cache_ttl_seconds' => 120,
+        'outlier_max_execution_ms' => 3000,
+        'what_if_cache_ttl_seconds' => 120,
+        'what_if_max_rows' => 25000,
+        'formula_preview_rows' => (int) env('TABULA_AI_FORMULA_PREVIEW_ROWS', 5),
+        'diagnostics_cache_ttl_seconds' => 60,
+        'diagnostics_max_execution_ms' => 3000,
         'daily_limit' => null,
+        'multi_language' => false,
+        'response_locale_mode' => 'table_locale',
+        'allowed_response_locales' => [],
+        'actions' => [
+            'ttl_seconds' => 300,
+            'default_per_page' => 25,
+            'max_per_page' => 100,
+            'max_affected_rows' => 2000,
+            'hard_max_affected_rows' => 10000,
+            'max_preview_columns' => 6,
+            'max_row_candidates' => 200,
+            'require_typed_confirm_for_danger' => true,
+            'read_only_transaction' => true,
+        ],
+        'row_drill_down_candidate_limit' => 10, // bounded candidate scan window for policy-filtered top-row resolution (hard ceiling 20)
+        'approval_triage' => [
+            'cache_ttl_seconds' => 60,
+            'handoff_ttl_seconds' => 300,
+            'due_soon_hours' => 24,
+            'max_scan_rows' => 2000,
+            'hard_max_scan_rows' => 10000,
+            'read_only_transaction' => true,
+        ],
+        'voice_max_duration_seconds' => 30,
+        'prompt_library' => [
+            'driver' => env('TABULA_AI_PROMPT_LIBRARY_DRIVER', 'database'),
+            'allow_shared_prompts' => true,
+            'max_prompts_per_user_per_table' => 25,
+            'max_shared_prompts_per_table' => 50,
+            'drivers' => [
+                'null' => [],
+                'array' => [],
+                'cache' => [
+                    'cache_store' => null,
+                    'ttl_days' => 365,
+                ],
+                'database' => [
+                    'connection' => null,
+                    'table' => 'tabula_ai_prompt_templates',
+                    'scope_resolver' => null,
+                ],
+            ],
+        ],
+        'token_budgets' => [
+            // Strictly opt-in: false by default (zero store reads/writes when disabled)
+            'enabled' => (bool) env('TABULA_AI_TOKEN_BUDGETS_ENABLED', false),
+
+            // Supported: "cache" (zero migrations, default when enabled), "database" (optional migration),
+            // "array" (testing), "null", or custom via Tabula::extendAiTokenBudgetStore()
+            'store' => env('TABULA_AI_TOKEN_BUDGET_STORE', 'database'),
+
+            // Calendar timezone for daily/monthly window resets (UTC recommended for billing consistency)
+            'timezone' => env('TABULA_AI_TOKEN_BUDGET_TIMEZONE', 'UTC'),
+
+            // Global default token limits (null = unlimited for that scope)
+            'limits' => [
+                'user_daily' => env('TABULA_AI_USER_DAILY_TOKENS') !== null
+                    ? (int) env('TABULA_AI_USER_DAILY_TOKENS')
+                    : null,
+                'user_monthly' => env('TABULA_AI_USER_MONTHLY_TOKENS') !== null
+                    ? (int) env('TABULA_AI_USER_MONTHLY_TOKENS')
+                    : null,
+                'tenant_daily' => env('TABULA_AI_TENANT_DAILY_TOKENS') !== null
+                    ? (int) env('TABULA_AI_TENANT_DAILY_TOKENS')
+                    : null,
+                'tenant_monthly' => env('TABULA_AI_TENANT_MONTHLY_TOKENS') !== null
+                    ? (int) env('TABULA_AI_TENANT_MONTHLY_TOKENS')
+                    : null,
+            ],
+
+            // Soft-warning threshold percentage (1–99, or null to disable threshold alerts)
+            'warning_threshold_percent' => 80,
+
+            // Pre-flight reservation settings to prevent concurrent Octane/worker burst overspend
+            'reserve_estimated_tokens' => true,
+            'min_reserve_tokens' => 256,
+            'reservation_ttl_seconds' => 120,
+            'chars_per_token' => 4,
+
+            // Token weighting mode: "total" (1x total_tokens) or "weighted" (custom multipliers)
+            'weighting' => [
+                'mode' => 'total', // 'total' | 'weighted'
+                'input_weight' => 1.0,
+                'output_weight' => 1.0,
+                'thought_weight' => 1.0,
+                'cached_weight' => 0.25,
+            ],
+
+            // Behavior when a tenant limit is configured but tenant resolver returns null: 'reject' | 'skip'
+            'missing_tenant_behavior' => 'reject',
+
+            // Optional invokable class-string or Closure(Request): string|int|null
+            // Falls back to Tabula::resolveTenantUsing() and PreferenceManager::resolveTenantScope()
+            'tenant_resolver' => null,
+
+            'stores' => [
+                'cache' => [
+                    'cache_store' => null, // falls back to tabula.ai.cache_store -> tabula.cache.store -> default
+                    'prefix' => 'tabula:ai:budget',
+                    'lock_seconds' => 10,
+                    'lock_wait_seconds' => 3,
+                ],
+                'database' => [
+                    'connection' => null,
+                    'table' => 'tabula_ai_token_usage',
+                    'retention_days' => 90, // used by php artisan tabula:prune
+                ],
+            ],
+        ],
         'drivers' => [
             'null' => [],
             'array' => [],
@@ -278,6 +552,80 @@ return [
         'middleware' => ['web'],
         'export_throttle' => '10,1',
         'filter_options_throttle' => '60,1',
+        'action_preview_throttle' => '30,1',
         'ai_throttle' => '20,1',
+        'ai_action_propose_throttle' => 20,
+        'ai_action_items_throttle' => 60,
+        'ai_approval_triage_throttle' => null,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Multi-Stage Approvals, Maker-Checker & Submission Drivers (Opt-In)
+    |--------------------------------------------------------------------------
+    */
+    'approvals' => [
+        'enabled' => false,
+        'store' => env('TABULA_APPROVAL_STORE', 'database'),
+        'submission_driver' => env('TABULA_APPROVAL_SUBMISSION_DRIVER', 'chain'),
+        'retention_days' => null,
+        'role_checker' => null,
+        'drivers' => [
+            'database' => [
+                'connection' => null,
+                'requests_table' => 'tabula_approval_requests',
+                'steps_table' => 'tabula_approval_steps',
+                'scope_resolver' => null,
+            ],
+            'json_column' => [
+                'column' => 'approval_state',
+            ],
+        ],
+        'submission_drivers' => [
+            'chain' => [
+                'allow_resubmit' => true,
+                'withdraw_to_status' => 'draft',
+            ],
+            'status' => [
+                'from_states' => ['draft', 'rejected'],
+                'to_status' => 'pending',
+                'withdraw_to_status' => 'draft',
+                'submitted_by_column' => null,
+                'submitted_at_column' => null,
+                'note_column' => null,
+            ],
+            'null' => [],
+        ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Optional Tenant Custom Fields
+    |--------------------------------------------------------------------------
+    */
+    'custom_fields' => [
+        'max_fields_per_table' => 50,
+        'max_options_per_field' => 200,
+        'table' => 'tabula_custom_fields',
+        'connection' => null,
+        'cache_store' => null,
+        'cache_ttl_seconds' => 0,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Optional Safe User-Defined Formula Columns
+    |--------------------------------------------------------------------------
+    */
+    'formulas' => [
+        'max_columns_per_table' => 10,
+        'max_expression_length' => 1024,
+        'max_ast_depth' => 12,
+        'max_ast_nodes' => 64,
+        'max_string_length' => 4096,
+        'table' => 'tabula_formula_columns',
+        'connection' => null,
+        'cache_store' => null,
+        'cache_ttl_seconds' => 0,
     ],
 ];

@@ -2,11 +2,15 @@
 
 declare(strict_types=1);
 
+use App\Http\Controllers\DemoAiAssistantController;
+use App\Http\Controllers\DemoAutomationAndSchemaController;
 use App\Http\Controllers\DemoEnterpriseController;
 use App\Http\Controllers\DemoExtensionsController;
+use App\Http\Controllers\DemoGovernanceController;
 use App\Http\Controllers\DemoOrdersShowcaseController;
 use App\Http\Controllers\DemoPaginatedPagesController;
 use App\Http\Controllers\DemoPersonaController;
+use App\Http\Controllers\DemoRelationshipsController;
 use App\Http\Controllers\DemoStressTestController;
 use App\Http\Controllers\OrderController;
 use App\Models\AuditLog;
@@ -15,6 +19,7 @@ use App\Models\Team;
 use App\Policies\OrderPolicy;
 use App\Tables\ActionsShowcaseTable;
 use App\Tables\AiAssistantShowcaseTable;
+use App\Tables\AutomationAndSchemaOrdersTable;
 use App\Tables\ComponentsCatalogTable;
 use App\Tables\CustomersDashboardTable;
 use App\Tables\DetailsAndQueryingTable;
@@ -22,11 +27,14 @@ use App\Tables\Enterprise\AutoColumnsOrdersTable;
 use App\Tables\Enterprise\PolicyOrdersTable;
 use App\Tables\ExtendingShowcaseTable;
 use App\Tables\ExtensionsShowcaseTable;
+use App\Tables\GovernanceApprovalsTable;
+use App\Tables\GovernanceOrdersTable;
 use App\Tables\HeadlessOrdersTable;
 use App\Tables\InfiniteScrollOrdersTable;
 use App\Tables\InvoicesDashboardTable;
 use App\Tables\OrdersTable;
 use App\Tables\PaginatedPagesOrdersTable;
+use App\Tables\PlanningWbsTable;
 use App\Tables\PrefillShowcaseTable;
 use App\Tables\ProductsCollectionTable;
 use App\Tables\ProductsQueryBuilderTable;
@@ -34,6 +42,7 @@ use App\Tables\Relationships\RelationshipsLabelsTable;
 use App\Tables\Relationships\RelationshipsNestedProductsTable;
 use App\Tables\Relationships\RelationshipsNotesTable;
 use App\Tables\Relationships\RelationshipsOrdersTable;
+use App\Tables\Relationships\RelationshipsXlsxModesTable;
 use App\Tables\StressShipmentsTable;
 use App\Tables\StressVirtualizedShipmentsTable;
 use App\Tables\StressWideMatrixTable;
@@ -198,11 +207,10 @@ Route::table('/demo/extending', ExtendingShowcaseTable::class)
 
 Route::table('/demo/relationships', RelationshipsOrdersTable::class)
     ->name('demo.relationships')
-    ->withPage('Demo/Relationships', static fn (Request $request): array => [
-        'notesTable' => app(RelationshipsNotesTable::class)->toInertiaProp($request),
-        'labelsTable' => app(RelationshipsLabelsTable::class)->toInertiaProp($request),
-        'nestedProductsTable' => app(RelationshipsNestedProductsTable::class)->toInertiaProp($request),
-    ]);
+    ->withPage('Demo/Relationships', static fn (Request $request): array => app(DemoRelationshipsController::class)->extraProps($request));
+
+Route::table('/demo/relationships/xlsx-modes', RelationshipsXlsxModesTable::class)
+    ->name('demo.relationships.xlsx-modes');
 
 Route::table('/demo/relationships/notes', RelationshipsNotesTable::class)
     ->name('demo.relationships.notes');
@@ -232,6 +240,7 @@ Route::table('/demo/enterprise', PolicyOrdersTable::class)
             'policyMatrix' => OrderPolicy::matrix(),
             'recentEvents' => $controller->recentObservabilityEvents(),
             'cliCommands' => $controller->cliCommandsReference(),
+            'generatorExamples' => $controller->generatorExamples(),
         ];
     });
 
@@ -346,4 +355,19 @@ Route::get('/demo/unpaginated', static fn (Request $request) => Inertia::render(
 
 Route::table('/demo/ai-assistant', AiAssistantShowcaseTable::class)
     ->name('demo.ai-assistant')
-    ->withPage('Demo/AiAssistant');
+    ->withPage('Demo/AiAssistant', static fn (Request $request): array => app(DemoAiAssistantController::class)->extraProps($request));
+
+Route::table('/demo/governance', GovernanceOrdersTable::class)
+    ->name('demo.governance')
+    ->withPage('Demo/Governance', static fn (Request $request): array => app(DemoGovernanceController::class)->extraProps($request));
+
+Route::table('/demo/governance/approvals', GovernanceApprovalsTable::class)
+    ->name('demo.governance.approvals');
+
+Route::table('/demo/automation-and-schema', AutomationAndSchemaOrdersTable::class)
+    ->name('demo.automation_and_schema')
+    ->withPage('Demo/AutomationAndSchema', static fn (): array => app(DemoAutomationAndSchemaController::class)->extraProps());
+
+Route::table('/demo/planning', PlanningWbsTable::class)
+    ->name('demo.planning')
+    ->withPage('Demo/Planning');

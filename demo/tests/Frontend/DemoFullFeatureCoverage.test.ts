@@ -16,6 +16,8 @@ import {
     createTablePayload,
     createTableRow,
 } from '@tabula/testing'
+import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
+import { DEFAULT_DEMO_NAV } from '@/types/demo'
 import ChannelPillCell from '@/components/tabula/ChannelPillCell.vue'
 import ActionsPage from '@/Pages/Demo/Actions.vue'
 import ComponentsPage from '@/Pages/Demo/Components.vue'
@@ -1005,6 +1007,61 @@ describe('Demo full feature coverage (frontend)', () => {
             )
         } finally {
             wrapper.unmount()
+        }
+    })
+
+    it('exposes all 21 showcase routes and FEAT-01..FEAT-35 checklist entries across demo navigation and feature catalog', () => {
+        expect(DEFAULT_DEMO_NAV).toHaveLength(21)
+        expect(DEFAULT_DEMO_NAV.map((item) => item.href)).toEqual(
+            expect.arrayContaining([
+                '/demo/governance',
+                '/demo/automation-and-schema',
+                '/demo/planning',
+                '/demo/enterprise',
+                '/demo/relationships',
+                '/demo/ai-assistant',
+            ]),
+        )
+
+        const catalogText = JSON.stringify(DEMO_PAGE_FEATURES)
+        for (const featCode of [
+            'FEAT-01',
+            'FEAT-02',
+            'FEAT-03',
+            'FEAT-04',
+            'FEAT-05',
+            'FEAT-06',
+            'FEAT-07',
+            'FEAT-08',
+            'FEAT-09',
+            'FEAT-10',
+            'FEAT-11',
+            'FEAT-12',
+            'FEAT-13',
+            'FEAT-14',
+            'FEAT-15',
+            'FEAT-16',
+            'FEAT-17',
+            'FEAT-18',
+            'FEAT-19',
+            'FEAT-20',
+            'FEAT-21',
+            'FEAT-22',
+            'FEAT-23',
+            'FEAT-24',
+            'FEAT-25',
+            'FEAT-26',
+            'FEAT-27',
+            'FEAT-28',
+            'FEAT-29',
+            'FEAT-30',
+            'FEAT-31',
+            'FEAT-32',
+            'FEAT-33',
+            'FEAT-34',
+            'FEAT-35',
+        ]) {
+            expect(catalogText).toContain(featCode)
         }
     })
 })

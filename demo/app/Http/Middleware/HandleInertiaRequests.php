@@ -215,6 +215,27 @@ class HandleInertiaRequests extends Middleware
                 'milestone' => 'AI',
                 'description' => 'NL Query, Executive Summary, Import Assist & Command Palette',
             ],
+            [
+                'key' => 'governance',
+                'label' => 'Governance & Approvals',
+                'href' => '/demo/governance',
+                'milestone' => 'GOV',
+                'description' => 'Export DLP Governance, Bulk Dry-Run Impact & Multi-Stage Approvals',
+            ],
+            [
+                'key' => 'automation-and-schema',
+                'label' => 'Automation & Schema',
+                'href' => '/demo/automation-and-schema',
+                'milestone' => 'AUTO',
+                'description' => 'Self-Service Schedules, Threshold Alerts, Formatting & Custom Schema',
+            ],
+            [
+                'key' => 'planning',
+                'label' => 'TreeGrid & Gantt',
+                'href' => '/demo/planning',
+                'milestone' => 'PLAN',
+                'description' => 'Hierarchical TreeGrid Rollups & Interactive Resource Gantt Planning',
+            ],
         ];
 
         return array_map(

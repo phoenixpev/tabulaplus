@@ -20,6 +20,7 @@ import {
     DEMO_THEME_PRESETS,
     type DemoCliCommandRef,
     type DemoEnterpriseEncoderMode,
+    type DemoGeneratorExample,
     type DemoHookTelemetry,
     type DemoObservabilityEvent,
     type DemoPersonaRole,
@@ -76,7 +77,7 @@ vi.mock('@inertiajs/vue3', () => ({
 
 const SAMPLE_CLI_COMMANDS: DemoCliCommandRef[] = [
     { command: 'tabula:install', signature: 'php artisan tabula:install', category: 'Setup', description: 'Install Tabula' },
-    { command: 'make:table', signature: 'php artisan make:table {name}', category: 'Scaffolding', description: 'Create table' },
+    { command: 'make:table', signature: 'php artisan make:table {name} {--table=} {--from-table=}', category: 'Scaffolding', description: 'Create table' },
     { command: 'make:table-component', signature: 'php artisan make:table-component {name}', category: 'Scaffolding', description: 'Create cell' },
     { command: 'make:table-view', signature: 'php artisan make:table-view {name}', category: 'Scaffolding', description: 'Create view' },
     { command: 'tabula:types', signature: 'php artisan tabula:types', category: 'Contracts', description: 'Generate TS types' },
@@ -87,6 +88,24 @@ const SAMPLE_CLI_COMMANDS: DemoCliCommandRef[] = [
     { command: 'tabula:fixtures', signature: 'php artisan tabula:fixtures {table}', category: 'Testing', description: 'Export fixture' },
     { command: 'tabula:prune', signature: 'php artisan tabula:prune', category: 'Maintenance', description: 'Prune exports' },
     { command: 'tabula:run-scheduled-exports', signature: 'php artisan tabula:run-scheduled-exports', category: 'Maintenance', description: 'Run scheduled exports' },
+    { command: 'tabula:generate', signature: 'php artisan tabula:generate {table}', category: 'Scaffolding', description: 'Generate table from schema' },
+    { command: 'tabula:run-alerts', signature: 'php artisan tabula:run-alerts', category: 'Automations', description: 'Evaluate threshold alerts' },
+    { command: 'tabula:approvals:check-sla', signature: 'php artisan tabula:approvals:check-sla', category: 'Governance', description: 'Check approval SLAs' },
+]
+
+const SAMPLE_GENERATOR_EXAMPLES: DemoGeneratorExample[] = [
+    {
+        title: 'Generate OrdersTable from live SQLite schema',
+        command: 'php artisan tabula:generate orders --with-relations --dry-run',
+        summary: 'Introspects columns, foreign keys, and starter filters.',
+        generated_snippet: "TextColumn::make('order_number', 'Order Number')->sortable(),",
+    },
+    {
+        title: 'Scaffold PlanningTasks table with make:table --table=',
+        command: 'php artisan make:table PlanningTasksTable --table=demo_planning_tasks --dry-run',
+        summary: 'Emits Table class and Vue page stub.',
+        generated_snippet: "Route::table('/planning-tasks', PlanningTasksTable::class);",
+    },
 ]
 
 const SAMPLE_POLICY_MATRIX: DemoPolicyMatrixRow[] = [
@@ -372,6 +391,7 @@ function mountEnterprisePage(options: {
             policyMatrix: SAMPLE_POLICY_MATRIX,
             recentEvents: SAMPLE_EVENTS,
             cliCommands: SAMPLE_CLI_COMMANDS,
+            generatorExamples: SAMPLE_GENERATOR_EXAMPLES,
             ...(options.useRealPolicyTransport
                 ? {}
                 : { transport: createMockTransport<TableRow<PolicyCells>>() }),
@@ -585,7 +605,7 @@ describe('Demo/Enterprise.vue', () => {
         }
     })
 
-    it('refreshes observability feed, runs idempotency replay and mismatch checks, and displays 12 CLI commands + blueprints', async () => {
+    it('refreshes observability feed, runs idempotency replay and mismatch checks, and displays 15 CLI commands, FEAT-10 generator examples, and blueprints', async () => {
         const refreshedEvent: DemoObservabilityEvent = {
             id: 'evt-2',
             event_type: 'TableComponentInteracted',
@@ -677,9 +697,17 @@ describe('Demo/Enterprise.vue', () => {
             expect(idempPanel.text()).toContain('idempotency_key_reused')
 
             const cliPanel = wrapper.get('[data-testid="cli-commands-panel"]')
-            expect(cliPanel.findAll('[data-cli-command]')).toHaveLength(12)
+            expect(cliPanel.findAll('[data-cli-command]')).toHaveLength(15)
             expect(cliPanel.text()).toContain('tabula:doctor')
             expect(cliPanel.text()).toContain('tabula:run-scheduled-exports')
+            expect(cliPanel.text()).toContain('tabula:generate')
+            expect(cliPanel.text()).toContain('tabula:run-alerts')
+            expect(cliPanel.text()).toContain('tabula:approvals:check-sla')
+
+            const generatorPanel = wrapper.get('[data-testid="generator-examples-panel"]')
+            expect(generatorPanel.findAll('[data-generator-example]')).toHaveLength(2)
+            expect(generatorPanel.text()).toContain('php artisan tabula:generate orders')
+            expect(generatorPanel.text()).toContain('make:table PlanningTasksTable --table=demo_planning_tasks')
 
             const blueprints = wrapper.get('[data-testid="enterprise-blueprints-panel"]')
             expect(blueprints.text()).toContain('ScoutDataSource')
@@ -696,6 +724,75 @@ describe('Demo/Enterprise.vue', () => {
             ])
         } finally {
             wrapper.unmount()
+        }
+    })
+
+    it('falls back to DEFAULT_GENERATOR_EXAMPLES when omitted and handles generator copy success and clipboard denial cleanly', async () => {
+        const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+        const writeText = vi
+            .fn()
+            .mockResolvedValueOnce(undefined)
+            .mockResolvedValueOnce(undefined)
+            .mockRejectedValueOnce(new Error('Clipboard write blocked'))
+
+        Object.defineProperty(navigator, 'clipboard', {
+            configurable: true,
+            value: { writeText },
+        })
+        vi.useFakeTimers()
+
+        const queryClient = createTestQueryClient()
+        const wrapper = mount(DemoEnterprisePage, {
+            attachTo: document.body,
+            props: {
+                policyTable: makePolicyPayload('encrypted'),
+                autoColumnsTable: makeAutoColumnsPayload(),
+                transport: createMockTransport<TableRow<PolicyCells>>(),
+                autoColumnsTransport: createMockTransport<TableRow<AutoCells>>(),
+            },
+            global: {
+                plugins: [
+                    [VueQueryPlugin, { queryClient }],
+                    [TabulaPlugin, { themes: DEMO_THEME_PRESETS }],
+                ],
+            },
+        })
+
+        try {
+            await flushPromises()
+
+            const generatorPanel = wrapper.get('[data-testid="generator-examples-panel"]')
+            expect(generatorPanel.findAll('[data-generator-example]')).toHaveLength(2)
+            expect(generatorPanel.text()).toContain('tabula:generate orders')
+
+            const copyCmdBtn = generatorPanel.get('button[data-copy-generator-cmd="0"]')
+            await copyCmdBtn.trigger('click')
+            await flushPromises()
+            expect(writeText).toHaveBeenCalledWith(
+                'php artisan tabula:generate orders --with-relations --with-filters --with-actions --dry-run',
+            )
+            expect(copyCmdBtn.text()).toBe('Copied CMD')
+
+            const copySnippetBtn = generatorPanel.get('button[data-copy-generator-snippet="1"]')
+            await copySnippetBtn.trigger('click')
+            await flushPromises()
+            expect(copySnippetBtn.text()).toBe('Copied')
+            expect(copyCmdBtn.text()).toBe('Copy CMD')
+
+            // Subsequent clipboard rejection does not throw or leave a dangling timer
+            vi.runOnlyPendingTimers()
+            await copyCmdBtn.trigger('click')
+            await flushPromises()
+            expect(copyCmdBtn.text()).toBe('Copy CMD')
+        } finally {
+            wrapper.unmount()
+            expect(vi.getTimerCount()).toBe(0)
+            vi.useRealTimers()
+            if (originalClipboard) {
+                Object.defineProperty(navigator, 'clipboard', originalClipboard)
+            } else {
+                Reflect.deleteProperty(navigator, 'clipboard')
+            }
         }
     })
 })

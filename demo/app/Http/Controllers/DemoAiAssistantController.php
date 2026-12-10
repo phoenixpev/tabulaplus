@@ -1,0 +1,123 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Http\Controllers;
+
+use App\Models\User;
+use Carbon\CarbonImmutable;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Tabula\Ai\AiTokenBudgetConfig;
+use Tabula\Ai\TokenBudgets\AiTokenBudgetEnforcer;
+use Tabula\Ai\TokenBudgets\AiTokenBudgetScope;
+
+/**
+ * Supplies live AI token budget usage summary props for /demo/ai-assistant.
+ */
+final class DemoAiAssistantController extends Controller
+{
+    /**
+     * @return array{aiTokenUsageSummary: array<string, mixed>}
+     */
+    public function extraProps(Request $request): array
+    {
+        return [
+            'aiTokenUsageSummary' => $this->tokenUsageSummary($request),
+        ];
+    }
+
+    /**
+     * @return array{
+     *     enabled: bool,
+     *     tenant_scope: string,
+     *     user_daily_limit: int,
+     *     user_daily_used: int,
+     *     tenant_daily_limit: int,
+     *     tenant_daily_used: int,
+     *     request_count: int,
+     *     warning_threshold_percent: int|null,
+     * }
+     */
+    public function tokenUsageSummary(Request $request): array
+    {
+        $user = $request->user();
+        $fallbackUser = $user instanceof User
+            ? $user
+            : User::query()->where('email', 'admin@tabula.test')->first();
+
+        $tenantScope = $fallbackUser?->team_id ? 'team:'.$fallbackUser->team_id : 'demo-public';
+        $actorId = $fallbackUser instanceof User ? 'user:'.$fallbackUser->id : 'guest';
+
+        $userDailyUsed = 0;
+        $tenantDailyUsed = 0;
+        $requestCount = 0;
+
+        if (Schema::hasTable('tabula_ai_token_usage')) {
+            $now = CarbonImmutable::now('UTC');
+            $config = AiTokenBudgetConfig::make(true)
+                ->userDaily(250_000)
+                ->userMonthly(2_000_000)
+                ->tenantDaily(1_000_000)
+                ->tenantMonthly(10_000_000)
+                ->warningThreshold(80)
+                ->store('database')
+                ->missingTenantBehavior('skip');
+
+            /** @var AiTokenBudgetEnforcer $enforcer */
+            $enforcer = app(AiTokenBudgetEnforcer::class);
+            $windows = $enforcer->buildWindows($config, $actorId, $tenantScope, $now);
+
+            $userDailyWindow = null;
+            $tenantDailyWindow = null;
+
+            foreach ($windows as $window) {
+                if ($window->scope === AiTokenBudgetScope::UserDaily) {
+                    $userDailyWindow = $window;
+                } elseif ($window->scope === AiTokenBudgetScope::TenantDaily) {
+                    $tenantDailyWindow = $window;
+                }
+            }
+
+            if ($userDailyWindow !== null) {
+                $row = DB::table('tabula_ai_token_usage')
+                    ->where('scope_type', $userDailyWindow->scope->subjectType())
+                    ->where('subject_key', $userDailyWindow->subjectKey)
+                    ->where('window_type', $userDailyWindow->scope->windowType())
+                    ->where('window_key', $userDailyWindow->windowKey)
+                    ->first();
+
+                if ($row !== null) {
+                    $userDailyUsed = (int) $row->billable_tokens;
+                    $requestCount = (int) $row->request_count;
+                }
+            }
+
+            if ($tenantDailyWindow !== null) {
+                $row = DB::table('tabula_ai_token_usage')
+                    ->where('scope_type', $tenantDailyWindow->scope->subjectType())
+                    ->where('subject_key', $tenantDailyWindow->subjectKey)
+                    ->where('window_type', $tenantDailyWindow->scope->windowType())
+                    ->where('window_key', $tenantDailyWindow->windowKey)
+                    ->first();
+
+                if ($row !== null) {
+                    $tenantDailyUsed = (int) $row->billable_tokens;
+                    $requestCount = max($requestCount, (int) $row->request_count);
+                }
+            }
+        }
+
+        return [
+            'enabled' => true,
+            'tenant_scope' => $tenantScope,
+            'user_daily_limit' => 250_000,
+            'user_daily_used' => $userDailyUsed,
+            'tenant_daily_limit' => 1_000_000,
+            'tenant_daily_used' => $tenantDailyUsed,
+            'request_count' => $requestCount,
+            'warning_threshold_percent' => 80,
+        ];
+    }
+}

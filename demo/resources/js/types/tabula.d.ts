@@ -35,7 +35,10 @@ export interface AiAssistantShowcaseTableCells {
     currency: string | null;
     amount_cents: number | null;
     items_count: number | null;
+    notes: string | null;
     ordered_at: string | null;
+    unit_ticket_usd: string | null;
+    margin_estimate: string | null;
 }
 
 export interface AiAssistantShowcaseTableFilters {
@@ -48,6 +51,32 @@ export interface AiAssistantShowcaseTableFilters {
 
 export type AiAssistantShowcaseTableRow = TableRow<AiAssistantShowcaseTableCells>;
 export type AiAssistantShowcaseTablePayload = TableInitialPayload<AiAssistantShowcaseTableCells, AiAssistantShowcaseTableRow>;
+
+export type AutomationAndSchemaOrdersTableCells = {
+    order_number: string | null;
+    customer_name: string | null;
+    team_name: string | null;
+    status: string | null;
+    category: string | null;
+    currency: string | null;
+    amount_cents: number | null;
+    items_count: number | null;
+    ordered_at: string | null;
+    avg_item_value: string | null;
+    priority_score: string | null;
+} & Record<string, unknown>;
+
+export interface AutomationAndSchemaOrdersTableFilters {
+    status?: string | null | undefined;
+    category?: string | null | undefined;
+    team_id?: string | null | undefined;
+    po_reference?: FilterValue | undefined;
+    risk_tier?: string | null | undefined;
+    vip_priority?: boolean | null | undefined;
+}
+
+export type AutomationAndSchemaOrdersTableRow = TableRow<AutomationAndSchemaOrdersTableCells>;
+export type AutomationAndSchemaOrdersTablePayload = TableInitialPayload<AutomationAndSchemaOrdersTableCells, AutomationAndSchemaOrdersTableRow>;
 
 export interface ComponentsCatalogTableCells {
     order_number: string | null;
@@ -225,6 +254,48 @@ export interface ExtensionsShowcaseTableFilters {
 export type ExtensionsShowcaseTableRow = TableRow<ExtensionsShowcaseTableCells>;
 export type ExtensionsShowcaseTablePayload = TableInitialPayload<ExtensionsShowcaseTableCells, ExtensionsShowcaseTableRow>;
 
+export interface GovernanceApprovalsTableCells {
+    order_number: string | null;
+    customer_name: string | null;
+    team_name: string | null;
+    status: string | null;
+    ordered_at: string | null;
+    approval_status: string | null;
+}
+
+export interface GovernanceApprovalsTableFilters {
+    status?: string | null | undefined;
+    category?: string | null | undefined;
+    team_id?: string | null | undefined;
+    approval_status?: FilterValue | undefined;
+}
+
+export type GovernanceApprovalsTableRow = TableRow<GovernanceApprovalsTableCells>;
+export type GovernanceApprovalsTablePayload = TableInitialPayload<GovernanceApprovalsTableCells, GovernanceApprovalsTableRow>;
+
+export interface GovernanceOrdersTableCells {
+    order_number: string | null;
+    customer_name: string | null;
+    team_name: string | null;
+    status: string | null;
+    category: string | null;
+    currency: string | null;
+    amount_cents: number | null;
+    items_count: number | null;
+    customer_email: string | null;
+    "customer.tax_id": string | null;
+    ordered_at: string | null;
+}
+
+export interface GovernanceOrdersTableFilters {
+    status?: string | null | undefined;
+    category?: string | null | undefined;
+    team_id?: string | null | undefined;
+}
+
+export type GovernanceOrdersTableRow = TableRow<GovernanceOrdersTableCells>;
+export type GovernanceOrdersTablePayload = TableInitialPayload<GovernanceOrdersTableCells, GovernanceOrdersTableRow>;
+
 export interface HeadlessOrdersTableCells {
     order_number: string | null;
     customer_name: string | null;
@@ -357,6 +428,31 @@ export interface PaginatedPagesOrdersTableFilters {
 
 export type PaginatedPagesOrdersTableRow = TableRow<PaginatedPagesOrdersTableCells>;
 export type PaginatedPagesOrdersTablePayload = TableInitialPayload<PaginatedPagesOrdersTableCells, PaginatedPagesOrdersTableRow>;
+
+export interface PlanningWbsTableCells {
+    wbs_code: string | null;
+    title: string | null;
+    phase: string | null;
+    status: string | null;
+    "team.name": string | null;
+    "assignee.name": string | null;
+    progress_percent: number | null;
+    estimated_hours: number | null;
+    actual_hours: number | null;
+    budget_cents: number | null;
+    starts_at: string | null;
+    ends_at: string | null;
+}
+
+export interface PlanningWbsTableFilters {
+    status?: string | null | undefined;
+    phase?: string | null | undefined;
+    team_id?: string | null | undefined;
+    assignee_id?: string | null | undefined;
+}
+
+export type PlanningWbsTableRow = TableRow<PlanningWbsTableCells>;
+export type PlanningWbsTablePayload = TableInitialPayload<PlanningWbsTableCells, PlanningWbsTableRow>;
 
 export interface PrefillShowcaseTableCells {
     order_number: string | null;
@@ -495,6 +591,23 @@ export interface RelationshipsOrdersTableFilters {
 
 export type RelationshipsOrdersTableRow = TableRow<RelationshipsOrdersTableCells>;
 export type RelationshipsOrdersTablePayload = TableInitialPayload<RelationshipsOrdersTableCells, RelationshipsOrdersTableRow>;
+
+export interface RelationshipsXlsxModesTableCells {
+    order_number: string | null;
+    team_id: string | null;
+    "customer.name": string | null;
+    status: string | null;
+    amount_cents: number | null;
+    tags: string[];
+}
+
+export interface RelationshipsXlsxModesTableFilters {
+    status?: string | null | undefined;
+    team_id?: string | null | undefined;
+}
+
+export type RelationshipsXlsxModesTableRow = TableRow<RelationshipsXlsxModesTableCells>;
+export type RelationshipsXlsxModesTablePayload = TableInitialPayload<RelationshipsXlsxModesTableCells, RelationshipsXlsxModesTableRow>;
 
 export interface StressShipmentsTableCells {
     id: number | null;

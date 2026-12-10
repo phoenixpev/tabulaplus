@@ -28,6 +28,9 @@ class DemoShowcaseSeeder extends Seeder
 
     public function run(): void
     {
+        // Collect any leftover Faker\Generator instances from prior tests before seeding,
+        // because Faker\Generator::__destruct() resets global mt_srand().
+        gc_collect_cycles();
         fake()->seed(self::SEED_VALUE);
         mt_srand(self::SEED_VALUE);
         fake()->unique(true);
@@ -55,6 +58,7 @@ class DemoShowcaseSeeder extends Seeder
         });
 
         $this->call(DemoRelationshipsSeeder::class);
+        $this->call(DemoPlanningAndGovernanceSeeder::class);
     }
 
     /**

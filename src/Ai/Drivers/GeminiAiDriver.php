@@ -85,6 +85,36 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
         'custom',
     ];
 
+    /** @var list<string> */
+    private const array STRIPPED_SCHEMA_KEYWORDS = [
+        'minItems',
+        'maxItems',
+        'minLength',
+        'maxLength',
+        'format',
+        'pattern',
+        'minimum',
+        'maximum',
+        'exclusiveMinimum',
+        'exclusiveMaximum',
+        'multipleOf',
+        'uniqueItems',
+    ];
+
+    /** @var list<string> */
+    private const array SCHEMA_PROPERTY_MAP_KEYS = [
+        'properties',
+        'patternProperties',
+        '$defs',
+        'definitions',
+    ];
+
+    private const string BILLING_ERROR_PATTERN = '/(?<![a-z0-9])(billing|prepayment|prepaid|credits?|insufficient[\s_]+funds|payment[\s_]+required|quota|resource[\s_]+exhausted|spending[\s_]+cap|free[\s_]+tier)(?![a-z0-9])/i';
+
+    private const string AUTH_ERROR_PATTERN = '/api[_\s-]?key|unauthenticated|permission[\s_]?denied|unauthorized|invalid[\s_]?key/i';
+
+    private const string SCHEMA_STATE_EXPLOSION_PATTERN = '/too\s+many\s+states|schema\s+produces\s+a\s+constraint|schema\s+complexity|exceeds\s+.*state\s+limit/i';
+
     public function __construct(
         #[SensitiveParameter] private string $apiKey = '',
         private string $model = 'gemini-3.5-flash-lite',
@@ -1473,22 +1503,20 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
                 'temperature' => $this->temperature,
                 'maxOutputTokens' => $effectiveMaxTokens,
                 'responseMimeType' => 'application/json',
-                'responseJsonSchema' => $responseJsonSchema,
+                'responseJsonSchema' => $this->simplifyResponseSchemaForGemini($responseJsonSchema),
             ],
         ];
 
-        try {
-            $response = Http::acceptJson()
-                ->asJson()
-                ->withHeaders($headers)
-                ->connectTimeout(max(1, $this->connectTimeoutSeconds))
-                ->timeout(max(1, $this->timeoutSeconds))
-                ->post($url, $payload);
-        } catch (Throwable $e) {
-            throw $this->classifyTransportError($e, $model, $apiKey);
-        }
+        [$response, $body] = $this->sendGenerateContentRequest($url, $headers, $payload, $model, $apiKey);
+        $priorUsage = null;
 
-        $body = $response->json();
+        // Wide tables or deeply combined AI capabilities can exceed Gemini's constrained-decoding FSM state cap;
+        // fall back once to plain JSON mode while PHP validators continue enforcing all constraints authoritatively.
+        if ($this->isSchemaStateExplosionError($response, $body)) {
+            $priorUsage = is_array($body) ? $this->extractUsage($body) : null;
+            unset($payload['generationConfig']['responseJsonSchema']);
+            [$response, $body] = $this->sendGenerateContentRequest($url, $headers, $payload, $model, $apiKey);
+        }
 
         if ($response->status() === 429) {
             $retryHeader = trim((string) $response->header('Retry-After'));
@@ -1596,9 +1624,554 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
 
         return [
             'data' => $decoded,
-            'usage' => $this->extractUsage($body),
+            'usage' => $this->mergeTokenUsage($priorUsage, $this->extractUsage($body)),
             'model' => $modelVersion,
         ];
+    }
+
+    /**
+     * @param  array<string, string>  $headers
+     * @param  array<string, mixed>  $payload
+     * @return array{0: Response, 1: mixed}
+     */
+    private function sendGenerateContentRequest(
+        string $url,
+        array $headers,
+        array $payload,
+        string $model,
+        #[SensitiveParameter] string $apiKey,
+    ): array {
+        try {
+            $response = Http::acceptJson()
+                ->asJson()
+                ->withHeaders($headers)
+                ->connectTimeout(max(1, $this->connectTimeoutSeconds))
+                ->timeout(max(1, $this->timeoutSeconds))
+                ->post($url, $payload);
+        } catch (Throwable $e) {
+            throw $this->classifyTransportError($e, $model, $apiKey);
+        }
+
+        return [$response, $response->json()];
+    }
+
+    private function isSchemaStateExplosionError(Response $response, mixed $body): bool
+    {
+        if ($response->status() !== 400) {
+            return false;
+        }
+
+        $summary = $this->extractUpstreamSummary($response, $body);
+
+        if (preg_match(self::BILLING_ERROR_PATTERN, $summary) === 1
+            || preg_match(self::AUTH_ERROR_PATTERN, $summary) === 1
+        ) {
+            return false;
+        }
+
+        return preg_match(self::SCHEMA_STATE_EXPLOSION_PATTERN, $summary) === 1;
+    }
+
+    private function mergeTokenUsage(?AiTokenUsage $first, ?AiTokenUsage $second): ?AiTokenUsage
+    {
+        if ($first === null) {
+            return $second;
+        }
+
+        if ($second === null) {
+            return $first;
+        }
+
+        $estimatedCostUsd = ($first->estimatedCostUsd !== null || $second->estimatedCostUsd !== null)
+            ? ($first->estimatedCostUsd ?? 0.0) + ($second->estimatedCostUsd ?? 0.0)
+            : null;
+
+        return new AiTokenUsage(
+            inputTokens: $first->inputTokens + $second->inputTokens,
+            outputTokens: $first->outputTokens + $second->outputTokens,
+            totalTokens: $first->totalTokens + $second->totalTokens,
+            estimatedCostUsd: $estimatedCostUsd,
+            thoughtTokens: $first->thoughtTokens + $second->thoughtTokens,
+            cachedTokens: $first->cachedTokens + $second->cachedTokens,
+            estimated: $first->estimated || $second->estimated,
+        );
+    }
+
+    /**
+     * Compile a strict Draft 2020-12 JSON Schema into a compact Gemini-safe responseJsonSchema
+     * that avoids constrained-decoding FSM state explosion while server-side PHP validators enforce bounds and allowlists.
+     *
+     * @param  array<string, mixed>  $schema
+     * @return array<string, mixed>
+     */
+    private function simplifyResponseSchemaForGemini(array $schema): array
+    {
+        $properties = $schema['properties'] ?? null;
+
+        if (is_array($properties)) {
+            if (is_array($properties['proposed_state'] ?? null)) {
+                $schema = $this->simplifyQuerySchemaForGemini($schema);
+            } elseif (is_array($properties['cards'] ?? null)) {
+                $schema = $this->simplifyPatchListEndpointSchema(
+                    $schema,
+                    'cards',
+                    'Validated query state patch object (filters, sort, search, tab, filter_presets, date_start, date_end, date_period, group_by, mode, per_page).',
+                );
+            } elseif (is_array($properties['filter_chips'] ?? null)) {
+                $schema = $this->simplifyPatchListEndpointSchema(
+                    $schema,
+                    'filter_chips',
+                    'Query state patch object (filters, sort, search, tab, filter_presets, date_start, date_end, date_period, group_by, mode, per_page).',
+                );
+            } elseif (is_array($properties['proposed_rules'] ?? null)) {
+                $schema = $this->simplifyFormattingSchemaForGemini($schema);
+            } elseif (is_array($properties['scope_patch'] ?? null)) {
+                $schema = $this->simplifyWhatIfSchemaForGemini($schema);
+            } elseif (is_array($properties['state_patch'] ?? null) && is_array($properties['ui_patch'] ?? null)) {
+                $schema = $this->simplifySavedViewSchemaForGemini($schema);
+            }
+        }
+
+        $simplified = $this->stripSchemaConstraintsRecursive($schema);
+
+        return is_array($simplified) ? $simplified : $schema;
+    }
+
+    /**
+     * @param  array<string, mixed>  $schema
+     * @return array<string, mixed>
+     */
+    private function simplifyQuerySchemaForGemini(array $schema): array
+    {
+        $properties = $schema['properties'] ?? null;
+
+        if (! is_array($properties)) {
+            return $schema;
+        }
+
+        foreach (['row_pinning', 'compare_rows', 'row_drill_down'] as $featureKey) {
+            $featureSchema = $properties[$featureKey] ?? null;
+
+            if (! is_array($featureSchema) || ! is_array($featureSchema['properties'] ?? null)) {
+                continue;
+            }
+
+            $featureSchema['properties'] = $this->collapseDuplicatedStateFilterProps(
+                $featureSchema['properties'],
+                'filter_state',
+            );
+            $properties[$featureKey] = $featureSchema;
+        }
+
+        $uiPatchSchema = $properties['ui_patch'] ?? null;
+
+        if (is_array($uiPatchSchema) && is_array($uiPatchSchema['properties'] ?? null)) {
+            $uiProps = $uiPatchSchema['properties'];
+
+            foreach ([
+                'show_columns',
+                'hide_columns',
+                'visible_columns',
+                'column_order',
+                'move_columns_first',
+                'move_columns_last',
+                'pin_left',
+                'pin_right',
+                'unpin_columns',
+            ] as $columnArrayKey) {
+                if (array_key_exists($columnArrayKey, $uiProps)) {
+                    $uiProps[$columnArrayKey] = [
+                        'type' => 'array',
+                        'items' => ['type' => 'string'],
+                    ];
+                }
+            }
+
+            if (array_key_exists('column_wrap', $uiProps)) {
+                $uiProps['column_wrap'] = [
+                    'type' => ['object', 'null'],
+                    'additionalProperties' => ['type' => 'string'],
+                ];
+            }
+
+            $uiPatchSchema['properties'] = $uiProps;
+            $properties['ui_patch'] = $uiPatchSchema;
+        }
+
+        $prefillSchema = $properties['prefill'] ?? null;
+
+        if (is_array($prefillSchema) && is_array($prefillSchema['oneOf'] ?? null)) {
+            $properties['prefill'] = $this->flattenPrefillOneOfSchema($prefillSchema);
+        }
+
+        $schema['properties'] = $properties;
+
+        return $schema;
+    }
+
+    /**
+     * @param  array<string, mixed>  $schema
+     * @return array<string, mixed>
+     */
+    private function simplifyPatchListEndpointSchema(array $schema, string $listKey, string $patchDescription): array
+    {
+        $rootProps = $schema['properties'] ?? null;
+        $listSchema = is_array($rootProps) ? ($rootProps[$listKey] ?? null) : null;
+        $itemsSchema = is_array($listSchema) ? ($listSchema['items'] ?? null) : null;
+        $itemProps = is_array($itemsSchema) ? ($itemsSchema['properties'] ?? null) : null;
+
+        if (is_array($itemProps) && array_key_exists('patch', $itemProps)) {
+            $itemProps['patch'] = [
+                'type' => 'object',
+                'description' => $patchDescription,
+            ];
+            $itemsSchema['properties'] = $itemProps;
+            $listSchema['items'] = $itemsSchema;
+            $rootProps[$listKey] = $listSchema;
+            $schema['properties'] = $rootProps;
+        }
+
+        return $schema;
+    }
+
+    /**
+     * @param  array<string, mixed>  $schema
+     * @return array<string, mixed>
+     */
+    private function simplifyFormattingSchemaForGemini(array $schema): array
+    {
+        $rootProps = $schema['properties'] ?? null;
+        $proposedRules = is_array($rootProps) ? ($rootProps['proposed_rules'] ?? null) : null;
+        $ruleItems = is_array($proposedRules) ? ($proposedRules['items'] ?? null) : null;
+        $ruleProps = is_array($ruleItems) ? ($ruleItems['properties'] ?? null) : null;
+
+        if (! is_array($ruleProps)) {
+            return $schema;
+        }
+
+        $targetColumn = $ruleProps['target_column'] ?? null;
+
+        if (is_array($targetColumn)) {
+            $targetType = $targetColumn['type'] ?? null;
+            $allowsString = $targetType === 'string'
+                || (is_array($targetType) && in_array('string', $targetType, true));
+            $ruleProps['target_column'] = $allowsString
+                ? ['type' => ['string', 'null']]
+                : ['type' => 'null'];
+        }
+
+        $condition = $ruleProps['condition'] ?? null;
+
+        if (is_array($condition)) {
+            $condProps = $condition['properties'] ?? null;
+            $condRules = is_array($condProps) ? ($condProps['rules'] ?? null) : null;
+            $items = is_array($condRules) ? ($condRules['items'] ?? null) : null;
+            $anyOf = is_array($items) ? ($items['anyOf'] ?? null) : null;
+            $leafSchema = is_array($anyOf) && is_array($anyOf[0] ?? null)
+                ? $anyOf[0]
+                : (is_array($items) ? $items : []);
+            $leafProps = is_array($leafSchema['properties'] ?? null) ? $leafSchema['properties'] : [];
+
+            $valueTypeSchema = is_array($leafProps['value_type'] ?? null)
+                ? $leafProps['value_type']
+                : ['type' => 'string', 'enum' => ['literal']];
+
+            $compareColumn = $leafProps['compare_column'] ?? null;
+            $compareType = is_array($compareColumn) ? ($compareColumn['type'] ?? null) : null;
+            $compareAllowsString = $compareType === 'string'
+                || (is_array($compareType) && in_array('string', $compareType, true));
+            $compareColumnSchema = $compareAllowsString
+                ? ['type' => ['string', 'null']]
+                : ['type' => 'null'];
+
+            $ruleProps['condition'] = [
+                'type' => 'object',
+                'additionalProperties' => false,
+                'required' => ['combinator', 'rules'],
+                'properties' => [
+                    'combinator' => [
+                        'type' => 'string',
+                        'enum' => ['and', 'or'],
+                    ],
+                    'rules' => [
+                        'type' => 'array',
+                        'items' => [
+                            'type' => 'object',
+                            'additionalProperties' => false,
+                            'properties' => [
+                                'field' => ['type' => 'string'],
+                                'operator' => ['type' => 'string'],
+                                'value_type' => $valueTypeSchema,
+                                'value' => ['type' => ['string', 'number', 'boolean', 'array', 'null']],
+                                'compare_column' => $compareColumnSchema,
+                                'combinator' => [
+                                    'type' => 'string',
+                                    'enum' => ['and', 'or'],
+                                ],
+                                'rules' => [
+                                    'type' => 'array',
+                                    'items' => ['type' => 'object'],
+                                ],
+                            ],
+                        ],
+                    ],
+                ],
+            ];
+        }
+
+        $ruleItems['properties'] = $ruleProps;
+        $proposedRules['items'] = $ruleItems;
+        $rootProps['proposed_rules'] = $proposedRules;
+        $schema['properties'] = $rootProps;
+
+        return $schema;
+    }
+
+    /**
+     * @param  array<string, mixed>  $schema
+     * @return array<string, mixed>
+     */
+    private function simplifyWhatIfSchemaForGemini(array $schema): array
+    {
+        $rootProps = $schema['properties'] ?? null;
+        $scopePatch = is_array($rootProps) ? ($rootProps['scope_patch'] ?? null) : null;
+        $scopePatchProps = is_array($scopePatch) ? ($scopePatch['properties'] ?? null) : null;
+
+        if (! is_array($scopePatchProps)) {
+            return $schema;
+        }
+
+        $scopePatch['properties'] = $this->collapseDuplicatedStateFilterProps(
+            $scopePatchProps,
+            'filters',
+        );
+        $rootProps['scope_patch'] = $scopePatch;
+        $schema['properties'] = $rootProps;
+
+        return $schema;
+    }
+
+    /**
+     * @param  array<string, mixed>  $schema
+     * @return array<string, mixed>
+     */
+    private function simplifySavedViewSchemaForGemini(array $schema): array
+    {
+        $rootProps = $schema['properties'] ?? null;
+        $uiPatch = is_array($rootProps) ? ($rootProps['ui_patch'] ?? null) : null;
+        $uiPatchProps = is_array($uiPatch) ? ($uiPatch['properties'] ?? null) : null;
+        $columns = is_array($uiPatchProps) ? ($uiPatchProps['columns'] ?? null) : null;
+        $colProps = is_array($columns) ? ($columns['properties'] ?? null) : null;
+
+        if (! is_array($colProps)) {
+            return $schema;
+        }
+
+        foreach (['visible', 'order'] as $listKey) {
+            if (array_key_exists($listKey, $colProps)) {
+                $colProps[$listKey] = [
+                    'type' => 'array',
+                    'items' => ['type' => 'string'],
+                ];
+            }
+        }
+
+        $pinned = $colProps['pinned'] ?? null;
+        $pinnedProps = is_array($pinned) ? ($pinned['properties'] ?? null) : null;
+
+        if (is_array($pinnedProps)) {
+            foreach (['left', 'right'] as $pinEdge) {
+                if (array_key_exists($pinEdge, $pinnedProps)) {
+                    $pinnedProps[$pinEdge] = [
+                        'type' => 'array',
+                        'items' => ['type' => 'string'],
+                    ];
+                }
+            }
+
+            $pinned['properties'] = $pinnedProps;
+            $colProps['pinned'] = $pinned;
+        }
+
+        if (array_key_exists('widths', $colProps)) {
+            $colProps['widths'] = [
+                'type' => 'object',
+                'additionalProperties' => [
+                    'type' => ['number', 'null'],
+                ],
+            ];
+        }
+
+        $columns['properties'] = $colProps;
+        $uiPatchProps['columns'] = $columns;
+        $uiPatch['properties'] = $uiPatchProps;
+        $rootProps['ui_patch'] = $uiPatch;
+        $schema['properties'] = $rootProps;
+
+        return $schema;
+    }
+
+    /**
+     * @param  array<string, mixed>  $props
+     * @return array<string, mixed>
+     */
+    private function collapseDuplicatedStateFilterProps(array $props, string $filterKey): array
+    {
+        if (array_key_exists($filterKey, $props)) {
+            $props[$filterKey] = ['type' => 'object'];
+        }
+
+        if (array_key_exists('sort', $props)) {
+            $props['sort'] = ['type' => 'array'];
+        }
+
+        if (array_key_exists('filter_presets', $props)) {
+            $props['filter_presets'] = [
+                'type' => 'array',
+                'items' => ['type' => 'string'],
+            ];
+        }
+
+        return $props;
+    }
+
+    /**
+     * @param  array<string, mixed>  $prefillSchema
+     * @return array<string, mixed>
+     */
+    private function flattenPrefillOneOfSchema(array $prefillSchema): array
+    {
+        $baseDescription = is_string($prefillSchema['description'] ?? null) && trim($prefillSchema['description']) !== ''
+            ? trim($prefillSchema['description'])
+            : 'Optional workflow pre-fill (export, schedule, or alert) or null.';
+
+        $branchShapes = [
+            'export' => 'export: {kind:"export", format, scope, columns?, xlsx_layout?}',
+            'schedule' => 'schedule: {kind:"schedule", name?, format, columns?, cadence:{preset, hour?, minute, day_of_week?, day_of_month?}, timezone?, channel, recipients?}',
+            'alert' => 'alert: {kind:"alert", name?, condition:{metric, operator, threshold, only_on_state_change?, cooldown_minutes?, notify_on_recovery?}, cadence:{preset, hour?, minute, day_of_week?, day_of_month?}, timezone?, channel, recipients?}',
+        ];
+
+        $hints = [];
+        $seen = [];
+        $oneOf = is_array($prefillSchema['oneOf'] ?? null) ? $prefillSchema['oneOf'] : [];
+
+        foreach ($oneOf as $branch) {
+            if (! is_array($branch)) {
+                continue;
+            }
+
+            $branchProps = $branch['properties'] ?? null;
+            $kindProp = is_array($branchProps) ? ($branchProps['kind'] ?? null) : null;
+            $kind = is_array($kindProp) ? ($kindProp['const'] ?? null) : null;
+
+            if (is_string($kind) && isset($branchShapes[$kind]) && ! isset($seen[$kind])) {
+                $seen[$kind] = true;
+                $hints[] = $branchShapes[$kind];
+            }
+        }
+
+        return [
+            'type' => ['object', 'null'],
+            'description' => $hints === []
+                ? $baseDescription
+                : $baseDescription.' Allowed shapes: '.implode('; ', $hints).'.',
+        ];
+    }
+
+    private function stripSchemaConstraintsRecursive(mixed $node, bool $isSchemaNode = true): mixed
+    {
+        // Preserve stdClass empty property maps ({}) so json_encode never turns them into [].
+        if ($node instanceof stdClass || ! is_array($node)) {
+            return $node;
+        }
+
+        if (array_is_list($node)) {
+            return array_map(
+                fn (mixed $item): mixed => $this->stripSchemaConstraintsRecursive($item, $isSchemaNode),
+                $node,
+            );
+        }
+
+        if (! $isSchemaNode) {
+            foreach ($node as $propName => $propSchema) {
+                $node[$propName] = $this->stripSchemaConstraintsRecursive($propSchema, true);
+            }
+
+            return $node;
+        }
+
+        if (isset($node['oneOf']) || isset($node['anyOf'])) {
+            $node = $this->flattenUnionSchemaNode($node);
+        }
+
+        foreach (self::STRIPPED_SCHEMA_KEYWORDS as $keyword) {
+            unset($node[$keyword]);
+        }
+
+        foreach ($node as $key => $value) {
+            $childIsSchemaNode = ! in_array($key, self::SCHEMA_PROPERTY_MAP_KEYS, true);
+            $node[$key] = $this->stripSchemaConstraintsRecursive($value, $childIsSchemaNode);
+        }
+
+        return $node;
+    }
+
+    /**
+     * @param  array<string, mixed>  $node
+     * @return array<string, mixed>
+     */
+    private function flattenUnionSchemaNode(array $node): array
+    {
+        $variants = [];
+
+        foreach (['oneOf', 'anyOf'] as $unionKey) {
+            if (isset($node[$unionKey]) && is_array($node[$unionKey])) {
+                foreach ($node[$unionKey] as $variant) {
+                    if (is_array($variant)) {
+                        $variants[] = $variant;
+                    }
+                }
+            }
+            unset($node[$unionKey]);
+        }
+
+        if (! isset($node['type'])) {
+            $types = [];
+
+            foreach ($variants as $variant) {
+                $variantType = $variant['type'] ?? null;
+
+                if (is_string($variantType)) {
+                    $types[] = $variantType;
+                } elseif (is_array($variantType)) {
+                    foreach ($variantType as $t) {
+                        if (is_string($t)) {
+                            $types[] = $t;
+                        }
+                    }
+                } elseif (array_key_exists('const', $variant)) {
+                    $types[] = match (true) {
+                        $variant['const'] === null => 'null',
+                        is_bool($variant['const']) => 'boolean',
+                        is_int($variant['const']) => 'integer',
+                        is_float($variant['const']) => 'number',
+                        is_array($variant['const']) => array_is_list($variant['const']) ? 'array' : 'object',
+                        default => 'string',
+                    };
+                } elseif (isset($variant['properties'])) {
+                    $types[] = 'object';
+                }
+            }
+
+            $types = array_values(array_unique($types));
+            $node['type'] = $types === [] ? ['object', 'null'] : (count($types) === 1 ? $types[0] : $types);
+
+            if (! isset($node['properties'])) {
+                unset($node['additionalProperties']);
+            }
+        }
+
+        return $node;
     }
 
     /**
@@ -1725,7 +2298,7 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
         // Check billing/quota before auth because Gemini 403 PERMISSION_DENIED often signals disabled billing.
         $isBilling = $status === 402
             || (in_array($status, [400, 403], true)
-                && preg_match('/(?<![a-z0-9])(billing|prepayment|prepaid|credits?|insufficient[\s_]+funds|payment[\s_]+required|quota|resource[\s_]+exhausted|spending[\s_]+cap|free[\s_]+tier)(?![a-z0-9])/i', $scrubbed) === 1);
+                && preg_match(self::BILLING_ERROR_PATTERN, $scrubbed) === 1);
 
         if ($isBilling) {
             return AiProposalException::driverError(
@@ -1740,7 +2313,7 @@ final readonly class GeminiAiDriver implements ConditionalFormattingAiDriver, Di
         $isAuth = $status === 401
             || $status === 403
             || ($status === 400
-                && preg_match('/api[_\s-]?key|unauthenticated|permission[\s_]?denied|unauthorized|invalid[\s_]?key/i', $scrubbed) === 1);
+                && preg_match(self::AUTH_ERROR_PATTERN, $scrubbed) === 1);
 
         if ($isAuth) {
             return AiProposalException::driverError(
