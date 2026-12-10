@@ -14,6 +14,7 @@ use Illuminate\Database\Eloquent\Relations\Relation;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Gate;
 use ReflectionClass;
+use ReflectionFunction;
 use ReflectionMethod;
 use ReflectionNamedType;
 use ReflectionType;
@@ -39,6 +40,7 @@ use Tabula\FrozenSnapshots\DTO\FrozenSnapshotRecord;
 use Tabula\FrozenSnapshots\FrozenSnapshotConfig;
 use Tabula\History\ChangeHistoryConfig;
 use Tabula\Imports\ImportConfig;
+use Tabula\Security\BreakGlass\BreakGlassRevealConfig;
 use Tabula\Support\ContainerConfig;
 use Tabula\TableConfig;
 use Tabula\Views\Modes\CalendarView;
@@ -70,6 +72,7 @@ final class PolicyResolver
      *     firstAllowsNull: bool,
      *     secondAllowsNull: bool,
      *     secondIsClassParam: bool,
+     *     secondIsBuiltinString: bool,
      *     acceptedModelClasses: list<class-string<Model>>,
      * }>
      */
@@ -420,6 +423,104 @@ final class PolicyResolver
         }
 
         return self::allows($request, $config, $table, $ability, $row);
+    }
+
+    /**
+     * Evaluate double-opt-in break-glass authorization at schema level (memoized per Request with column key).
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  Column<mixed>  $column
+     */
+    public static function authorizeBreakGlassRevealForSchema(
+        BreakGlassRevealConfig $breakGlass,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        Column $column,
+    ): bool {
+        if ($breakGlass->hasExplicitAuthorize()) {
+            return $breakGlass->isAuthorizedForSchema($request, $column);
+        }
+
+        if (! $config->usesPolicy()) {
+            return false;
+        }
+
+        $ability = $breakGlass->getPolicyAbility();
+        $columnKey = $column->getKey();
+        $explicitPolicyClass = $config->getPolicyClass();
+        $policyClass = is_string($explicitPolicyClass) && $explicitPolicyClass !== '' ? $explicitPolicyClass : '';
+        $user = $request->user();
+        $userId = $user !== null && method_exists($user, 'getAuthIdentifier')
+            ? (string) $user->getAuthIdentifier()
+            : 'guest';
+        $tableClass = $table::class;
+        $cacheKey = "bg_schema|{$policyClass}|{$userId}|{$ability}|{$columnKey}|{$tableClass}";
+
+        self::$memo ??= new WeakMap;
+        $bucket = self::$memo[$request] ?? [];
+
+        if (array_key_exists($cacheKey, $bucket)) {
+            return $bucket[$cacheKey];
+        }
+
+        $allowed = self::evaluateBreakGlassSchemaPolicy($request, $config, $table, $ability, $columnKey);
+        $bucket[$cacheKey] = $allowed;
+        self::$memo[$request] = $bucket;
+
+        return $allowed;
+    }
+
+    /**
+     * Evaluate double-opt-in break-glass authorization for a row and column (memoized per Request with column key).
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  Column<mixed>  $column
+     */
+    public static function authorizeBreakGlassReveal(
+        BreakGlassRevealConfig $breakGlass,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        mixed $row,
+        Column $column,
+    ): bool {
+        if ($breakGlass->hasExplicitAuthorize()) {
+            return $breakGlass->isAuthorized($request, $row, $column);
+        }
+
+        if (! $config->usesPolicy()) {
+            return false;
+        }
+
+        $ability = $breakGlass->getPolicyAbility();
+        $columnKey = $column->getKey();
+        $explicitPolicyClass = $config->getPolicyClass();
+        $policyClass = is_string($explicitPolicyClass) && $explicitPolicyClass !== '' ? $explicitPolicyClass : '';
+        $user = $request->user();
+        $userId = $user !== null && method_exists($user, 'getAuthIdentifier')
+            ? (string) $user->getAuthIdentifier()
+            : 'guest';
+        $targetId = match (true) {
+            $row instanceof Model => $row::class.':'.(string) ($row->getKey() ?? spl_object_id($row)),
+            is_object($row) => $row::class.':'.spl_object_id($row),
+            $row !== null => 'val:'.hash('sha256', (string) json_encode($row, JSON_INVALID_UTF8_SUBSTITUTE | JSON_PARTIAL_OUTPUT_ON_ERROR)),
+            default => $table::class,
+        };
+        $cacheKey = "bg|{$policyClass}|{$userId}|{$ability}|{$columnKey}|{$targetId}";
+
+        self::$memo ??= new WeakMap;
+        $bucket = self::$memo[$request] ?? [];
+
+        if (array_key_exists($cacheKey, $bucket)) {
+            return $bucket[$cacheKey];
+        }
+
+        $allowed = self::evaluateBreakGlassRowPolicy($request, $config, $table, $ability, $row, $columnKey);
+        $bucket[$cacheKey] = $allowed;
+        self::$memo[$request] = $bucket;
+
+        return $allowed;
     }
 
     public static function allowsRelatedModel(
@@ -1800,6 +1901,7 @@ final class PolicyResolver
      *     firstAllowsNull: bool,
      *     secondAllowsNull: bool,
      *     secondIsClassParam: bool,
+     *     secondIsBuiltinString: bool,
      *     acceptedModelClasses: list<class-string<Model>>,
      * }
      */
@@ -1819,6 +1921,7 @@ final class PolicyResolver
                 'firstAllowsNull' => true,
                 'secondAllowsNull' => false,
                 'secondIsClassParam' => false,
+                'secondIsBuiltinString' => false,
                 'acceptedModelClasses' => [],
             ];
         }
@@ -1835,6 +1938,7 @@ final class PolicyResolver
             'firstAllowsNull' => $paramCount >= 1 ? $params[0]->allowsNull() : true,
             'secondAllowsNull' => $paramCount >= 2 ? $params[1]->allowsNull() : false,
             'secondIsClassParam' => $secondType instanceof ReflectionNamedType && ! $secondType->isBuiltin(),
+            'secondIsBuiltinString' => $secondType instanceof ReflectionNamedType && $secondType->isBuiltin() && $secondType->getName() === 'string',
             'acceptedModelClasses' => $secondType !== null ? self::extractAcceptedModelClasses($secondType) : [],
         ];
     }
@@ -2009,6 +2113,231 @@ final class PolicyResolver
         }
 
         return $policy->{$ability}($user);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private static function evaluateBreakGlassSchemaPolicy(
+        Request $request,
+        TableConfig $config,
+        AbstractTable $table,
+        string $ability,
+        string $columnKey,
+    ): bool {
+        [$modelClass, $failed] = self::resolveModelClass($table);
+
+        if ($failed) {
+            return false;
+        }
+
+        $user = $request->user();
+        $policy = self::resolvePolicyInstance($request, $config, $modelClass);
+
+        if ($policy !== null) {
+            $meta = self::resolvePolicyMethodMeta($policy::class, $ability);
+
+            if ($meta['exists']) {
+                $before = self::evaluateBreakGlassPolicyBefore($policy, $user, $ability);
+
+                if ($before !== null) {
+                    return $before;
+                }
+
+                if ($user === null && ! $meta['firstAllowsNull']) {
+                    return false;
+                }
+
+                if ($meta['requiredParams'] >= 2 && ! $meta['secondIsBuiltinString']) {
+                    return true;
+                }
+
+                return self::normalizeBreakGlassPolicyResult(
+                    self::invokeBreakGlassPolicyMethod($policy, $ability, $user, null, $modelClass, $columnKey),
+                );
+            }
+        }
+
+        if (! Gate::has($ability)) {
+            return false;
+        }
+
+        $gateMeta = self::inspectGateAbilityParameters($ability);
+
+        if ($gateMeta['requires_row']) {
+            return true;
+        }
+
+        if ($gateMeta['second_is_string']) {
+            return Gate::forUser($user)->allows($ability, [$columnKey]);
+        }
+
+        return Gate::forUser($user)->allows($ability);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private static function evaluateBreakGlassRowPolicy(
+        Request $request,
+        TableConfig $config,
+        AbstractTable $table,
+        string $ability,
+        mixed $row,
+        string $columnKey,
+    ): bool {
+        if ($row instanceof Model) {
+            $modelClass = $row::class;
+        } else {
+            [$modelClass, $failed] = self::resolveModelClass($table);
+
+            if ($failed) {
+                return false;
+            }
+        }
+
+        $user = $request->user();
+        $policy = self::resolvePolicyInstance($request, $config, $modelClass);
+
+        if ($policy !== null) {
+            $meta = self::resolvePolicyMethodMeta($policy::class, $ability);
+
+            if ($meta['exists']) {
+                $before = self::evaluateBreakGlassPolicyBefore($policy, $user, $ability);
+
+                if ($before !== null) {
+                    return $before;
+                }
+
+                return self::normalizeBreakGlassPolicyResult(
+                    self::invokeBreakGlassPolicyMethod($policy, $ability, $user, $row, $modelClass, $columnKey),
+                );
+            }
+        }
+
+        if (! Gate::has($ability)) {
+            return false;
+        }
+
+        $gateMeta = self::inspectGateAbilityParameters($ability);
+
+        if (! $gateMeta['requires_row'] && $gateMeta['second_is_string']) {
+            return Gate::forUser($user)->allows($ability, [$columnKey]);
+        }
+
+        return $gateMeta['requires_row']
+            ? Gate::forUser($user)->allows($ability, [$row, $columnKey])
+            : Gate::forUser($user)->allows($ability);
+    }
+
+    private static function evaluateBreakGlassPolicyBefore(object $policy, mixed $user, string $ability): ?bool
+    {
+        if (! self::resolvePolicyBeforeMeta($policy::class)['exists']) {
+            return null;
+        }
+
+        $before = self::invokePolicyBefore($policy, $user, $ability);
+
+        if (is_bool($before)) {
+            return $before;
+        }
+
+        if ($before instanceof AccessResponse) {
+            return $before->allowed();
+        }
+
+        return null;
+    }
+
+    private static function invokeBreakGlassPolicyMethod(
+        object $policy,
+        string $ability,
+        mixed $user,
+        mixed $model,
+        ?string $modelClass,
+        string $columnKey,
+    ): mixed {
+        $meta = self::resolvePolicyMethodMeta($policy::class, $ability);
+
+        if ($meta['paramCount'] === 0) {
+            return $policy->{$ability}();
+        }
+
+        if ($user === null && ! $meta['firstAllowsNull']) {
+            return false;
+        }
+
+        if ($meta['paramCount'] === 1) {
+            return $policy->{$ability}($user);
+        }
+
+        if ($meta['secondIsBuiltinString']) {
+            return $policy->{$ability}($user, $columnKey);
+        }
+
+        if ($model === null && $meta['secondAllowsNull']) {
+            $arg2 = null;
+        } elseif ($model === null && $meta['secondIsClassParam']) {
+            if (! $meta['secondAllowsNull']) {
+                return false;
+            }
+
+            $arg2 = null;
+        } else {
+            $arg2 = $model ?? $modelClass;
+
+            if ($arg2 === null && ! $meta['secondAllowsNull']) {
+                return false;
+            }
+        }
+
+        if ($meta['paramCount'] >= 3) {
+            return $policy->{$ability}($user, $arg2, $columnKey);
+        }
+
+        return $policy->{$ability}($user, $arg2);
+    }
+
+    private static function normalizeBreakGlassPolicyResult(mixed $raw): bool
+    {
+        if ($raw instanceof AccessResponse) {
+            return $raw->allowed();
+        }
+
+        return (bool) $raw;
+    }
+
+    /**
+     * @return array{requires_row: bool, second_is_string: bool}
+     */
+    private static function inspectGateAbilityParameters(string $ability): array
+    {
+        $gate = Gate::getFacadeRoot();
+
+        if (! is_object($gate) || ! method_exists($gate, 'abilities')) {
+            return ['requires_row' => true, 'second_is_string' => false];
+        }
+
+        $abilities = $gate->abilities();
+        $callback = $abilities[$ability] ?? null;
+
+        if (! $callback instanceof Closure) {
+            return ['requires_row' => true, 'second_is_string' => false];
+        }
+
+        $params = (new ReflectionFunction($callback))->getParameters();
+
+        if (count($params) < 2) {
+            return ['requires_row' => false, 'second_is_string' => false];
+        }
+
+        $secondType = $params[1]->getType();
+
+        if ($secondType instanceof ReflectionNamedType && $secondType->isBuiltin() && $secondType->getName() === 'string') {
+            return ['requires_row' => false, 'second_is_string' => true];
+        }
+
+        return ['requires_row' => true, 'second_is_string' => false];
     }
 
     /**

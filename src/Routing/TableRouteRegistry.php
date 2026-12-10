@@ -24,6 +24,7 @@ use Tabula\Ai\AiChartCapabilityGate;
 use Tabula\Ai\AiConfig;
 use Tabula\Ai\AiSchemaSanitizer;
 use Tabula\Ai\ConditionalFormattingBridge;
+use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\ExpandableRow;
 use Tabula\Exceptions\AmbiguousTableRouteException;
 use Tabula\FrozenSnapshots\FrozenSnapshotConfig;
@@ -215,6 +216,7 @@ final class TableRouteRegistry
                 'row.history.snapshot' => 'row_history_snapshot',
                 'row.history.revert' => 'row_history_revert',
                 'tree.children' => 'tree_children',
+                'reveal.copy' => 'reveal_copy',
                 'ai.route' => 'ai_route',
                 'ai.query' => 'ai_query',
                 'ai.compound' => 'ai_compound',
@@ -245,6 +247,7 @@ final class TableRouteRegistry
         }
 
         $hasTreeView = $this->hasAuthorizedTreeView($table, $config, $request);
+        $breakGlassCaps = $this->resolveBreakGlassEndpointCapabilities($table, $config, $request);
         $aiUrls = $this->resolveAiEndpointUrls($table, $config, $request, $urls);
         $historyUrls = $this->resolveChangeHistoryEndpointUrls($table, $config, $request, $urls);
 
@@ -263,6 +266,8 @@ final class TableRouteRegistry
             'filter_options' => $urls['filter_options'] ?? null,
             'row_details' => $urls['row_details'] ?? null,
             'tree_children' => $hasTreeView ? ($urls['tree_children'] ?? null) : null,
+            'reveal' => $breakGlassCaps['has_reveal'] ? ($urls['reveal'] ?? null) : null,
+            'reveal_copy' => ($breakGlassCaps['has_reveal'] && $breakGlassCaps['has_copy_audit']) ? ($urls['reveal_copy'] ?? null) : null,
             'scoped' => $urls['scoped'] ?? null,
             'ai_route' => $aiUrls['ai_route'],
             'ai_query' => $aiUrls['ai_query'],
@@ -351,6 +356,7 @@ final class TableRouteRegistry
                 'row.history.snapshot' => 'row_history_snapshot',
                 'row.history.revert' => 'row_history_revert',
                 'tree.children' => 'tree_children',
+                'reveal.copy' => 'reveal_copy',
                 'ai.route' => 'ai_route',
                 'ai.query' => 'ai_query',
                 'ai.compound' => 'ai_compound',
@@ -383,6 +389,7 @@ final class TableRouteRegistry
             ? $this->generateEndpointUrl($definition->endpoints['scoped.get'], $normalizedParams)
             : null;
         $hasTreeView = $this->hasAuthorizedTreeView($table, $config, $request);
+        $breakGlassCaps = $this->resolveBreakGlassEndpointCapabilities($table, $config, $request);
         $aiUrls = $this->resolveAiEndpointUrls($table, $config, $request, $urls);
         $historyUrls = $this->resolveChangeHistoryEndpointUrls($table, $config, $request, $urls);
 
@@ -401,6 +408,8 @@ final class TableRouteRegistry
             'filter_options' => $urls['filter_options'] ?? null,
             'row_details' => $urls['row_details'] ?? null,
             'tree_children' => $hasTreeView ? ($urls['tree_children'] ?? null) : null,
+            'reveal' => $breakGlassCaps['has_reveal'] ? ($urls['reveal'] ?? null) : null,
+            'reveal_copy' => ($breakGlassCaps['has_reveal'] && $breakGlassCaps['has_copy_audit']) ? ($urls['reveal_copy'] ?? null) : null,
             'scoped' => $scopedTemplate,
             'ai_route' => $aiUrls['ai_route'],
             'ai_query' => $aiUrls['ai_query'],
@@ -441,6 +450,49 @@ final class TableRouteRegistry
         }
 
         return false;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @return array{has_reveal: bool, has_copy_audit: bool}
+     */
+    private function resolveBreakGlassEndpointCapabilities(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): array {
+        $builder = TableBuilder::resolve($table, $config, $request);
+        $hasReveal = false;
+        $hasCopyAudit = false;
+
+        foreach ($builder->columns() as $column) {
+            if (! $column->isVisible($request)) {
+                continue;
+            }
+
+            $component = $column->getComponent();
+
+            if (! $component instanceof MaskedTextCell || ! $component->isBreakGlassEnabled()) {
+                continue;
+            }
+
+            $breakGlass = $component->getBreakGlassConfig();
+
+            if ($breakGlass === null || ! PolicyResolver::authorizeBreakGlassRevealForSchema($breakGlass, $table, $config, $request, $column)) {
+                continue;
+            }
+
+            $hasReveal = true;
+
+            if ($breakGlass->allowsCopy() && $breakGlass->auditsCopy()) {
+                $hasCopyAudit = true;
+            }
+        }
+
+        return [
+            'has_reveal' => $hasReveal,
+            'has_copy_audit' => $hasCopyAudit,
+        ];
     }
 
     /**

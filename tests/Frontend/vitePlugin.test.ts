@@ -337,6 +337,7 @@ describe('vite-plugin.mjs & entry point import hygiene', () => {
             'TableChangeHistoryDrawer.vue',
             'TableChangeHistoryPanel.vue',
             'TableActionModal.vue',
+            'TableBreakGlassRevealModal.vue',
             'TableColumnCustomizer.vue',
             'TableExpandableRow.vue',
             'TableViewsBar.vue',

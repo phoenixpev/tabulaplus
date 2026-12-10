@@ -30,6 +30,12 @@ export {
     useAiVoiceInput,
 } from './composables/useAiVoiceInput'
 export {
+    buildBreakGlassCellKey,
+    isBreakGlassNoteRequired,
+    useBreakGlassReveal,
+    validateBreakGlassJustification,
+} from './composables/useBreakGlassReveal'
+export {
     useComponentInteractions,
 } from './composables/useComponentInteractions'
 export type {

@@ -18,6 +18,7 @@ use Tabula\FrozenSnapshots\FrozenSnapshotManager;
 use Tabula\History\ChangeHistoryManager;
 use Tabula\Imports\ImportPreviewService;
 use Tabula\Jobs\RunBulkActionJob;
+use Tabula\Security\BreakGlass\PiiRevealAuditManager;
 use Tabula\Snapshots\SnapshotManager;
 use Tabula\Support\ContainerConfig;
 use Throwable;
@@ -43,6 +44,7 @@ final class PruneCommand extends Command
         ?AiTokenBudgetManager $tokenBudgets = null,
         ?ChangeHistoryManager $changeHistory = null,
         ?FrozenSnapshotManager $frozenSnapshots = null,
+        ?PiiRevealAuditManager $piiRevealAudits = null,
     ): int {
         $prunedExportApprovals = $exportApprovals->pruneExpired();
         $prunedExports = $exports->pruneExpired();
@@ -51,6 +53,7 @@ final class PruneCommand extends Command
         $prunedBatches = RunBulkActionJob::pruneBatches();
         $prunedQuotaEvents = $quotas->pruneExpired();
         $prunedAuditRows = $audits->pruneConfiguredRetention();
+        $prunedBreakGlassAudits = $piiRevealAudits?->pruneConfiguredRetention() ?? 0;
         $prunedAlertRuns = $alerts?->pruneRuns() ?? 0;
         $prunedWorkflowApprovals = $this->pruneApprovals($approvalManager);
         $prunedTokenUsage = 0;
@@ -89,6 +92,10 @@ final class PruneCommand extends Command
 
         if ($prunedFrozenSnapshots > 0) {
             $message .= sprintf(' Frozen snapshots: %d pruned.', $prunedFrozenSnapshots);
+        }
+
+        if ($prunedBreakGlassAudits > 0) {
+            $message .= sprintf(' Break-glass: %d audit record(s).', $prunedBreakGlassAudits);
         }
 
         $this->info($message);

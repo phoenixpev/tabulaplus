@@ -114,6 +114,13 @@ final class ServiceProviderTest extends TestCase
         $this->assertSame('filesystem', Tabula::config('frozen_snapshots.blob.driver'));
         $this->assertSame(2000, Tabula::config('frozen_snapshots.sync_row_threshold'));
         $this->assertSame(50000, Tabula::config('frozen_snapshots.max_rows'));
+        $this->assertSame('30,1', Tabula::config('routing.reveal_throttle'));
+        $this->assertSame('60,1', Tabula::config('routing.reveal_copy_throttle'));
+        $this->assertSame(30, Tabula::config('security.break_glass.default_ttl_seconds'));
+        $this->assertSame(300, Tabula::config('security.break_glass.max_ttl_seconds'));
+        $this->assertSame('log', Tabula::config('security.break_glass.audit_store'));
+        $this->assertSame('tabula_pii_reveal_audits', Tabula::config('security.break_glass.audit_table'));
+        $this->assertSame('cache', Tabula::config('security.break_glass.rate_limit.driver'));
     }
 
     public function test_registers_generate_table_command_without_eager_generator_bindings(): void
@@ -690,6 +697,7 @@ final class ServiceProviderTest extends TestCase
             'tabula-ai-token-budgets-migration',
             'tabula-change-history-migrations',
             'tabula-frozen-snapshots-migrations',
+            'tabula-break-glass-migrations',
             'tabula-stubs',
         ];
 
@@ -734,7 +742,14 @@ final class ServiceProviderTest extends TestCase
             $this->assertStringNotContainsString('create_tabula_change_history_table', $to);
             $this->assertStringNotContainsString('create_tabula_frozen_snapshots_table', $from);
             $this->assertStringNotContainsString('create_tabula_frozen_snapshots_table', $to);
+            $this->assertStringNotContainsString('create_tabula_pii_reveal_audits_table', $from);
+            $this->assertStringNotContainsString('create_tabula_pii_reveal_audits_table', $to);
         }
+
+        $breakGlassMigrations = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, 'tabula-break-glass-migrations');
+        $this->assertCount(1, $breakGlassMigrations);
+        $breakGlassDestination = array_values($breakGlassMigrations)[0];
+        $this->assertStringEndsWith('_create_tabula_pii_reveal_audits_table.php', $breakGlassDestination);
 
         $aiPromptMigrations = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, 'tabula-ai-prompt-library-migrations');
         $this->assertCount(1, $aiPromptMigrations);
@@ -772,6 +787,18 @@ final class ServiceProviderTest extends TestCase
             substr(basename($frozenDestination), 0, 17),
             substr(basename($historyDestination), 0, 17),
         );
+        $this->assertNotSame(
+            substr(basename($breakGlassDestination), 0, 17),
+            substr(basename($frozenDestination), 0, 17),
+        );
+        $this->assertNotSame(
+            substr(basename($breakGlassDestination), 0, 17),
+            substr(basename($historyDestination), 0, 17),
+        );
+        $this->assertNotSame(
+            substr(basename($breakGlassDestination), 0, 17),
+            substr(basename($destination), 0, 17),
+        );
     }
 
     public function test_fake_frozen_snapshots_configures_array_store_and_blob_drivers(): void
@@ -799,6 +826,13 @@ final class ServiceProviderTest extends TestCase
         $fakeStore = Tabula::fakeAiTokenBudgetStore();
         $this->assertSame('array', config('tabula.ai.token_budgets.store'));
         $this->assertInstanceOf(ArrayAiTokenBudgetStore::class, $fakeStore);
+
+        $auditExt = static fn (): string => 'audit';
+        $rateExt = static fn (): string => 'limiter';
+        Tabula::extendPiiRevealAuditStore('siem', $auditExt);
+        Tabula::extendPiiRevealRateLimiter('redis_bg', $rateExt);
+        $this->assertSame(['siem' => $auditExt], Tabula::piiRevealAuditStoreExtensions());
+        $this->assertSame(['redis_bg' => $rateExt], Tabula::piiRevealRateLimiterExtensions());
     }
 
     public function test_table_context_is_immutable_and_extracts_route_parameters(): void

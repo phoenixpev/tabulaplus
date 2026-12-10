@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use Tabula\Columns\Column;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ComponentInteractionResult;
+use Tabula\Security\BreakGlass\BreakGlassRevealConfig;
 
 /**
  * Server-redacted sensitive cell component ("tabula:masked-text") obeying the zero-leak invariant.
@@ -32,6 +33,8 @@ class MaskedTextCell extends TextCell
     protected bool $auditEvent = true;
 
     protected bool|Closure $exportUnmasked = false;
+
+    protected ?BreakGlassRevealConfig $breakGlass = null;
 
     public function component(): string
     {
@@ -72,6 +75,44 @@ class MaskedTextCell extends TextCell
         return $this;
     }
 
+    /**
+     * Opt this column into break-glass PII unmasking (suppresses legacy /set reveal and requires server auth).
+     *
+     * @param  (Closure(BreakGlassRevealConfig): (BreakGlassRevealConfig|void))|BreakGlassRevealConfig|null  $configure
+     */
+    public function breakGlassReveal(Closure|BreakGlassRevealConfig|null $configure = null): static
+    {
+        if ($configure === null) {
+            $this->breakGlass = BreakGlassRevealConfig::make();
+        } elseif ($configure instanceof BreakGlassRevealConfig) {
+            $this->breakGlass = $configure;
+        } else {
+            $instance = BreakGlassRevealConfig::make();
+            $returned = $configure($instance);
+            $this->breakGlass = $returned instanceof BreakGlassRevealConfig ? $returned : $instance;
+        }
+
+        return $this;
+    }
+
+    public function isBreakGlassEnabled(): bool
+    {
+        return $this->breakGlass !== null;
+    }
+
+    public function getBreakGlassConfig(): ?BreakGlassRevealConfig
+    {
+        return $this->breakGlass;
+    }
+
+    /**
+     * Extract normalized plaintext strictly for authorized break-glass reveal responses (never table payloads).
+     */
+    public function resolveUnmaskedValue(mixed $value, mixed $row): ?string
+    {
+        return parent::serializeValue($value, $row);
+    }
+
     public function isRevealable(): bool
     {
         return $this->revealable;
@@ -97,20 +138,24 @@ class MaskedTextCell extends TextCell
     }
 
     /**
-     * @return array{
-     *     monospace: bool,
-     *     copyable: bool,
-     *     empty_text: string|null,
-     *     revealable: bool,
-     *     auto_hide_seconds: int,
-     * }
+     * @return array<string, mixed>
      */
     public function schemaProps(Request $request): array
     {
+        if ($this->breakGlass === null) {
+            return [
+                ...parent::schemaProps($request),
+                'revealable' => $this->revealable,
+                'auto_hide_seconds' => $this->autoHideSeconds,
+            ];
+        }
+
         return [
             ...parent::schemaProps($request),
-            'revealable' => $this->revealable,
+            'copyable' => false,
+            'revealable' => false,
             'auto_hide_seconds' => $this->autoHideSeconds,
+            'break_glass' => $this->breakGlass->toSchema($request),
         ];
     }
 
@@ -143,7 +188,7 @@ class MaskedTextCell extends TextCell
      */
     public function interactions(): array
     {
-        if (! $this->revealable) {
+        if ($this->breakGlass !== null || ! $this->revealable) {
             return [];
         }
 

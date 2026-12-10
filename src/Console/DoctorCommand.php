@@ -18,13 +18,16 @@ use Tabula\Ai\AiModelTierResolver;
 use Tabula\Ai\Drivers\NullAiDriver;
 use Tabula\Columns\Column;
 use Tabula\Columns\ComputedColumn;
+use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\ExpandableRow;
 use Tabula\Contracts\AiModelOverridable;
 use Tabula\Enums\ActionType;
 use Tabula\Enums\PaginationMode;
 use Tabula\Exceptions\AmbiguousTableRouteException;
 use Tabula\Routing\TableRouteRegistry;
+use Tabula\Security\BreakGlass\DatabasePiiRevealAuditStore;
 use Tabula\Security\PolicyResolver;
+use Tabula\Support\ContainerConfig;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Throwable;
@@ -108,6 +111,7 @@ final class DoctorCommand extends Command
 
         $this->checkGlobalCacheStores($classes, $warnings);
         $this->checkAiModelTiering($classes, $warnings);
+        $this->checkBreakGlassAuditStore($classes, $warnings);
         $this->checkPackageJsonPeerDeps($classes, $errors, $warnings);
 
         if ($classes === []) {
@@ -214,6 +218,7 @@ final class DoctorCommand extends Command
         foreach ($builder->columns() as $column) {
             $this->checkEditableColumn($column, $modelInstance, $short, $errors);
             $this->checkComponentKey($column->getComponent()->component(), $column->getKey(), $short, $errors, $notices);
+            $this->checkBreakGlassColumn($column, $config, $short, $warnings);
         }
 
         $rowComponent = $table->rowComponent();
@@ -464,6 +469,75 @@ final class DoctorCommand extends Command
         }
 
         $notices[] = "{$short}: custom component [{$key}] on [{$location}] requires registration in TabulaPlugin.";
+    }
+
+    /**
+     * @param  Column<mixed>  $column
+     * @param  list<string>  $warnings
+     */
+    private function checkBreakGlassColumn(Column $column, TableConfig $config, string $short, array &$warnings): void
+    {
+        $component = $column->getComponent();
+
+        if (! $component instanceof MaskedTextCell || ! $component->isBreakGlassEnabled()) {
+            return;
+        }
+
+        $breakGlass = $component->getBreakGlassConfig();
+
+        if ($breakGlass !== null && ! $breakGlass->hasExplicitAuthorize() && ! $config->usesPolicy()) {
+            $warnings[] = "{$short}: column [{$column->getKey()}] enables breakGlassReveal() without authorize()/authorizeMany() or TableConfig::usePolicy() (fails closed at runtime).";
+        }
+    }
+
+    /**
+     * @param  list<class-string<AbstractTable>>  $classes
+     * @param  list<string>  $warnings
+     */
+    private function checkBreakGlassAuditStore(array $classes, array &$warnings): void
+    {
+        $usesDatabaseStore = strtolower(trim(ContainerConfig::string('tabula.security.break_glass.audit_store', 'log'))) === 'database';
+
+        if (! $usesDatabaseStore) {
+            $request = Request::create('/');
+
+            foreach ($classes as $className) {
+                try {
+                    /** @var AbstractTable<mixed> $table */
+                    $table = $this->laravel->make($className);
+                    $builder = TableBuilder::resolveForDiagnostics($table, $table->resolveConfig(), $request);
+
+                    foreach ($builder->columns() as $column) {
+                        $comp = $column->getComponent();
+
+                        if ($comp instanceof MaskedTextCell
+                            && $comp->isBreakGlassEnabled()
+                            && $comp->getBreakGlassConfig()?->getAuditStoreDriver() === 'database'
+                        ) {
+                            $usesDatabaseStore = true;
+
+                            break 2;
+                        }
+                    }
+                } catch (Throwable) {
+                    // Ignore diagnostics construction failures covered elsewhere.
+                }
+            }
+        }
+
+        if (! $usesDatabaseStore) {
+            return;
+        }
+
+        $auditTable = ContainerConfig::string('tabula.security.break_glass.audit_table', 'tabula_pii_reveal_audits');
+        $store = new DatabasePiiRevealAuditStore(
+            connection: ContainerConfig::nullableString('tabula.security.break_glass.database_connection'),
+            table: $auditTable,
+        );
+
+        if (! $store->tableExists()) {
+            $warnings[] = "Break-glass PII reveal audit store is set to [database], but table [{$auditTable}] does not exist (publish tabula-break-glass-migrations and run migrations).";
+        }
     }
 
     /**

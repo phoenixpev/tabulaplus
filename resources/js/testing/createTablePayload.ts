@@ -183,6 +183,7 @@ function createDefaultCapabilities(): TableCapabilities {
         ai_transient_highlights: false,
         ai_column_resize: false,
         change_history: false,
+        break_glass_reveal: false,
     }
 }
 
@@ -886,6 +887,8 @@ export function createTablePayload(
         row_history: null,
         row_history_snapshot: null,
         row_history_revert: null,
+        reveal: null,
+        reveal_copy: null,
         scoped: null,
         ai_query: '/tabula/test-table/ai/query',
         ai_summarize: '/tabula/test-table/ai/summarize',
