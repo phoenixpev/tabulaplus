@@ -60,6 +60,9 @@ const TableViewsBar = defineAsyncComponent(() => import('@tabula/components/Tabl
 const TableExportModal = defineAsyncComponent(() => import('@tabula/components/TableExportModal.vue'))
 const TableImportModal = defineAsyncComponent(() => import('@tabula/components/TableImportModal.vue'))
 const TableSlideOverDrawer = defineAsyncComponent(() => import('@tabula/components/TableSlideOverDrawer.vue'))
+const TableDocumentPreviewDrawer = defineAsyncComponent(
+    () => import('@tabula/components/TableDocumentPreviewDrawer.vue'),
+)
 const TableChartStrip = defineAsyncComponent(() => import('@tabula/components/TableChartStrip.vue'))
 const TableCommandPalette = defineAsyncComponent(() => import('@tabula/components/TableCommandPalette.vue'))
 const TableRealtimeBanner = defineAsyncComponent(() => import('@tabula/components/TableRealtimeBanner.vue'))
@@ -141,12 +144,18 @@ provideTabulaCellEnv({
     ),
     formatters: plugin.formatters,
     icons: plugin.icons,
+    ui: computed(() => effectiveUi.value),
     schema: tableState.schema,
     validateCellInteraction: tableState.validateCellInteraction,
     isBatchEditMode: tableState.isBatchEditMode,
     dirtyCells: tableState.dirtyCells,
     stageCellChange: tableState.stageCellChange,
     revertCellChange: tableState.revertCellChange,
+    openAttachmentDrawer: tableState.openAttachmentDrawer,
+    uploadAttachments: tableState.uploadAttachments,
+    uploadingAttachmentKeys: tableState.uploadingAttachmentKeys,
+    attachmentErrors: tableState.attachmentErrors,
+    isRowLockedByOther: (row) => tableState.isRowLockedByOther(row as TableRow<TCells>),
 })
 
 const rootRef = useTemplateRef<HTMLElement>('rootEl')
@@ -181,6 +190,7 @@ const hasOpenedAiSavedView = shallowRef(false)
 const isAiWhatIfOpen = shallowRef(false)
 const hasOpenedAiWhatIf = shallowRef(false)
 const hasOpenedDrawer = shallowRef(tableState.activeDrawerRowKey.value !== null)
+const hasOpenedAttachmentDrawer = shallowRef(tableState.attachmentDrawer.value !== null)
 const hasOpenedActionModal = shallowRef(
     tableState.pendingInteractionConfirm.value !== null ||
         tableState.pendingActionDialog.value !== null,
@@ -215,6 +225,16 @@ watch(
     (nextKey) => {
         if (nextKey !== null) {
             hasOpenedDrawer.value = true
+        }
+    },
+    { flush: 'sync' },
+)
+
+watch(
+    () => tableState.attachmentDrawer.value !== null,
+    (nextOpen) => {
+        if (nextOpen) {
+            hasOpenedAttachmentDrawer.value = true
         }
     },
     { flush: 'sync' },
@@ -1631,6 +1651,11 @@ function onRootKeydown(event: KeyboardEvent): void {
                 <slot name="row-detail" v-bind="slotProps" />
             </template>
         </TableSlideOverDrawer>
+        <TableDocumentPreviewDrawer
+            v-if="hasOpenedAttachmentDrawer"
+            :table="tableState"
+            :ui="effectiveUi"
+        />
         <TableExportModal
             v-if="hasOpenedExport"
             :table="tableState"

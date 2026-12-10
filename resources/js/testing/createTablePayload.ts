@@ -15,6 +15,8 @@ import type {
 } from '../types/schema'
 import type { TableQueryState } from '../types/state'
 import type {
+    AttachmentCellValue,
+    AttachmentItem,
     ColumnPinningPreference,
     ColumnPreferencesState,
     CursorPaginationMeta,
@@ -141,6 +143,9 @@ function createDefaultCapabilities(): TableCapabilities {
         table_alerts: false,
         conditional_formatting: false,
         formula_columns_manage: false,
+        attachments: false,
+        attachments_upload: false,
+        attachments_delete: false,
         ai_query: false,
         ai_summarize: false,
         ai_import_assist: false,
@@ -288,6 +293,48 @@ function createDefaultRows(): TableRow[] {
             cells: { id: 2, name: 'Bob Smith' },
         }),
     ]
+}
+
+export function createAttachmentItem(
+    overrides: Partial<AttachmentItem> = {},
+): AttachmentItem {
+    const id = overrides.id ?? 'att_1'
+    const name = overrides.name ?? 'document.pdf'
+    const ext =
+        overrides.extension !== undefined
+            ? overrides.extension
+            : name.includes('.')
+              ? (name.split('.').pop() ?? null)
+              : null
+    return {
+        id,
+        name,
+        extension: ext,
+        mime_type: overrides.mime_type ?? 'application/pdf',
+        size_bytes: overrides.size_bytes ?? 1024,
+        preview_kind: overrides.preview_kind ?? 'pdf',
+        thumbnail_url: overrides.thumbnail_url ?? null,
+        ...(overrides.preview_url !== undefined ? { preview_url: overrides.preview_url } : {}),
+        ...(overrides.download_url !== undefined ? { download_url: overrides.download_url } : {}),
+        scan_status: overrides.scan_status ?? 'clean',
+        can_preview: overrides.can_preview ?? true,
+        can_download: overrides.can_download ?? true,
+        can_delete: overrides.can_delete ?? true,
+        uploaded_at: overrides.uploaded_at ?? '2026-01-01T00:00:00Z',
+        ...(overrides.meta !== undefined ? { meta: overrides.meta } : {}),
+    }
+}
+
+export function createAttachmentCellValue(
+    items: AttachmentItem[] = [],
+    overrides: Partial<Omit<AttachmentCellValue, 'items'>> = {},
+): AttachmentCellValue {
+    return {
+        count: overrides.count ?? items.length,
+        can_upload: overrides.can_upload ?? true,
+        can_delete: overrides.can_delete ?? true,
+        items,
+    }
 }
 
 export function createColumnSchema(overrides: CreateColumnSchemaOverrides): ColumnSchema {
@@ -829,6 +876,9 @@ export function createTablePayload(
         filter_options: '/tabula/test-table/filters/{filter}/options',
         row_details: '/tabula/test-table/row/{rowKey}/details',
         scoped: null,
+        attachments: null,
+        attachments_upload: null,
+        attachments_delete: null,
         ai_query: '/tabula/test-table/ai/query',
         ai_summarize: '/tabula/test-table/ai/summarize',
         ai_import_assist: '/tabula/test-table/ai/import-assist',

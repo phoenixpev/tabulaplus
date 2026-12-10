@@ -12,6 +12,7 @@ use Tabula\Ai\DTO\AiRowPinProposal;
 use Tabula\Ai\DTO\AiRowPinRule;
 use Tabula\Columns\Column;
 use Tabula\Components\Cells\ActionButtonCell;
+use Tabula\Components\Cells\AttachmentCell;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Contracts\RowKeyEncoder;
 use Tabula\Enums\PaginationMode;
@@ -22,6 +23,7 @@ use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
+use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
@@ -64,7 +66,7 @@ final class AiRowPinResolver
         );
 
         $builder = TableBuilder::resolve($table, $config, $request);
-        $summaryColumns = $this->resolveSafeSummaryColumns($builder, $aiConfig, $request);
+        $summaryColumns = $this->resolveSafeSummaryColumns($builder, $aiConfig, $request, $table, $config);
 
         if (! $rule->unpin) {
             return $this->resolvePinProposal(
@@ -215,7 +217,7 @@ final class AiRowPinResolver
                 ? $serializedRow['_key']
                 : $this->encodeModelRowKey($model, $config, $encoder, $tableScope, $routeScope, $actorScope);
 
-            [$primaryLabel, $summaryCells] = $this->buildPreviewLabels($model, $index, $summaryColumns, $request);
+            [$primaryLabel, $summaryCells] = $this->buildPreviewLabels($model, $index, $summaryColumns, $request, $table, $config);
 
             $items[] = new AiRowPinPreviewItem(
                 key: $encodedKey,
@@ -354,7 +356,7 @@ final class AiRowPinResolver
 
         foreach ($matchedModels as $index => $model) {
             $encodedKey = $this->encodeModelRowKey($model, $config, $encoder, $tableScope, $routeScope, $actorScope);
-            [$primaryLabel, $summaryCells] = $this->buildPreviewLabels($model, $index, $summaryColumns, $request);
+            [$primaryLabel, $summaryCells] = $this->buildPreviewLabels($model, $index, $summaryColumns, $request, $table, $config);
 
             $items[] = new AiRowPinPreviewItem(
                 key: $encodedKey,
@@ -400,12 +402,15 @@ final class AiRowPinResolver
     }
 
     /**
+     * @param  AbstractTable<mixed>|null  $table
      * @return list<Column<mixed>>
      */
     private function resolveSafeSummaryColumns(
         TableBuilder $builder,
         AiConfig $aiConfig,
         Request $request,
+        ?AbstractTable $table = null,
+        ?TableConfig $config = null,
     ): array {
         $targets = TableQueryEngine::resolveSensitiveColumnTargets($builder);
         $sensitiveKeys = $targets['keys'];
@@ -423,6 +428,12 @@ final class AiRowPinResolver
             $component = $column->getComponent();
 
             if ($component instanceof MaskedTextCell || $component instanceof ActionButtonCell) {
+                continue;
+            }
+
+            if ($component instanceof AttachmentCell
+                && ($table === null || $config === null || ! PolicyResolver::authorizeAttachmentAction('view', $component, $table, $config, $request))
+            ) {
                 continue;
             }
 
@@ -466,6 +477,7 @@ final class AiRowPinResolver
 
     /**
      * @param  list<Column<mixed>>  $summaryColumns
+     * @param  AbstractTable<mixed>|null  $table
      * @return array{0: string, 1: list<array{key: string, label: string, value: string}>}
      */
     private function buildPreviewLabels(
@@ -473,12 +485,14 @@ final class AiRowPinResolver
         int $index,
         array $summaryColumns,
         Request $request,
+        ?AbstractTable $table = null,
+        ?TableConfig $config = null,
     ): array {
         $primaryLabel = null;
         $summaryCells = [];
 
         foreach ($summaryColumns as $column) {
-            $formatted = $this->formatSafeColumnValue($column, $model, $request);
+            $formatted = $this->formatSafeColumnValue($column, $model, $request, $table, $config);
 
             if ($formatted === null) {
                 continue;
@@ -510,14 +524,26 @@ final class AiRowPinResolver
 
     /**
      * @param  Column<mixed>  $column
+     * @param  AbstractTable<mixed>|null  $table
      */
-    private function formatSafeColumnValue(Column $column, mixed $model, Request $request): ?string
-    {
-        if ($column->getComponent() instanceof MaskedTextCell) {
+    private function formatSafeColumnValue(
+        Column $column,
+        mixed $model,
+        Request $request,
+        ?AbstractTable $table = null,
+        ?TableConfig $config = null,
+    ): ?string {
+        $component = $column->getComponent();
+
+        if ($component instanceof MaskedTextCell) {
             return null;
         }
 
-        $exported = $column->formatForExport($model, $request);
+        if ($component instanceof AttachmentCell && ($table === null || $config === null)) {
+            return null;
+        }
+
+        $exported = $column->formatForExport($model, $request, $table, $config);
         $normalized = ExportValueExtractor::normalize($exported);
 
         if ($normalized === null) {

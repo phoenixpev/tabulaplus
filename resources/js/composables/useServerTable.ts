@@ -170,6 +170,7 @@ import { useEchoBroadcast } from './useEchoBroadcast'
 import { tableSearchCoordinator } from './useFederatedTableSearch'
 import { useRowLocking } from './useRowLocking'
 import { useTableActions } from './useTableActions'
+import { useTableAttachments } from './useTableAttachments'
 import { useTableExport } from './useTableExport'
 import { useTableImport } from './useTableImport'
 import { isViewModeDatePaginated, useTableAi } from './useTableAi'
@@ -329,6 +330,7 @@ export function useServerTable<
     const formattingModule = shallowRef<typeof import('../utils/conditionalFormatting') | null>(null)
     let formattingLoadPromise: Promise<void> | null = null
     let resetAiFormattingState: (() => void) | null = null
+    let clearAttachmentCache: (() => void) | null = null
 
     function cloneFormattingRule(rule: ConditionalFormattingRule): ConditionalFormattingRule {
         return JSON.parse(JSON.stringify(rule)) as ConditionalFormattingRule
@@ -777,6 +779,7 @@ export function useServerTable<
         include: activeInclude,
         ...(options.staleTime !== undefined ? { staleTime: options.staleTime } : {}),
         onPayload(payload) {
+            clearAttachmentCache?.()
             if (payload.schema !== null) {
                 liveSchema.value = payload.schema
                 reconcileColumnState(payload.schema)
@@ -1144,6 +1147,7 @@ export function useServerTable<
             }
         },
         async refresh(refreshOptions) {
+            clearAttachmentCache?.()
             if (isVirtualized.value) {
                 awaitingChunk0Response = true
                 resetVirtualQueryState(true)
@@ -1232,6 +1236,7 @@ export function useServerTable<
         () => toValue(initialSource),
         (nextInitial) => {
             clearPendingSearchTimer()
+            clearAttachmentCache?.()
             const nextIsVirtualized =
                 nextInitial.schema.virtualization?.enabled === true &&
                 nextInitial.schema.pagination_mode === 'none'
@@ -1280,6 +1285,7 @@ export function useServerTable<
                 pinnedRowCache.value = extractInitialPinnedRowCache(nextInitial.data)
                 composedCharts.value = []
                 chartRefreshEpoch++
+                attachments.closeAttachmentDrawer()
             }
             prevRowSnapshots =
                 options.flashUpdatedRows === false
@@ -1744,6 +1750,20 @@ export function useServerTable<
         findExternalRow,
         transport: resolvedTransport,
     })
+
+    const attachments = useTableAttachments<TCells>({
+        schema,
+        endpoints,
+        rows,
+        findRow: findExternalRow,
+        patchRow: connection.patchRow,
+        transport: resolvedTransport,
+        httpClient,
+        pluginTranslator: pluginContext.t,
+        isRowLockedByOther: rowLocking.isRowLockedByOther,
+        onError: options.onError,
+    })
+    clearAttachmentCache = attachments.clearListCache
 
     const visibleExportColumnKeys = computed<string[]>(() =>
         liveSchema.value.columns
@@ -4174,6 +4194,7 @@ export function useServerTable<
             ai.actionProposal.value !== null ||
             tableActions.managedModal.value !== null ||
             activeDrawerRowKey.value !== null ||
+            attachments.attachmentDrawer.value !== null ||
             activeOverlays.value.size > 0,
     )
 
@@ -4330,6 +4351,7 @@ export function useServerTable<
             tableActions.managedModal.value !== null ||
             interactions.pendingInteractionConfirm.value !== null ||
             activeDrawerRowKey.value !== null ||
+            attachments.attachmentDrawer.value !== null ||
             activeOverlays.value.size > 0
         ) {
             return
@@ -5479,6 +5501,16 @@ export function useServerTable<
         scrollToRow,
         remeasure,
         virtualChunkStats,
+        attachmentDrawer: attachments.attachmentDrawer,
+        uploadingAttachmentKeys: attachments.uploadingAttachmentKeys,
+        attachmentErrors: attachments.attachmentErrors,
+        openAttachmentDrawer: attachments.openAttachmentDrawer,
+        closeAttachmentDrawer: attachments.closeAttachmentDrawer,
+        selectAttachmentIndex: attachments.selectAttachmentIndex,
+        navigateAttachment: attachments.navigateAttachment,
+        uploadAttachments: attachments.uploadAttachments,
+        deleteAttachment: attachments.deleteAttachment,
+        clearAttachmentError: attachments.clearAttachmentError,
         ai,
     }
 

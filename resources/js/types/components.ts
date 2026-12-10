@@ -26,6 +26,7 @@ import type {
 import type {
     ActionConfirmSchema,
     ActionSchema,
+    AttachmentCellSchemaProps,
     ColumnAlignment,
     ColumnGroupSchema,
     ColumnSchema,
@@ -64,6 +65,8 @@ import type {
     ActionExecutionPayload,
     ActionPartialFailureMeta,
     ActionResult,
+    AttachmentItem,
+    AttachmentUploadResponse,
     AiActionProposalResponse,
     AiAlertPrefill,
     AiApprovalFilterChip,
@@ -215,6 +218,13 @@ export type TableIconName =
     | 'scale'
     | 'microphone'
     | 'stop'
+    | 'paperclip'
+    | 'fileText'
+    | 'image'
+    | 'film'
+    | 'music'
+    | 'fileArchive'
+    | 'file'
     | (string & {})
 
 export type TabulaIconEntry = Component
@@ -307,6 +317,9 @@ export interface DataTableUiClasses {
     quickCreateAiBanner?: string | undefined
     aiOutlierCards?: string | undefined
     aiWhatIfDrawer?: string | undefined
+    attachmentCell?: string | undefined
+    attachmentDrawer?: string | undefined
+    attachmentDropzone?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -1589,7 +1602,87 @@ export interface UseServerTableReturn<
      */
     remeasure: () => void
     virtualChunkStats: ComputedRef<VirtualChunkStats>
+    attachmentDrawer: Readonly<Ref<AttachmentDrawerState | null>>
+    uploadingAttachmentKeys: Readonly<Ref<ReadonlySet<string>>>
+    attachmentErrors?: Readonly<Ref<Record<string, string>>> | undefined
+    openAttachmentDrawer: (
+        rowKey: string,
+        columnKey: string,
+        initialIndex?: number,
+    ) => Promise<void>
+    closeAttachmentDrawer: () => void
+    selectAttachmentIndex?: ((index: number) => void) | undefined
+    navigateAttachment?: ((direction: 'prev' | 'next') => void) | undefined
+    uploadAttachments: (
+        rowKey: string,
+        columnKey: string,
+        files: FileList | File[],
+    ) => Promise<AttachmentUploadResponse | null>
+    deleteAttachment: (
+        rowKey: string,
+        columnKey: string,
+        attachmentId: string,
+    ) => Promise<boolean>
+    clearAttachmentError?: ((rowKey: string, columnKey: string) => void) | undefined
     ai: UseTableAiReturn<TCells>
+}
+
+export interface AttachmentDrawerState {
+    rowKey: string
+    columnKey: string
+    columnLabel: string
+    items: readonly AttachmentItem[]
+    selectedIndex: number
+    canUpload: boolean
+    canDelete: boolean
+    isLoading: boolean
+    error: string | null
+    uploadProgress: number | null
+    uploadError: string | null
+    deleteError: string | null
+    deletingId: string | null
+    schemaProps: Partial<AttachmentCellSchemaProps>
+}
+
+export interface UseTableAttachmentsOptions<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+> {
+    schema: ComputedRef<TableSchema>
+    endpoints: ComputedRef<TableEndpoints>
+    rows: ComputedRef<readonly TableRow<TCells>[]>
+    findRow?: ((rowKey: string) => TableRow<TCells> | undefined) | undefined
+    patchRow: (rowKey: string, nextRow: TableRow<TCells>) => void
+    transport: TableTransport<TableRow<TCells>>
+    httpClient: TableHttpClient
+    pluginTranslator?: TabulaTranslator | undefined
+    isRowLockedByOther?: ((row: TableRow<TCells>) => boolean) | undefined
+    onError?: ((error: Error) => void) | undefined
+}
+
+export interface UseTableAttachmentsReturn {
+    attachmentDrawer: Readonly<Ref<AttachmentDrawerState | null>>
+    uploadingAttachmentKeys: Readonly<Ref<ReadonlySet<string>>>
+    attachmentErrors: Readonly<Ref<Record<string, string>>>
+    openAttachmentDrawer: (
+        rowKey: string,
+        columnKey: string,
+        initialIndex?: number,
+    ) => Promise<void>
+    closeAttachmentDrawer: () => void
+    selectAttachmentIndex: (index: number) => void
+    navigateAttachment: (direction: 'prev' | 'next') => void
+    uploadAttachments: (
+        rowKey: string,
+        columnKey: string,
+        files: FileList | File[],
+    ) => Promise<AttachmentUploadResponse | null>
+    deleteAttachment: (
+        rowKey: string,
+        columnKey: string,
+        attachmentId: string,
+    ) => Promise<boolean>
+    clearAttachmentError: (rowKey: string, columnKey: string) => void
+    clearListCache: () => void
 }
 
 export interface FormulaInputPayload {

@@ -34,6 +34,7 @@ use Tabula\Ai\DTO\AiActionCatalog;
 use Tabula\Ai\DTO\AiActionProposal;
 use Tabula\Ai\DTO\AiTokenUsage;
 use Tabula\Columns\Column;
+use Tabula\Components\Cells\AttachmentCell;
 use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Enums\ExecutionMode;
@@ -1608,11 +1609,14 @@ final class AiActionResolver
             $key = $column->getKey();
             $attr = $column->getAttribute();
             $jsonPath = $column->getJsonPath();
-            $isMasked = $column->getComponent() instanceof MaskedTextCell || isset($sensitiveKeys[$key]);
+            $component = $column->getComponent();
+            $isRestrictedAttachment = $component instanceof AttachmentCell
+                && ! PolicyResolver::authorizeAttachmentAction('view', $component, $builder->table(), $config, $request);
+            $isMasked = $component instanceof MaskedTextCell || isset($sensitiveKeys[$key]);
             $isExcluded = isset($excludedColsLookup[$key]) || isset($excludedColsLookup[$attr]);
             $isVisible = $column->isVisible($request);
 
-            if ($isMasked || $isExcluded || ! $isVisible) {
+            if ($isMasked || $isRestrictedAttachment || $isExcluded || ! $isVisible) {
                 $hiddenSearchKeys[] = $key;
                 $hiddenSearchKeys[] = $attr;
 
@@ -1774,8 +1778,16 @@ final class AiActionResolver
             $cells = [];
 
             foreach ($previewColumns as $col) {
+                $component = $col->getComponent();
+
+                if ($component instanceof AttachmentCell) {
+                    $cells[$col->getKey()] = $col->formatForExport($model, $request, $table, $config);
+
+                    continue;
+                }
+
                 $rawValue = $col->extractValue($model);
-                $cells[$col->getKey()] = $col->getComponent()->serializeValue($rawValue, $model);
+                $cells[$col->getKey()] = $component->serializeValue($rawValue, $model);
             }
 
             $rows[] = [

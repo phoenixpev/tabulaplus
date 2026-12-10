@@ -25,6 +25,7 @@ use Tabula\Actions\CompareRowsAction;
 use Tabula\Actions\SelectionConfig;
 use Tabula\Columns\Column;
 use Tabula\Components\Cells\ActionButtonCell;
+use Tabula\Components\Cells\AttachmentCell;
 use Tabula\Components\Cells\MoneyCell;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Exceptions\InvalidRowKeyException;
@@ -757,7 +758,7 @@ final class ActionDryRunExecutor
             static fn (Column $col): bool => $col->isVisible($request),
         ));
         $sampleLimit = $includeSamples ? $dryRunConfig->getSampleLimit() : 0;
-        $sampleCols = $includeSamples ? $this->resolveSampleColumns($visibleColumns, $dryRunConfig) : [];
+        $sampleCols = $includeSamples ? $this->resolveSampleColumns($visibleColumns, $dryRunConfig, $table, $config, $request) : [];
         $rowKey = $config->getRowKey();
 
         $skippedBuckets = [];
@@ -1687,15 +1688,29 @@ final class ActionDryRunExecutor
 
     /**
      * @param  list<Column<mixed>>  $visibleColumns
+     * @param  AbstractTable<mixed>|null  $table
      * @return list<Column<mixed>>
      */
-    private function resolveSampleColumns(array $visibleColumns, DryRunConfig $dryRunConfig): array
-    {
+    private function resolveSampleColumns(
+        array $visibleColumns,
+        DryRunConfig $dryRunConfig,
+        ?AbstractTable $table = null,
+        ?TableConfig $config = null,
+        ?Request $request = null,
+    ): array {
         $nonActionByKey = [];
         $nonActionOrdered = [];
 
         foreach ($visibleColumns as $col) {
-            if ($col->getComponent() instanceof ActionButtonCell) {
+            $component = $col->getComponent();
+
+            if ($component instanceof ActionButtonCell) {
+                continue;
+            }
+
+            if ($component instanceof AttachmentCell
+                && ($table === null || $config === null || $request === null || ! PolicyResolver::authorizeAttachmentAction('view', $component, $table, $config, $request))
+            ) {
                 continue;
             }
 
@@ -1770,8 +1785,16 @@ final class ActionDryRunExecutor
             $cells = [];
 
             foreach ($sampleColumns as $column) {
+                $component = $column->getComponent();
+
+                if ($component instanceof AttachmentCell) {
+                    $cells[$column->getKey()] = $column->formatForExport($model, $request, $table, $config);
+
+                    continue;
+                }
+
                 $rawValue = $column->extractValue($model);
-                $cells[$column->getKey()] = $column->getComponent()->serializeValue($rawValue, $model);
+                $cells[$column->getKey()] = $component->serializeValue($rawValue, $model);
             }
 
             $rows[] = [

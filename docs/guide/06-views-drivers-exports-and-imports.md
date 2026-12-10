@@ -36,6 +36,7 @@ Publish the config file via `php artisan vendor:publish --tag=tabula-config`:
 | `tabula.guardrails.*` | `max_execution_ms: null`, `max_filter_count: 20`, `max_search_terms: 10` | Query DoS and execution timeout limits |
 | `tabula.custom_fields.*` | `max_fields_per_table: 50`, `max_options_per_field: 200`, `table: 'tabula_custom_fields'`, `connection: null`, `cache_store: null`, `cache_ttl_seconds: 0` | Opt-in tenant custom fields limits and DB provider storage |
 | `tabula.formulas.*` | `max_columns_per_table: 10`, `max_expression_length: 1024`, `max_ast_depth: 12`, `max_ast_nodes: 64`, `max_string_length: 4096`, `table: 'tabula_formula_columns'`, `connection: null`, `cache_store: null`, `cache_ttl_seconds: 0` | Formula AST anti-DoS caps and DB provider storage |
+| `tabula.attachments.*` | `enabled: false`, `disk: 'local'` (`TABULA_ATTACHMENT_DISK`), `directory: 'tabula/attachments'`, `visibility: 'private'`, `default_provider: 'json_column'`, `url_strategy: 'proxy'`, `allowed_mimes: [...]`, `max_file_size_kb: 10240`, `max_files_per_row: 20`, `signed_url_ttl_seconds: 300`, `max_image_pixels: 25000000`, `max_zip_entries: 1000`, `max_zip_uncompressed_bytes: 52428800`, `throttle_upload/delete: '30,1'`, `throttle_download: '120,1'`, `scan` (`driver: 'null'`, `strict: true`, `timeout_ms: 5000`, `clamav.*`), `thumbnails` (`enabled: true`, `width: 128`, `height: 128`, `cache_ttl_seconds: 300`) | Opt-in inline document preview, signed streaming, upload caps, ClamAV/scanner defaults, and GD thumbnails |
 | `tabula.idempotency.*` | `enabled: true`, `ttl_seconds: 600`, `lock_seconds: 30` | `Idempotency-Key` deduplication & atomic cache locks |
 | `tabula.observability.*` | `events: true`, `slow_threshold_ms: 500`, `log_channel: null`, `pulse: false` | Slow table logging and Laravel Pulse integration |
 | `tabula.queue.tenancy_initializer` | `null` | Callback rehydrating tenant context inside queued jobs |
@@ -67,6 +68,11 @@ Publish the config file via `php artisan vendor:publish --tag=tabula-config`:
 
 - **Built-in `ApprovalStore` drivers:** `'null'` *(default opt-in)*, `'database'` (`DatabaseApprovalStore`, normalized request/step tables with `lockForUpdate()`, unique vote constraint, and `scope_resolver` tenant isolation), and `'json_column'` (`JsonColumnApprovalStore`, zero-migration JSON column `'approval_state'` on the subject model). Register custom stores via `Tabula::extendApprovalStore('redis', fn ($app, $cfg) => ...)` and select per chain with `$chain->store('database')`.
 - **Opt-in approval migrations:** Publish the two approval tables separately via `php artisan vendor:publish --tag=tabula-approvals-migrations` (`tabula_approval_requests` and `tabula_approval_steps`).
+
+### `AttachmentProvider` & `AttachmentScanner` Drivers
+
+- **Built-in `AttachmentProvider` drivers (zero mandatory migrations):** `'json_column'` *(default `JsonColumnAttachmentProvider`)*, `'relation'` (`RelationAttachmentProvider`), `'spatie'` (zero-hard-dependency `SpatieMediaLibraryAttachmentProvider`), and `'array'` (`ArrayAttachmentProvider`). Register custom providers with `Tabula::extendAttachmentProvider('s3_meta', fn ($app, $cfg) => ...)`.
+- **Built-in `AttachmentScanner` drivers:** `'null'` *(default `NullAttachmentScanner`)*, `'closure'` (`ClosureAttachmentScanner`), `'clamav'` (`ClamAvSocketAttachmentScanner` speaking clamd `zINSTREAM`), and `'fake'` (`ArrayFakeAttachmentScanner`). Register custom scanners with `Tabula::extendAttachmentScanner('virustotal', fn ($app, $cfg) => ...)`.
 
 Use `$config->preferenceDriver('database')` and `$config->stateDriver('session')` to override drivers per table. When `'database'` is enabled globally, supply `tabula.preferences.drivers.database.scope_resolver` (`fn (?Request $req): ?string => ...`) to isolate records by tenant/team ID.
 
