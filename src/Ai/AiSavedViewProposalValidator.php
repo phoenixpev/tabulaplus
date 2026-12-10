@@ -7,6 +7,7 @@ namespace Tabula\Ai;
 use Illuminate\Container\Container;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Tabula\AbstractTable;
 use Tabula\Ai\DTO\AiSavedViewContext;
 use Tabula\Ai\DTO\AiSavedViewDriverResponse;
@@ -45,6 +46,8 @@ final class AiSavedViewProposalValidator
     public function __construct(
         private readonly AiQueryProposalValidator $queryValidator,
         private readonly ?PreferenceManager $preferenceManager = null,
+        private readonly ?ConditionalFormattingBridge $formattingBridge = null,
+        private readonly ?AiFormattingProposalValidator $formattingValidator = null,
     ) {}
 
     /**
@@ -260,6 +263,46 @@ final class AiSavedViewProposalValidator
             warnings: $warnings,
         );
 
+        [
+            $formattingRules,
+            $formattingMergeMode,
+            $formattingChips,
+            $formattingDroppedRules,
+            $formattingWarnings,
+            $formattingDroppedTokens,
+            $hasNewFormattingRules,
+        ] = $this->resolveFormattingRules(
+            response: $response,
+            viewContext: $viewContext,
+            baseState: $baseState,
+            config: $config,
+            aiConfig: $aiConfig,
+            visibleColumns: $columnMeta['visible_columns'],
+            builder: $builder,
+            request: $request,
+            ambiguities: $ambiguities,
+        );
+
+        foreach ($formattingWarnings as $fWarn) {
+            $warnings[] = $fWarn;
+        }
+
+        foreach ($formattingDroppedTokens as $fDrop) {
+            $droppedFields[] = $fDrop;
+        }
+
+        if ($hasNewFormattingRules && $formattingRules !== null) {
+            $uiPatch = new AiSavedViewUiPatch(
+                visibleColumns: $uiPatch->visibleColumns,
+                columnOrder: $uiPatch->columnOrder,
+                pinnedLeft: $uiPatch->pinnedLeft,
+                pinnedRight: $uiPatch->pinnedRight,
+                columnWidths: $uiPatch->columnWidths,
+                columnsMode: $uiPatch->columnsMode,
+                formattingRules: $formattingRules,
+            );
+        }
+
         $droppedFields = array_values(array_unique($droppedFields));
 
         if ($operation === 'update' && $migratedTarget !== null) {
@@ -270,14 +313,14 @@ final class AiSavedViewProposalValidator
                 || $isPinned !== $migratedTarget->isPinned
                 || $isLocked !== $migratedTarget->isLocked;
 
-            if ($statePatch === [] && $uiPatch->isEmpty() && ! $metadataChanged) {
+            if ($statePatch === [] && $uiPatch->isEmpty() && ! $metadataChanged && ! $hasNewFormattingRules) {
                 throw AiProposalException::emptyProposal($ambiguities, $droppedFields);
             }
         } elseif ($convertedFromUpdate) {
-            if ($statePatch === [] && $uiPatch->isEmpty() && $droppedFields !== [] && ! $aiProvidedName) {
+            if ($statePatch === [] && $uiPatch->isEmpty() && $droppedFields !== [] && ! $aiProvidedName && ! $hasNewFormattingRules) {
                 throw AiProposalException::emptyProposal($ambiguities, $droppedFields);
             }
-        } elseif ($statePatch === [] && $uiPatch->isEmpty() && ! $aiProvidedName) {
+        } elseif ($statePatch === [] && $uiPatch->isEmpty() && ! $aiProvidedName && ! $hasNewFormattingRules) {
             throw AiProposalException::emptyProposal($ambiguities, $droppedFields);
         }
 
@@ -287,6 +330,7 @@ final class AiSavedViewProposalValidator
             statePatch: $statePatch,
             uiPatch: $uiPatch,
             columnMeta: $columnMeta,
+            config: $config,
         );
 
         $candidateView = new SavedViewData(
@@ -349,6 +393,10 @@ final class AiSavedViewProposalValidator
             warnings: array_values(array_unique($warnings)),
             cached: $cached,
             usage: $response->usage,
+            formattingRules: $hasNewFormattingRules ? ($formattingRules ?? []) : [],
+            formattingMergeMode: $formattingMergeMode,
+            formattingChips: $formattingChips,
+            formattingDroppedRules: $formattingDroppedRules,
         );
     }
 
@@ -772,6 +820,7 @@ final class AiSavedViewProposalValidator
         array $statePatch,
         AiSavedViewUiPatch $uiPatch,
         array $columnMeta,
+        ?TableConfig $config = null,
     ): array {
         $activeFilters = [];
         $rawFilters = is_array($validatedQueryState['filters'] ?? null) ? $validatedQueryState['filters'] : [];
@@ -889,7 +938,222 @@ final class AiSavedViewProposalValidator
             $candidate['columns'] = $mergedColumns;
         }
 
+        if ($uiPatch->formattingRules !== null) {
+            $candidate['formatting_rules'] = $uiPatch->formattingRules;
+        } elseif ($config !== null
+            && $config->allowsConditionalFormatting()
+            && isset($baseState['formatting_rules'])
+            && is_array($baseState['formatting_rules'])
+        ) {
+            $candidate['formatting_rules'] = $baseState['formatting_rules'];
+        }
+
         return $candidate;
+    }
+
+    /**
+     * @param  array<string, mixed>  $baseState
+     * @param  list<Column<mixed>>  $visibleColumns
+     * @param  list<string>  $ambiguities
+     * @return array{
+     *     0: list<array<string, mixed>>|null,
+     *     1: string,
+     *     2: list<array{type: string, key: string, label: string, value_label: string}>,
+     *     3: list<array{index: int, name: ?string, reason: string}>,
+     *     4: list<string>,
+     *     5: list<string>,
+     *     6: bool,
+     * }
+     */
+    private function resolveFormattingRules(
+        AiSavedViewDriverResponse $response,
+        AiSavedViewContext $viewContext,
+        array $baseState,
+        TableConfig $config,
+        AiConfig $aiConfig,
+        array $visibleColumns,
+        TableBuilder $builder,
+        Request $request,
+        array &$ambiguities,
+    ): array {
+        $rawMerge = $response->formattingMergeMode ?? $viewContext->formattingMergeMode;
+        $mergeMode = strtolower(trim($rawMerge)) === 'replace' ? 'replace' : 'merge';
+
+        if (! $viewContext->allowFormattingRules || $response->formattingRules === []) {
+            return [null, $mergeMode, [], [], [], [], false];
+        }
+
+        $bridge = $this->formattingBridge ?? new ConditionalFormattingBridge;
+        $sanitizer = $bridge->resolveRuleSanitizer();
+
+        if (! $bridge->isFeaturePresent() || $sanitizer === null) {
+            return [null, $mergeMode, [], [], [], [], false];
+        }
+
+        $formattingValidator = $this->formattingValidator ?? new AiFormattingProposalValidator($sanitizer, $bridge);
+
+        $targets = TableQueryEngine::resolveSensitiveColumnTargets($builder);
+        $sensitiveKeys = $targets['keys'];
+        $sensitiveAttributes = $targets['attributes'];
+        $excludedColumns = array_flip($aiConfig->getExcludedColumns());
+
+        $eligibleColumns = [];
+        foreach ($visibleColumns as $column) {
+            if ($column->getComponent() instanceof MaskedTextCell) {
+                continue;
+            }
+
+            if (method_exists($column, 'isConditionallyFormattable') && ! $column->isConditionallyFormattable()) {
+                continue;
+            }
+
+            $colKey = $column->getKey();
+
+            if (isset($sensitiveKeys[$colKey])
+                || isset($excludedColumns[$colKey])
+                || TableQueryEngine::matchesSensitiveTarget($colKey, $sensitiveAttributes)
+                || TableQueryEngine::matchesSensitiveTarget($column->getAttribute(), $sensitiveAttributes)
+                || ($column->getJsonPath() !== null && TableQueryEngine::matchesSensitiveTarget($column->getJsonPath(), $sensitiveAttributes))
+            ) {
+                continue;
+            }
+
+            $eligibleColumns[$colKey] = true;
+        }
+
+        $allowedFieldKeys = [];
+        $fieldResolver = $bridge->resolveFieldResolver();
+
+        if ($fieldResolver !== null) {
+            foreach ($fieldResolver->resolve($visibleColumns, $builder, $request) as $rawField) {
+                if (is_array($rawField) && is_string($rawField['key'] ?? null) && isset($eligibleColumns[$rawField['key']])) {
+                    $allowedFieldKeys[$rawField['key']] = true;
+                }
+            }
+        } else {
+            $allowedFieldKeys = $eligibleColumns;
+        }
+
+        $rawBaseRules = $baseState['formatting_rules'] ?? [];
+        $sanitizedExistingBase = is_array($rawBaseRules)
+            ? $sanitizer->sanitizeForRead($rawBaseRules, $config, $visibleColumns, $builder)
+            : [];
+        $baseRules = $mergeMode === 'merge' ? $sanitizedExistingBase : [];
+
+        $effectiveMaxRules = max(
+            1,
+            $viewContext->formattingMaxRules > 0
+                ? $viewContext->formattingMaxRules
+                : $bridge->getFormattingMaxRules($config),
+        );
+
+        $sanitized = $formattingValidator->sanitizeRuleList(
+            rawRules: $response->formattingRules,
+            baseRules: $baseRules,
+            sanitizer: $sanitizer,
+            config: $config,
+            visibleColumns: $visibleColumns,
+            builder: $builder,
+            allowedFieldKeys: $allowedFieldKeys,
+            sensitiveKeys: $sensitiveKeys,
+            sensitiveAttributes: $sensitiveAttributes,
+            excludedColumns: $excludedColumns,
+            maxRules: $effectiveMaxRules,
+            maxAccept: max(0, $effectiveMaxRules - count($baseRules)),
+            idPrefix: 'tb_ai_fmt_',
+            forceFreshId: true,
+            tokenPrefix: 'formatting_rules.',
+            ambiguities: $ambiguities,
+        );
+
+        $droppedRules = $sanitized['dropped_rules'];
+        $droppedTokens = $sanitized['dropped_tokens'];
+        $acceptedEntries = $sanitized['accepted_entries'];
+        $warnings = [];
+
+        if ($acceptedEntries === []) {
+            $warnings[] = (string) trans('tabula::tabula.ai.saved_view_formatting.invalid_subset_warning');
+            $kept = $sanitizedExistingBase !== [] ? $sanitizedExistingBase : null;
+
+            return [$kept, $mergeMode, [], $droppedRules, $warnings, $droppedTokens, false];
+        }
+
+        $combined = [...$baseRules, ...array_column($acceptedEntries, 'rule')];
+
+        foreach ($combined as $priority => &$rule) {
+            $rule['priority'] = $priority;
+        }
+        unset($rule);
+
+        $validatedCombined = null;
+
+        try {
+            $validatedCombined = $sanitizer->validateOrFail($combined, $config, $visibleColumns, $builder);
+        } catch (ValidationException) {
+            $survivingNew = [];
+
+            foreach ($acceptedEntries as $entry) {
+                $probe = [...$baseRules, ...$survivingNew, $entry['rule']];
+
+                foreach ($probe as $priority => &$probeRule) {
+                    $probeRule['priority'] = $priority;
+                }
+                unset($probeRule);
+
+                try {
+                    $validatedProbe = $sanitizer->validateOrFail($probe, $config, $visibleColumns, $builder);
+                    $survivingNew = array_slice($validatedProbe, count($baseRules));
+                } catch (ValidationException $e) {
+                    $reason = $formattingValidator->classifyValidationException($e);
+                    $droppedRules[] = ['index' => $entry['index'], 'name' => $entry['name'], 'reason' => $reason];
+                    $droppedTokens[] = "formatting_rules.{$entry['index']}:{$reason}";
+                }
+            }
+
+            if ($survivingNew === []) {
+                $warnings[] = (string) trans('tabula::tabula.ai.saved_view_formatting.invalid_subset_warning');
+                $kept = $sanitizedExistingBase !== [] ? $sanitizedExistingBase : null;
+
+                return [$kept, $mergeMode, [], $droppedRules, $warnings, $droppedTokens, false];
+            }
+
+            $recombined = [...$baseRules, ...$survivingNew];
+
+            foreach ($recombined as $priority => &$rule) {
+                $rule['priority'] = $priority;
+            }
+            unset($rule);
+
+            $validatedCombined = $sanitizer->validateOrFail($recombined, $config, $visibleColumns, $builder);
+        }
+
+        if ($droppedRules !== []) {
+            $warnings[] = (string) trans('tabula::tabula.ai.saved_view_formatting.invalid_subset_warning');
+        }
+
+        $ruleCount = count($validatedCombined);
+        $chipLabel = (string) trans('tabula::tabula.ai.saved_view_formatting.chip_label');
+        $chips = [[
+            'type' => 'formatting_rules',
+            'key' => 'formatting_rules',
+            'label' => $chipLabel,
+            'value_label' => $ruleCount === 1
+                ? (string) trans('tabula::tabula.ai.saved_view_formatting.rule_count_singular')
+                : (string) trans('tabula::tabula.ai.saved_view_formatting.rule_count_plural', ['count' => $ruleCount]),
+        ]];
+
+        if ($ruleCount <= 5) {
+            foreach ($validatedCombined as $rule) {
+                $chips[] = [
+                    'type' => 'formatting_rule',
+                    'key' => (string) ($rule['id'] ?? ''),
+                    'label' => $chipLabel,
+                    'value_label' => (string) ($rule['name'] ?? ''),
+                ];
+            }
+        }
+
+        return [$validatedCombined, $mergeMode, $chips, $droppedRules, $warnings, $droppedTokens, true];
     }
 
     /**

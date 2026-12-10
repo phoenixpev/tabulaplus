@@ -8,6 +8,7 @@ use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
+use Tabula\Ai\DTO\AiCompoundProposal;
 use Tabula\Ai\DTO\AiFormattingDriverResponse;
 use Tabula\Ai\DTO\AiFormattingProposal;
 use Tabula\Ai\DTO\AiFormattingSchema;
@@ -81,114 +82,31 @@ final readonly class AiFormattingProposalValidator
             }
         }
 
-        $usedRuleIds = [];
-
-        if ($effectiveMergeMode === 'merge') {
-            foreach ($sanitizedExistingRules as $existingRule) {
-                $existingId = $existingRule['id'] ?? null;
-
-                if (is_string($existingId) && $existingId !== '') {
-                    $usedRuleIds[$existingId] = true;
-                }
-            }
-        }
-
+        $baseRules = $effectiveMergeMode === 'merge' ? $sanitizedExistingRules : [];
         $ambiguities = $this->sanitizeAmbiguities($response->ambiguities);
-        $droppedRules = [];
-        $droppedFieldTokens = [];
-        $acceptedRules = [];
-        $capacityNoticeAdded = false;
 
-        foreach ($response->proposedRules as $index => $rawRule) {
-            $ruleIndex = (int) $index;
+        $sanitized = $this->sanitizeRuleList(
+            rawRules: $response->proposedRules,
+            baseRules: $baseRules,
+            sanitizer: $sanitizer,
+            config: $config,
+            visibleColumns: $visibleColumns,
+            builder: $builder,
+            allowedFieldKeys: $allowedFieldKeys,
+            sensitiveKeys: $sensitiveKeys,
+            sensitiveAttributes: $sensitiveAttributes,
+            excludedColumns: $excludedColumns,
+            maxRules: $schema->maxRules,
+            maxAccept: $maxAccept,
+            idPrefix: 'ai_',
+            forceFreshId: false,
+            tokenPrefix: 'rule_',
+            ambiguities: $ambiguities,
+        );
 
-            if (! is_array($rawRule)) {
-                $droppedRules[] = ['index' => $ruleIndex, 'name' => null, 'reason' => 'invalid_structure'];
-                $droppedFieldTokens[] = "rule_{$ruleIndex}:invalid_structure";
-
-                continue;
-            }
-
-            $safeName = is_scalar($rawRule['name'] ?? null)
-                ? self::sanitizeText((string) $rawRule['name'], 80)
-                : '';
-            $diagnosticName = $safeName !== '' ? $safeName : null;
-
-            if (self::hasPrototypePollutionKeys($rawRule)) {
-                $droppedRules[] = ['index' => $ruleIndex, 'name' => $diagnosticName, 'reason' => 'invalid_structure'];
-                $droppedFieldTokens[] = "rule_{$ruleIndex}:invalid_structure";
-
-                continue;
-            }
-
-            $rawScope = is_string($rawRule['scope'] ?? null)
-                ? strtolower(trim($rawRule['scope']))
-                : 'cell';
-
-            $condition = $rawRule['condition'] ?? null;
-
-            if (! is_array($condition) || ! is_array($condition['rules'] ?? null)) {
-                $droppedRules[] = ['index' => $ruleIndex, 'name' => $diagnosticName, 'reason' => 'invalid_structure'];
-                $droppedFieldTokens[] = "rule_{$ruleIndex}:invalid_structure";
-
-                continue;
-            }
-
-            if ($this->ruleReferencesDisallowedField(
-                rule: $rawRule,
-                scope: $rawScope,
-                allowedFieldKeys: $allowedFieldKeys,
-                sensitiveKeys: $sensitiveKeys,
-                sensitiveAttributes: $sensitiveAttributes,
-                excludedColumns: $excludedColumns,
-            )) {
-                $droppedRules[] = ['index' => $ruleIndex, 'name' => $diagnosticName, 'reason' => 'disallowed_field'];
-                $droppedFieldTokens[] = "rule_{$ruleIndex}:disallowed_field";
-
-                continue;
-            }
-
-            if (! is_array($rawRule['style'] ?? null)) {
-                $droppedRules[] = ['index' => $ruleIndex, 'name' => $diagnosticName, 'reason' => 'disallowed_style'];
-                $droppedFieldTokens[] = "rule_{$ruleIndex}:disallowed_style";
-
-                continue;
-            }
-
-            $candidate = $this->normalizeRule($rawRule, $usedRuleIds);
-
-            try {
-                $validatedSingle = $sanitizer->validateOrFail([$candidate], $config, $visibleColumns, $builder);
-            } catch (ValidationException $e) {
-                $reason = $this->classifyValidationException($e);
-                $droppedRules[] = ['index' => $ruleIndex, 'name' => $diagnosticName, 'reason' => $reason];
-                $droppedFieldTokens[] = "rule_{$ruleIndex}:{$reason}";
-
-                continue;
-            }
-
-            $validatedRule = $validatedSingle[0] ?? $candidate;
-
-            if (count($acceptedRules) >= $maxAccept) {
-                $droppedRules[] = ['index' => $ruleIndex, 'name' => $diagnosticName, 'reason' => 'capacity_exceeded'];
-                $droppedFieldTokens[] = "rule_{$ruleIndex}:capacity_exceeded";
-
-                if (! $capacityNoticeAdded) {
-                    $ambiguities[] = "Some proposed rules were omitted because the table rule capacity ({$schema->maxRules}) was reached.";
-                    $capacityNoticeAdded = true;
-                }
-
-                continue;
-            }
-
-            $acceptedId = $validatedRule['id'] ?? null;
-
-            if (is_string($acceptedId) && $acceptedId !== '') {
-                $usedRuleIds[$acceptedId] = true;
-            }
-
-            $acceptedRules[] = $validatedRule;
-        }
+        $droppedRules = $sanitized['dropped_rules'];
+        $droppedFieldTokens = $sanitized['dropped_tokens'];
+        $acceptedRules = array_column($sanitized['accepted_entries'], 'rule');
 
         if ($acceptedRules === []) {
             throw AiProposalException::emptyProposal(
@@ -230,7 +148,163 @@ final readonly class AiFormattingProposalValidator
             droppedRules: $droppedRules,
             cached: $cached,
             usage: $response->usage,
+            transient: $aiConfig->allowsTransientHighlights(),
+            maxTransientRules: min(AiCompoundProposal::MAX_TRANSIENT_RULES, $schema->maxRules),
         );
+    }
+
+    /**
+     * @param  array<mixed>  $rawRules
+     * @param  list<array<string, mixed>>  $baseRules
+     * @param  array<string, true>  $allowedFieldKeys
+     * @param  array<string, true>  $sensitiveKeys
+     * @param  array<string, true>  $sensitiveAttributes
+     * @param  array<string, int>  $excludedColumns
+     * @param  list<Column<mixed>>  $visibleColumns
+     * @param  list<string>  $ambiguities
+     * @return array{
+     *     accepted_entries: list<array{index: int, name: ?string, rule: array<string, mixed>}>,
+     *     dropped_rules: list<array{index: int, name: ?string, reason: string}>,
+     *     dropped_tokens: list<string>,
+     * }
+     */
+    public function sanitizeRuleList(
+        array $rawRules,
+        array $baseRules,
+        AiFormattingRuleSanitizer $sanitizer,
+        TableConfig $config,
+        array $visibleColumns,
+        TableBuilder $builder,
+        array $allowedFieldKeys,
+        array $sensitiveKeys,
+        array $sensitiveAttributes,
+        array $excludedColumns,
+        int $maxRules,
+        int $maxAccept,
+        string $idPrefix,
+        bool $forceFreshId,
+        string $tokenPrefix,
+        array &$ambiguities,
+    ): array {
+        $usedRuleIds = [];
+
+        foreach ($baseRules as $existingRule) {
+            $existingId = $existingRule['id'] ?? null;
+
+            if (is_string($existingId) && $existingId !== '') {
+                $usedRuleIds[$existingId] = true;
+            }
+        }
+
+        $droppedRules = [];
+        $droppedTokens = [];
+        $acceptedEntries = [];
+        $capacityNoticeAdded = false;
+
+        foreach ($rawRules as $rawKey => $rawRule) {
+            $ruleIndex = is_int($rawKey) ? $rawKey : count($droppedRules) + count($acceptedEntries);
+
+            if (AiQueryProposalValidator::isPrototypePollutionKey($rawKey) || ! is_array($rawRule)) {
+                $droppedRules[] = ['index' => $ruleIndex, 'name' => null, 'reason' => 'invalid_structure'];
+                $droppedTokens[] = "{$tokenPrefix}{$ruleIndex}:invalid_structure";
+
+                continue;
+            }
+
+            $safeName = is_scalar($rawRule['name'] ?? null)
+                ? self::sanitizeText((string) $rawRule['name'], 80)
+                : '';
+            $diagnosticName = $safeName !== '' ? $safeName : null;
+
+            if (self::hasPrototypePollutionKeys($rawRule)) {
+                $droppedRules[] = ['index' => $ruleIndex, 'name' => $diagnosticName, 'reason' => 'invalid_structure'];
+                $droppedTokens[] = "{$tokenPrefix}{$ruleIndex}:invalid_structure";
+
+                continue;
+            }
+
+            $rawScope = is_string($rawRule['scope'] ?? null)
+                ? strtolower(trim($rawRule['scope']))
+                : 'cell';
+            $condition = $rawRule['condition'] ?? null;
+
+            if (! is_array($condition) || ! is_array($condition['rules'] ?? null)) {
+                $droppedRules[] = ['index' => $ruleIndex, 'name' => $diagnosticName, 'reason' => 'invalid_structure'];
+                $droppedTokens[] = "{$tokenPrefix}{$ruleIndex}:invalid_structure";
+
+                continue;
+            }
+
+            if ($this->ruleReferencesDisallowedField(
+                rule: $rawRule,
+                scope: $rawScope,
+                allowedFieldKeys: $allowedFieldKeys,
+                sensitiveKeys: $sensitiveKeys,
+                sensitiveAttributes: $sensitiveAttributes,
+                excludedColumns: $excludedColumns,
+            )) {
+                $droppedRules[] = ['index' => $ruleIndex, 'name' => $diagnosticName, 'reason' => 'disallowed_field'];
+                $droppedTokens[] = "{$tokenPrefix}{$ruleIndex}:disallowed_field";
+
+                continue;
+            }
+
+            if (! is_array($rawRule['style'] ?? null)) {
+                $droppedRules[] = ['index' => $ruleIndex, 'name' => $diagnosticName, 'reason' => 'disallowed_style'];
+                $droppedTokens[] = "{$tokenPrefix}{$ruleIndex}:disallowed_style";
+
+                continue;
+            }
+
+            $candidate = $this->normalizeRule(
+                rule: $rawRule,
+                usedRuleIds: $usedRuleIds,
+                idPrefix: $idPrefix,
+                forceFreshId: $forceFreshId,
+            );
+
+            try {
+                $validatedSingle = $sanitizer->validateOrFail([$candidate], $config, $visibleColumns, $builder);
+            } catch (ValidationException $e) {
+                $reason = $this->classifyValidationException($e);
+                $droppedRules[] = ['index' => $ruleIndex, 'name' => $diagnosticName, 'reason' => $reason];
+                $droppedTokens[] = "{$tokenPrefix}{$ruleIndex}:{$reason}";
+
+                continue;
+            }
+
+            $validatedRule = $validatedSingle[0] ?? $candidate;
+
+            if (count($acceptedEntries) >= $maxAccept) {
+                $droppedRules[] = ['index' => $ruleIndex, 'name' => $diagnosticName, 'reason' => 'capacity_exceeded'];
+                $droppedTokens[] = "{$tokenPrefix}{$ruleIndex}:capacity_exceeded";
+
+                if (! $capacityNoticeAdded) {
+                    $ambiguities[] = "Some proposed rules were omitted because the table rule capacity ({$maxRules}) was reached.";
+                    $capacityNoticeAdded = true;
+                }
+
+                continue;
+            }
+
+            $acceptedId = $validatedRule['id'] ?? null;
+
+            if (is_string($acceptedId) && $acceptedId !== '') {
+                $usedRuleIds[$acceptedId] = true;
+            }
+
+            $acceptedEntries[] = [
+                'index' => $ruleIndex,
+                'name' => $diagnosticName,
+                'rule' => $validatedRule,
+            ];
+        }
+
+        return [
+            'accepted_entries' => $acceptedEntries,
+            'dropped_rules' => $droppedRules,
+            'dropped_tokens' => $droppedTokens,
+        ];
     }
 
     /**
@@ -274,7 +348,7 @@ final readonly class AiFormattingProposalValidator
      * @param  array<string, true>  $sensitiveAttributes
      * @param  array<string, int>  $excludedColumns
      */
-    private function ruleReferencesDisallowedField(
+    public function ruleReferencesDisallowedField(
         array $rule,
         string $scope,
         array $allowedFieldKeys,
@@ -409,14 +483,18 @@ final readonly class AiFormattingProposalValidator
      * @param  array<string, true>  $usedRuleIds
      * @return array<string, mixed>
      */
-    private function normalizeRule(array $rule, array &$usedRuleIds): array
-    {
+    public function normalizeRule(
+        array $rule,
+        array &$usedRuleIds,
+        string $idPrefix = 'ai_',
+        bool $forceFreshId = false,
+    ): array {
         $rawId = $rule['id'] ?? null;
-        $id = is_string($rawId) ? trim($rawId) : '';
+        $id = $forceFreshId ? '' : (is_string($rawId) ? trim($rawId) : '');
 
         if ($id === '' || preg_match('/^[a-zA-Z0-9_-]{1,64}$/', $id) !== 1 || isset($usedRuleIds[$id])) {
             do {
-                $id = 'ai_'.(string) Str::ulid();
+                $id = $idPrefix.(string) Str::ulid();
             } while (isset($usedRuleIds[$id]));
         }
 
@@ -542,7 +620,7 @@ final readonly class AiFormattingProposalValidator
         return $style;
     }
 
-    private function classifyValidationException(ValidationException $exception): string
+    public function classifyValidationException(ValidationException $exception): string
     {
         $errors = $exception->errors();
 

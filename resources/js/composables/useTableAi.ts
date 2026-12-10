@@ -15,7 +15,12 @@ import {
     mergeColumnOrder,
     sanitizeWrapModes,
 } from '../utils/columnPreferences'
+import {
+    mergeFormattingRulesForDraft,
+    stripTransientFormattingRule,
+} from '../utils/formattingRules'
 import { isPlainRecord } from '../utils/guards'
+import { parseNumericPx } from '../utils/layout'
 import {
     cleanFilterMap,
     cloneQueryState,
@@ -35,6 +40,7 @@ import type {
     AiBriefSnapshot,
     AiBudgetExceededInfo,
     AiChartSnapshot,
+    AiCompoundStatus,
     AiConversationTurnEntry,
     AiFormattingStatus,
     AiQueryStatus,
@@ -44,6 +50,7 @@ import type {
     CompareModalOpenOptions,
     ComposedAiChartEntry,
     LastAppliedAiCompare,
+    LastAppliedAiCompound,
     RowDrillDownAppliedSummary,
     RowDrillDownUndoSnapshot,
     RowPinningUndoSnapshot,
@@ -82,6 +89,9 @@ import type {
     AiClarificationPrompt,
     AiClarificationStateOverride,
     AiCompareRowsPreviewRow,
+    AiCompoundProposalResponse,
+    AiCompoundRequestPayload,
+    AiCompoundSectionKey,
     AiConversationTurnWire,
     AiDiagnosticActionScope,
     AiDiagnosticLookupClause,
@@ -586,6 +596,7 @@ function filterEnabledUiPatch(
         if (rawPatch.density !== undefined) filtered.density = rawPatch.density
         if (rawPatch.wrap !== undefined) filtered.wrap = rawPatch.wrap
         if (rawPatch.column_wrap !== undefined) filtered.column_wrap = rawPatch.column_wrap
+        if (rawPatch.column_widths !== undefined) filtered.column_widths = rawPatch.column_widths
         if (rawPatch.reset_layout !== undefined) filtered.reset_layout = rawPatch.reset_layout
     }
     return filtered
@@ -607,6 +618,9 @@ function capturePreviousUiSnapshot(
             start: [...(currentUiSnapshot.columnPinning?.start ?? [])],
             end: [...(currentUiSnapshot.columnPinning?.end ?? [])],
         }
+    }
+    if (nextUiSnapshot.columnWidths !== undefined) {
+        prev.columnWidths = { ...(currentUiSnapshot.columnWidths ?? {}) }
     }
     if (nextUiSnapshot.density !== undefined) {
         prev.density = currentUiSnapshot.density
@@ -683,7 +697,8 @@ export function buildAppliedUiSnapshot(
         caps.column_ordering ||
         caps.column_pinning ||
         caps.density_toggle ||
-        caps.wrap_toggle !== false
+        caps.wrap_toggle !== false ||
+        Boolean(caps.ai_column_resize)
 
     const activeResetLayout =
         hasAnyLayoutCap &&
@@ -777,6 +792,23 @@ export function buildAppliedUiSnapshot(
         }
     }
 
+    const activeWidths: Array<[string, number]> = []
+    if (caps.ai_column_resize && isPlainRecord(uiPatch.column_widths) && !excluded.has('columns_widths:columns.widths')) {
+        for (const [key, width] of Object.entries(uiPatch.column_widths)) {
+            const col = colByKey.get(key)
+            if (
+                isSafePreferenceKey(key) &&
+                col !== undefined &&
+                col.resizable !== false &&
+                typeof width === 'number' &&
+                Number.isFinite(width) &&
+                width > 0
+            ) {
+                activeWidths.push([key, width])
+            }
+        }
+    }
+
     const hasVisibilityOp = Boolean(
         matchedColumnSet ||
             activeVisibleColumns.length > 0 ||
@@ -790,6 +822,7 @@ export function buildAppliedUiSnapshot(
     const hasDensityOp = activeDensity !== undefined
     const hasWrapOp = activeWrap !== undefined
     const hasColumnWrapOp = activeColumnWrap.length > 0
+    const hasWidthsOp = activeWidths.length > 0
 
     if (
         !activeResetLayout &&
@@ -798,7 +831,8 @@ export function buildAppliedUiSnapshot(
         !hasPinningOp &&
         !hasDensityOp &&
         !hasWrapOp &&
-        !hasColumnWrapOp
+        !hasColumnWrapOp &&
+        !hasWidthsOp
     ) {
         return null
     }
@@ -828,6 +862,10 @@ export function buildAppliedUiSnapshot(
         activeResetLayout && caps.wrap_toggle !== false
             ? {}
             : { ...(currentSnapshot.columnWrapModes ?? {}) }
+    const nextColumnWidths: Record<string, number> =
+        activeResetLayout && caps.ai_column_resize
+            ? {}
+            : { ...(currentSnapshot.columnWidths ?? {}) }
 
     let mutatedVisibility = false
     let mutatedOrder = activeResetLayout && caps.column_ordering
@@ -835,6 +873,7 @@ export function buildAppliedUiSnapshot(
     let mutatedDensity = activeResetLayout && caps.density_toggle
     let mutatedWrapMode = activeResetLayout && caps.wrap_toggle !== false
     let mutatedColumnWrapModes = activeResetLayout && caps.wrap_toggle !== false
+    let mutatedWidths = Boolean(activeResetLayout && caps.ai_column_resize)
 
     const nextVisibility: ColumnVisibilityState = {}
     if (hasVisibilityOp) {
@@ -954,6 +993,16 @@ export function buildAppliedUiSnapshot(
         mutatedColumnWrapModes = true
     }
 
+    if (activeWidths.length > 0) {
+        for (const [key, width] of activeWidths) {
+            const col = colByKey.get(key)!
+            const min = parseNumericPx(col.min_width) ?? 40
+            const max = parseNumericPx(col.max_width) ?? 1200
+            nextColumnWidths[key] = Math.min(Math.max(width, min), Math.max(min, max))
+        }
+        mutatedWidths = true
+    }
+
     const result: AiUiSnapshot = {}
     if (mutatedVisibility) {
         result.columnVisibility = nextVisibility
@@ -972,6 +1021,9 @@ export function buildAppliedUiSnapshot(
     }
     if (mutatedColumnWrapModes) {
         result.columnWrapModes = nextColumnWrapModes
+    }
+    if (mutatedWidths) {
+        result.columnWidths = nextColumnWidths
     }
 
     return Object.keys(result).length > 0 ? result : null
@@ -1196,6 +1248,9 @@ function cloneSavedViewState(state: SavedViewStateSchema): SavedViewStateSchema 
         ...(state.columns !== undefined
             ? { columns: cloneSavedViewColumns(state.columns) }
             : {}),
+        ...(state.formatting_rules !== undefined
+            ? { formatting_rules: state.formatting_rules.map(stripTransientFormattingRule) }
+            : {}),
     }
 }
 
@@ -1401,6 +1456,23 @@ function buildEffectiveSavedViewState(
 
     if (next.columns && Object.keys(next.columns).length === 0) {
         delete next.columns
+    }
+
+    if (excluded.has('formatting_rules:formatting_rules')) {
+        if (baseState.formatting_rules !== undefined) {
+            next.formatting_rules = baseState.formatting_rules.map(stripTransientFormattingRule)
+        } else {
+            delete next.formatting_rules
+        }
+    } else if (
+        next.formatting_rules !== undefined &&
+        (proposal.formatting_chips ?? []).some(
+            (chip) => chip.type === 'formatting_rule' && excluded.has(buildProposalChipKey(chip)),
+        )
+    ) {
+        next.formatting_rules = next.formatting_rules
+            .filter((rule) => !excluded.has(`formatting_rule:${rule.id}`))
+            .map((rule, index) => ({ ...rule, priority: index }))
     }
 
     return next
@@ -2084,12 +2156,23 @@ export function useTableAi<
     const intentRouteError = shallowRef<string | null>(null)
     const intentRoutePartialFailures = shallowRef<readonly AiRoutedPartialFailure[]>([])
 
+    const compoundProposal = shallowRef<AiCompoundProposalResponse<TCells> | null>(null)
+    const compoundStatus = ref<AiCompoundStatus>('idle')
+    const compoundError = shallowRef<string | null>(null)
+    const compoundSectionIncluded = shallowRef<Record<AiCompoundSectionKey, boolean>>({
+        query: true,
+        formatting: true,
+        saved_view: true,
+    })
+    const lastAppliedCompound = shallowRef<LastAppliedAiCompound | null>(null)
+
     let lastProposalMergeMode: 'merge' | 'replace' | null = null
     let lastFormattingMergeMode: 'merge' | 'replace' | null = null
     let lastSubmittedPrompt = ''
     let turnSeq = 0
     let hasNonTurnAppliedSnapshot = false
     let queryController: AbortController | null = null
+    let compoundController: AbortController | null = null
     let previewController: AbortController | null = null
     let summaryController: AbortController | null = null
     let importController: AbortController | null = null
@@ -2112,6 +2195,7 @@ export function useTableAi<
     let promptMutationController: AbortController | null = null
     let savedViewBaseStateSnapshot: SavedViewStateSchema | null = null
     let querySeq = 0
+    let compoundSeq = 0
     let previewSeq = 0
     let summarySeq = 0
     let importSeq = 0
@@ -2182,7 +2266,8 @@ export function useTableAi<
             caps.column_ordering ||
             caps.column_pinning ||
             caps.density_toggle ||
-            caps.wrap_toggle !== false
+            caps.wrap_toggle !== false ||
+            Boolean(caps.ai_column_resize && caps.column_resizing)
         return Boolean(
             canQuery.value &&
                 s.ai?.column_layout &&
@@ -2895,6 +2980,16 @@ export function useTableAi<
         )
     })
 
+    const canCompoundProposals = computed<boolean>(() =>
+        Boolean(
+            options.schema.value.capabilities.ai_compound_proposals &&
+                options.endpoints.value.ai_compound &&
+                ((canQuery.value && canSubmitWithIntent('auto')) ||
+                    canFormatRules.value ||
+                    canSavedViews.value),
+        ),
+    )
+
     const currentSchemaSignature = computed<string>(() => {
         if (options.schemaHash) {
             return options.schemaHash.value
@@ -3074,6 +3169,14 @@ export function useTableAi<
         }
     }
 
+    function abortCompoundRequest(): void {
+        compoundSeq++
+        if (compoundController !== null) {
+            compoundController.abort()
+            compoundController = null
+        }
+    }
+
     function abortPreviewRequest(): void {
         previewSeq++
         if (previewController !== null) {
@@ -3114,9 +3217,22 @@ export function useTableAi<
             previousRowDrillDownSnapshot.value !== null ||
             previousChartSnapshot.value !== null ||
             lastAppliedCompare.value !== null ||
+            lastAppliedCompound.value !== null ||
             (canMultiTurn.value && conversationHistory.value.length > 0)
         )
     }
+
+    const canUndoLastAiQuery = computed<boolean>(() =>
+        Boolean(
+            lastAppliedCompound.value !== null ||
+                previousStateSnapshot.value !== null ||
+                previousUiSnapshot.value !== null ||
+                previousRowPinningSnapshot.value !== null ||
+                previousRowDrillDownSnapshot.value !== null ||
+                previousChartSnapshot.value !== null ||
+                (canMultiTurn.value && conversationHistory.value.length > 0),
+        ),
+    )
 
     function abortActionProposeRequest(): void {
         actionProposeSeq++
@@ -3538,11 +3654,11 @@ export function useTableAi<
         }
     }
 
-    function buildQueryUiState(): AiQueryUiStatePayload | undefined {
-        if (!(canColumnVisibility.value || canColumnLayout.value) || !options.getUiSnapshot) {
-            return undefined
-        }
-        const currentUi = options.getUiSnapshot()
+    function buildUiStateFromSnapshot(
+        currentUi: AiUiSnapshot,
+        includeVisibility: boolean,
+        includeLayout: boolean,
+    ): AiQueryUiStatePayload {
         const s = options.schema.value
         const caps = s.capabilities
         const safeColumns = s.columns.filter((c) => isSafePreferenceKey(c.key))
@@ -3550,7 +3666,7 @@ export function useTableAi<
         const allowedKeys = new Set(colByKey.keys())
         const uiState: AiQueryUiStatePayload = {}
 
-        if (canColumnVisibility.value) {
+        if (includeVisibility) {
             const visibility: Record<string, boolean> = {}
             for (const col of safeColumns) {
                 const val = currentUi.columnVisibility?.[col.key]
@@ -3559,7 +3675,7 @@ export function useTableAi<
             uiState.column_visibility = visibility
         }
 
-        if (canColumnLayout.value) {
+        if (includeLayout) {
             if (caps.column_ordering && currentUi.columnOrder !== undefined) {
                 uiState.column_order = dedupeValidKeys(currentUi.columnOrder, colByKey)
             }
@@ -3598,56 +3714,51 @@ export function useTableAi<
                     )
                 }
             }
+            if (caps.ai_column_resize && caps.column_resizing && currentUi.columnWidths) {
+                const widths: Record<string, number> = {}
+                for (const [key, width] of Object.entries(currentUi.columnWidths)) {
+                    const col = colByKey.get(key)
+                    if (
+                        isSafePreferenceKey(key) &&
+                        col !== undefined &&
+                        col.resizable !== false &&
+                        typeof width === 'number' &&
+                        Number.isFinite(width) &&
+                        width > 0
+                    ) {
+                        widths[key] = width
+                    }
+                }
+                if (Object.keys(widths).length > 0) {
+                    uiState.column_widths = widths
+                }
+            }
         }
 
+        return uiState
+    }
+
+    function buildQueryUiState(): AiQueryUiStatePayload | undefined {
+        if (!(canColumnVisibility.value || canColumnLayout.value) || !options.getUiSnapshot) {
+            return undefined
+        }
+        const uiState = buildUiStateFromSnapshot(
+            options.getUiSnapshot(),
+            canColumnVisibility.value,
+            canColumnLayout.value,
+        )
         return Object.keys(uiState).length > 0 ? uiState : undefined
     }
 
-    async function submitAiQueryInternal(
-        rawPrompt: string,
-        requestOptions:
-            | {
-                  mergeMode?: 'merge' | 'replace' | undefined
-                  intent?: AiQueryIntent | undefined
-                  responseLocale?: string | null | undefined
-                  stateOverride?: AiClarificationStateOverride | undefined
-              }
-            | undefined,
-        preserveChosenClarifications: boolean,
-    ): Promise<AiQueryProposalResponse<TCells> | null> {
-        prompt.value = rawPrompt
-        const trimmed = rawPrompt.trim()
-        const endpoint = options.endpoints.value.ai_query
-        if (trimmed === '' || !canSubmitWithIntent(requestOptions?.intent) || !endpoint) {
-            return null
-        }
-
-        abortQueryRequest()
-        abortPreviewRequest()
-        const seq = querySeq
-        const controller = new AbortController()
-        queryController = controller
-
-        const mergeMode =
-            requestOptions?.mergeMode ?? options.schema.value.ai?.merge_mode ?? 'merge'
-        lastProposalMergeMode = mergeMode
-        lastSubmittedPrompt = trimmed
-
-        queryStatus.value = 'loading'
-        queryError.value = null
-        queryErrorDetail.value = null
-        queryBudgetExceeded.value = null
-        excludedChipKeys.value = new Set()
-        if (!preserveChosenClarifications) {
-            chosenClarificationOptionIds.value = new Set()
-        }
-        excludedPinRowKeys.value = new Set()
-        excludedCompareRowKeys.value = new Set()
-        compareDifferencesOnly.value = false
-        chartPreviewOverride.value = null
-        chartPreviewStatus.value = 'idle'
-        stagedChartFilters.value = {}
-
+    function buildAiQueryRequestBody(
+        trimmed: string,
+        mergeMode: 'merge' | 'replace',
+        requestOptions?: {
+            intent?: AiQueryIntent | undefined
+            responseLocale?: string | null | undefined
+            stateOverride?: AiClarificationStateOverride | undefined
+        },
+    ): AiQueryRequestPayload {
         let pinnedRowsPayload: AiPinnedRowsInput | undefined
         if (canPinRows.value && options.getRowPinning) {
             const currentPins = options.getRowPinning()
@@ -3706,6 +3817,57 @@ export function useTableAi<
                 : {}),
             ...(uiState !== undefined ? { ui_state: uiState } : {}),
         }
+
+        return body
+    }
+
+    async function submitAiQueryInternal(
+        rawPrompt: string,
+        requestOptions:
+            | {
+                  mergeMode?: 'merge' | 'replace' | undefined
+                  intent?: AiQueryIntent | undefined
+                  responseLocale?: string | null | undefined
+                  stateOverride?: AiClarificationStateOverride | undefined
+              }
+            | undefined,
+        preserveChosenClarifications: boolean,
+    ): Promise<AiQueryProposalResponse<TCells> | null> {
+        prompt.value = rawPrompt
+        const trimmed = rawPrompt.trim()
+        const endpoint = options.endpoints.value.ai_query
+        if (trimmed === '' || !canSubmitWithIntent(requestOptions?.intent) || !endpoint) {
+            return null
+        }
+
+        abortQueryRequest()
+        abortPreviewRequest()
+        options.setEphemeralFormattingRules?.([])
+        const seq = querySeq
+        const controller = new AbortController()
+        queryController = controller
+
+        const mergeMode =
+            requestOptions?.mergeMode ?? options.schema.value.ai?.merge_mode ?? 'merge'
+        lastProposalMergeMode = mergeMode
+        lastSubmittedPrompt = trimmed
+
+        queryStatus.value = 'loading'
+        queryError.value = null
+        queryErrorDetail.value = null
+        queryBudgetExceeded.value = null
+        excludedChipKeys.value = new Set()
+        if (!preserveChosenClarifications) {
+            chosenClarificationOptionIds.value = new Set()
+        }
+        excludedPinRowKeys.value = new Set()
+        excludedCompareRowKeys.value = new Set()
+        compareDifferencesOnly.value = false
+        chartPreviewOverride.value = null
+        chartPreviewStatus.value = 'idle'
+        stagedChartFilters.value = {}
+
+        const body = buildAiQueryRequestBody(trimmed, mergeMode, requestOptions)
 
         return executeAiQueryRequest(endpoint, body, mergeMode, seq, controller)
     }
@@ -3766,6 +3928,288 @@ export function useTableAi<
             chosenClarificationOptionIds.value = rolledBack
         }
         return result
+    }
+
+    async function submitAiCompound(
+        rawPrompt: string,
+        requestOptions?: {
+            mergeMode?: 'merge' | 'replace' | undefined
+            formattingMergeMode?: 'merge' | 'replace' | undefined
+            sections?: AiCompoundSectionKey[] | undefined
+            responseLocale?: string | null | undefined
+        },
+    ): Promise<AiCompoundProposalResponse<TCells> | null> {
+        prompt.value = rawPrompt
+        const trimmed = rawPrompt.trim()
+        const endpoint = options.endpoints.value.ai_compound
+        if (trimmed === '' || !canCompoundProposals.value || !endpoint) {
+            return null
+        }
+
+        abortCompoundRequest()
+        abortQueryRequest()
+        abortPreviewRequest()
+        options.setEphemeralFormattingRules?.([])
+
+        const seq = compoundSeq
+        const controller = new AbortController()
+        compoundController = controller
+
+        const mergeMode =
+            requestOptions?.mergeMode ?? options.schema.value.ai?.merge_mode ?? 'merge'
+        lastProposalMergeMode = mergeMode
+        lastSubmittedPrompt = trimmed
+
+        compoundStatus.value = 'loading'
+        compoundError.value = null
+        compoundProposal.value = null
+        compoundSectionIncluded.value = { query: true, formatting: true, saved_view: true }
+        excludedChipKeys.value = new Set()
+        excludedPinRowKeys.value = new Set()
+        excludedCompareRowKeys.value = new Set()
+        compareDifferencesOnly.value = false
+        chartPreviewOverride.value = null
+        chartPreviewStatus.value = 'idle'
+        stagedChartFilters.value = {}
+
+        const baseBody = buildAiQueryRequestBody(trimmed, mergeMode, {
+            responseLocale: requestOptions?.responseLocale,
+        })
+
+        const includesSavedView = Boolean(
+            requestOptions?.sections?.includes('saved_view') && canSavedViews.value,
+        )
+        let savedViewUiState: AiCompoundRequestPayload['ui_state'] | undefined
+        if (includesSavedView) {
+            const currentViewColumns = options.getCurrentViewState?.().columns
+            if (currentViewColumns !== undefined) {
+                savedViewUiState = {
+                    ...(baseBody.ui_state ?? {}),
+                    columns: cloneSavedViewColumns(currentViewColumns),
+                }
+            } else if (options.getUiSnapshot) {
+                const fallbackUiState = buildUiStateFromSnapshot(
+                    options.getUiSnapshot(),
+                    Boolean(options.schema.value.capabilities.column_visibility),
+                    true,
+                )
+                const mergedUiState: AiCompoundRequestPayload['ui_state'] = {
+                    ...fallbackUiState,
+                    ...(baseBody.ui_state ?? {}),
+                }
+                if (Object.keys(mergedUiState).length > 0) {
+                    savedViewUiState = mergedUiState
+                }
+            }
+        }
+        const activeViewId = includesSavedView
+            ? options.getActiveViewId
+                ? options.getActiveViewId()
+                : (options.queryState.value.view ?? null)
+            : undefined
+        const allViews = includesSavedView ? (options.getViews?.() ?? []) : []
+        const clientViews: AiSavedViewClientViewSummary[] | undefined =
+            includesSavedView && options.schema.value.preference_driver === 'client'
+                ? allViews
+                      .filter((view) => !view.is_preset)
+                      .slice(0, 50)
+                      .map((view) => ({
+                          id: view.id,
+                          name: view.name,
+                          group: view.group,
+                      }))
+                : undefined
+
+        const body: AiCompoundRequestPayload = {
+            ...baseBody,
+            ...(savedViewUiState !== undefined ? { ui_state: savedViewUiState } : {}),
+            ...(requestOptions?.sections !== undefined
+                ? { sections: requestOptions.sections }
+                : {}),
+            ...(requestOptions?.formattingMergeMode !== undefined
+                ? { formatting_merge_mode: requestOptions.formattingMergeMode }
+                : {}),
+            ...(includesSavedView ? { active_view_id: activeViewId } : {}),
+            ...(clientViews !== undefined ? { client_views: clientViews } : {}),
+        }
+
+        try {
+            const response = await options.httpClient.request<
+                | { compound_proposal: AiCompoundProposalResponse<TCells> }
+                | AiCompoundProposalResponse<TCells>
+            >({
+                url: endpoint,
+                method: 'POST',
+                body,
+                signal: controller.signal,
+            })
+
+            if (seq !== compoundSeq || controller.signal.aborted) {
+                return null
+            }
+
+            compoundController = null
+            const rawData = response.data
+            const data =
+                rawData !== null &&
+                typeof rawData === 'object' &&
+                'compound_proposal' in rawData &&
+                rawData.compound_proposal !== undefined
+                    ? rawData.compound_proposal
+                    : (rawData as AiCompoundProposalResponse<TCells>)
+
+            compoundProposal.value = data
+            compoundError.value = null
+            compoundSectionIncluded.value = { query: true, formatting: true, saved_view: true }
+            compoundStatus.value = 'proposal'
+            return data
+        } catch (err) {
+            if (isAbortError(err) || seq !== compoundSeq || controller.signal.aborted) {
+                return null
+            }
+
+            compoundController = null
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const failure = resolveAiFailure(err, 'ai.compound.proposal_empty')
+            compoundProposal.value = null
+            compoundError.value = failure.primaryMessage
+            compoundStatus.value = 'error'
+            options.onError?.(errObj)
+            return null
+        }
+    }
+
+    function toggleCompoundSection(section: AiCompoundSectionKey): void {
+        compoundSectionIncluded.value = {
+            ...compoundSectionIncluded.value,
+            [section]: !compoundSectionIncluded.value[section],
+        }
+    }
+
+    function stageCompoundSavedViewSection(section: AiSavedViewProposalResponse): boolean {
+        const sourceViewId = section.target_view_id ?? section.duplicate_source_view_id
+        const matchedView = sourceViewId
+            ? (options.getViews?.() ?? []).find((view) => view.id === sourceViewId)
+            : undefined
+        savedViewBaseStateSnapshot = matchedView
+            ? cloneSavedViewState(matchedView.state)
+            : (options.getCurrentViewState?.() ?? null)
+        savedViewProposal.value = section
+        savedViewDraft.value = {
+            name: section.name,
+            group: section.group ?? '',
+            is_default: section.is_default,
+            is_pinned: section.is_pinned,
+            is_shared: section.permissions.can_share ? section.is_shared : false,
+            is_locked:
+                section.permissions.can_share &&
+                section.permissions.can_lock &&
+                section.is_shared
+                    ? section.is_locked
+                    : false,
+            apply_after_save: true,
+        }
+        excludedSavedViewChipKeys.value = new Set()
+        savedViewError.value = null
+        savedViewErrorDetail.value = null
+        savedViewStatus.value = 'proposal'
+        return true
+    }
+
+    async function applyAiCompoundProposal(): Promise<void> {
+        const compound = compoundProposal.value
+        if (!compound) {
+            return
+        }
+
+        const included = { ...compoundSectionIncluded.value }
+        const querySection = included.query ? compound.sections.query : null
+        const formattingSection = included.formatting ? compound.sections.formatting : null
+        const savedViewSection = included.saved_view ? compound.sections.saved_view : null
+
+        if (querySection === null && formattingSection === null && savedViewSection === null) {
+            return
+        }
+
+        // 1. query (reuses FEAT-09/25/32 apply path, including ui_patch + chart + snapshots)
+        if (querySection !== null) {
+            proposal.value = querySection
+            await applyAiProposal()
+        }
+
+        // 2. formatting: ephemeral bucket when transient, otherwise FEAT-16 draft preview
+        let transientApplied = false
+        if (formattingSection !== null) {
+            if (formattingSection.transient === true && options.setEphemeralFormattingRules) {
+                options.setEphemeralFormattingRules(
+                    formattingSection.proposed_rules.map((rule) => ({
+                        ...rule,
+                        transient: true as const,
+                    })),
+                )
+                transientApplied = true
+            } else {
+                formattingProposal.value = formattingSection
+                excludedFormattingRuleIds.value = new Set()
+                lastFormattingMergeMode = formattingSection.merge_mode ?? 'merge'
+                formattingStatus.value = 'preview'
+                options.setDraftFormattingRules?.(formattingPreviewRules.value)
+            }
+        }
+
+        // 3. saved view is staged only; confirm persists through the existing modal
+        let stagedSavedView = false
+        if (savedViewSection !== null) {
+            stagedSavedView = stageCompoundSavedViewSection(savedViewSection)
+        }
+
+        lastAppliedCompound.value = {
+            proposalId: compound.proposal_id,
+            included,
+            transientApplied,
+            stagedSavedView,
+        }
+        if (compound.explanation) {
+            lastAppliedExplanation.value = compound.explanation
+        } else if (querySection === null) {
+            lastAppliedExplanation.value =
+                formattingSection?.explanation ?? savedViewSection?.explanation ?? null
+        }
+        queryStatus.value = 'applied'
+        compoundStatus.value = 'applied'
+        compoundProposal.value = null
+        compoundSectionIncluded.value = { query: true, formatting: true, saved_view: true }
+    }
+
+    function discardAiCompoundProposal(): void {
+        abortCompoundRequest()
+        compoundProposal.value = null
+        compoundError.value = null
+        compoundSectionIncluded.value = { query: true, formatting: true, saved_view: true }
+        if (lastAppliedCompound.value?.transientApplied) {
+            options.setEphemeralFormattingRules?.([])
+        }
+        compoundStatus.value = lastAppliedCompound.value !== null ? 'applied' : 'idle'
+    }
+
+    async function saveCompoundFormattingSection(): Promise<boolean> {
+        const section = compoundProposal.value?.sections.formatting ?? null
+        if (!section) {
+            return false
+        }
+        formattingProposal.value = section
+        excludedFormattingRuleIds.value = new Set()
+        lastFormattingMergeMode = section.merge_mode ?? 'merge'
+        formattingStatus.value = 'preview'
+        const saved = await saveAiFormattingProposal()
+        if (saved) {
+            options.setEphemeralFormattingRules?.([])
+            compoundSectionIncluded.value = {
+                ...compoundSectionIncluded.value,
+                formatting: false,
+            }
+        }
+        return saved
     }
 
     async function resolveChartForState(
@@ -4437,6 +4881,30 @@ export function useTableAi<
     }
 
     function undoLastAiQuery(): void {
+        const compound = lastAppliedCompound.value
+        if (compound !== null) {
+            if (compound.transientApplied) {
+                options.setEphemeralFormattingRules?.([])
+            }
+            if (compound.stagedSavedView) {
+                discardAiSavedViewProposal()
+            }
+            lastAppliedCompound.value = null
+
+            // Formatting-only compound: nothing else was applied, so do not step back a
+            // conversation turn or restore a query snapshot that was never taken.
+            if (!compound.included.query) {
+                if (options.clearEphemeralFormattingRules) {
+                    options.clearEphemeralFormattingRules()
+                }
+                compoundStatus.value = 'idle'
+                lastAppliedExplanation.value = null
+                clearProposalUiState(hasAppliedUndoSnapshot() ? 'applied' : 'idle')
+                return
+            }
+            compoundStatus.value = 'idle'
+        }
+
         if (!hasNonTurnAppliedSnapshot && canMultiTurn.value && conversationHistory.value.length > 0) {
             const uiSnapshot = previousUiSnapshot.value
             const pinSnapshot = previousRowPinningSnapshot.value
@@ -4504,6 +4972,9 @@ export function useTableAi<
             if (uiSnapshot.columnWrapModes !== undefined) {
                 restoredUi.columnWrapModes = { ...uiSnapshot.columnWrapModes }
             }
+            if (uiSnapshot.columnWidths !== undefined) {
+                restoredUi.columnWidths = { ...uiSnapshot.columnWidths }
+            }
         }
 
         hasNonTurnAppliedSnapshot = false
@@ -4556,6 +5027,8 @@ export function useTableAi<
         applySeq++
         abortPreviewRequest()
         abortQueryRequest()
+        abortCompoundRequest()
+        options.setEphemeralFormattingRules?.([])
         const initialSnapshot =
             resetOptions?.restoreInitialState === true
                 ? (conversationHistory.value[0]?.previous_state ?? previousStateSnapshot.value)
@@ -4563,6 +5036,11 @@ export function useTableAi<
 
         hasNonTurnAppliedSnapshot = false
         conversationHistory.value = []
+        compoundProposal.value = null
+        compoundStatus.value = 'idle'
+        compoundError.value = null
+        compoundSectionIncluded.value = { query: true, formatting: true, saved_view: true }
+        lastAppliedCompound.value = null
         previousStateSnapshot.value = null
         previousUiSnapshot.value = null
         previousRowPinningSnapshot.value = null
@@ -5580,6 +6058,7 @@ export function useTableAi<
             lastFormattingExplanation.value = null
         }
         options.setDraftFormattingRules?.(null)
+        options.setEphemeralFormattingRules?.([])
     }
 
     function resetFormattingState(): void {
@@ -5611,7 +6090,13 @@ export function useTableAi<
         formattingError.value = null
         formattingErrorDetail.value = null
         formattingStatus.value = 'preview'
-        options.setDraftFormattingRules?.(formattingPreviewRules.value)
+        if (data.transient === true && options.setEphemeralFormattingRules) {
+            options.setDraftFormattingRules?.(null)
+            options.setEphemeralFormattingRules(data.proposed_rules)
+        } else {
+            options.setEphemeralFormattingRules?.([])
+            options.setDraftFormattingRules?.(formattingPreviewRules.value)
+        }
         return true
     }
 
@@ -5695,8 +6180,16 @@ export function useTableAi<
         }
         excludedFormattingRuleIds.value = next
         resetFormattingImpactRecount()
-        if (formattingProposal.value !== null) {
-            options.setDraftFormattingRules?.(formattingPreviewRules.value)
+        const currentProposal = formattingProposal.value
+        if (currentProposal !== null) {
+            if (currentProposal.transient === true && options.setEphemeralFormattingRules) {
+                const included = currentProposal.proposed_rules.filter(
+                    (rule) => !next.has(rule.id),
+                )
+                options.setEphemeralFormattingRules(included)
+            } else {
+                options.setDraftFormattingRules?.(formattingPreviewRules.value)
+            }
         }
     }
 
@@ -5765,7 +6258,7 @@ export function useTableAi<
         }
 
         const committedSnapshot = cloneFormattingRules(options.getFormattingRules?.() ?? [])
-        const rulesToSave = cloneFormattingRules(formattingPreviewRules.value)
+        const rulesToSave = formattingPreviewRules.value.map(stripTransientFormattingRule)
         const priorUndoSnapshot = previousFormattingRulesSnapshot.value
         const priorSavedProposalId = lastSavedFormattingProposalId.value
         const epoch = formattingEpoch
@@ -5790,6 +6283,7 @@ export function useTableAi<
             formattingProposal.value = null
             excludedFormattingRuleIds.value = new Set()
             options.setDraftFormattingRules?.(null)
+            options.setEphemeralFormattingRules?.([])
             formattingError.value = null
             formattingErrorDetail.value = null
             formattingStatus.value = 'saved'
@@ -5805,6 +6299,65 @@ export function useTableAi<
             formattingError.value = primaryMessage
             formattingErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
             formattingStatus.value = 'preview'
+            options.onError?.(errObj)
+            return false
+        }
+    }
+
+    async function promoteTransientFormattingRules(
+        rulesToPromote?: readonly ConditionalFormattingRule[],
+    ): Promise<boolean> {
+        if (!options.saveFormattingRules || !canFormatRules.value) {
+            return false
+        }
+
+        if (formattingProposal.value !== null && formattingProposal.value.transient === true) {
+            return saveAiFormattingProposal()
+        }
+
+        const sourceRules =
+            rulesToPromote ?? options.getEphemeralFormattingRules?.() ?? []
+        if (sourceRules.length === 0) {
+            return false
+        }
+
+        const committedSnapshot = cloneFormattingRules(options.getFormattingRules?.() ?? [])
+        const mergeMode = options.schema.value.ai?.formatting_merge_mode ?? 'merge'
+        const maxRules = options.schema.value.conditional_formatting?.max_rules ?? 20
+        const nextRules = mergeFormattingRulesForDraft({
+            existingRules: committedSnapshot,
+            incomingRules: sourceRules,
+            mergeMode,
+            maxRules,
+        })
+
+        const priorUndoSnapshot = previousFormattingRulesSnapshot.value
+        const epoch = formattingEpoch
+        formattingStatus.value = 'saving'
+        formattingError.value = null
+        formattingErrorDetail.value = null
+
+        try {
+            await options.saveFormattingRules(nextRules)
+            if (epoch !== formattingEpoch) {
+                return false
+            }
+            previousFormattingRulesSnapshot.value = committedSnapshot
+            options.setEphemeralFormattingRules?.([])
+            formattingError.value = null
+            formattingErrorDetail.value = null
+            formattingStatus.value = 'saved'
+            return true
+        } catch (err) {
+            if (epoch !== formattingEpoch) {
+                return false
+            }
+            previousFormattingRulesSnapshot.value = priorUndoSnapshot
+            const errObj = err instanceof Error ? err : new Error(String(err))
+            const primaryMessage = formatAiError(err, 'ai.formatting.proposal_empty')
+            formattingError.value = primaryMessage
+            formattingErrorDetail.value = formatAiErrorDetail(err, primaryMessage)
+            formattingStatus.value = 'idle'
             options.onError?.(errObj)
             return false
         }
@@ -6837,6 +7390,7 @@ export function useTableAi<
 
     function cancelAiRequests(): void {
         abortQueryRequest()
+        abortCompoundRequest()
         abortPreviewRequest()
         abortAllChartResolves()
         abortSummaryRequest()
@@ -6870,6 +7424,14 @@ export function useTableAi<
                 proposal.value !== null
                     ? 'proposal'
                     : hasAppliedUndoSnapshot()
+                      ? 'applied'
+                      : 'idle'
+        }
+        if (compoundStatus.value === 'loading') {
+            compoundStatus.value =
+                compoundProposal.value !== null
+                    ? 'proposal'
+                    : lastAppliedCompound.value !== null
                       ? 'applied'
                       : 'idle'
         }
@@ -7750,6 +8312,7 @@ export function useTableAi<
         formattingImpactRecount: formattingImpactRecount as Readonly<Ref<AiProposalImpactPreview | null>>,
         impactPreviewStatus: impactPreviewStatus as Readonly<Ref<'idle' | 'loading' | 'ready' | 'error'>>,
         recountFormattingImpact,
+        canCompoundProposals,
         canInvestigateOutliers,
         canWhatIfSimulation,
         linkedTargetTables,
@@ -7900,6 +8463,14 @@ export function useTableAi<
         whatIfResult: whatIfResult as Readonly<Ref<AiWhatIfSimulationResponse | null>>,
         whatIfError: whatIfError as Readonly<Ref<string | null>>,
         whatIfErrorDetail: whatIfErrorDetail as Readonly<Ref<string | null>>,
+        compoundProposal: compoundProposal as Readonly<Ref<AiCompoundProposalResponse<TCells> | null>>,
+        compoundStatus: compoundStatus as Readonly<Ref<AiCompoundStatus>>,
+        compoundError: compoundError as Readonly<Ref<string | null>>,
+        compoundSectionIncluded: compoundSectionIncluded as Readonly<
+            Ref<Record<AiCompoundSectionKey, boolean>>
+        >,
+        lastAppliedCompound: lastAppliedCompound as Readonly<Ref<LastAppliedAiCompound | null>>,
+        canUndoLastAiQuery,
         setPrompt,
         submitAiQuery,
         resolveClarification,
@@ -7985,12 +8556,21 @@ export function useTableAi<
         updatePromptTemplate,
         deletePromptTemplate,
         sendAiFeedback,
+        submitAiCompound,
+        toggleCompoundSection,
+        applyAiCompoundProposal,
+        discardAiCompoundProposal,
+        saveCompoundFormattingSection,
+        stageCompoundSavedViewSection,
+        promoteTransientFormattingRules,
         cancelAiRequests,
     }
 }
 
 export {
+    buildEffectiveSavedViewState,
     buildProposalChipKey,
+    cloneSavedViewState,
     countExtractedQuickCreateFields,
     extractNonDefaultQuickCreateValues,
     getIncludedCompareRows,

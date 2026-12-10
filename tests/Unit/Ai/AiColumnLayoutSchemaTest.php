@@ -73,6 +73,7 @@ final class AiColumnLayoutSchemaTest extends TestCase
             'pinning' => false,
             'density' => false,
             'wrap' => false,
+            'resize' => false,
         ], $disabledSchema->columnLayoutCapabilities);
         $this->assertSame([], $disabledSchema->orderableColumns);
         $this->assertSame([], $disabledSchema->pinnableColumns);
@@ -141,6 +142,7 @@ final class AiColumnLayoutSchemaTest extends TestCase
             'pinning' => true,
             'density' => true,
             'wrap' => true,
+            'resize' => true,
         ], $noOrderSchema->columnLayoutCapabilities);
         $this->assertSame([], $noOrderSchema->orderableColumns);
         $noOrderUiProps = $noOrderSchema->toOutputJsonSchema()['properties']['ui_patch']['properties'];
@@ -184,12 +186,13 @@ final class AiColumnLayoutSchemaTest extends TestCase
             $this->assertArrayNotHasKey('wrap', $col);
         }
 
-        // 5. All four disabled -> columnLayoutEnabled resolves false, ui_patch omitted completely.
+        // 5. All five disabled -> columnLayoutEnabled resolves false, ui_patch omitted completely.
         $allOffConfig = $table->resolveConfig()
             ->allowColumnOrdering(false)
             ->allowColumnPinning(false)
             ->allowDensityToggle(false)
-            ->allowWrapToggle(false);
+            ->allowWrapToggle(false)
+            ->allowColumnResizing(false);
         $allOffSchema = $sanitizer->buildSchema($table, $allOffConfig, $aiConfig, Request::create('/orders'));
         $this->assertFalse($allOffSchema->columnLayoutEnabled);
         $this->assertArrayNotHasKey('ui_patch', $allOffSchema->toOutputJsonSchema()['properties']);

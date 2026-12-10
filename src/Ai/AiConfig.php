@@ -102,6 +102,10 @@ class AiConfig
 
     protected bool $chartComposer = false;
 
+    protected bool $compoundProposals = false;
+
+    protected bool $transientHighlights = false;
+
     protected bool $voiceInput = false;
 
     protected bool $voiceAutoSubmitToPreview = false;
@@ -198,6 +202,8 @@ class AiConfig
     protected bool|Closure|null $authorizeValueHints = null;
 
     protected bool|Closure|null $authorizeClarificationChips = null;
+
+    protected bool|Closure|null $authorizeCompoundProposals = null;
 
     /** @var list<ChartType> */
     protected array $chartTypes = [
@@ -996,6 +1002,20 @@ class AiConfig
         return $this;
     }
 
+    public function compoundProposals(bool $enabled = true): static
+    {
+        $this->compoundProposals = $enabled;
+
+        return $this;
+    }
+
+    public function transientHighlights(bool $enabled = true): static
+    {
+        $this->transientHighlights = $enabled;
+
+        return $this;
+    }
+
     public function copyableBrief(
         bool $enabled = true,
         bool $defaultIncludeSnapshot = false,
@@ -1217,6 +1237,13 @@ class AiConfig
     public function authorizeChartComposer(bool|Closure $callback): static
     {
         $this->authorizeChartComposer = $callback;
+
+        return $this;
+    }
+
+    public function authorizeCompoundProposals(bool|Closure $callback): static
+    {
+        $this->authorizeCompoundProposals = $callback;
 
         return $this;
     }
@@ -2499,6 +2526,16 @@ class AiConfig
         return $this->chartComposer;
     }
 
+    public function allowsCompoundProposals(): bool
+    {
+        return $this->compoundProposals;
+    }
+
+    public function allowsTransientHighlights(): bool
+    {
+        return $this->transientHighlights;
+    }
+
     /**
      * @return list<ChartType>
      */
@@ -2668,6 +2705,7 @@ class AiConfig
             'value_hints' => $this->valueHints,
             'clarification_chips' => $this->clarificationChips,
             'dry_run_preview' => $this->dryRunPreview,
+            'compound_proposals' => $this->compoundProposals,
             default => false,
         };
     }
@@ -3166,6 +3204,7 @@ class AiConfig
             'unit_grounding' => $this->authorizeUnitGrounding,
             'value_hints' => $this->authorizeValueHints,
             'clarification_chips' => $this->authorizeClarificationChips,
+            'compound_proposals' => $this->authorizeCompoundProposals,
             default => null,
         };
     }

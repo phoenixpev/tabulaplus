@@ -26,6 +26,8 @@ final readonly class AiFormattingProposal
         public bool $cached,
         public ?AiTokenUsage $usage = null,
         public ?AiProposalImpactPreview $impactPreview = null,
+        public bool $transient = false,
+        public int $maxTransientRules = AiCompoundProposal::MAX_TRANSIENT_RULES,
     ) {}
 
     public function withCached(bool $cached): self
@@ -42,6 +44,8 @@ final readonly class AiFormattingProposal
             cached: $cached,
             usage: $this->usage,
             impactPreview: $this->impactPreview,
+            transient: $this->transient,
+            maxTransientRules: $this->maxTransientRules,
         );
     }
 
@@ -59,6 +63,8 @@ final readonly class AiFormattingProposal
             cached: $this->cached,
             usage: $this->usage,
             impactPreview: $preview,
+            transient: $this->transient,
+            maxTransientRules: $this->maxTransientRules,
         );
     }
 
@@ -77,6 +83,8 @@ final readonly class AiFormattingProposal
             'ambiguities' => $this->ambiguities,
             'dropped_rules' => $this->droppedRules,
             'cached' => $this->cached,
+            'transient' => $this->transient,
+            'max_transient_rules' => $this->maxTransientRules,
         ];
 
         if ($this->impactPreview !== null) {

@@ -236,3 +236,6 @@ export const TableAiWhatIfDrawer = defineAsyncComponent(
 export const TableAiImpactSummary = defineAsyncComponent(
     () => import('@tabula/components/TableAiImpactSummary.vue'),
 )
+export const TableAiCompoundCard = defineAsyncComponent(
+    () => import('@tabula/components/TableAiCompoundCard.vue'),
+)

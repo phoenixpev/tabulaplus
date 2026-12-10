@@ -109,6 +109,9 @@ export interface TableCapabilities {
     ai_dry_run_preview?: boolean | undefined
     ai_feedback?: boolean | undefined
     ai_intent_routing?: boolean | undefined
+    ai_compound_proposals?: boolean | undefined
+    ai_transient_highlights?: boolean | undefined
+    ai_column_resize?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -908,6 +911,8 @@ export interface TableAiSchema {
     intent_routing?: boolean | undefined
     intent_routing_max_capabilities?: number | undefined
     two_stage_schemas?: boolean | undefined
+    compound_proposals?: boolean | undefined
+    transient_highlights?: boolean | undefined
 }
 export interface TableSchema {
     name: string

@@ -86,6 +86,7 @@ const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
 const drawerRef = useTemplateRef<HTMLElement>('drawerEl')
 const aiToggleRef = useTemplateRef<HTMLButtonElement>('aiToggleEl')
 const aiFormattingPromptId = useId()
+let hadDraftOnOpen = false
 
 const draftRules = shallowRef<ConditionalFormattingRule[]>([])
 const expandedRuleId = shallowRef<string | null>(null)
@@ -244,7 +245,10 @@ function syncDraftToTable(nextRules: ConditionalFormattingRule[]): void {
 }
 
 function restoreOrClearDraftRules(): void {
-    if (props.table.ai?.formattingStatus.value === 'preview') {
+    if (
+        props.table.ai?.formattingStatus.value === 'preview' &&
+        props.table.ai.formattingProposal.value?.transient !== true
+    ) {
         props.table.setDraftFormattingRules(props.table.ai.formattingPreviewRules.value)
         return
     }
@@ -254,7 +258,12 @@ function restoreOrClearDraftRules(): void {
 function initializeSession(): void {
     void props.table.preloadFormattingEvaluator()
     localValidationError.value = null
-    const base = normalizePriorities(cloneRuleList(props.table.effectiveFormattingRules.value))
+    hadDraftOnOpen = props.table.draftFormattingRules.value !== null
+    const base = normalizePriorities(
+        cloneRuleList(
+            props.table.draftFormattingRules.value ?? props.table.formattingRules.value,
+        ),
+    )
 
     const targetCol = props.initialTargetColumn ?? null
     if (
@@ -336,9 +345,11 @@ onScopeDispose(() => {
 
 function onCancel(): void {
     localValidationError.value = null
+    const activeFormattingProposal = props.table.ai?.formattingProposal.value
     if (
-        props.table.ai?.formattingProposal.value !== null &&
-        props.table.ai?.formattingProposal.value !== undefined
+        activeFormattingProposal !== null &&
+        activeFormattingProposal !== undefined &&
+        activeFormattingProposal.transient !== true
     ) {
         props.table.ai.discardAiFormattingProposal()
     } else {
@@ -420,6 +431,8 @@ async function onSave(): Promise<void> {
         if (ok) {
             if (props.table.ai?.formattingStatus.value === 'preview') {
                 props.table.ai.resetFormattingState()
+            } else if (hadDraftOnOpen && props.table.ephemeralFormattingRules.value.length > 0) {
+                props.table.clearEphemeralFormattingRules()
             }
             emit('close')
         }

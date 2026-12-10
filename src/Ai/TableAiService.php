@@ -36,6 +36,7 @@ use Tabula\Ai\DTO\AiChartProposal;
 use Tabula\Ai\DTO\AiClarificationPrompt;
 use Tabula\Ai\DTO\AiCompareRowsRule;
 use Tabula\Ai\DTO\AiCompareRowsSettings;
+use Tabula\Ai\DTO\AiCompoundProposal;
 use Tabula\Ai\DTO\AiConversationTurn;
 use Tabula\Ai\DTO\AiDiagnosticIntentDriverResponse;
 use Tabula\Ai\DTO\AiDiagnosticIntentRequest;
@@ -950,6 +951,20 @@ final class TableAiService
             );
         }
 
+        $formattingSchema = null;
+
+        if ($viewContext->allowFormattingRules && $this->formattingSchemaBuilder !== null) {
+            try {
+                $builtFormatting = $this->formattingSchemaBuilder->build($table, $config, $aiConfig, $request);
+
+                if ($builtFormatting->fields !== []) {
+                    $formattingSchema = $builtFormatting;
+                }
+            } catch (NotFoundHttpException) {
+                $formattingSchema = null;
+            }
+        }
+
         $cacheTtl = $aiConfig->getSavedViewCacheTtlSeconds();
         $cacheRepo = $cacheTtl > 0 ? $this->resolveCacheRepository($aiConfig) : null;
         $cacheKey = $cacheRepo !== null
@@ -965,6 +980,7 @@ final class TableAiService
                 locale: $schema->locale,
                 timezone: $schema->timezone,
                 request: $request,
+                formattingSchemaHash: $formattingSchema?->schemaHash,
             )
             : null;
 
@@ -1016,6 +1032,7 @@ final class TableAiService
             currentUiState: $sanitizedUiState,
             viewContext: $viewContext,
             maxOutputTokens: $aiConfig->getMaxOutputTokens(),
+            formattingSchema: $formattingSchema,
         );
 
         $metered = $this->executeMeteredDriverCall(
@@ -2862,6 +2879,8 @@ final class TableAiService
                     config: $config,
                     visibleColumns: $visibleColumns,
                     builder: $builder,
+                    transient: $aiConfig->allowsTransientHighlights(),
+                    maxTransientRules: min(AiCompoundProposal::MAX_TRANSIENT_RULES, $schema->maxRules),
                 );
 
                 if ($hydrated !== null) {
@@ -4880,6 +4899,32 @@ final class TableAiService
                     $normalized['column_wrap'] = $columnWrap;
                 }
             }
+
+            if (($caps['resize'] ?? false) && is_array($cleaned['column_widths'] ?? null) && ! array_is_list($cleaned['column_widths']) && $exposedKeys !== []) {
+                $columnWidths = [];
+
+                foreach ($cleaned['column_widths'] as $rawColKey => $rawWidth) {
+                    if (! is_string($rawColKey) || self::isPrototypePollutionKey($rawColKey) || ! isset($exposedKeys[$rawColKey])) {
+                        continue;
+                    }
+
+                    if (! (is_int($rawWidth) || (is_float($rawWidth) && is_finite($rawWidth))) || $rawWidth <= 0) {
+                        continue;
+                    }
+
+                    $clamped = max(40.0, min(1200.0, (float) $rawWidth));
+                    $columnWidths[$rawColKey] = floor($clamped) === $clamped ? (int) $clamped : $clamped;
+
+                    if (count($columnWidths) >= $maxCols) {
+                        break;
+                    }
+                }
+
+                if ($columnWidths !== []) {
+                    ksort($columnWidths);
+                    $normalized['column_widths'] = $columnWidths;
+                }
+            }
         }
 
         return $normalized;
@@ -5112,6 +5157,7 @@ final class TableAiService
         string $locale,
         string $timezone,
         Request $request,
+        ?string $formattingSchemaHash = null,
     ): string {
         $stateForHash = $currentState;
         unset($stateForHash['now']);
@@ -5135,6 +5181,10 @@ final class TableAiService
             'timezone' => $timezone,
         ];
 
+        if ($formattingSchemaHash !== null) {
+            $components['formatting_schema_hash'] = $formattingSchemaHash;
+        }
+
         return 'tabula:ai:v1:'.sha1(json_encode($components, JSON_THROW_ON_ERROR));
     }
 
@@ -5150,6 +5200,8 @@ final class TableAiService
         TableConfig $config,
         array $visibleColumns,
         TableBuilder $builder,
+        bool $transient = false,
+        int $maxTransientRules = AiCompoundProposal::MAX_TRANSIENT_RULES,
     ): ?AiFormattingProposal {
         $rawRules = is_array($cachedPayload['proposed_rules'] ?? null)
             ? array_values(array_filter($cachedPayload['proposed_rules'], 'is_array'))
@@ -5196,6 +5248,8 @@ final class TableAiService
             droppedRules: $droppedRules,
             cached: true,
             usage: null,
+            transient: $transient,
+            maxTransientRules: $maxTransientRules,
         );
     }
 
@@ -5768,6 +5822,10 @@ final class TableAiService
             warnings: is_array($cachedPayload['warnings'] ?? null) ? array_values(array_map('strval', $cachedPayload['warnings'])) : [],
             cached: true,
             usage: null,
+            formattingRules: is_array($cachedPayload['formatting_rules'] ?? null) ? array_values(array_filter($cachedPayload['formatting_rules'], 'is_array')) : [],
+            formattingMergeMode: is_string($cachedPayload['formatting_merge_mode'] ?? null) ? $cachedPayload['formatting_merge_mode'] : 'merge',
+            formattingChips: is_array($cachedPayload['formatting_chips'] ?? null) ? array_values($cachedPayload['formatting_chips']) : [],
+            formattingDroppedRules: is_array($cachedPayload['formatting_dropped_rules'] ?? null) ? array_values($cachedPayload['formatting_dropped_rules']) : [],
         );
     }
 

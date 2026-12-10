@@ -116,6 +116,7 @@ final class AiSchemaSanitizer
         private readonly ?AiPrefillSchemaBuilder $prefillSchemaBuilder = null,
         private readonly ?AiUnitGroundingResolver $unitGroundingResolver = null,
         private readonly ?AiValueHintResolver $valueHintResolver = null,
+        private readonly ?ConditionalFormattingBridge $formattingBridge = null,
     ) {}
 
     public static function flushRequestCache(?Request $request = null): void
@@ -240,11 +241,13 @@ final class AiSchemaSanitizer
             'pinning' => $baseLayout && $config->allowsColumnPinning(),
             'density' => $baseLayout && $config->allowsDensityToggle(),
             'wrap' => $baseLayout && $config->allowsWrapToggle(),
+            'resize' => $baseLayout && $config->allowsColumnResizing(),
         ];
         $columnLayoutEnabled = $layoutCapabilities['ordering']
             || $layoutCapabilities['pinning']
             || $layoutCapabilities['density']
-            || $layoutCapabilities['wrap'];
+            || $layoutCapabilities['wrap']
+            || $layoutCapabilities['resize'];
 
         $pinRowsEnabled = $config->allowsRowPinning()
             && $aiConfig->allowsPinRows()
@@ -269,6 +272,7 @@ final class AiSchemaSanitizer
             $layoutCapabilities['pinning'] ? '1' : '0',
             $layoutCapabilities['density'] ? '1' : '0',
             $layoutCapabilities['wrap'] ? '1' : '0',
+            $layoutCapabilities['resize'] ? '1' : '0',
             $pinRowsEnabled ? '1' : '0',
             (string) $maxPinRows,
             $resolvedQueryEnabled ? '1' : '0',
@@ -413,6 +417,18 @@ final class AiSchemaSanitizer
 
                 if ($layoutCapabilities['wrap']) {
                     $entry['wrap'] = $column->getWrap()->value;
+                }
+
+                if ($layoutCapabilities['resize']) {
+                    $entry['resizable'] = $column->isResizable();
+
+                    if ($column->getMinWidth() !== null) {
+                        $entry['min_width'] = $column->getMinWidth();
+                    }
+
+                    if ($column->getMaxWidth() !== null) {
+                        $entry['max_width'] = $column->getMaxWidth();
+                    }
                 }
 
                 if ($isLocked) {
@@ -2103,6 +2119,13 @@ final class AiSchemaSanitizer
             : 0;
         $maxViews = $maxViewsPerUser ?? ContainerConfig::int('tabula.preferences.max_views_per_user_per_table', 25, 1);
 
+        $formattingBridge = $this->formattingBridge ?? new ConditionalFormattingBridge;
+        $formattingEnabled = $formattingBridge->isFeaturePresent()
+            && $aiConfig->allowsConditionalFormatting()
+            && $formattingBridge->allowsConditionalFormatting($config)
+            && $formattingBridge->canManageConditionalFormatting($config, $request)
+            && PolicyResolver::authorizeAi($aiConfig, 'conditional_formatting', $table, $config, $request);
+
         return new AiSavedViewContext(
             activeViewId: $validatedActiveId,
             activeViewState: $activeViewState,
@@ -2117,6 +2140,9 @@ final class AiSchemaSanitizer
             ownedViewsCount: $ownedCount,
             maxViewsPerUser: max(1, $maxViews),
             pinnableColumns: $columnMeta['pinnable_keys'],
+            allowFormattingRules: $formattingEnabled,
+            formattingMaxRules: $formattingEnabled ? $formattingBridge->getFormattingMaxRules($config) : 0,
+            formattingMergeMode: $aiConfig->getFormattingMergeMode(),
         );
     }
 

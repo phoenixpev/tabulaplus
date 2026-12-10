@@ -25,7 +25,7 @@ final readonly class AiTableSchema
      * @param  list<int>  $perPageOptions
      * @param  list<array{key: string, label: string, hidden_by_default: bool}>  $toggleableColumns
      * @param  list<array{key: string, label: string, columns: list<string>}>  $columnSets
-     * @param  array{ordering?: bool, pinning?: bool, density?: bool, wrap?: bool}  $columnLayoutCapabilities
+     * @param  array{ordering?: bool, pinning?: bool, density?: bool, wrap?: bool, resize?: bool}  $columnLayoutCapabilities
      * @param  list<string>  $orderableColumns
      * @param  list<string>  $pinnableColumns
      * @param  list<string>|null  $compareColumns
@@ -108,6 +108,7 @@ final readonly class AiTableSchema
             'pinning' => false,
             'density' => false,
             'wrap' => false,
+            'resize' => false,
         ],
         public array $orderableColumns = [],
         public array $pinnableColumns = [],
@@ -951,7 +952,7 @@ final readonly class AiTableSchema
      *
      * @return array<string, mixed>
      */
-    public function toSavedViewOutputJsonSchema(AiSavedViewContext $context): array
+    public function toSavedViewOutputJsonSchema(AiSavedViewContext $context, ?AiFormattingSchema $formattingSchema = null): array
     {
         $statePatchProps = $this->buildStatePatchProperties(includeDateWindow: false);
 
@@ -1108,6 +1109,20 @@ final readonly class AiTableSchema
             'additionalProperties' => false,
             'properties' => $uiPatchProps === [] ? new stdClass : $uiPatchProps,
         ];
+
+        if ($context->allowFormattingRules && $formattingSchema !== null) {
+            $formattingMax = max(1, $context->formattingMaxRules);
+            $formattingOutput = $formattingSchema->toOutputJsonSchema($formattingMax);
+            $properties['formatting_rules'] = [
+                'type' => ['array', 'null'],
+                'maxItems' => $formattingMax,
+                'items' => $formattingOutput['properties']['proposed_rules']['items'],
+            ];
+            $properties['formatting_merge_mode'] = [
+                'type' => ['string', 'null'],
+                'enum' => ['merge', 'replace', null],
+            ];
+        }
 
         $properties['explanation'] = [
             'type' => 'string',
@@ -1417,6 +1432,39 @@ final readonly class AiTableSchema
             }
         }
 
+        if ($this->columnLayoutCapabilities['resize'] ?? false) {
+            $widthProps = [];
+
+            foreach ($this->columns as $col) {
+                $colKey = is_string($col['key'] ?? null) ? $col['key'] : '';
+
+                if ($colKey === '' || ($col['resizable'] ?? true) === false) {
+                    continue;
+                }
+
+                $parsedMin = self::parseNumericPx($col['min_width'] ?? null);
+                $parsedMax = self::parseNumericPx($col['max_width'] ?? null);
+                $minPx = max(40, $parsedMin ?? 40);
+                $maxPx = min(1200, $parsedMax ?? 1200);
+                $maxPx = max($minPx, $maxPx);
+
+                $widthProps[$colKey] = [
+                    'type' => 'number',
+                    'minimum' => $minPx,
+                    'maximum' => $maxPx,
+                ];
+            }
+
+            if ($widthProps !== []) {
+                $uiPatchProps['column_widths'] = [
+                    'type' => 'object',
+                    'description' => 'Per-column pixel widths keyed by column key. Omit columns the user did not resize.',
+                    'additionalProperties' => false,
+                    'properties' => $widthProps,
+                ];
+            }
+        }
+
         if ($uiPatchProps !== []) {
             $uiPatchProps['reset_layout'] = [
                 'type' => 'boolean',
@@ -1425,6 +1473,31 @@ final readonly class AiTableSchema
         }
 
         return $uiPatchProps;
+    }
+
+    public static function parseNumericPx(mixed $raw): ?int
+    {
+        if (is_int($raw)) {
+            return $raw > 0 ? $raw : null;
+        }
+
+        if (is_float($raw)) {
+            return is_finite($raw) && $raw > 0 ? (int) round($raw) : null;
+        }
+
+        if (! is_string($raw)) {
+            return null;
+        }
+
+        $trimmed = trim($raw);
+
+        if ($trimmed === '' || preg_match('/^(\d+(?:\.\d+)?)(?:px)?$/i', $trimmed, $matches) !== 1) {
+            return null;
+        }
+
+        $parsed = (float) $matches[1];
+
+        return is_finite($parsed) && $parsed > 0 ? (int) round($parsed) : null;
     }
 
     /**

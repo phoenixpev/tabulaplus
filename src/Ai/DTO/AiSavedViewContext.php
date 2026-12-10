@@ -29,6 +29,9 @@ final readonly class AiSavedViewContext
         public int $ownedViewsCount,
         public int $maxViewsPerUser,
         public ?array $pinnableColumns = null,
+        public bool $allowFormattingRules = false,
+        public int $formattingMaxRules = 0,
+        public string $formattingMergeMode = 'merge',
     ) {}
 
     /**
@@ -49,6 +52,9 @@ final readonly class AiSavedViewContext
             'allow_column_resizing' => $this->allowColumnResizing,
             'owned_views_count' => $this->ownedViewsCount,
             'max_views_per_user' => $this->maxViewsPerUser,
+            'allow_formatting_rules' => $this->allowFormattingRules,
+            'formatting_max_rules' => $this->formattingMaxRules,
+            'formatting_merge_mode' => $this->formattingMergeMode,
         ];
     }
 }

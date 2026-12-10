@@ -25,6 +25,7 @@ use Tabula\Ai\AiClarificationResolver;
 use Tabula\Ai\AiCompareRowsProposalValidator;
 use Tabula\Ai\AiCompareRowsResolver;
 use Tabula\Ai\AiCompareRowsSettingsResolver;
+use Tabula\Ai\AiCompoundProposalComposer;
 use Tabula\Ai\AiDiagnosticValueRedactor;
 use Tabula\Ai\AiFormattingProposalValidator;
 use Tabula\Ai\AiFormattingSchemaBuilder;
@@ -456,6 +457,7 @@ final class TabulaServiceProvider extends ServiceProvider
                 prefillSchemaBuilder: $app->make(AiPrefillSchemaBuilder::class),
                 unitGroundingResolver: $app->make(AiUnitGroundingResolver::class),
                 valueHintResolver: $app->make(AiValueHintResolver::class),
+                formattingBridge: $app->make(ConditionalFormattingBridge::class),
             ),
         );
 
@@ -646,6 +648,8 @@ final class TabulaServiceProvider extends ServiceProvider
             static fn (Container $app): AiSavedViewProposalValidator => new AiSavedViewProposalValidator(
                 $app->make(AiQueryProposalValidator::class),
                 $app->make(PreferenceManager::class),
+                $app->make(ConditionalFormattingBridge::class),
+                $app->make(AiFormattingProposalValidator::class),
             ),
         );
 
@@ -825,6 +829,16 @@ final class TabulaServiceProvider extends ServiceProvider
                 aiService: $app->make(TableAiService::class),
                 discoverer: $app->make(TableDiscoverer::class),
                 modelTierResolver: $app->make(AiModelTierResolver::class),
+            ),
+        );
+
+        $this->app->singleton(
+            AiCompoundProposalComposer::class,
+            static fn (Container $app): AiCompoundProposalComposer => new AiCompoundProposalComposer(
+                ai: $app->make(TableAiService::class),
+                formattingBridge: $app->make(ConditionalFormattingBridge::class),
+                formattingSchemaBuilder: $app->make(AiFormattingSchemaBuilder::class),
+                aiManager: $app->make(AiManager::class),
             ),
         );
     }

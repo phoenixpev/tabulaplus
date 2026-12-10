@@ -133,6 +133,7 @@ const UI_CHIP_TYPES = new Set<AiProposedChip['type']>([
     'pin_left',
     'pin_right',
     'unpin_column',
+    'columns_widths',
     'density',
     'wrap',
     'column_wrap',
@@ -591,6 +592,9 @@ const isQueryLoading = computed<boolean>(
         props.table.ai.queryStatus.value === 'loading' ||
         props.table.ai.intentRouteStatus.value === 'loading',
 )
+const isCompoundLoading = computed<boolean>(
+    () => props.table.ai.compoundStatus.value === 'loading',
+)
 const isQuickCreateLoading = computed<boolean>(
     () => props.table.ai.quickCreateStatus.value === 'loading',
 )
@@ -615,7 +619,7 @@ const isNonDiagnosticLoading = computed<boolean>(() => {
     if (isQuickCreateMode.value) {
         return isQuickCreateLoading.value
     }
-    return isQueryLoading.value
+    return isQueryLoading.value || isCompoundLoading.value
 })
 
 const isLoading = computed<boolean>(() => {
@@ -623,7 +627,7 @@ const isLoading = computed<boolean>(() => {
         return isDiagnosticLoading.value || isQueryLoading.value
     }
     if (isQueryMode.value) {
-        return isQueryLoading.value || isDiagnosticLoading.value
+        return isQueryLoading.value || isCompoundLoading.value || isDiagnosticLoading.value
     }
     return isNonDiagnosticLoading.value
 })
@@ -1112,6 +1116,7 @@ function resolveChipIcon(type: AiProposedChip['type']): Component | null {
             return eyeIcon.value
         case 'visible_columns':
         case 'column_set':
+        case 'columns_widths':
         case 'view_option':
             return columnsIcon.value
         case 'column_order':
@@ -2017,6 +2022,10 @@ function hasRouted(
 }
 
 async function submitQueryPrompt(promptToSubmit: string): Promise<void> {
+    if (props.table.ai.canCompoundProposals.value) {
+        void props.table.ai.submitAiCompound(promptToSubmit)
+        return
+    }
     if (canRouteIntents.value) {
         const res = await props.table.ai.submitAiRoutedPrompt(promptToSubmit)
         if (res !== null) {
@@ -2046,7 +2055,12 @@ async function submitQueryPrompt(promptToSubmit: string): Promise<void> {
 
 function onQuery(): void {
     const promptToSubmit = localPrompt.value
-    if (!canSubmitQueryEndpoint.value || isQueryLoading.value || promptToSubmit.trim() === '') {
+    if (
+        !canSubmitQueryEndpoint.value ||
+        isQueryLoading.value ||
+        isCompoundLoading.value ||
+        promptToSubmit.trim() === ''
+    ) {
         return
     }
     if (isVoiceSessionActive()) {
@@ -2385,6 +2399,7 @@ function onClose(): void {
         (isQueryMode.value || isDiagnoseMode.value) &&
         (props.table.ai.queryStatus.value === 'loading' ||
             props.table.ai.intentRouteStatus.value === 'loading')
+    const wasCompoundLoading = props.table.ai.compoundStatus.value === 'loading'
     if (isAnyLoading.value) {
         props.table.ai.cancelAiRequests()
     }
@@ -2395,6 +2410,13 @@ function onClose(): void {
         const proposalId = activeProposal.value?.proposal_id
         props.table.ai.discardAiProposal()
         props.table.ai.sendAiFeedback(proposalId, 'discarded')
+    }
+    if (
+        wasCompoundLoading ||
+        props.table.ai.compoundProposal.value !== null ||
+        props.table.ai.compoundStatus.value === 'error'
+    ) {
+        props.table.ai.discardAiCompoundProposal()
     }
     emit('close')
 }
@@ -3627,15 +3649,7 @@ async function onEscape(): Promise<void> {
                         <span>{{ translate(props.table.schema.value, plugin.t, 'ai.compare_rows_reopen') }}</span>
                     </button>
                     <button
-                        v-if="
-                            props.table.ai.previousStateSnapshot.value !== null ||
-                            props.table.ai.previousUiSnapshot.value !== null ||
-                            props.table.ai.previousRowPinningSnapshot.value !== null ||
-                            props.table.ai.previousRowDrillDownSnapshot.value !== null ||
-                            props.table.ai.previousChartSnapshot.value !== null ||
-                            (props.table.ai.canMultiTurn.value &&
-                                props.table.ai.conversationHistory.value.length > 0)
-                        "
+                        v-if="props.table.ai.canUndoLastAiQuery.value"
                         type="button"
                         data-tabula-ai-undo
                         class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"

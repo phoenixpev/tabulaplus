@@ -775,6 +775,7 @@ final class PolicyResolver
                 'unit_grounding' => 'aiUnitGrounding',
                 'value_hints' => 'aiValueHints',
                 'clarification_chips' => 'aiClarificationChips',
+                'compound_proposals' => 'aiCompoundProposals',
                 default => null,
             };
 

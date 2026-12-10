@@ -12,6 +12,7 @@ use Illuminate\Routing\Router;
 use Illuminate\Support\Str;
 use Tabula\AbstractTable;
 use Tabula\Http\Controllers\TableActionController;
+use Tabula\Http\Controllers\TableAiCompoundController;
 use Tabula\Http\Controllers\TableAiController;
 use Tabula\Http\Controllers\TableEmbedController;
 use Tabula\Http\Controllers\TableExportController;
@@ -259,6 +260,7 @@ final class PendingTableRoute
         $treeChildrenUri = $baseUri === '' ? 'tree/{rowKey}/children' : "{$baseUri}/tree/{rowKey}/children";
         $aiRouteUri = $baseUri === '' ? 'ai/route' : "{$baseUri}/ai/route";
         $aiQueryUri = $baseUri === '' ? 'ai/query' : "{$baseUri}/ai/query";
+        $aiCompoundUri = $baseUri === '' ? 'ai/compound' : "{$baseUri}/ai/compound";
         $aiChartResolveUri = $baseUri === '' ? 'ai/chart-resolve' : "{$baseUri}/ai/chart-resolve";
         $aiSummarizeUri = $baseUri === '' ? 'ai/summarize' : "{$baseUri}/ai/summarize";
         $aiImportAssistUri = $baseUri === '' ? 'ai/import-assist' : "{$baseUri}/ai/import-assist";
@@ -314,6 +316,7 @@ final class PendingTableRoute
             $treeChildrenUri,
             $aiRouteUri,
             $aiQueryUri,
+            $aiCompoundUri,
             $aiChartResolveUri,
             $aiSummarizeUri,
             $aiImportAssistUri,
@@ -482,6 +485,12 @@ final class PendingTableRoute
                 $aiQueryRoute = $this->router->post($aiQueryUri, [TableAiController::class, 'query'])->name('ai.query');
                 $this->applyRouteOptions($aiQueryRoute, 'ai.query', $getThrottle, $aiThrottle);
                 $endpoints['ai.query'] = (string) $aiQueryRoute->getName();
+            }
+
+            if ($enabled['ai.compound']) {
+                $aiCompoundRoute = $this->router->post($aiCompoundUri, [TableAiCompoundController::class, 'compose'])->name('ai.compound');
+                $this->applyRouteOptions($aiCompoundRoute, 'ai.compound', $getThrottle, $aiThrottle);
+                $endpoints['ai.compound'] = (string) $aiCompoundRoute->getName();
             }
 
             if ($enabled['ai.chart_resolve']) {
@@ -662,6 +671,7 @@ final class PendingTableRoute
             'scoped.tree.children' => ['get', "{$scopedUri}/tree/{rowKey}/children", 'treeChildren'],
             'scoped.ai.route' => ['post', "{$scopedUri}/ai/route", 'aiRoute'],
             'scoped.ai.query' => ['post', "{$scopedUri}/ai/query", 'aiQuery'],
+            'scoped.ai.compound' => ['post', "{$scopedUri}/ai/compound", 'aiCompound'],
             'scoped.ai.chart_resolve' => ['post', "{$scopedUri}/ai/chart-resolve", 'aiChartResolve'],
             'scoped.ai.summarize' => ['post', "{$scopedUri}/ai/summarize", 'aiSummarize'],
             'scoped.ai.import_assist' => ['post', "{$scopedUri}/ai/import-assist", 'aiImportAssist'],
@@ -728,6 +738,7 @@ final class PendingTableRoute
             'tree.children' => true,
             'ai.route' => true,
             'ai.query' => true,
+            'ai.compound' => true,
             'ai.chart_resolve' => true,
             'ai.summarize' => true,
             'ai.import_assist' => true,
@@ -770,6 +781,7 @@ final class PendingTableRoute
             'scoped.tree.children' => true,
             'scoped.ai.route' => true,
             'scoped.ai.query' => true,
+            'scoped.ai.compound' => true,
             'scoped.ai.chart_resolve' => true,
             'scoped.ai.summarize' => true,
             'scoped.ai.import_assist' => true,
@@ -826,6 +838,7 @@ final class PendingTableRoute
             $aiPromptsGroupEnabled = $aiGroupEnabled || in_array('ai.prompts', $this->only, true);
             $enabled['ai.route'] = $aiGroupEnabled || in_array('ai.route', $this->only, true);
             $enabled['ai.query'] = $aiGroupEnabled || in_array('ai.query', $this->only, true);
+            $enabled['ai.compound'] = $aiGroupEnabled || in_array('ai.compound', $this->only, true);
             $enabled['ai.chart_resolve'] = $aiGroupEnabled || in_array('ai.chart_resolve', $this->only, true);
             $enabled['ai.summarize'] = $aiGroupEnabled || in_array('ai.summarize', $this->only, true);
             $enabled['ai.import_assist'] = $aiGroupEnabled || in_array('ai.import_assist', $this->only, true);
@@ -957,6 +970,7 @@ final class PendingTableRoute
             'tree.children',
             'ai.route',
             'ai.query',
+            'ai.compound',
             'ai.chart_resolve',
             'ai.summarize',
             'ai.import_assist',
@@ -997,6 +1011,7 @@ final class PendingTableRoute
         if (in_array('ai', $this->except, true)) {
             $enabled['ai.route'] = false;
             $enabled['ai.query'] = false;
+            $enabled['ai.compound'] = false;
             $enabled['ai.chart_resolve'] = false;
             $enabled['ai.summarize'] = false;
             $enabled['ai.import_assist'] = false;
@@ -1019,6 +1034,7 @@ final class PendingTableRoute
             $enabled['ai.feedback'] = false;
             $enabled['scoped.ai.route'] = false;
             $enabled['scoped.ai.query'] = false;
+            $enabled['scoped.ai.compound'] = false;
             $enabled['scoped.ai.chart_resolve'] = false;
             $enabled['scoped.ai.summarize'] = false;
             $enabled['scoped.ai.import_assist'] = false;
@@ -1044,6 +1060,7 @@ final class PendingTableRoute
         if (in_array('scoped.ai.*', $this->except, true)) {
             $enabled['scoped.ai.route'] = false;
             $enabled['scoped.ai.query'] = false;
+            $enabled['scoped.ai.compound'] = false;
             $enabled['scoped.ai.chart_resolve'] = false;
             $enabled['scoped.ai.summarize'] = false;
             $enabled['scoped.ai.import_assist'] = false;
@@ -1177,6 +1194,7 @@ final class PendingTableRoute
         } elseif (in_array($endpoint, [
             'ai.route',
             'ai.query',
+            'ai.compound',
             'ai.summarize',
             'ai.import_assist',
             'ai.batch_edits',
@@ -1194,6 +1212,7 @@ final class PendingTableRoute
             'ai.prompts.destroy',
             'scoped.ai.route',
             'scoped.ai.query',
+            'scoped.ai.compound',
             'scoped.ai.summarize',
             'scoped.ai.import_assist',
             'scoped.ai.batch_edits',
