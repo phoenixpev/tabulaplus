@@ -157,7 +157,7 @@ const columnLabel = computed<string>(() => {
     )
 })
 
-const popoverStyle = computed<Record<string, string>>(() => {
+const popoverStyle = computed<Record<string, string>>((): Record<string, string> => {
     const current = popover.value
     if (!current) {
         return {}
