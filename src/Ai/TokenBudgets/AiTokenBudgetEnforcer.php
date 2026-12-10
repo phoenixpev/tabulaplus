@@ -10,10 +10,9 @@ use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
-use ReflectionFunction;
-use ReflectionNamedType;
 use Tabula\AbstractTable;
 use Tabula\Ai\AiConfig;
+use Tabula\Ai\AiTenantResolver;
 use Tabula\Ai\AiTokenBudgetConfig;
 use Tabula\Ai\DTO\AiTokenUsage;
 use Tabula\Drivers\Preferences\PreferenceManager;
@@ -22,7 +21,6 @@ use Tabula\Events\TableAiTokenBudgetThresholdReached;
 use Tabula\Events\TableAiTokenUsageRecorded;
 use Tabula\Exceptions\AiTokenBudgetExceededException;
 use Tabula\Support\ContainerConfig;
-use Tabula\Support\ScalarNormalizer;
 use Tabula\TabulaManager;
 
 /**
@@ -43,7 +41,7 @@ final class AiTokenBudgetEnforcer
         $configured = $aiConfig->getTokenBudget();
 
         if ($configured instanceof Closure) {
-            $configured = $this->evaluateRequestCallback($configured, $request);
+            $configured = AiTenantResolver::evaluateRequestCallback($configured, $request);
         }
 
         if ($configured === false) {
@@ -69,25 +67,7 @@ final class AiTokenBudgetEnforcer
 
     public function resolveTenantId(AiConfig $aiConfig, Request $request): ?string
     {
-        $tableResolver = $aiConfig->getTenantResolver();
-
-        if ($tableResolver !== null) {
-            return $this->normalizeTenantId($this->invokeTenantResolver($tableResolver, $request));
-        }
-
-        $managerResolver = $this->resolveTabulaManager()->tenantResolver();
-
-        if ($managerResolver !== null) {
-            return $this->normalizeTenantId($this->invokeTenantResolver($managerResolver, $request));
-        }
-
-        $configResolver = ContainerConfig::get('tabula.ai.token_budgets.tenant_resolver');
-
-        if ($configResolver !== null && (! is_string($configResolver) || trim($configResolver) !== '')) {
-            return $this->normalizeTenantId($this->invokeTenantResolver($configResolver, $request));
-        }
-
-        return $this->normalizeTenantId($this->resolvePreferenceManager()->resolveTenantScope($request));
+        return AiTenantResolver::resolve($aiConfig, $request, $this->resolveTabulaManager(), $this->resolvePreferenceManager());
     }
 
     /**
@@ -453,72 +433,6 @@ final class AiTokenBudgetEnforcer
         $cleaned = trim((string) preg_replace('/[\x00-\x1F\x7F]+/', '', $identifier));
 
         return mb_substr($cleaned, 0, 128);
-    }
-
-    private function normalizeTenantId(mixed $value): ?string
-    {
-        $stringValue = ScalarNormalizer::toNullableString($value, allowBool: false);
-
-        if ($stringValue === null) {
-            return null;
-        }
-
-        $cleaned = trim((string) preg_replace('/[\x00-\x1F\x7F]+/', '', $stringValue));
-
-        if ($cleaned === '') {
-            return null;
-        }
-
-        return mb_substr($cleaned, 0, 128);
-    }
-
-    private function invokeTenantResolver(mixed $resolver, Request $request): mixed
-    {
-        if ($resolver instanceof Closure) {
-            return $this->evaluateRequestCallback($resolver, $request);
-        }
-
-        if (is_string($resolver) && trim($resolver) !== '') {
-            $instance = Container::getInstance()->make(trim($resolver));
-
-            if ($instance instanceof Closure) {
-                return $this->evaluateRequestCallback($instance, $request);
-            }
-
-            return is_callable($instance) ? $instance($request) : null;
-        }
-
-        return is_callable($resolver) ? $resolver($request) : null;
-    }
-
-    private function evaluateRequestCallback(Closure $callback, Request $request): mixed
-    {
-        $reflection = new ReflectionFunction($callback);
-        $params = $reflection->getParameters();
-
-        if ($params === []) {
-            return $callback();
-        }
-
-        $firstType = $params[0]->getType();
-
-        if (count($params) >= 2) {
-            if ($firstType instanceof ReflectionNamedType && ($firstType->getName() === Request::class || is_a($request, $firstType->getName()))) {
-                return $callback($request, $request->user());
-            }
-
-            return $callback($request->user(), $request);
-        }
-
-        if ($firstType instanceof ReflectionNamedType && $firstType->getName() !== Request::class && ! is_a($request, $firstType->getName())) {
-            return $callback($request->user(), $request);
-        }
-
-        if ($firstType === null && $params[0]->getName() === 'user') {
-            return $callback($request->user());
-        }
-
-        return $callback($request);
     }
 
     /**

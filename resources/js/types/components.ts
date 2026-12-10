@@ -94,6 +94,7 @@ import type {
     AiPromptSavePayload,
     AiPromptTemplateSchema,
     AiProposalImpactPreview,
+    AiProposalOutcome,
     AiQueryIntent,
     AiQueryPatch,
     AiQueryProposalResponse,
@@ -1065,6 +1066,7 @@ export interface UseTableAiReturn<
     turnCount: ComputedRef<number>
     lastAppliedLocale: Readonly<Ref<string | null>>
     lastAppliedDir: Readonly<Ref<'ltr' | 'rtl' | null>>
+    lastAppliedProposalId: Readonly<Ref<string | null>>
     queryError: Readonly<Ref<string | null>>
     queryErrorDetail: Readonly<Ref<string | null>>
     queryBudgetExceeded: Readonly<Ref<AiBudgetExceededInfo | null>>
@@ -1111,6 +1113,7 @@ export interface UseTableAiReturn<
     excludedFormattingRuleIds: Readonly<Ref<ReadonlySet<string>>>
     formattingPreviewRules: ComputedRef<readonly ConditionalFormattingRule[]>
     previousFormattingRulesSnapshot: Readonly<Ref<readonly ConditionalFormattingRule[] | null>>
+    lastSavedFormattingProposalId: Readonly<Ref<string | null>>
     lastFormattingExplanation: Readonly<Ref<string | null>>
     formattingError: Readonly<Ref<string | null>>
     formattingErrorDetail: Readonly<Ref<string | null>>
@@ -1308,6 +1311,7 @@ export interface UseTableAiReturn<
         payload: Partial<AiPromptSavePayload>,
     ) => Promise<AiPromptTemplateSchema | null>
     deletePromptTemplate: (templateId: string) => Promise<boolean>
+    sendAiFeedback: (proposalId: string | null | undefined, outcome: AiProposalOutcome) => void
     cancelAiRequests: () => void
 }
 

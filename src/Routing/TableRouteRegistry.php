@@ -28,6 +28,7 @@ use Tabula\Components\ExpandableRow;
 use Tabula\Exceptions\AmbiguousTableRouteException;
 use Tabula\Query\TablePrefill;
 use Tabula\Security\PolicyResolver;
+use Tabula\Support\ContainerConfig;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
@@ -207,6 +208,7 @@ final class TableRouteRegistry
                 'ai.diagnose' => 'ai_diagnose',
                 'ai.prompts.index' => 'ai_prompts',
                 'ai.prompts.update' => 'ai_prompt_item',
+                'ai.feedback' => 'ai_feedback',
                 'scoped.get' => 'scoped',
                 default => $capability,
             };
@@ -251,6 +253,7 @@ final class TableRouteRegistry
             'ai_diagnose' => $aiUrls['ai_diagnose'],
             'ai_prompts' => $aiUrls['ai_prompts'],
             'ai_prompt_item' => $aiUrls['ai_prompt_item'],
+            'ai_feedback' => $aiUrls['ai_feedback'],
         ];
     }
 
@@ -311,6 +314,7 @@ final class TableRouteRegistry
                 'ai.diagnose' => 'ai_diagnose',
                 'ai.prompts.index' => 'ai_prompts',
                 'ai.prompts.update' => 'ai_prompt_item',
+                'ai.feedback' => 'ai_feedback',
                 default => $short,
             };
 
@@ -357,6 +361,7 @@ final class TableRouteRegistry
             'ai_diagnose' => $aiUrls['ai_diagnose'],
             'ai_prompts' => $aiUrls['ai_prompts'],
             'ai_prompt_item' => $aiUrls['ai_prompt_item'],
+            'ai_feedback' => $aiUrls['ai_feedback'],
         ];
     }
 
@@ -376,7 +381,7 @@ final class TableRouteRegistry
     /**
      * @param  AbstractTable<mixed>  $table
      * @param  array<string, string>  $urls
-     * @return array{ai_query: string|null, ai_chart_resolve: string|null, ai_summarize: string|null, ai_import_assist: string|null, ai_action_propose: string|null, ai_action_items: string|null, ai_batch_edits: string|null, ai_conditional_formatting: string|null, ai_formula: string|null, ai_saved_views: string|null, ai_quick_create: string|null, ai_investigate: string|null, ai_what_if: string|null, ai_impact_preview: string|null, ai_approval_triage: string|null, ai_diagnose: string|null, ai_prompts: string|null, ai_prompt_item: string|null}
+     * @return array{ai_query: string|null, ai_chart_resolve: string|null, ai_summarize: string|null, ai_import_assist: string|null, ai_action_propose: string|null, ai_action_items: string|null, ai_batch_edits: string|null, ai_conditional_formatting: string|null, ai_formula: string|null, ai_saved_views: string|null, ai_quick_create: string|null, ai_investigate: string|null, ai_what_if: string|null, ai_impact_preview: string|null, ai_approval_triage: string|null, ai_diagnose: string|null, ai_prompts: string|null, ai_prompt_item: string|null, ai_feedback: string|null}
      */
     private function resolveAiEndpointUrls(
         AbstractTable $table,
@@ -406,6 +411,7 @@ final class TableRouteRegistry
                 'ai_diagnose' => null,
                 'ai_prompts' => null,
                 'ai_prompt_item' => null,
+                'ai_feedback' => null,
             ];
         }
 
@@ -525,7 +531,7 @@ final class TableRouteRegistry
             && $aiConfig->allowsDryRunPreview()
             && $canConditionalFormatting;
 
-        return [
+        $resolved = [
             'ai_query' => ($canQuery || $canPinRows || $canRowDrillDown) ? $urls['ai_query'] : null,
             'ai_chart_resolve' => $canChartResolve ? $urls['ai_chart_resolve'] : null,
             'ai_summarize' => $canSummarize ? $urls['ai_summarize'] : null,
@@ -545,6 +551,24 @@ final class TableRouteRegistry
             'ai_prompts' => ($canPromptLibrary && isset($urls['ai_prompts'])) ? $urls['ai_prompts'] : null,
             'ai_prompt_item' => ($canPromptLibrary && isset($urls['ai_prompt_item'])) ? $urls['ai_prompt_item'] : null,
         ];
+
+        $hasAnyAiEndpoint = false;
+
+        foreach ($resolved as $endpointUrl) {
+            if ($endpointUrl !== null) {
+                $hasAnyAiEndpoint = true;
+
+                break;
+            }
+        }
+
+        $canFeedback = $hasAnyAiEndpoint
+            && ContainerConfig::bool('tabula.ai.telemetry.enabled', false)
+            && ContainerConfig::bool('tabula.ai.telemetry.feedback', false);
+
+        $resolved['ai_feedback'] = ($canFeedback && isset($urls['ai_feedback'])) ? $urls['ai_feedback'] : null;
+
+        return $resolved;
     }
 
     private function resolveActionCatalogBuilder(): AiActionCatalogBuilder

@@ -19,6 +19,7 @@ final readonly class AiOutlierInvestigationDriverResponse
         public array $cards = [],
         public ?AiTokenUsage $usage = null,
         public ?string $model = null,
+        public bool $schemaFallback = false,
     ) {}
 
     /**

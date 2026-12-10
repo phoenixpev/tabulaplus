@@ -35,6 +35,7 @@ use Tabula\Ai\DTO\AiTableSchema;
 use Tabula\Ai\DTO\AiTokenUsage;
 use Tabula\Ai\DTO\AiWhatIfSimulationDriverResponse;
 use Tabula\Ai\DTO\AiWhatIfSimulationRequest;
+use Tabula\Contracts\AiModelOverridable;
 use Tabula\Contracts\ConditionalFormattingAiDriver;
 use Tabula\Contracts\DiagnosticsAiDriver;
 use Tabula\Contracts\OutlierInvestigationAiDriver;
@@ -51,7 +52,7 @@ use Throwable;
 /**
  * Deterministic in-memory test double for TableAiDriver and extension driver contracts with fluent stubbing, request recording, and privacy assertions.
  */
-final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, DiagnosticsAiDriver, OutlierInvestigationAiDriver, SupportsAiQuickCreate, SupportsAiSavedViews, TableAiActionDriver, TableAiApprovalTriageDriver, TableAiBatchEditDriver, TableAiDriver, TableAiFormulaDriver, TableAiSimulationDriver
+final class ArrayFakeAiDriver implements AiModelOverridable, ConditionalFormattingAiDriver, DiagnosticsAiDriver, OutlierInvestigationAiDriver, SupportsAiQuickCreate, SupportsAiSavedViews, TableAiActionDriver, TableAiApprovalTriageDriver, TableAiBatchEditDriver, TableAiDriver, TableAiFormulaDriver, TableAiSimulationDriver
 {
     private AiQueryDriverResponse|Closure|null $queryResponder = null;
 
@@ -127,6 +128,35 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
 
     /** @var list<AiDiagnosticIntentRequest> */
     private array $recordedDiagnostics = [];
+
+    private ?string $modelOverride = null;
+
+    private ?string $pendingModelOverride = null;
+
+    /** @var array<string, list<?string>> */
+    private array $recordedModelOverrides = [];
+
+    public function withModel(string $model): static
+    {
+        $clean = trim($model);
+        $this->modelOverride = $clean !== '' ? $clean : null;
+        $this->pendingModelOverride = $this->modelOverride;
+
+        return $this;
+    }
+
+    public function lastModelOverride(): ?string
+    {
+        return $this->modelOverride;
+    }
+
+    /**
+     * @return array<string, list<?string>>
+     */
+    public function recordedModelOverrides(): array
+    {
+        return $this->recordedModelOverrides;
+    }
 
     /**
      * @param  AiQueryDriverResponse|Closure(AiQueryRequest): (AiQueryDriverResponse|array<string, mixed>)|array<string, mixed>  $response
@@ -450,6 +480,9 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
         $this->recordedWhatIfSimulations = [];
         $this->recordedApprovalTriages = [];
         $this->recordedDiagnostics = [];
+        $this->modelOverride = null;
+        $this->pendingModelOverride = null;
+        $this->recordedModelOverrides = [];
 
         return $this;
     }
@@ -457,6 +490,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
     public function translateQuery(AiQueryRequest $request): AiQueryDriverResponse
     {
         $this->recordedQueries[] = $request;
+        $this->recordCapabilityModelOverride('query');
         $this->lastRequestedResponseLocale = $request->responseLocale;
         $this->throwIfFailing('query');
 
@@ -482,6 +516,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
     public function summarizeAggregates(AiSummaryRequest $request): AiSummaryDriverResponse
     {
         $this->recordedSummaries[] = $request;
+        $this->recordCapabilityModelOverride('summarize');
         $this->lastRequestedResponseLocale = $request->responseLocale;
         $this->throwIfFailing('summarize');
 
@@ -506,6 +541,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
     public function suggestImportMapping(AiImportAssistRequest $request): AiImportAssistDriverResponse
     {
         $this->recordedImportAssists[] = $request;
+        $this->recordCapabilityModelOverride('import_assist');
         $this->lastRequestedResponseLocale = $request->responseLocale;
         $this->throwIfFailing('import_assist');
 
@@ -527,6 +563,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
     public function proposeAction(AiActionRequest $request): AiActionDriverResponse
     {
         $this->recordedActions[] = $request;
+        $this->recordCapabilityModelOverride('action_propose');
         $this->throwIfFailing('action_propose');
 
         if ($this->actionResponder instanceof Closure) {
@@ -555,6 +592,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
     public function proposeBatchEdits(AiBatchEditRequest $request): AiBatchEditDriverResponse
     {
         $this->recordedBatchEdits[] = $request;
+        $this->recordCapabilityModelOverride('batch_edits');
         $this->throwIfFailing('batch_edits');
 
         if ($this->batchEditResponder instanceof Closure) {
@@ -581,6 +619,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
     public function proposeFormattingRules(AiFormattingRequest $request): AiFormattingDriverResponse
     {
         $this->recordedFormattings[] = $request;
+        $this->recordCapabilityModelOverride('conditional_formatting');
         $this->throwIfFailing('conditional_formatting');
 
         if ($this->formattingResponder instanceof Closure) {
@@ -605,6 +644,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
     public function authorFormula(AiFormulaRequest $request): AiFormulaDriverResponse
     {
         $this->recordedFormulas[] = $request;
+        $this->recordCapabilityModelOverride('formula_columns');
         $this->throwIfFailing('formula_columns');
 
         if ($this->formulaResponder instanceof Closure) {
@@ -636,6 +676,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
     public function proposeSavedView(AiSavedViewRequest $request): AiSavedViewDriverResponse
     {
         $this->recordedSavedViews[] = $request;
+        $this->recordCapabilityModelOverride('saved_views');
         $this->throwIfFailing('saved_views');
 
         if ($this->savedViewResponder instanceof Closure) {
@@ -660,6 +701,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
     public function extractQuickCreateFields(AiQuickCreateRequest $request): AiQuickCreateDriverResponse
     {
         $this->recordedQuickCreates[] = $request;
+        $this->recordCapabilityModelOverride('quick_create');
         $this->throwIfFailing('quick_create');
 
         if ($this->quickCreateResponder instanceof Closure) {
@@ -684,6 +726,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
     public function investigateOutliers(AiOutlierInvestigationRequest $request): AiOutlierInvestigationDriverResponse
     {
         $this->recordedOutlierInvestigations[] = $request;
+        $this->recordCapabilityModelOverride('outlier_investigation');
         $this->throwIfFailing('outlier_investigation');
 
         if ($this->outlierResponder instanceof Closure) {
@@ -708,6 +751,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
     public function proposeWhatIfSimulation(AiWhatIfSimulationRequest $request): AiWhatIfSimulationDriverResponse
     {
         $this->recordedWhatIfSimulations[] = $request;
+        $this->recordCapabilityModelOverride('what_if_simulation');
         $this->throwIfFailing('what_if_simulation');
 
         if ($this->whatIfSimulationResponder instanceof Closure) {
@@ -737,6 +781,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
     public function triageApprovals(AiApprovalTriageRequest $request): AiApprovalTriageDriverResponse
     {
         $this->recordedApprovalTriages[] = $request;
+        $this->recordCapabilityModelOverride('approval_triage');
         $this->throwIfFailing('approval_triage');
 
         if ($this->approvalTriageResponder instanceof Closure) {
@@ -768,6 +813,7 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
     public function extractDiagnosticIntent(AiDiagnosticIntentRequest $request): AiDiagnosticIntentDriverResponse
     {
         $this->recordedDiagnostics[] = $request;
+        $this->recordCapabilityModelOverride('diagnostics');
         $this->throwIfFailing('diagnostics');
 
         if ($this->diagnosticQueue !== []) {
@@ -1587,6 +1633,14 @@ final class ArrayFakeAiDriver implements ConditionalFormattingAiDriver, Diagnost
         }
 
         return $this;
+    }
+
+    private function recordCapabilityModelOverride(string $capability): void
+    {
+        $override = $this->pendingModelOverride;
+        $this->pendingModelOverride = null;
+        $this->modelOverride = $override;
+        $this->recordedModelOverrides[$capability][] = $override;
     }
 
     private function throwIfFailing(string $capability): void
