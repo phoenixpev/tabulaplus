@@ -48,7 +48,6 @@ class DemoOrdersTableTest extends TestCase
                     'pagination_mode' => 'offset',
                     'count_strategy' => 'exact',
                     'transport_mode' => 'tanstack-query',
-                    'url_history_mode' => 'replace',
                 ])
                 ->where('ordersTable.contract_version', 1)
                 ->where('ordersTable.schema.name', 'orders')
@@ -383,10 +382,7 @@ class DemoOrdersTableTest extends TestCase
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['transport_mode']);
 
-        $this->postJson(route('demo.orders.showcase'), ['url_history_mode' => 'invalid'])
-            ->assertUnprocessable()
-            ->assertJsonValidationErrors(['url_history_mode']);
-
+        // URL history mode moved to /demo/paginated-pages; Orders no longer accepts or persists it.
         $response = $this->post(route('demo.orders.showcase'), [
             'pagination_mode' => 'cursor',
             'count_strategy' => 'capped',
@@ -400,7 +396,6 @@ class DemoOrdersTableTest extends TestCase
                 'pagination_mode' => 'cursor',
                 'count_strategy' => 'capped',
                 'transport_mode' => 'fetch',
-                'url_history_mode' => 'push',
             ]);
 
         $shouldExist = is_file(resource_path('js/Pages/Demo/Orders.vue'));
@@ -413,11 +408,11 @@ class DemoOrdersTableTest extends TestCase
                     'pagination_mode' => 'cursor',
                     'count_strategy' => 'capped',
                     'transport_mode' => 'fetch',
-                    'url_history_mode' => 'push',
                 ])
+                ->missing('showcase.url_history_mode')
                 ->where('ordersTable.schema.pagination_mode', 'cursor')
                 ->where('ordersTable.schema.transport', 'fetch')
-                ->where('ordersTable.schema.url_history_mode', 'push')
+                ->where('ordersTable.schema.url_history_mode', 'replace')
             );
 
         // Partial showcase update merges with existing session values.
@@ -428,22 +423,21 @@ class DemoOrdersTableTest extends TestCase
                 'pagination_mode' => 'cursor',
                 'count_strategy' => 'cached',
                 'transport_mode' => 'fetch',
-                'url_history_mode' => 'push',
             ]);
 
-        // Allowlisted query parameters override session without mutating session, and invalid query falls back cleanly.
+        // Allowlisted query parameters override session without mutating session, invalid query falls back cleanly,
+        // and the removed url_history_mode query parameter is ignored.
         $this->get(route('demo.orders.page', [
             'pagination_mode' => 'simple',
             'transport_mode' => 'inertia',
             'count_strategy' => 'invalid_value',
-            'url_history_mode' => 'replace',
+            'url_history_mode' => 'push',
         ]))
             ->assertOk()
             ->assertSessionHas('demo.orders.showcase', [
                 'pagination_mode' => 'cursor',
                 'count_strategy' => 'cached',
                 'transport_mode' => 'fetch',
-                'url_history_mode' => 'push',
             ])
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Demo/Orders', shouldExist: $shouldExist)
@@ -451,7 +445,6 @@ class DemoOrdersTableTest extends TestCase
                     'pagination_mode' => 'simple',
                     'count_strategy' => 'cached',
                     'transport_mode' => 'inertia',
-                    'url_history_mode' => 'replace',
                 ])
                 ->where('ordersTable.schema.pagination_mode', 'simple')
                 ->where('ordersTable.schema.transport', 'inertia')

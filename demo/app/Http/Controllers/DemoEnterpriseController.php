@@ -6,15 +6,19 @@ namespace App\Http\Controllers;
 
 use App\Enums\UserRole;
 use App\Models\User;
+use App\Tables\Enterprise\AutoColumnsOrdersTable;
+use App\Tables\Enterprise\PolicyOrdersTable;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Str;
+use Inertia\Inertia;
+use Inertia\Response as InertiaResponse;
 use Symfony\Component\HttpFoundation\Response;
 use Tabula\Security\IdempotencyStore;
 
 /**
- * Controller powering observability feeds, IdempotencyStore replay testing, and Artisan CLI reference on /demo/enterprise.
+ * Controller powering security, realtime/hooks observability, IdempotencyStore replay testing, and Artisan CLI reference.
  */
 final class DemoEnterpriseController extends Controller
 {
@@ -322,7 +326,47 @@ final class DemoEnterpriseController extends Controller
     }
 
     /**
-     * Curated Artisan schema generator preview examples for FEAT-10 on /demo/enterprise.
+     * Props helper for /demo/security.
+     *
+     * @return array{
+     *     encoderMode: string,
+     *     guardrailsConfig: array{max_execution_ms: int, max_filter_count: int, max_search_terms: int, throttle: string},
+     *     hookTelemetry: array<string, mixed>,
+     * }
+     */
+    public function securityProps(Request $request): array
+    {
+        return [
+            'encoderMode' => app(PolicyOrdersTable::class)->resolveEncoderMode($request),
+            'guardrailsConfig' => [
+                'max_execution_ms' => 5000,
+                'max_filter_count' => 12,
+                'max_search_terms' => 6,
+                'throttle' => '120,1',
+            ],
+            'hookTelemetry' => PolicyOrdersTable::hookTelemetry($request),
+        ];
+    }
+
+    public function realtimeAndHooks(Request $request): InertiaResponse
+    {
+        return Inertia::render('Demo/RealtimeAndHooks', [
+            'autoColumnsTable' => app(AutoColumnsOrdersTable::class)->toInertiaProp($request),
+            'hookTelemetry' => PolicyOrdersTable::hookTelemetry($request),
+            'recentEvents' => $this->recentObservabilityEvents(),
+        ]);
+    }
+
+    public function cliReference(): InertiaResponse
+    {
+        return Inertia::render('Demo/CliReference', [
+            'cliCommands' => $this->cliCommandsReference(),
+            'generatorExamples' => $this->generatorExamples(),
+        ]);
+    }
+
+    /**
+     * Curated Artisan schema generator preview examples for FEAT-10 on /demo/cli-reference.
      *
      * @return list<array{
      *     title: string,

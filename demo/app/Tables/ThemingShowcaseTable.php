@@ -7,6 +7,7 @@ namespace App\Tables;
 use App\Enums\OrderCategory;
 use App\Enums\OrderStatus;
 use App\Models\Order;
+use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Tabula\AbstractTable;
@@ -31,6 +32,7 @@ use Tabula\Details\DetailStat;
 use Tabula\Details\RowDetail;
 use Tabula\Enums\DetailPresentation;
 use Tabula\Enums\ExpandMode;
+use Tabula\Enums\FilterLayout;
 use Tabula\Enums\PaginationMode;
 use Tabula\Enums\TransportMode;
 use Tabula\Filters\BooleanFilter;
@@ -46,9 +48,37 @@ use Tabula\TableConfig;
  */
 final class ThemingShowcaseTable extends AbstractTable
 {
+    public const SESSION_KEY = 'tabula_demo.filter_layout';
+
     public function authorize(Request $request): bool
     {
         return true;
+    }
+
+    public function resolveFilterLayout(?Request $request = null): FilterLayout
+    {
+        $resolvedRequest = $request ?? $this->resolveCurrentRequest();
+        $raw = $resolvedRequest?->query('filter_layout');
+        $fromQuery = is_string($raw) ? FilterLayout::tryFrom($raw) : null;
+
+        if ($fromQuery !== null) {
+            if ($resolvedRequest !== null && $resolvedRequest->hasSession()) {
+                $resolvedRequest->session()->put(self::SESSION_KEY, $fromQuery->value);
+            }
+
+            return $fromQuery;
+        }
+
+        if ($resolvedRequest !== null && $resolvedRequest->hasSession()) {
+            $stored = $resolvedRequest->session()->get(self::SESSION_KEY);
+            $fromSession = is_string($stored) ? FilterLayout::tryFrom($stored) : null;
+
+            if ($fromSession !== null) {
+                return $fromSession;
+            }
+        }
+
+        return FilterLayout::Toolbar;
     }
 
     /**
@@ -67,6 +97,7 @@ final class ThemingShowcaseTable extends AbstractTable
             ->urlParamPrefix('theming')
             ->inertiaPropName('themingTable')
             ->routeNamePrefix('demo.theming.table')
+            ->filterLayout($this->resolveFilterLayout($this->resolveCurrentRequest()))
             ->perPageOptions([6, 10, 25])
             ->defaultPerPage(6)
             ->allowMultiSort(true, maxColumns: 3);
@@ -249,5 +280,18 @@ final class ThemingShowcaseTable extends AbstractTable
         };
 
         $query->orderByRaw("{$expression} {$dirSql}");
+    }
+
+    private function resolveCurrentRequest(): ?Request
+    {
+        $container = Container::getInstance();
+
+        if (! $container->bound('request')) {
+            return null;
+        }
+
+        $request = $container->make('request');
+
+        return $request instanceof Request ? $request : null;
     }
 }

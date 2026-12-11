@@ -4,25 +4,35 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\Tables\AuditAndCollaborationOrdersTable;
+use App\Tables\CollaborationOrdersTable;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 /**
- * Provides Inertia telemetry props for /demo/audit-and-collaboration (FEAT-36..39, FEAT-43).
+ * Provides Inertia telemetry props for /demo/audit (FEAT-36..38) and /demo/collaboration (FEAT-39, FEAT-43).
  */
 final class DemoAuditAndCollaborationController extends Controller
 {
-    private const string TABLE_NAME = 'audit_collab_orders';
-
     /**
-     * @return array{auditCollaborationTelemetry: array<string, mixed>}
+     * @return array{auditTelemetry: array<string, mixed>}
      */
-    public function extraProps(Request $request): array
+    public function auditProps(Request $request): array
     {
         return [
-            'auditCollaborationTelemetry' => $this->telemetry(),
+            'auditTelemetry' => $this->auditTelemetry(),
+        ];
+    }
+
+    /**
+     * @return array{collaborationTelemetry: array<string, mixed>}
+     */
+    public function collaborationProps(Request $request): array
+    {
+        return [
+            'collaborationTelemetry' => $this->collaborationTelemetry(),
         ];
     }
 
@@ -32,23 +42,21 @@ final class DemoAuditAndCollaborationController extends Controller
      *     recent_change_history: list<array<string, mixed>>,
      *     frozen_snapshots: list<array<string, mixed>>,
      *     pii_reveal_audits: list<array<string, mixed>>,
-     *     comments_total: int,
-     *     comments_unresolved: int,
-     *     comment_mentions_count: int,
      * }
      */
-    public function telemetry(): array
+    public function auditTelemetry(): array
     {
+        $auditTableName = AuditAndCollaborationOrdersTable::TABLE_NAME;
         $changeHistoryCount = 0;
         $recentChangeHistory = [];
 
         if (Schema::hasTable('tabula_change_history')) {
             $changeHistoryCount = (int) DB::table('tabula_change_history')
-                ->where('table_name', self::TABLE_NAME)
+                ->where('table_name', $auditTableName)
                 ->count();
 
             $historyRows = DB::table('tabula_change_history')
-                ->where('table_name', self::TABLE_NAME)
+                ->where('table_name', $auditTableName)
                 ->orderByDesc('occurred_at')
                 ->orderByDesc('id')
                 ->limit(10)
@@ -104,7 +112,7 @@ final class DemoAuditAndCollaborationController extends Controller
 
         if (Schema::hasTable('tabula_frozen_snapshots')) {
             $snapshotRows = DB::table('tabula_frozen_snapshots')
-                ->where('table_name', self::TABLE_NAME)
+                ->where('table_name', $auditTableName)
                 ->orderByDesc('frozen_at')
                 ->orderByDesc('id')
                 ->limit(10)
@@ -155,7 +163,7 @@ final class DemoAuditAndCollaborationController extends Controller
 
         if (Schema::hasTable('tabula_pii_reveal_audits')) {
             $auditRows = DB::table('tabula_pii_reveal_audits')
-                ->where('table_name', self::TABLE_NAME)
+                ->where('table_name', $auditTableName)
                 ->orderByDesc('created_at')
                 ->orderByDesc('id')
                 ->limit(10)
@@ -180,17 +188,35 @@ final class DemoAuditAndCollaborationController extends Controller
             }
         }
 
+        return [
+            'change_history_count' => $changeHistoryCount,
+            'recent_change_history' => $recentChangeHistory,
+            'frozen_snapshots' => $frozenSnapshots,
+            'pii_reveal_audits' => $piiRevealAudits,
+        ];
+    }
+
+    /**
+     * @return array{
+     *     comments_total: int,
+     *     comments_unresolved: int,
+     *     comment_mentions_count: int,
+     * }
+     */
+    public function collaborationTelemetry(): array
+    {
+        $collabTableName = CollaborationOrdersTable::TABLE_NAME;
         $commentsTotal = 0;
         $commentsUnresolved = 0;
 
         if (Schema::hasTable('tabula_comments')) {
             $commentsTotal = (int) DB::table('tabula_comments')
-                ->where('table_name', self::TABLE_NAME)
+                ->where('table_name', $collabTableName)
                 ->whereNull('deleted_at')
                 ->count();
 
             $commentsUnresolved = (int) DB::table('tabula_comments')
-                ->where('table_name', self::TABLE_NAME)
+                ->where('table_name', $collabTableName)
                 ->whereNull('parent_id')
                 ->where('is_resolved', false)
                 ->whereNull('deleted_at')
@@ -199,15 +225,11 @@ final class DemoAuditAndCollaborationController extends Controller
 
         $commentMentionsCount = Schema::hasTable('tabula_comment_mentions')
             ? (int) DB::table('tabula_comment_mentions')
-                ->where('table_name', self::TABLE_NAME)
+                ->where('table_name', $collabTableName)
                 ->count()
             : 0;
 
         return [
-            'change_history_count' => $changeHistoryCount,
-            'recent_change_history' => $recentChangeHistory,
-            'frozen_snapshots' => $frozenSnapshots,
-            'pii_reveal_audits' => $piiRevealAudits,
             'comments_total' => $commentsTotal,
             'comments_unresolved' => $commentsUnresolved,
             'comment_mentions_count' => $commentMentionsCount,

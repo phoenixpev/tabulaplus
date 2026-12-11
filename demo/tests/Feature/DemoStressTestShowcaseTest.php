@@ -66,23 +66,24 @@ class DemoStressTestShowcaseTest extends TestCase
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Demo/StressTest', shouldExist: $shouldExist)
-                ->has('demoNav', 23)
-                ->where('demoNav.14', [
+                ->has('demoNav', 43)
+                ->where('demoNav.39', [
                     'key' => 'stress-test',
-                    'label' => '1M+ Stress Test',
+                    'group' => 'scale',
+                    'label' => '1.05M Shipments & Plans',
                     'href' => '/demo/stress-test',
-                    'milestone' => 'Scale',
-                    'description' => '1.05M Shipments, 5.35M Total Rows & Cursor Telemetry',
-                    'status' => 'live',
+                    'description' => '1.05M shipments, cursor telemetry & EXPLAIN query plans',
                     'active' => true,
                 ])
-                ->where('demoNav.15.key', 'infinite-scroll')
-                ->where('demoNav.15.active', false)
-                ->where('demoNav.16.key', 'unpaginated')
-                ->where('demoNav.16.active', false)
-                ->where('demoNav.17.key', 'ai-assistant')
-                ->where('demoNav.17.active', false)
+                ->where('demoNav.40.key', 'scale-wide-matrix')
+                ->where('demoNav.40.active', false)
+                ->where('demoNav.41.key', 'scale-chaos-lab')
+                ->where('demoNav.41.active', false)
+                ->where('demoNav.42.key', 'scale-virtualized')
+                ->where('demoNav.42.active', false)
                 ->where('stressTable', null)
+                ->missing('wideMatrixTable')
+                ->missing('virtualizedTable')
                 ->where('datasetStats.ready', false)
                 ->where('datasetStats.seeded', false)
                 ->where('datasetStats.connection', 'stress')
@@ -1147,6 +1148,71 @@ class DemoStressTestShowcaseTest extends TestCase
             ->assertJsonPath('ok', true)
             ->assertJsonPath('table', 'virtualized')
             ->assertJsonPath('meta.mode', 'none');
+    }
+
+    public function test_split_scale_sub_pages_render_wide_matrix_chaos_lab_and_virtualized_props(): void
+    {
+        $wideShouldExist = is_file(resource_path('js/Pages/Demo/Scale/WideMatrix.vue'));
+        $chaosShouldExist = is_file(resource_path('js/Pages/Demo/Scale/ChaosLab.vue'));
+        $virtShouldExist = is_file(resource_path('js/Pages/Demo/Scale/Virtualized.vue'));
+
+        // Unseeded wide-matrix renders null table cleanly
+        $this->get('/demo/scale/wide-matrix')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Scale/WideMatrix', shouldExist: $wideShouldExist)
+                ->where('demoNav.40.key', 'scale-wide-matrix')
+                ->where('demoNav.40.active', true)
+                ->where('wideMatrixTable', null)
+                ->where('datasetStats.ready', false)
+                ->missing('stressTable')
+                ->missing('virtualizedTable')
+            );
+
+        $this->seedStressRows(120);
+        Model::preventLazyLoading(true);
+
+        $this->get('/demo/scale/wide-matrix')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Scale/WideMatrix', shouldExist: $wideShouldExist)
+                ->where('datasetStats.seeded', true)
+                ->where('wideMatrixTable.schema.name', 'stress_wide_matrix')
+            );
+
+        $this->get('/demo/scale/chaos-lab')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Scale/ChaosLab', shouldExist: $chaosShouldExist)
+                ->where('demoNav.41.key', 'scale-chaos-lab')
+                ->where('demoNav.41.active', true)
+                ->where('datasetStats.seeded', true)
+                ->missing('stressTable')
+                ->missing('wideMatrixTable')
+                ->missing('virtualizedTable')
+            );
+
+        $prevEnsure = config('inertia.testing.ensure_pages_exist');
+        config(['inertia.testing.ensure_pages_exist' => $virtShouldExist]);
+
+        try {
+            $this->get('/demo/scale/virtualized?slice=1000')
+                ->assertOk()
+                ->assertInertia(fn (Assert $page) => $page
+                    ->component('Demo/Scale/Virtualized', shouldExist: $virtShouldExist)
+                    ->where('demoNav.42.key', 'scale-virtualized')
+                    ->where('demoNav.42.active', true)
+                    ->where('virtualizedTable.schema.name', 'stress_virtualized_shipments')
+                    ->where('activeSlice', 1000)
+                    ->missing('unpaginatedStressTable')
+                    ->loadDeferredProps(fn (Assert $reload) => $reload
+                        ->where('unpaginatedStressTable.schema.name', 'unpaginated_stress_slice')
+                        ->where('unpaginatedStressTable.meta.mode', 'none')
+                    )
+                );
+        } finally {
+            config(['inertia.testing.ensure_pages_exist' => $prevEnsure]);
+        }
     }
 
     private function seedStressRows(int $rows): void

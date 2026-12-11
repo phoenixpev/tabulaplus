@@ -10,14 +10,30 @@ use DateTimeInterface;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Inertia\Inertia;
+use Inertia\Response;
 use Tabula\Exports\ScheduledExport;
 use Tabula\TabulaManager;
 
 /**
- * Controller handling manual cache invalidation and scheduled-export preview metadata on /demo/extensions.
+ * Controller handling manual cache invalidation, signed public embeds, and scheduled-export previews.
  */
 final class DemoExtensionsController extends Controller
 {
+    public function publicEmbed(): Response
+    {
+        return Inertia::render('Demo/PublicEmbed', [
+            'embedUrl' => ExtensionsShowcaseTable::signedEmbedUrl(),
+        ]);
+    }
+
+    public function scheduledExports(TabulaManager $tabula): Response
+    {
+        return Inertia::render('Demo/ScheduledExports', [
+            'scheduledExportsPreview' => $this->scheduledExportsPreview($tabula),
+        ]);
+    }
+
     public function flushCache(Request $request): JsonResponse|RedirectResponse
     {
         ExtensionsShowcaseTable::flushCache();

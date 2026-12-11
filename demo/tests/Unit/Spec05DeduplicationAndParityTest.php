@@ -10,9 +10,9 @@ use App\Models\Invoice;
 use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\User;
-use App\Tables\ActionsShowcaseTable;
+use App\Tables\BatchEditingOrdersTable;
+use App\Tables\BulkWorkflowsShowcaseTable;
 use App\Tables\OrdersTable;
-use App\Tables\ViewModesShowcaseTable;
 use App\Tables\Views\CompactLedgerView;
 use Carbon\CarbonImmutable;
 use Closure;
@@ -750,53 +750,53 @@ PHP);
         /** @var TableRouteRegistry $registry */
         $registry = $this->app->make(TableRouteRegistry::class);
         $ordersTable = $this->app->make(OrdersTable::class);
-        $vmTable = $this->app->make(ViewModesShowcaseTable::class);
+        $batchTable = $this->app->make(BatchEditingOrdersTable::class);
 
         $ordersLockUrl = $registry->lockReleaseSignedUrl($ordersTable, $ordersTable->resolveConfig());
-        $vmLockUrl = $registry->lockReleaseSignedUrl($vmTable, $vmTable->resolveConfig());
+        $batchLockUrl = $registry->lockReleaseSignedUrl($batchTable, $batchTable->resolveConfig());
         $this->assertNotNull($ordersLockUrl);
-        $this->assertNotNull($vmLockUrl);
+        $this->assertNotNull($batchLockUrl);
 
         /** @var RowKeyEncoderManager $encoders */
         $encoders = $this->app->make(RowKeyEncoderManager::class);
-        $authReq = Request::create($vmLockUrl, 'POST');
+        $authReq = Request::create($batchLockUrl, 'POST');
         $authReq->setUserResolver(static fn (): User => $manager);
-        $otherReq = Request::create($vmLockUrl, 'POST');
+        $otherReq = Request::create($batchLockUrl, 'POST');
         $otherReq->setUserResolver(static fn (): User => $reviewer);
 
-        $encodedVmKey = $encoders->encoder($vmTable->resolveConfig()->getRowKeyEncoder())->encode(
+        $encodedBatchKey = $encoders->encoder($batchTable->resolveConfig()->getRowKeyEncoder())->encode(
             $pendingOne->id,
-            $encoders->tableScope($vmTable),
-            $encoders->routeScope($vmTable),
+            $encoders->tableScope($batchTable),
+            $encoders->routeScope($batchTable),
             $encoders->actorScope($authReq),
         );
 
-        $this->postJson('/demo/view-modes/lock/release', ['row_key' => $encodedVmKey])->assertForbidden();
-        $this->postJson($vmLockUrl, ['row_key' => $encodedVmKey])->assertForbidden();
+        $this->postJson('/demo/batch-editing/lock/release', ['row_key' => $encodedBatchKey])->assertForbidden();
+        $this->postJson($batchLockUrl, ['row_key' => $encodedBatchKey])->assertForbidden();
 
         /** @var RowLockManager $locks */
         $locks = $this->app->make(RowLockManager::class);
-        $this->assertSame('acquired', $locks->acquire($vmTable->name(), $pendingOne->id, $authReq, 60, true)['status']);
-        $this->assertNotNull($locks->otherHolder($vmTable->name(), $pendingOne->id, $otherReq));
+        $this->assertSame('acquired', $locks->acquire($batchTable->name(), $pendingOne->id, $authReq, 60, true)['status']);
+        $this->assertNotNull($locks->otherHolder($batchTable->name(), $pendingOne->id, $otherReq));
 
         $this->actingAs($manager);
         $this->postJson($ordersLockUrl)->assertOk()->assertExactJson(['ok' => true, 'released' => false]);
-        $this->postJson($vmLockUrl)->assertStatus(422)->assertExactJson(['ok' => false, 'released' => false]);
-        $this->postJson($vmLockUrl, ['row_key' => $encodedVmKey])->assertOk()->assertExactJson(['ok' => true, 'released' => true]);
-        $this->assertNull($locks->otherHolder($vmTable->name(), $pendingOne->id, $otherReq));
+        $this->postJson($batchLockUrl)->assertStatus(422)->assertExactJson(['ok' => false, 'released' => false]);
+        $this->postJson($batchLockUrl, ['row_key' => $encodedBatchKey])->assertOk()->assertExactJson(['ok' => true, 'released' => true]);
+        $this->assertNull($locks->otherHolder($batchTable->name(), $pendingOne->id, $otherReq));
 
         // 3. TableSetController selection_summary via HTTP
-        $actionsTable = $this->app->make(ActionsShowcaseTable::class);
-        $actionsEncoder = $encoders->encoder($actionsTable->resolveConfig()->getRowKeyEncoder());
-        $actionKeys = [
-            $actionsEncoder->encode($pendingOne->id, $encoders->tableScope($actionsTable), $encoders->routeScope($actionsTable), $encoders->actorScope($authReq)),
-            $actionsEncoder->encode($pendingTwo->id, $encoders->tableScope($actionsTable), $encoders->routeScope($actionsTable), $encoders->actorScope($authReq)),
+        $bulkTable = $this->app->make(BulkWorkflowsShowcaseTable::class);
+        $bulkEncoder = $encoders->encoder($bulkTable->resolveConfig()->getRowKeyEncoder());
+        $bulkKeys = [
+            $bulkEncoder->encode($pendingOne->id, $encoders->tableScope($bulkTable), $encoders->routeScope($bulkTable), $encoders->actorScope($authReq)),
+            $bulkEncoder->encode($pendingTwo->id, $encoders->tableScope($bulkTable), $encoders->routeScope($bulkTable), $encoders->actorScope($authReq)),
         ];
 
-        $this->table(ActionsShowcaseTable::class)
+        $this->table(BulkWorkflowsShowcaseTable::class)
             ->set([
                 'operation' => 'selection_summary',
-                'keys' => $actionKeys,
+                'keys' => $bulkKeys,
             ])
             ->assertOk()
             ->baseResponse()

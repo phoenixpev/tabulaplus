@@ -8,6 +8,8 @@ use App\Enums\OrderStatus;
 use App\Models\Order;
 use App\Models\User;
 use App\Tables\AuditAndCollaborationOrdersTable;
+use App\Tables\CollaborationOrdersTable;
+use App\Tables\ImportExportOrdersTable;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Seeder;
 use Illuminate\Http\Request;
@@ -41,9 +43,11 @@ use Tabula\Security\HmacSivCipher;
  */
 final class DemoAuditAnalyticsSeeder extends Seeder
 {
-    private const string AUDIT_TABLE_NAME = 'audit_collab_orders';
+    private const string AUDIT_TABLE_NAME = AuditAndCollaborationOrdersTable::TABLE_NAME;
 
-    private const string ANALYTICS_TABLE_NAME = 'analytics_ingestion_orders';
+    private const string COLLABORATION_TABLE_NAME = CollaborationOrdersTable::TABLE_NAME;
+
+    private const string IMPORT_EXPORT_TABLE_NAME = ImportExportOrdersTable::TABLE_NAME;
 
     public function run(): void
     {
@@ -599,7 +603,7 @@ final class DemoAuditAnalyticsSeeder extends Seeder
             DB::table('tabula_comments')->updateOrInsert(
                 ['id' => $comment['id']],
                 [
-                    'table_name' => self::AUDIT_TABLE_NAME,
+                    'table_name' => self::COLLABORATION_TABLE_NAME,
                     'subject_type' => $order->getMorphClass(),
                     'subject_id' => (string) $order->id,
                     'tenant_scope' => $tenantScope,
@@ -656,7 +660,7 @@ final class DemoAuditAnalyticsSeeder extends Seeder
                 [
                     'comment_id' => $mentionRow['comment_id'],
                     'tenant_scope' => $tenantScope,
-                    'table_name' => self::AUDIT_TABLE_NAME,
+                    'table_name' => self::COLLABORATION_TABLE_NAME,
                     'subject_type' => $order->getMorphClass(),
                     'subject_id' => (string) $order->id,
                     'column_key' => $mentionRow['column_key'],
@@ -691,7 +695,7 @@ final class DemoAuditAnalyticsSeeder extends Seeder
                 ['id' => $readRow['id']],
                 [
                     'tenant_scope' => $tenantScope,
-                    'table_name' => self::AUDIT_TABLE_NAME,
+                    'table_name' => self::COLLABORATION_TABLE_NAME,
                     'subject_type' => $order->getMorphClass(),
                     'subject_id' => (string) $order->id,
                     'actor_id' => $readRow['actor_id'],
@@ -780,7 +784,7 @@ final class DemoAuditAnalyticsSeeder extends Seeder
             DB::table('tabula_import_mapping_profiles')->updateOrInsert(
                 ['id' => $profile['id']],
                 [
-                    'table_name' => self::ANALYTICS_TABLE_NAME,
+                    'table_name' => self::IMPORT_EXPORT_TABLE_NAME,
                     'tenant_scope' => null,
                     'owner_id' => $profile['owner_id'],
                     'visibility' => $profile['visibility'],

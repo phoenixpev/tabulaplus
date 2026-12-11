@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Head } from '@inertiajs/vue3'
-import { computed, onScopeDispose, shallowRef } from 'vue'
+import { computed, onScopeDispose, shallowRef, useTemplateRef } from 'vue'
 import {
     DataTable,
     createDefaultHttpClient,
@@ -21,23 +21,7 @@ defineOptions({
 })
 
 type InfiniteCells = TabulaCellRecord<InfiniteScrollOrdersTableCells>
-type MaxHeightOptionValue = '360px' | '460px' | '600px' | null
-type DelayMsOption = 0 | 400 | 1200
-
-const MAX_HEIGHT_OPTIONS: ReadonlyArray<{ value: MaxHeightOptionValue; label: string }> = [
-    { value: '360px', label: '360px' },
-    { value: '460px', label: '460px' },
-    { value: '600px', label: '600px' },
-    { value: null, label: 'Unbounded (null)' },
-]
-
-const DELAY_OPTIONS: ReadonlyArray<{ value: DelayMsOption; label: string }> = [
-    { value: 0, label: '0 ms' },
-    { value: 400, label: '400 ms' },
-    { value: 1200, label: '1200 ms' },
-]
-
-const SKELETON_REPLAY_DURATION_MS = 1200
+type InfiniteTabKey = 'primary' | 'deferred'
 
 const props = defineProps<{
     infiniteTable: TableInitialPayload<InfiniteCells>
@@ -46,14 +30,29 @@ const props = defineProps<{
     deferredTransport?: TableTransport<TableRow<InfiniteCells>> | undefined
 }>()
 
-const defaultHttpClient = createDefaultHttpClient()
+const MAX_HEIGHT_OPTIONS: ReadonlyArray<{ value: string | null; label: string }> = [
+    { value: '360px', label: '360px' },
+    { value: '460px', label: '460px' },
+    { value: null, label: 'Unbounded' },
+]
 
-const selectedMaxHeight = shallowRef<MaxHeightOptionValue>('460px')
+const DELAY_OPTIONS: ReadonlyArray<{ value: number; label: string }> = [
+    { value: 0, label: '0 ms' },
+    { value: 400, label: '400 ms' },
+    { value: 800, label: '800 ms' },
+]
+
+const tablistRef = useTemplateRef<HTMLElement>('tablistEl')
+const activeTab = shallowRef<InfiniteTabKey>('primary')
+const selectedMaxHeight = shallowRef<string | null>(props.infiniteTable.schema.max_height ?? '460px')
 const topScrollbarEnabled = shallowRef<boolean>(props.infiniteTable.schema.top_scrollbar ?? true)
-const selectedDelayMs = shallowRef<DelayMsOption>(0)
+const autoLoadOnScroll = shallowRef<boolean>(props.infiniteTable.schema.auto_load_on_scroll ?? true)
+const hasToggledAutoLoad = shallowRef<boolean>(false)
+const selectedDelayMs = shallowRef<number>(0)
 const isReplayingSkeleton = shallowRef<boolean>(false)
 
 let replayTimer: ReturnType<typeof setTimeout> | undefined
+const defaultHttpClient = createDefaultHttpClient()
 
 function clearReplayTimer(): void {
     if (replayTimer !== undefined) {
@@ -101,6 +100,24 @@ const tableOptions: UseServerTableOptions<InfiniteCells> = {
     },
 }
 
+const effectivePrimaryInitial = computed<TableInitialPayload<InfiniteCells>>(() => {
+    if (!hasToggledAutoLoad.value) {
+        return props.infiniteTable
+    }
+
+    return {
+        ...props.infiniteTable,
+        schema: {
+            ...props.infiniteTable.schema,
+            auto_load_on_scroll: autoLoadOnScroll.value,
+        },
+    }
+})
+
+const primaryTableKey = computed(() =>
+    hasToggledAutoLoad.value ? `inf-autoload-${autoLoadOnScroll.value ? '1' : '0'}` : 'inf-default',
+)
+
 const deferredInitial = computed<TableInitialPayload<InfiniteCells> | undefined>(() => {
     const payload = props.deferredSkeletonTable
     if (payload === undefined) {
@@ -112,6 +129,7 @@ const deferredInitial = computed<TableInitialPayload<InfiniteCells> | undefined>
         schema: {
             ...payload.schema,
             name: 'infinite_scroll_deferred',
+            auto_load_on_scroll: autoLoadOnScroll.value,
         },
         dynamic: {
             ...payload.dynamic,
@@ -122,14 +140,53 @@ const deferredInitial = computed<TableInitialPayload<InfiniteCells> | undefined>
 
 const isDeferredHydrated = computed<boolean>(() => deferredInitial.value !== undefined)
 
+const infiniteTabs = computed<ReadonlyArray<{ key: InfiniteTabKey; label: string }>>(() => [
+    { key: 'primary', label: 'Primary Feed' },
+    {
+        key: 'deferred',
+        label: `Deferred Prop (${isDeferredHydrated.value ? 'Hydrated' : 'Streaming'})`,
+    },
+])
+
+function focusTabByIndex(index: number): void {
+    const target = infiniteTabs.value[index]
+    if (!target) {
+        return
+    }
+    activeTab.value = target.key
+    const btn = tablistRef.value?.querySelector<HTMLButtonElement>(
+        `button[data-infinite-tab="${target.key}"]`,
+    )
+    btn?.focus()
+}
+
+function onTabKeydown(event: KeyboardEvent, index: number): void {
+    const count = infiniteTabs.value.length
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+        event.preventDefault()
+        focusTabByIndex((index + 1) % count)
+        return
+    }
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+        event.preventDefault()
+        focusTabByIndex((index - 1 + count) % count)
+        return
+    }
+    if (event.key === 'Home') {
+        event.preventDefault()
+        focusTabByIndex(0)
+        return
+    }
+    if (event.key === 'End') {
+        event.preventDefault()
+        focusTabByIndex(count - 1)
+    }
+}
+
 const primaryTotalLabel = computed<string | null>(() => {
     const total = props.infiniteTable.meta.total
     return typeof total === 'number' ? `${total} orders` : null
 })
-
-function toggleTopScrollbar(): void {
-    topScrollbarEnabled.value = !topScrollbarEnabled.value
-}
 
 function replayInitialSkeleton(): void {
     clearReplayTimer()
@@ -137,12 +194,17 @@ function replayInitialSkeleton(): void {
     replayTimer = setTimeout(() => {
         isReplayingSkeleton.value = false
         replayTimer = undefined
-    }, SKELETON_REPLAY_DURATION_MS)
+    }, 1200)
+}
+
+function toggleAutoLoadOnScroll(): void {
+    hasToggledAutoLoad.value = true
+    autoLoadOnScroll.value = !autoLoadOnScroll.value
 }
 
 function getSwitcherButtonClasses(active: boolean): string {
     const base =
-        'inline-flex min-h-8 items-center justify-center rounded-md px-2.5 py-1 text-xs font-medium transition-colors disabled:cursor-wait disabled:opacity-60'
+        'inline-flex min-h-8 items-center justify-center rounded-md px-2.5 py-1 text-xs font-medium transition-colors'
 
     if (active) {
         return `${base} bg-indigo-600 text-white shadow-2xs`
@@ -153,213 +215,184 @@ function getSwitcherButtonClasses(active: boolean): string {
 </script>
 
 <template>
-    <Head title="Infinite Scroll, Skeletons & Pinning — Tabula Showcase" />
+    <Head title="Infinite Scroll &amp; Skeletons — Tabula Showcase" />
 
-    <section class="space-y-8">
-        <div class="space-y-6">
-            <header class="space-y-1.5">
-                <div class="flex flex-wrap items-center gap-2">
-                    <span
-                        class="inline-flex items-center rounded-md bg-indigo-50 px-2 py-0.5 font-mono text-xs font-medium text-indigo-800 ring-1 ring-inset ring-indigo-200/80"
+    <section class="space-y-5">
+        <header class="space-y-1">
+            <h1 class="text-xl font-semibold tracking-tight text-slate-900">
+                Infinite Scroll &amp; Zero-Jump Skeletons
+            </h1>
+            <p class="max-w-3xl text-sm text-slate-600">
+                LoadMore cursor appending with IntersectionObserver <code class="rounded bg-slate-100 px-1 py-0.5 font-mono text-xs text-slate-800">autoLoadOnScroll</code>, bounded viewports, top scrollbar, and zero-jump skeletons.
+            </p>
+        </header>
+
+        <DemoFeatureChecklist :groups="DEMO_PAGE_FEATURES.infiniteScroll" />
+
+        <div
+            data-testid="infinite-scroll-controls"
+            class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-2.5 shadow-2xs"
+        >
+            <div class="flex flex-wrap items-center gap-3">
+                <div
+                    ref="tablistEl"
+                    role="tablist"
+                    aria-label="Infinite scroll table demos"
+                    class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-100/80 p-0.5"
+                >
+                    <button
+                        v-for="(tab, index) in infiniteTabs"
+                        :id="`infinite-tab-${tab.key}`"
+                        :key="tab.key"
+                        type="button"
+                        role="tab"
+                        :data-testid="`infinite-tab-${tab.key}`"
+                        :data-infinite-tab="tab.key"
+                        :aria-selected="activeTab === tab.key"
+                        :aria-controls="`infinite-panel-${tab.key}`"
+                        :tabindex="activeTab === tab.key ? 0 : -1"
+                        :class="getSwitcherButtonClasses(activeTab === tab.key)"
+                        @click="activeTab = tab.key"
+                        @keydown="onTabKeydown($event, index)"
                     >
-                        M11 Infinite Scroll
-                    </span>
-                    <span class="text-xs font-medium text-slate-600">
-                        Auto-Load Scroll · Zero-Jump Skeletons · Top Scrollbar · Multi-Column Pinning
-                    </span>
+                        {{ tab.label }}
+                    </button>
                 </div>
-                <h1 class="text-2xl font-semibold tracking-tight text-slate-900">
-                    Infinite Scroll, Skeletons &amp; Pinning
-                </h1>
-                <p class="max-w-3xl text-sm text-slate-600">
-                    Explore <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">InfiniteScrollOrdersTable</code>
-                    using <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">PaginationMode::LoadMore</code>,
-                    <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">autoLoadOnScroll(true)</code>,
-                    <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">topScrollbar(true)</code>,
-                    14 wide <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">pinnable()</code> columns
-                    (<code class="rounded bg-slate-100 px-1 py-0.5 font-mono text-xs text-slate-800">L1/L2</code> left + <code class="rounded bg-slate-100 px-1 py-0.5 font-mono text-xs text-slate-800">R1/R2</code> right + sticky row actions),
-                    and real <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">Inertia::defer()</code> skeleton hydration.
-                </p>
-            </header>
 
-            <DemoFeatureChecklist
-                title="Infinite Scroll, Skeletons & Pinning Feature Coverage"
-                :groups="DEMO_PAGE_FEATURES.infiniteScroll"
-            />
+                <button
+                    type="button"
+                    role="switch"
+                    data-testid="auto-load-on-scroll-toggle"
+                    :aria-checked="autoLoadOnScroll"
+                    class="inline-flex min-h-8 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors"
+                    :class="
+                        autoLoadOnScroll
+                            ? 'border-indigo-300 bg-indigo-50 text-indigo-900'
+                            : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                    "
+                    @click="toggleAutoLoadOnScroll"
+                >
+                    <span>Auto-Load Scroll:</span>
+                    <span class="font-semibold">{{ autoLoadOnScroll ? 'On' : 'Off' }}</span>
+                </button>
 
-            <section
-                data-testid="infinite-scroll-controls"
-                aria-label="Infinite scroll, layout, and skeleton controls"
-                class="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:px-5"
+                <div
+                    role="group"
+                    aria-label="Scroll container height"
+                    class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-100/80 p-0.5"
+                >
+                    <button
+                        v-for="option in MAX_HEIGHT_OPTIONS"
+                        :key="option.value ?? 'null'"
+                        type="button"
+                        :data-max-height-option="option.value ?? 'null'"
+                        :aria-pressed="selectedMaxHeight === option.value"
+                        :class="getSwitcherButtonClasses(selectedMaxHeight === option.value)"
+                        @click="selectedMaxHeight = option.value"
+                    >
+                        {{ option.label }}
+                    </button>
+                </div>
+
+                <button
+                    type="button"
+                    role="switch"
+                    data-testid="top-scrollbar-toggle"
+                    :aria-checked="topScrollbarEnabled"
+                    class="inline-flex min-h-8 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors"
+                    :class="
+                        topScrollbarEnabled
+                            ? 'border-indigo-300 bg-indigo-50 text-indigo-900'
+                            : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                    "
+                    @click="topScrollbarEnabled = !topScrollbarEnabled"
+                >
+                    <span>Top Scrollbar:</span>
+                    <span class="font-semibold">{{ topScrollbarEnabled ? 'On' : 'Off' }}</span>
+                </button>
+
+                <div
+                    role="group"
+                    aria-label="Simulated fetch latency"
+                    class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-100/80 p-0.5"
+                >
+                    <button
+                        v-for="option in DELAY_OPTIONS"
+                        :key="option.value"
+                        type="button"
+                        :data-delay-ms="option.value"
+                        :aria-pressed="selectedDelayMs === option.value"
+                        :class="getSwitcherButtonClasses(selectedDelayMs === option.value)"
+                        @click="selectedDelayMs = option.value"
+                    >
+                        {{ option.label }}
+                    </button>
+                </div>
+            </div>
+
+            <button
+                type="button"
+                data-testid="replay-skeleton-button"
+                :disabled="isReplayingSkeleton || activeTab !== 'primary'"
+                class="inline-flex min-h-8 items-center justify-center rounded-md border border-indigo-200 bg-indigo-50 px-2.5 py-1 text-xs font-semibold text-indigo-900 transition-colors hover:bg-indigo-100 disabled:cursor-wait disabled:opacity-60"
+                @click="replayInitialSkeleton"
             >
-                <div class="flex flex-wrap items-end justify-between gap-4">
-                    <div class="flex flex-wrap items-end gap-x-6 gap-y-3">
-                        <div class="space-y-1.5">
-                            <span class="block text-xs font-medium text-slate-600">
-                                Container Max Height
-                            </span>
-                            <div
-                                role="group"
-                                aria-label="Container max height"
-                                class="inline-flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-slate-100/80 p-1"
-                            >
-                                <button
-                                    v-for="option in MAX_HEIGHT_OPTIONS"
-                                    :key="String(option.value)"
-                                    type="button"
-                                    :data-max-height-option="option.value ?? 'null'"
-                                    :aria-pressed="selectedMaxHeight === option.value"
-                                    :class="getSwitcherButtonClasses(selectedMaxHeight === option.value)"
-                                    @click="selectedMaxHeight = option.value"
-                                >
-                                    {{ option.label }}
-                                </button>
-                            </div>
-                        </div>
-
-                        <div class="space-y-1.5">
-                            <span class="block text-xs font-medium text-slate-600">
-                                Top Scrollbar
-                            </span>
-                            <button
-                                type="button"
-                                role="switch"
-                                data-testid="top-scrollbar-toggle"
-                                :aria-checked="topScrollbarEnabled"
-                                aria-label="Top horizontal scrollbar"
-                                class="inline-flex min-h-10 items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors"
-                                :class="
-                                    topScrollbarEnabled
-                                        ? 'border-indigo-200 bg-indigo-50 text-indigo-900 hover:bg-indigo-100'
-                                        : 'border-slate-200 bg-slate-100/80 text-slate-700 hover:bg-slate-200/70'
-                                "
-                                @click="toggleTopScrollbar"
-                            >
-                                <span
-                                    class="size-2 rounded-full"
-                                    :class="topScrollbarEnabled ? 'bg-indigo-600' : 'bg-slate-400'"
-                                    aria-hidden="true"
-                                />
-                                <span>{{ topScrollbarEnabled ? 'On' : 'Off' }}</span>
-                            </button>
-                        </div>
-
-                        <div class="space-y-1.5">
-                            <span class="block text-xs font-medium text-slate-600">
-                                Simulated Latency (<code class="font-mono text-[11px]">?delay_ms</code>)
-                            </span>
-                            <div
-                                role="group"
-                                aria-label="Simulated fetch latency"
-                                class="inline-flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-slate-100/80 p-1"
-                            >
-                                <button
-                                    v-for="option in DELAY_OPTIONS"
-                                    :key="option.value"
-                                    type="button"
-                                    :data-delay-ms="option.value"
-                                    :aria-pressed="selectedDelayMs === option.value"
-                                    :class="getSwitcherButtonClasses(selectedDelayMs === option.value)"
-                                    @click="selectedDelayMs = option.value"
-                                >
-                                    {{ option.label }}
-                                </button>
-                            </div>
-                        </div>
-                    </div>
-
-                    <div class="flex flex-wrap items-center gap-2">
-                        <span
-                            v-if="isReplayingSkeleton"
-                            data-testid="replay-skeleton-status"
-                            role="status"
-                            aria-live="polite"
-                            class="inline-flex items-center gap-2 rounded-full border border-amber-200 bg-amber-50 px-3 py-1 text-xs font-medium text-amber-900"
-                        >
-                            <span
-                                class="size-2 animate-pulse rounded-full bg-amber-600 motion-reduce:animate-none"
-                                aria-hidden="true"
-                            />
-                            Showing &lt;TableSkeleton&gt; (8×7)…
-                        </span>
-
-                        <button
-                            type="button"
-                            data-testid="replay-skeleton-button"
-                            :disabled="isReplayingSkeleton"
-                            class="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs transition-colors hover:bg-indigo-700 disabled:cursor-wait disabled:bg-indigo-400"
-                            @click="replayInitialSkeleton"
-                        >
-                            {{
-                                isReplayingSkeleton
-                                    ? 'Replaying Skeleton… (1.2s)'
-                                    : 'Replay Initial Skeleton (1.2s)'
-                            }}
-                        </button>
-                    </div>
-                </div>
-
-                <p class="rounded-lg border border-slate-200/80 bg-slate-50/70 px-3 py-2 text-xs text-slate-600">
-                    Set <strong>Simulated Latency</strong> to <code class="font-mono text-slate-800">1200 ms</code> before sorting, filtering, or scrolling to the bottom to inspect zero-jump inline cell skeletons and bottom append skeleton rows. Open <strong>Columns</strong> to pin extra columns (<code class="font-mono text-slate-800">L3</code>/<code class="font-mono text-slate-800">R3</code>).
-                </p>
-            </section>
-
-            <section
-                data-testid="infinite-scroll-primary-section"
-                aria-label="Primary infinite scroll orders table"
-                class="space-y-2.5"
-            >
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                    <div>
-                        <h2 class="text-sm font-semibold text-slate-900">
-                            1. LoadMore Auto-Scroll &amp; Multi-Column Pinning
-                        </h2>
-                        <p class="text-xs text-slate-600">
-                            14 cursor-safe columns (~2120px width) with <code class="font-mono text-slate-800">order_number</code> &amp; <code class="font-mono text-slate-800">customer_name</code> pinned left, <code class="font-mono text-slate-800">amount_cents</code> &amp; <code class="font-mono text-slate-800">status</code> pinned right, sticky row actions, and right-click context menu.
-                        </p>
-                    </div>
-                    <div class="flex flex-wrap items-center gap-1.5">
-                        <span
-                            v-if="primaryTotalLabel"
-                            class="rounded-full bg-slate-100 px-2.5 py-0.5 font-mono text-[11px] font-medium text-slate-700 ring-1 ring-inset ring-slate-200"
-                        >
-                            {{ primaryTotalLabel }}
-                        </span>
-                        <span
-                            class="rounded-full bg-indigo-50 px-2.5 py-0.5 font-mono text-[11px] font-medium text-indigo-800 ring-1 ring-inset ring-indigo-200/80"
-                        >
-                            L1/L2 · R1/R2 Pinned
-                        </span>
-                    </div>
-                </div>
-
-                <DataTable
-                    :initial="isReplayingSkeleton ? undefined : props.infiniteTable"
-                    :options="tableOptions"
-                    :transport="props.transport"
-                    :max-height="selectedMaxHeight"
-                    :top-scrollbar="topScrollbarEnabled"
-                    :skeleton-rows="8"
-                    :skeleton-columns="7"
-                />
-            </section>
+                {{ isReplayingSkeleton ? 'Replaying Skeleton (1.2s)…' : 'Replay Initial Skeleton (1.2s)' }}
+            </button>
         </div>
 
         <section
+            v-if="activeTab === 'primary'"
+            id="infinite-panel-primary"
+            role="tabpanel"
+            aria-labelledby="infinite-tab-primary"
+            data-testid="infinite-scroll-primary-section"
+            class="space-y-2.5"
+        >
+            <div class="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span v-if="primaryTotalLabel" class="font-medium text-slate-800">
+                        {{ primaryTotalLabel }}
+                    </span>
+                    <span class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-700">
+                        L1/L2 · R1/R2 Pinned
+                    </span>
+                    <span
+                        v-if="isReplayingSkeleton"
+                        data-testid="replay-skeleton-status"
+                        role="status"
+                        aria-live="polite"
+                        class="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-amber-900 ring-1 ring-inset ring-amber-200"
+                    >
+                        Replaying Skeleton (8 rows x 7 cols)
+                    </span>
+                </div>
+            </div>
+
+            <DataTable
+                :key="primaryTableKey"
+                :initial="isReplayingSkeleton ? undefined : effectivePrimaryInitial"
+                :options="tableOptions"
+                :transport="props.transport"
+                :max-height="selectedMaxHeight"
+                :top-scrollbar="topScrollbarEnabled"
+                :skeleton-rows="8"
+                :skeleton-columns="7"
+            />
+        </section>
+
+        <section
+            v-else
+            id="infinite-panel-deferred"
+            role="tabpanel"
+            aria-labelledby="infinite-tab-deferred"
             data-testid="infinite-scroll-deferred-section"
-            aria-label="Deferred Inertia skeleton hydration"
-            class="space-y-3 border-t border-slate-200 pt-6"
+            class="space-y-2.5"
         >
             <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="space-y-0.5">
-                    <h2 class="text-base font-semibold text-slate-900">
-                        2. Deferred Inertia Prop Hydration (<code class="font-mono text-sm text-slate-800">Inertia::defer()</code>)
-                    </h2>
-                    <p class="text-xs text-slate-600">
-                        Hydrates via <code class="font-mono text-slate-800">toDeferredInertiaProp()</code> with isolated <code class="font-mono text-slate-800">inf_def</code> URL prefix and <code class="font-mono text-slate-800">infinite_scroll_deferred</code> storage scope, rendering <code class="font-mono text-slate-800">&lt;TableSkeleton :rows="6" :columns="7" max-height="320px"&gt;</code> until the deferred request resolves.
-                    </p>
-                </div>
-
+                <p class="text-xs text-slate-600">
+                    Hydrates via <code class="font-mono text-slate-800">toDeferredInertiaProp()</code> with isolated <code class="font-mono text-slate-800">inf_def</code> URL prefix and <code class="font-mono text-slate-800">infinite_scroll_deferred</code> storage scope.
+                </p>
                 <span
                     data-testid="deferred-skeleton-status"
                     role="status"
@@ -371,15 +404,6 @@ function getSwitcherButtonClasses(active: boolean): string {
                             : 'bg-amber-50 text-amber-900 ring-amber-200'
                     "
                 >
-                    <span
-                        class="size-1.5 rounded-full"
-                        :class="
-                            isDeferredHydrated
-                                ? 'bg-emerald-600'
-                                : 'bg-amber-600 animate-pulse motion-reduce:animate-none'
-                        "
-                        aria-hidden="true"
-                    />
                     {{ isDeferredHydrated ? 'Hydrated (inf_def)' : 'Streaming Deferred Prop' }}
                 </span>
             </div>

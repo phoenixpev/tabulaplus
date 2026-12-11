@@ -1,20 +1,10 @@
 <script setup lang="ts">
-import { Head, router } from '@inertiajs/vue3'
-import { VUE_QUERY_CLIENT, useQueryClient, type QueryClient } from '@tanstack/vue-query'
-import {
-    computed,
-    inject,
-    nextTick,
-    onMounted,
-    onScopeDispose,
-    shallowRef,
-    watch,
-} from 'vue'
+import { Head } from '@inertiajs/vue3'
+import { computed, onMounted, onScopeDispose, shallowRef, watch } from 'vue'
 import {
     DataTable,
     createDefaultHttpClient,
     type TableDebugTelemetry,
-    type TableHttpClient,
     type TableHttpRequest,
     type TableInitialPayload,
     type TableRow,
@@ -24,429 +14,171 @@ import {
 } from '@tabula'
 import DemoFeatureChecklist from '@/components/DemoFeatureChecklist.vue'
 import StressTableBridge from '@/components/stress/StressTableBridge.vue'
-import {
-    formatDurationMs,
-    formatNumber,
-    isFiniteNumber,
-    isRecord,
-    readDebugTelemetry,
-} from '@/components/stress/stressGuards'
 import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
 import DemoLayout from '@/Layouts/DemoLayout.vue'
-import type {
-    TabulaCellRecord,
-    UnpaginatedSliceSize,
-    UnpaginatedTabKey,
-} from '@/types/demo'
-import type {
-    UnpaginatedOrdersTableCells,
-    UnpaginatedStressSliceTableCells,
-} from '@/types/tabula'
+import type { TabulaCellRecord } from '@/types/demo'
+import type { UnpaginatedOrdersTableCells } from '@/types/tabula'
 
 defineOptions({
     layout: DemoLayout,
 })
 
-type UnpaginatedOrderCells = TabulaCellRecord<UnpaginatedOrdersTableCells>
-type UnpaginatedStressCells = TabulaCellRecord<UnpaginatedStressSliceTableCells>
-type OrdersMaxHeightValue = '540px' | '720px' | null
+type UnpaginatedCells = TabulaCellRecord<UnpaginatedOrdersTableCells>
 
-interface MetricCard {
+interface UnpaginatedMetricCard {
     key: string
     label: string
     value: string
-    detail: string
-    emphasize?: boolean
+    hint?: string | undefined
+    emphasize?: boolean | undefined
 }
 
-const UNPAGINATED_TABS: ReadonlyArray<{
-    key: UnpaginatedTabKey
-    label: string
-    badge: string
-}> = [
-    {
-        key: 'orders',
-        label: 'All Orders (100% Unpaginated — Zero LIMIT)',
-        badge: '12 cols · Inline edits',
-    },
-    {
-        key: 'stress',
-        label: 'Unpaginated Volume Stress Test (500 → 5,000 rows)',
-        badge: 'Deferred · Slice scale',
-    },
-]
+const props = defineProps<{
+    unpaginatedTable: TableInitialPayload<UnpaginatedCells>
+    totalOrdersCount: number
+    transport?: TableTransport<TableRow<UnpaginatedCells>> | undefined
+}>()
 
-const MAX_HEIGHT_OPTIONS: ReadonlyArray<{ value: OrdersMaxHeightValue; label: string }> = [
-    { value: '540px', label: '540px' },
+const MAX_HEIGHT_OPTIONS: ReadonlyArray<{ value: string | null; label: string }> = [
+    { value: '360px', label: '360px' },
+    { value: '520px', label: '520px' },
     { value: '720px', label: '720px' },
     { value: null, label: 'Unbounded' },
 ]
 
-const SLICE_OPTIONS: ReadonlyArray<{ value: UnpaginatedSliceSize; label: string }> = [
-    { value: 500, label: '500' },
-    { value: 1000, label: '1,000' },
-    { value: 2500, label: '2,500' },
-    { value: 5000, label: '5,000' },
-]
-
-const props = defineProps<{
-    unpaginatedTable: TableInitialPayload<UnpaginatedOrderCells>
-    unpaginatedStressTable?: TableInitialPayload<UnpaginatedStressCells> | undefined
-    activeSlice: UnpaginatedSliceSize
-    totalOrdersCount: number
-    transport?: TableTransport<TableRow<UnpaginatedOrderCells>> | undefined
-    stressTransport?: TableTransport<TableRow<UnpaginatedStressCells>> | undefined
-}>()
-
-function resolveInitialTab(): UnpaginatedTabKey {
-    if (typeof window === 'undefined') {
-        return 'orders'
-    }
-
-    const params = new URLSearchParams(window.location.search)
-    if (params.get('tab') === 'stress' || params.has('slice')) {
-        return 'stress'
-    }
-
-    return 'orders'
-}
-
-function appendQueryParam(url: string, key: string, value: string): string {
-    const hashIndex = url.indexOf('#')
-    const base = hashIndex !== -1 ? url.slice(0, hashIndex) : url
-    const hash = hashIndex !== -1 ? url.slice(hashIndex) : ''
-    const queryIndex = base.indexOf('?')
-    const path = queryIndex !== -1 ? base.slice(0, queryIndex) : base
-    const rawQuery = queryIndex !== -1 ? base.slice(queryIndex + 1) : ''
-
-    const params = new URLSearchParams(rawQuery)
-    params.set(key, value)
-
-    const formatted = params.toString().replace(/%5B/gi, '[').replace(/%5D/gi, ']')
-    return `${path}?${formatted}${hash}`
-}
-
-const queryClient: QueryClient | null =
-    inject<QueryClient | null>(VUE_QUERY_CLIENT, null) !== null ? useQueryClient() : null
-
-const defaultHttpClient = createDefaultHttpClient()
-
-const activeTab = shallowRef<UnpaginatedTabKey>(resolveInitialTab())
-const selectedMaxHeight = shallowRef<OrdersMaxHeightValue>('540px')
+const selectedMaxHeight = shallowRef<string | null>(props.unpaginatedTable.schema.max_height ?? '520px')
 const topScrollbarEnabled = shallowRef<boolean>(props.unpaginatedTable.schema.top_scrollbar ?? true)
-const isSwitchingSlice = shallowRef<boolean>(false)
+const numberFormatter = new Intl.NumberFormat('en-US')
+// Populated after mount (and refreshed after row changes while the telemetry
+// disclosure is open) so the O(n) `querySelectorAll('*')` scan never runs during render.
+const domNodeCount = shallowRef<number | null>(null)
+const telemetryOpen = shallowRef(false)
+const tableInstance = shallowRef<UseServerTableReturn<UnpaginatedCells> | null>(null)
+function readQueryMs(debug: TableDebugTelemetry | null | undefined): number | null {
+    if (typeof debug?.query_ms === 'number' && Number.isFinite(debug.query_ms)) {
+        return debug.query_ms
+    }
+    if (typeof debug?.duration_ms === 'number' && Number.isFinite(debug.duration_ms)) {
+        return debug.duration_ms
+    }
+    return null
+}
 
-const ordersTableHandle = shallowRef<UseServerTableReturn<UnpaginatedOrderCells> | null>(null)
-const stressTableHandle = shallowRef<UseServerTableReturn<UnpaginatedStressCells> | null>(null)
+const lastQueryMs = shallowRef<number | null>(readQueryMs(props.unpaginatedTable.debug))
+const lastFetchMs = shallowRef<number | null>(null)
 
-const ordersDebugTelemetry = shallowRef<TableDebugTelemetry | null>(null)
-const stressDebugTelemetry = shallowRef<TableDebugTelemetry | null>(null)
-
-const domNodeCount = shallowRef<number>(
-    typeof document !== 'undefined' ? document.querySelectorAll('*').length : 0,
+const lastRenderedCount = computed<number>(
+    () => tableInstance.value?.rows.value.length ?? props.unpaginatedTable.data.length,
 )
 
+const defaultHttpClient = createDefaultHttpClient()
 let disposed = false
-
-function sampleDomNodesSync(): void {
-    if (disposed || typeof document === 'undefined') {
-        return
-    }
-    domNodeCount.value = document.querySelectorAll('*').length
-}
-
-async function refreshDomNodeCount(): Promise<void> {
-    await nextTick()
-    sampleDomNodesSync()
-}
 
 onScopeDispose(() => {
     disposed = true
 })
 
-onMounted(() => {
-    sampleDomNodesSync()
-    void refreshDomNodeCount()
-})
-
-watch(
-    () => props.unpaginatedTable,
-    () => {
-        ordersDebugTelemetry.value = null
-    },
-)
-
-watch(
-    [() => props.unpaginatedStressTable, () => props.activeSlice],
-    () => {
-        stressDebugTelemetry.value = null
-        isSwitchingSlice.value = false
-    },
-)
-
-const ordersLoadedRows = computed<number>(
-    () => ordersTableHandle.value?.rows.value.length ?? props.unpaginatedTable.data.length,
-)
-
-const ordersPaginationMode = computed<string>(
-    () => ordersTableHandle.value?.meta.value.mode ?? props.unpaginatedTable.meta.mode,
-)
-
-const ordersDurationMs = computed<number | null>(() => {
-    const raw =
-        ordersDebugTelemetry.value?.duration_ms ??
-        ordersTableHandle.value?.debug.value?.duration_ms ??
-        props.unpaginatedTable.debug?.duration_ms
-    return isFiniteNumber(raw) ? raw : null
-})
-
-const ordersQueryCount = computed<number | null>(() => {
-    const raw =
-        ordersDebugTelemetry.value?.query_count ??
-        ordersTableHandle.value?.debug.value?.query_count ??
-        props.unpaginatedTable.debug?.query_count
-    return isFiniteNumber(raw) ? raw : null
-})
-
-const stressLoadedRows = computed<number>(
-    () =>
-        stressTableHandle.value?.rows.value.length ??
-        props.unpaginatedStressTable?.data.length ??
-        0,
-)
-
-const stressPaginationMode = computed<string>(
-    () =>
-        stressTableHandle.value?.meta.value.mode ??
-        props.unpaginatedStressTable?.meta.mode ??
-        'none',
-)
-
-const stressDurationMs = computed<number | null>(() => {
-    const raw =
-        stressDebugTelemetry.value?.duration_ms ??
-        stressTableHandle.value?.debug.value?.duration_ms ??
-        props.unpaginatedStressTable?.debug?.duration_ms
-    return isFiniteNumber(raw) ? raw : null
-})
-
-const stressQueryCount = computed<number | null>(() => {
-    const raw =
-        stressDebugTelemetry.value?.query_count ??
-        stressTableHandle.value?.debug.value?.query_count ??
-        props.unpaginatedStressTable?.debug?.query_count
-    return isFiniteNumber(raw) ? raw : null
-})
-
-watch(
-    [
-        activeTab,
-        ordersLoadedRows,
-        stressLoadedRows,
-        () => props.activeSlice,
-        selectedMaxHeight,
-        topScrollbarEnabled,
-        () => props.unpaginatedStressTable,
-    ],
-    () => {
-        void refreshDomNodeCount()
-    },
-)
-
-const activeMetricCards = computed<readonly MetricCard[]>(() => {
-    if (activeTab.value === 'orders') {
-        const denominator =
-            props.totalOrdersCount > 0 ? props.totalOrdersCount : ordersLoadedRows.value
-        const coveragePct =
-            denominator > 0 ? Math.round((ordersLoadedRows.value / denominator) * 100) : 0
-
-        return [
-            {
-                key: 'loaded_rows',
-                label: 'Loaded Rows (100% of table)',
-                value: `${formatNumber(ordersLoadedRows.value)} / ${formatNumber(denominator)}`,
-                detail:
-                    props.totalOrdersCount > 0
-                        ? `${coveragePct}% of ${formatNumber(props.totalOrdersCount)} active orders`
-                        : '0 active orders in database',
-                emphasize: true,
-            },
-            {
-                key: 'pagination_mode',
-                label: 'Pagination Mode',
-                value: ordersPaginationMode.value,
-                detail: 'Zero LIMIT / OFFSET / COUNT(*)',
-            },
-            {
-                key: 'dom_nodes',
-                label: 'DOM Node Count',
-                value: formatNumber(domNodeCount.value),
-                detail: 'Live document.querySelectorAll("*")',
-            },
-            {
-                key: 'sql_duration',
-                label: 'Server SQL Duration (ms)',
-                value:
-                    ordersDurationMs.value !== null
-                        ? formatDurationMs(ordersDurationMs.value)
-                        : '—',
-                detail:
-                    ordersQueryCount.value !== null
-                        ? `${ordersQueryCount.value} SQL queries logged`
-                        : 'TableConfig::debug(true)',
-            },
-        ]
+function refreshDomNodeCount(): void {
+    if (!disposed && typeof document !== 'undefined') {
+        domNodeCount.value = document.querySelectorAll('*').length
     }
+}
 
-    return [
-        {
-            key: 'loaded_rows',
-            label: 'Loaded Rows',
-            value: formatNumber(stressLoadedRows.value),
-            detail: `Active slice <= ${formatNumber(props.activeSlice)}`,
-            emphasize: true,
-        },
-        {
-            key: 'pagination_mode',
-            label: 'Pagination Mode',
-            value: stressPaginationMode.value,
-            detail: 'Primary-key id <= slice bound',
-        },
-        {
-            key: 'dom_nodes',
-            label: 'DOM Node Count',
-            value: formatNumber(domNodeCount.value),
-            detail: 'Live document.querySelectorAll("*")',
-        },
-        {
-            key: 'sql_duration',
-            label: 'Server SQL Duration (ms)',
-            value:
-                stressDurationMs.value !== null ? formatDurationMs(stressDurationMs.value) : '—',
-            detail:
-                stressQueryCount.value !== null
-                    ? `${stressQueryCount.value} SQL queries logged`
-                    : 'Awaiting deferred hydration',
-        },
-    ]
-})
+function nowMs(): number {
+    return typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : Date.now()
+}
 
-const isStressEmpty = computed<boolean>(
-    () =>
-        props.unpaginatedStressTable !== undefined &&
-        props.unpaginatedStressTable.meta.total === 0,
-)
-
-function createTelemetryHttpClient(
-    onDebug: (telemetry: TableDebugTelemetry | null) => void,
-    transformInput?: (input: TableHttpRequest) => TableHttpRequest,
-): TableHttpClient {
-    return {
+const tableOptions: UseServerTableOptions<UnpaginatedCells> = {
+    httpClient: {
         async request<TResponse = unknown>(input: TableHttpRequest) {
-            const targetInput = transformInput ? transformInput(input) : input
-            const response = await defaultHttpClient.request<TResponse>(targetInput)
-            if (isRecord(response.data) && 'debug' in response.data) {
-                onDebug(readDebugTelemetry(response.data))
+            const started = nowMs()
+            const response = await defaultHttpClient.request<TResponse>(input)
+            if (!disposed && input.method === 'GET') {
+                lastFetchMs.value = Math.round((nowMs() - started) * 10) / 10
             }
             return response
         },
-    }
+    },
 }
 
-const ordersTableOptions: UseServerTableOptions<UnpaginatedOrderCells> = {
-    httpClient: createTelemetryHttpClient((telemetry) => {
-        ordersDebugTelemetry.value = telemetry
-    }),
+function handleTableReady(table: UseServerTableReturn<UnpaginatedCells>): void {
+    tableInstance.value = table
 }
 
-const stressTableOptions: UseServerTableOptions<UnpaginatedStressCells> = {
-    httpClient: createTelemetryHttpClient(
-        (telemetry) => {
-            stressDebugTelemetry.value = telemetry
-        },
-        (input) =>
-            input.method === 'GET'
-                ? {
-                      ...input,
-                      url: appendQueryParam(input.url, 'slice', String(props.activeSlice)),
-                  }
-                : input,
-    ),
+function handleTableDispose(): void {
+    tableInstance.value = null
 }
 
-function onOrdersTableReady(table: UseServerTableReturn<UnpaginatedOrderCells>): void {
-    ordersTableHandle.value = table
-}
-
-function onOrdersTableDispose(): void {
-    ordersTableHandle.value = null
-}
-
-function onStressTableReady(table: UseServerTableReturn<UnpaginatedStressCells>): void {
-    stressTableHandle.value = table
-}
-
-function onStressTableDispose(): void {
-    stressTableHandle.value = null
-}
-
-function toggleTopScrollbar(): void {
-    topScrollbarEnabled.value = !topScrollbarEnabled.value
-}
-
-function selectSlice(slice: UnpaginatedSliceSize): void {
-    if (slice === props.activeSlice) {
-        return
-    }
-
-    const stressEndpoint =
-        props.unpaginatedStressTable?.endpoints.get ?? '/demo/unpaginated/stress-slice'
-    queryClient?.removeQueries({
-        queryKey: [stressEndpoint],
-    })
-
-    isSwitchingSlice.value = true
-    router.get(
-        '/demo/unpaginated',
-        { slice },
-        {
-            preserveState: true,
-            preserveScroll: true,
-            only: ['unpaginatedStressTable', 'activeSlice'],
-            onFinish: () => {
-                isSwitchingSlice.value = false
-            },
-        },
-    )
-}
-
-function onTabKeydown(event: KeyboardEvent, index: number): void {
-    const lastIndex = UNPAGINATED_TABS.length - 1
-    let targetIndex: number | null = null
-
-    if (event.key === 'ArrowRight') {
-        targetIndex = index === lastIndex ? 0 : index + 1
-    } else if (event.key === 'ArrowLeft') {
-        targetIndex = index === 0 ? lastIndex : index - 1
-    } else if (event.key === 'Home') {
-        targetIndex = 0
-    } else if (event.key === 'End') {
-        targetIndex = lastIndex
-    }
-
-    if (targetIndex === null) {
-        return
-    }
-
-    event.preventDefault()
-    const nextTab = UNPAGINATED_TABS[targetIndex]
-    if (nextTab) {
-        activeTab.value = nextTab.key
-        if (typeof document !== 'undefined') {
-            document.getElementById(`unpaginated-tab-${nextTab.key}`)?.focus()
+// Keep the last known non-null server query time (refetches without debug
+// telemetry must not reset the card back to the initial payload value).
+watch(
+    () => tableInstance.value?.debug.value,
+    (debug) => {
+        const nextQueryMs = readQueryMs(debug)
+        if (nextQueryMs !== null) {
+            lastQueryMs.value = nextQueryMs
         }
+    },
+)
+
+watch(
+    () => tableInstance.value?.rows.value,
+    () => {
+        if (telemetryOpen.value) {
+            refreshDomNodeCount()
+        }
+    },
+    { flush: 'post' },
+)
+
+onMounted(refreshDomNodeCount)
+
+function handleTelemetryToggle(event: Event): void {
+    const target = event.currentTarget
+    telemetryOpen.value = target instanceof HTMLDetailsElement && target.open
+    if (telemetryOpen.value) {
+        refreshDomNodeCount()
     }
 }
+
+function formatNumber(n: number): string {
+    return numberFormatter.format(n)
+}
+
+const totalOrdersLabel = computed(() => `${formatNumber(props.totalOrdersCount)} total orders`)
+
+const activeMetricCards = computed<UnpaginatedMetricCard[]>(() => [
+    {
+        key: 'mode',
+        label: 'Pagination Mode',
+        value: 'none',
+        hint: 'Zero LIMIT/OFFSET or cursor SQL clauses',
+        emphasize: true,
+    },
+    {
+        key: 'rows',
+        label: 'Loaded Rows',
+        value: `${formatNumber(lastRenderedCount.value)} / ${formatNumber(props.totalOrdersCount)}`,
+        hint: 'Full dataset rendered client-side',
+    },
+    {
+        key: 'query_ms',
+        label: 'Server Query Time',
+        value: lastQueryMs.value !== null ? `${lastQueryMs.value.toFixed(1)} ms` : '0.0 ms',
+        hint:
+            lastFetchMs.value !== null
+                ? `Last GET round-trip: ${lastFetchMs.value.toFixed(1)} ms`
+                : 'Initial payload hydration',
+    },
+    {
+        key: 'dom_nodes',
+        label: 'Page DOM Nodes',
+        value: domNodeCount.value !== null ? formatNumber(domNodeCount.value) : '—',
+        hint: 'document.querySelectorAll("*").length',
+    },
+])
 
 function getSwitcherButtonClasses(active: boolean): string {
     const base =
@@ -461,265 +193,73 @@ function getSwitcherButtonClasses(active: boolean): string {
 </script>
 
 <template>
-    <Head title="All Rows (No Pagination) — Tabula Showcase" />
+    <Head title="Unpaginated (All Rows) — Tabula Showcase" />
 
-    <section class="space-y-6">
-        <header class="space-y-1.5">
-            <div class="flex flex-wrap items-center gap-2">
-                <span
-                    class="inline-flex items-center rounded-md bg-indigo-50 px-2 py-0.5 font-mono text-xs font-medium text-indigo-800 ring-1 ring-inset ring-indigo-200/80"
-                >
-                    M12 · PaginationMode::None
-                </span>
-                <span class="text-xs font-medium text-slate-600">
-                    Zero LIMIT / OFFSET · Full-Result Selection · Deferred Stress Slice Scaling
-                </span>
-            </div>
-            <h1 class="text-2xl font-semibold tracking-tight text-slate-900">
-                All Rows (No Pagination)
+    <section class="space-y-5">
+        <header class="space-y-1">
+            <h1 class="text-xl font-semibold tracking-tight text-slate-900">
+                Unpaginated (All Rows · PaginationMode::None)
             </h1>
             <p class="max-w-3xl text-sm text-slate-600">
-                Inspect <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">UnpaginatedOrdersTable</code>
-                configured with <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">TableConfig::withoutPagination()</code>
-                to load 100% of matching rows in one query with zero pagination navigation buttons or per-page selectors, plus
-                <code class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs text-slate-800">UnpaginatedStressSliceTable</code>
-                for testing 500 to 5,000 unpaginated rows in the browser.
+                Streams all filtered orders in a single payload with zero pagination chrome or <code class="rounded bg-slate-100 px-1 py-0.5 font-mono text-xs text-slate-800">LIMIT/OFFSET</code> clauses. See <strong>Scale &rarr; Virtualized &amp; High-Volume</strong> for 500–5,000 slice stress benchmarks.
             </p>
         </header>
 
-        <DemoFeatureChecklist
-            title="All Rows (No Pagination) Feature Coverage"
-            :groups="DEMO_PAGE_FEATURES.unpaginated"
-        />
+        <DemoFeatureChecklist :groups="DEMO_PAGE_FEATURES.unpaginated" />
 
         <div
-            data-testid="unpaginated-tabs"
-            role="tablist"
-            aria-label="Unpaginated showcase modes"
-            class="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-100/90 p-1.5"
+            data-testid="unpaginated-orders-panel"
+            class="space-y-4"
         >
-            <button
-                v-for="(tab, index) in UNPAGINATED_TABS"
-                :id="`unpaginated-tab-${tab.key}`"
-                :key="tab.key"
-                type="button"
-                role="tab"
-                :data-unpaginated-tab="tab.key"
-                :aria-selected="activeTab === tab.key"
-                :aria-controls="`unpaginated-tabpanel-${tab.key}`"
-                :tabindex="activeTab === tab.key ? 0 : -1"
-                class="inline-flex min-h-9 flex-1 items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors sm:flex-none"
-                :class="
-                    activeTab === tab.key
-                        ? 'bg-white text-indigo-950 shadow-xs ring-1 ring-slate-200/80'
-                        : 'text-slate-700 hover:bg-white/70 hover:text-slate-950'
-                "
-                @click="activeTab = tab.key"
-                @keydown="onTabKeydown($event, index)"
-            >
-                <span>{{ tab.label }}</span>
-                <span
-                    class="rounded-full px-2 py-0.5 font-mono text-[10px] font-medium"
-                    :class="
-                        activeTab === tab.key
-                            ? 'bg-indigo-50 text-indigo-800'
-                            : 'bg-slate-200/80 text-slate-700'
-                    "
-                >
-                    {{ tab.badge }}
-                </span>
-            </button>
-        </div>
-
-        <div
-            :id="`unpaginated-tabpanel-${activeTab}`"
-            :data-testid="`unpaginated-${activeTab}-panel`"
-            role="tabpanel"
-            :aria-labelledby="`unpaginated-tab-${activeTab}`"
-            class="space-y-5"
-        >
-            <section
-                v-if="activeTab === 'orders'"
+            <div
                 data-testid="unpaginated-orders-controls"
-                aria-label="Unpaginated orders layout controls"
-                class="flex flex-wrap items-end justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:px-5"
+                class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-2.5 shadow-2xs"
             >
-                <div class="flex flex-wrap items-end gap-x-6 gap-y-3">
-                    <div class="space-y-1.5">
-                        <span class="block text-xs font-medium text-slate-600">
-                            Container Max Height
-                        </span>
-                        <div
-                            role="group"
-                            aria-label="Container max height"
-                            class="inline-flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-slate-100/80 p-1"
-                        >
-                            <button
-                                v-for="option in MAX_HEIGHT_OPTIONS"
-                                :key="String(option.value)"
-                                type="button"
-                                :data-max-height-option="option.value ?? 'null'"
-                                :aria-pressed="selectedMaxHeight === option.value"
-                                :class="getSwitcherButtonClasses(selectedMaxHeight === option.value)"
-                                @click="selectedMaxHeight = option.value"
-                            >
-                                {{ option.label }}
-                            </button>
-                        </div>
-                    </div>
-
-                    <div class="space-y-1.5">
-                        <span class="block text-xs font-medium text-slate-600">
-                            Top Scrollbar
-                        </span>
-                        <button
-                            type="button"
-                            role="switch"
-                            data-testid="top-scrollbar-toggle"
-                            :aria-checked="topScrollbarEnabled"
-                            aria-label="Top horizontal scrollbar"
-                            class="inline-flex min-h-10 items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors"
-                            :class="
-                                topScrollbarEnabled
-                                    ? 'border-indigo-200 bg-indigo-50 text-indigo-900 hover:bg-indigo-100'
-                                    : 'border-slate-200 bg-slate-100/80 text-slate-700 hover:bg-slate-200/70'
-                            "
-                            @click="toggleTopScrollbar"
-                        >
-                            <span
-                                class="size-2 rounded-full"
-                                :class="topScrollbarEnabled ? 'bg-indigo-600' : 'bg-slate-400'"
-                                aria-hidden="true"
-                            />
-                            <span>{{ topScrollbarEnabled ? 'On' : 'Off' }}</span>
-                        </button>
-                    </div>
-                </div>
-
-                <p class="max-w-md text-xs text-slate-600">
-                    All 12 columns are pinnable (<code class="font-mono text-slate-800">order_number</code> &amp;
-                    <code class="font-mono text-slate-800">customer_name</code> pinned left,
-                    <code class="font-mono text-slate-800">status</code> pinned right). Select rows across the entire dataset without a <q>Select all matching</q> banner.
-                </p>
-            </section>
-
-            <section
-                v-else
-                data-testid="unpaginated-stress-controls"
-                aria-label="Unpaginated stress slice selector"
-                class="flex flex-wrap items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:px-5"
-            >
-                <div class="space-y-1.5">
-                    <span class="block text-xs font-medium text-slate-600">
-                        Stress Slice Size (<code class="font-mono text-[11px]">?slice=…</code>)
-                    </span>
+                <div class="flex flex-wrap items-center gap-3">
                     <div
                         role="group"
-                        aria-label="Unpaginated stress row slice size"
-                        class="inline-flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 bg-slate-100/80 p-1"
+                        aria-label="Scroll container height"
+                        class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-100/80 p-0.5"
                     >
                         <button
-                            v-for="option in SLICE_OPTIONS"
-                            :key="option.value"
+                            v-for="option in MAX_HEIGHT_OPTIONS"
+                            :key="option.value ?? 'null'"
                             type="button"
-                            :data-slice-option="option.value"
-                            :aria-pressed="props.activeSlice === option.value"
-                            :class="getSwitcherButtonClasses(props.activeSlice === option.value)"
-                            @click="selectSlice(option.value)"
+                            :data-max-height-option="option.value ?? 'null'"
+                            :aria-pressed="selectedMaxHeight === option.value"
+                            :class="getSwitcherButtonClasses(selectedMaxHeight === option.value)"
+                            @click="selectedMaxHeight = option.value"
                         >
-                            {{ option.label }} rows
+                            {{ option.label }}
                         </button>
                     </div>
+
+                    <button
+                        type="button"
+                        role="switch"
+                        data-testid="top-scrollbar-toggle"
+                        :aria-checked="topScrollbarEnabled"
+                        class="inline-flex min-h-8 items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors"
+                        :class="
+                            topScrollbarEnabled
+                                ? 'border-indigo-300 bg-indigo-50 text-indigo-900'
+                                : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+                        "
+                        @click="topScrollbarEnabled = !topScrollbarEnabled"
+                    >
+                        <span>Top Scrollbar:</span>
+                        <span class="font-semibold">{{ topScrollbarEnabled ? 'On' : 'Off' }}</span>
+                    </button>
                 </div>
 
-                <div class="flex flex-wrap items-center gap-2">
-                    <span
-                        v-if="isSwitchingSlice"
-                        role="status"
-                        aria-live="polite"
-                        class="inline-flex items-center gap-2 rounded-full border border-indigo-200 bg-indigo-50 px-3 py-1 text-xs font-medium text-indigo-800"
-                    >
-                        <span
-                            class="size-2 animate-pulse rounded-full bg-indigo-600 motion-reduce:animate-none"
-                            aria-hidden="true"
-                        />
-                        Loading slice…
-                    </span>
-                    <span
-                        data-testid="unpaginated-stress-deferred-status"
-                        role="status"
-                        aria-live="polite"
-                        class="inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold ring-1 ring-inset"
-                        :class="
-                            props.unpaginatedStressTable === undefined
-                                ? 'bg-amber-50 text-amber-900 ring-amber-200'
-                                : 'bg-emerald-50 text-emerald-800 ring-emerald-200'
-                        "
-                    >
-                        <span
-                            class="size-1.5 rounded-full"
-                            :class="
-                                props.unpaginatedStressTable === undefined
-                                    ? 'bg-amber-600 animate-pulse motion-reduce:animate-none'
-                                    : 'bg-emerald-600'
-                            "
-                            aria-hidden="true"
-                        />
-                        {{
-                            props.unpaginatedStressTable === undefined
-                                ? 'Streaming Deferred Prop'
-                                : `Slice <= ${formatNumber(props.activeSlice)} Hydrated`
-                        }}
-                    </span>
-                </div>
-            </section>
-
-            <section
-                :data-testid="
-                    activeTab === 'orders'
-                        ? 'unpaginated-orders-metrics'
-                        : 'unpaginated-stress-metrics'
-                "
-                :aria-label="
-                    activeTab === 'orders'
-                        ? 'Unpaginated orders live telemetry'
-                        : 'Unpaginated stress live telemetry'
-                "
-                class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:px-5"
-            >
-                <dl class="grid grid-cols-2 gap-3 lg:grid-cols-4">
-                    <div
-                        v-for="card in activeMetricCards"
-                        :key="card.key"
-                        :data-metric-key="card.key"
-                        class="rounded-lg border px-3 py-2.5"
-                        :class="
-                            card.emphasize
-                                ? 'border-indigo-200 bg-indigo-50/70'
-                                : 'border-slate-200/80 bg-slate-50/70'
-                        "
-                    >
-                        <dt class="text-xs font-medium text-slate-600">
-                            {{ card.label }}
-                        </dt>
-                        <dd
-                            class="mt-1 font-mono text-base font-semibold tabular-nums"
-                            :class="card.emphasize ? 'text-indigo-950' : 'text-slate-900'"
-                        >
-                            {{ card.value }}
-                        </dd>
-                        <dd class="mt-0.5 text-[11px] text-slate-600">
-                            {{ card.detail }}
-                        </dd>
-                    </div>
-                </dl>
-            </section>
+                <span class="font-mono text-xs text-slate-600">
+                    {{ totalOrdersLabel }}
+                </span>
+            </div>
 
             <DataTable
-                v-if="activeTab === 'orders'"
-                key="unpaginated-orders"
                 :initial="props.unpaginatedTable"
-                :options="ordersTableOptions"
+                :options="tableOptions"
                 :transport="props.transport"
                 :max-height="selectedMaxHeight"
                 :top-scrollbar="topScrollbarEnabled"
@@ -727,50 +267,50 @@ function getSwitcherButtonClasses(active: boolean): string {
                 <template #toolbar-actions="{ table }">
                     <StressTableBridge
                         :table="table"
-                        @ready="onOrdersTableReady"
-                        @dispose="onOrdersTableDispose"
+                        @ready="handleTableReady"
+                        @dispose="handleTableDispose"
                     />
                 </template>
             </DataTable>
 
-            <template v-else>
-                <div
-                    v-if="isStressEmpty"
-                    data-testid="unpaginated-stress-empty-banner"
-                    role="status"
-                    class="rounded-xl border border-amber-300 bg-amber-50/90 p-4 text-xs text-amber-950 shadow-xs sm:px-5"
+            <details
+                data-testid="unpaginated-telemetry-disclosure"
+                class="rounded-xl border border-slate-200 bg-white shadow-2xs"
+                @toggle="handleTelemetryToggle"
+            >
+                <summary class="cursor-pointer select-none px-4 py-3 text-sm font-semibold text-slate-900 hover:bg-slate-50/80 sm:px-5">
+                    Unpaginated Query &amp; DOM Telemetry
+                </summary>
+                <section
+                    data-testid="unpaginated-orders-metrics"
+                    aria-label="Unpaginated orders live telemetry"
+                    class="border-t border-slate-200 p-4 sm:px-5"
                 >
-                    <p class="font-semibold">
-                        No stress shipment rows loaded on the <code class="font-mono">stress</code> connection.
-                    </p>
-                    <p class="mt-1 text-amber-900">
-                        Run
-                        <code class="rounded border border-amber-200 bg-white px-2 py-0.5 font-mono font-medium text-slate-900">
-                            php artisan demo:seed-stress --rows=5000
-                        </code>
-                        inside <code class="font-mono font-semibold">demo/</code> to populate up to 5,000+ rows for unpaginated slice testing.
-                    </p>
-                </div>
-
-                <DataTable
-                    :key="`unpaginated-stress-${props.activeSlice}`"
-                    :initial="props.unpaginatedStressTable"
-                    :options="stressTableOptions"
-                    :transport="props.stressTransport"
-                    :max-height="'520px'"
-                    :top-scrollbar="true"
-                    :skeleton-rows="10"
-                    :skeleton-columns="7"
-                >
-                    <template #toolbar-actions="{ table }">
-                        <StressTableBridge
-                            :table="table"
-                            @ready="onStressTableReady"
-                            @dispose="onStressTableDispose"
-                        />
-                    </template>
-                </DataTable>
-            </template>
+                    <dl class="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                        <div
+                            v-for="card in activeMetricCards"
+                            :key="card.key"
+                            :data-metric-key="card.key"
+                            class="rounded-lg border px-3 py-2.5"
+                            :class="
+                                card.emphasize
+                                    ? 'border-indigo-200 bg-indigo-50/70'
+                                    : 'border-slate-200/80 bg-slate-50/70'
+                            "
+                        >
+                            <dt class="text-xs font-medium text-slate-600">
+                                {{ card.label }}
+                            </dt>
+                            <dd class="mt-1 font-mono text-base font-semibold tabular-nums text-slate-900">
+                                {{ card.value }}
+                            </dd>
+                            <p v-if="card.hint" class="mt-0.5 text-[11px] text-slate-500">
+                                {{ card.hint }}
+                            </p>
+                        </div>
+                    </dl>
+                </section>
+            </details>
         </div>
     </section>
 </template>

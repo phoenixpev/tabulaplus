@@ -80,7 +80,7 @@ final class PolicyOrdersTable extends AbstractTable
             ->transport(TransportMode::TanStackQuery)
             ->urlParamPrefix('ent_policy')
             ->inertiaPropName('policyTable')
-            ->routeNamePrefix('demo.enterprise')
+            ->routeNamePrefix('demo.security')
             ->rowKeyEncoder($this->resolveEncoderMode())
             ->keyboardNavigation(true)
             ->commandPalette(true)

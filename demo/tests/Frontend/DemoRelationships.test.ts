@@ -14,10 +14,12 @@ import {
     createTableRow,
     type MockTableTransport,
 } from '@tabula/testing'
+import DemoImportExportPage from '@/Pages/Demo/ImportExport.vue'
 import DemoRelationshipsPage from '@/Pages/Demo/Relationships.vue'
 import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
-import { DEMO_THEME_PRESETS, type TabulaCellRecord } from '@/types/demo'
+import { DEMO_THEME_PRESETS, type DemoImportExportSummary, type TabulaCellRecord } from '@/types/demo'
 import type {
+    ImportExportOrdersTableCells,
     RelationshipsLabelsTableCells,
     RelationshipsNestedProductsTableCells,
     RelationshipsNotesTableCells,
@@ -26,6 +28,7 @@ import type {
 } from '@/types/tabula'
 
 type OrdersCells = TabulaCellRecord<RelationshipsOrdersTableCells>
+type ImportExportCells = TabulaCellRecord<ImportExportOrdersTableCells>
 type NotesCells = TabulaCellRecord<RelationshipsNotesTableCells>
 type LabelsCells = TabulaCellRecord<RelationshipsLabelsTableCells>
 type NestedCells = TabulaCellRecord<RelationshipsNestedProductsTableCells>
@@ -42,6 +45,17 @@ vi.mock('@inertiajs/vue3', () => ({
         },
         setup() {
             return () => null
+        },
+    }),
+    usePage: () => ({
+        url: '/demo/import-export',
+        props: {
+            appName: 'Tabula Showcase',
+            demoPersona: {
+                role: 'manager',
+                name: 'Manager User',
+                email: 'manager@tabula.test',
+            },
         },
     }),
     router: {
@@ -383,30 +397,19 @@ function makeXlsxModesPayload(options: {
 function mountRelationshipsPage(options: {
     importTemplate?: string | null
     importsNull?: boolean
-    useAliasPropNames?: boolean
+    omitNotesTable?: boolean
     transport?: MockTableTransport<TableRow<Record<string, unknown>>>
     nestedProductsPayload?: TableInitialPayload<NestedCells>
 } = {}) {
     const queryClient = createTestQueryClient()
     const transport = options.transport ?? createMockTransport<TableRow<Record<string, unknown>>>()
-    const notesPayload = makeNotesPayload(options)
-    const labelsPayload = makeLabelsPayload(options)
     const nestedPayload = options.nestedProductsPayload ?? makeNestedProductsPayload(options)
-    const xlsxModesPayload = makeXlsxModesPayload(options)
-
-    const secondaryProps = options.useAliasPropNames
-        ? {
-              relationshipsNotesTable: notesPayload,
-              relationshipsLabelsTable: labelsPayload,
-              relationshipsNestedProductsTable: nestedPayload,
-              relationshipsXlsxModesTable: xlsxModesPayload,
-          }
-        : {
-              notesTable: notesPayload,
-              labelsTable: labelsPayload,
-              nestedProductsTable: nestedPayload,
-              relationshipsXlsxModesTable: xlsxModesPayload,
-          }
+    // Prop names mirror DemoRelationshipsController@extraProps exactly.
+    const secondaryProps = {
+        ...(options.omitNotesTable ? {} : { notesTable: makeNotesPayload(options) }),
+        labelsTable: makeLabelsPayload(options),
+        nestedProductsTable: nestedPayload,
+    }
 
     return mount(DemoRelationshipsPage, {
         attachTo: document.body,
@@ -435,7 +438,7 @@ describe('Demo/Relationships.vue', () => {
         try {
             await flushPromises()
 
-            expect(wrapper.text()).toContain('Eloquent & Hierarchical Relationships')
+            expect(wrapper.text()).toContain('Eloquent Relationships')
 
             const checklist = wrapper.get('[data-testid="demo-feature-checklist"]')
             const toggle = checklist.get('[data-testid="demo-feature-checklist-toggle"]')
@@ -446,11 +449,10 @@ describe('Demo/Relationships.vue', () => {
             for (const group of DEMO_PAGE_FEATURES.relationships) {
                 expect(panel.text()).toContain(group.category)
             }
-            expect(panel.text()).toContain('HasOne with Auto-Create')
-            expect(panel.text()).toContain('MorphTo & Nested withMorph')
-            expect(panel.text()).toContain('MorphedByMany Inverse Poly')
-            expect(panel.text()).toContain('Nested Categories -> Subcategories')
-            expect(panel.text()).toContain('Multi-Sheet XLSX Exports & Lookups')
+            expect(panel.text()).toContain('All 12 Eloquent Relationships')
+            expect(panel.text()).toContain('Eager Loading Zero-N+1 Enforcement')
+            expect(panel.text()).toContain('Interactive Relation Sub-Tables')
+            expect(panel.text()).toContain('RelationshipsNotesTable')
 
             const ordersTable = wrapper.get('[data-tabula-table="relationships_orders"]')
             expect(ordersTable.text()).toContain('ORD-2026-0001')
@@ -461,7 +463,7 @@ describe('Demo/Relationships.vue', () => {
         }
     })
 
-    it('switches cleanly across all 5 relationship tables via click and keyboard and updates XLSX template links', async () => {
+    it('switches cleanly across all 4 relationship tables via click and keyboard navigation', async () => {
         const wrapper = mountRelationshipsPage()
 
         try {
@@ -469,43 +471,32 @@ describe('Demo/Relationships.vue', () => {
 
             const tablist = wrapper.get('[data-testid="relationships-tablist"]')
             const tabs = tablist.findAll('button[role="tab"]')
-            expect(tabs).toHaveLength(5)
+            expect(tabs).toHaveLength(4)
 
             const expectedCases = [
                 {
                     key: 'orders',
                     tableName: 'relationships_orders',
                     rowMarker: 'ORD-2026-0001',
-                    templateHref: '/demo/relationships/import/template?format=xlsx',
                     relationMarker: 'HasOneThrough',
                 },
                 {
                     key: 'notes',
                     tableName: 'relationships_notes',
                     rowMarker: 'Note-001: Customs Verified',
-                    templateHref: '/demo/relationships/notes/import/template?format=xlsx',
-                    relationMarker: 'MorphTo (notable -> Order | Customer)',
+                    relationMarker: 'notable (MorphTo)',
                 },
                 {
                     key: 'labels',
                     tableName: 'relationships_labels',
                     rowMarker: 'express-sla',
-                    templateHref: '/demo/relationships/labels/import/template?format=xlsx',
-                    relationMarker: 'MorphedByMany (labeledOrders)',
+                    relationMarker: 'orders (MorphedByMany)',
                 },
                 {
                     key: 'nested',
                     tableName: 'relationships_nested_products',
                     rowMarker: 'SKU-0001',
-                    templateHref: '/demo/relationships/nested-products/import/template?format=xlsx',
-                    relationMarker: 'Nested (categories.subcategories)',
-                },
-                {
-                    key: 'xlsxModes',
-                    tableName: 'relationships_xlsx_modes',
-                    rowMarker: 'ORD-XLSX-0001',
-                    templateHref: '/demo/relationships/xlsx-modes/import/template?format=xlsx',
-                    relationMarker: 'XlsxMultiSelectMode::Slots',
+                    relationMarker: 'product.subcategory.category (BelongsTo chain)',
                 },
             ] as const
 
@@ -519,22 +510,14 @@ describe('Demo/Relationships.vue', () => {
                 expect(tabBtn.attributes('tabindex')).toBe('0')
 
                 const tabPanel = wrapper.get('[role="tabpanel"]')
-                expect(tabPanel.attributes('aria-labelledby')).toBe(`relationships-tab-${testCase.key}`)
+                expect(tabPanel.attributes('aria-labelledby')).toBe(`relationship-tab-${testCase.key}`)
                 expect(tabPanel.get('[data-testid="relationships-active-info"]').text()).toContain(
                     testCase.relationMarker,
                 )
 
                 const tableEl = wrapper.get(`[data-tabula-table="${testCase.tableName}"]`)
                 expect(tableEl.text()).toContain(testCase.rowMarker)
-
-                const templateLink = wrapper.get('[data-testid="xlsx-import-template-link"]')
-                expect(templateLink.attributes('href')).toBe(testCase.templateHref)
-                expect(templateLink.attributes('download')).toBeDefined()
             }
-
-            expect(wrapper.get('[data-testid="xlsx-modes-explainer"]').text()).toContain('Slots Layout')
-            expect(wrapper.get('[data-testid="xlsx-modes-explainer"]').text()).toContain('ChildSheet Layout')
-            expect(wrapper.get('[data-testid="xlsx-modes-explainer"]').text()).toContain('Matrix Layout')
 
             // Keyboard navigation: Home -> ArrowRight -> End -> ArrowLeft
             const nestedTab = tablist.get('button[data-relationship-tab="nested"]')
@@ -561,70 +544,195 @@ describe('Demo/Relationships.vue', () => {
             })
             await flushPromises()
             expect(
-                tablist.get('button[data-relationship-tab="xlsxModes"]').attributes('aria-selected'),
+                tablist.get('button[data-relationship-tab="nested"]').attributes('aria-selected'),
             ).toBe('true')
 
-            await tablist.get('button[data-relationship-tab="xlsxModes"]').trigger('keydown', {
+            await tablist.get('button[data-relationship-tab="nested"]').trigger('keydown', {
                 key: 'ArrowLeft',
             })
             await flushPromises()
             expect(
-                tablist.get('button[data-relationship-tab="nested"]').attributes('aria-selected'),
+                tablist.get('button[data-relationship-tab="labels"]').attributes('aria-selected'),
             ).toBe('true')
         } finally {
             wrapper.unmount()
         }
     })
 
-    it('hides XLSX template link and renders read-only hint when endpoints.import_template is null or schema.imports is null', async () => {
-        const nullEndpointWrapper = mountRelationshipsPage({ importTemplate: null })
+    it('renders XLSX template link, XLSX multi-select layout explainers, and read-only guard on ImportExport.vue', async () => {
+        const importExportTable = createTablePayload<ImportExportCells>({
+            schema: {
+                name: 'import_export_orders',
+                inertia_prop: 'importExportTable',
+                url_param_prefix: 'import_export',
+                transport: 'tanstack-query',
+                exports: {
+                    formats: [
+                        { key: 'csv', label: 'CSV' },
+                        { key: 'xlsx', label: 'XLSX' },
+                    ],
+                    allow_column_selection: true,
+                    allow_scope_selection: true,
+                },
+                imports: {
+                    formats: ['csv', 'xlsx'],
+                    max_rows: 1000,
+                    max_file_size_kb: 5120,
+                    columns: [{ key: 'order_number', label: 'Order #', required: true, default: null }],
+                },
+            },
+            columns: [createColumnSchema({ key: 'order_number', label: 'Order #' })],
+            data: [],
+            endpoints: {
+                page: '/demo/import-export',
+                get: '/demo/import-export/data',
+                set: null,
+                action: null,
+                import_template: '/demo/import-export/import/template?format=xlsx',
+            },
+        })
+        const importSummary: DemoImportExportSummary = {
+            mapping_profiles: [
+                {
+                    id: 'prof-1',
+                    name: 'ERP Orders Standard CSV',
+                    description: 'Preset mapping ERP export headers',
+                    visibility: 'preset',
+                    match_mode: 'upsert',
+                    is_default: true,
+                    created_at: null,
+                },
+            ],
+            ingestion_pipeline: {
+                pipeline_key: 'analytics_orders_erp_dropin',
+                driver: 'local',
+                disk: 'local',
+                inbox: 'imports/inbox',
+                processed: 'imports/processed',
+                failed: 'imports/failed',
+                patterns: ['*.csv'],
+                profile_id: 'prof-1',
+                command: 'php artisan tabula:run-import-ingestion',
+            },
+        }
+        const transport = createMockTransport<TableRow<Record<string, unknown>>>()
+
+        const wrapper = mount(DemoImportExportPage, {
+            attachTo: document.body,
+            props: {
+                importExportTable,
+                relationshipsXlsxModesTable: makeXlsxModesPayload(),
+                importSummary,
+                transport: transport as MockTableTransport<TableRow<ImportExportCells>>,
+                xlsxModesTransport: transport as MockTableTransport<TableRow<XlsxModesCells>>,
+            },
+            global: {
+                plugins: [
+                    [VueQueryPlugin, { queryClient: createTestQueryClient() }],
+                    [TabulaPlugin, { themes: DEMO_THEME_PRESETS }],
+                ],
+            },
+        })
+        await flushPromises()
 
         try {
+            const ordersTab = wrapper.get('button[data-import-export-tab="orders"]')
+            const xlsxTab = wrapper.get('button[data-import-export-tab="xlsxModes"]')
+            expect(ordersTab.attributes('id')).toBe('import-export-tab-orders')
+            expect(ordersTab.attributes('aria-controls')).toBe('import-export-panel-orders')
+            expect(ordersTab.attributes('tabindex')).toBe('0')
+            expect(xlsxTab.attributes('id')).toBe('import-export-tab-xlsxModes')
+            expect(xlsxTab.attributes('aria-controls')).toBe('import-export-panel-xlsxModes')
+            expect(xlsxTab.attributes('tabindex')).toBe('-1')
+            expect(wrapper.get('[role="tabpanel"]').attributes('aria-labelledby')).toBe(
+                'import-export-tab-orders',
+            )
+
+            const templateLink = wrapper.get('[data-testid="xlsx-import-template-link"]')
+            expect(templateLink.attributes('href')).toBe('/demo/import-export/import/template?format=xlsx')
+
+            await ordersTab.trigger('keydown', { key: 'ArrowRight' })
             await flushPromises()
-            expect(nullEndpointWrapper.find('[data-testid="xlsx-import-template-link"]').exists()).toBe(
-                false,
+            expect(xlsxTab.attributes('aria-selected')).toBe('true')
+            expect(xlsxTab.attributes('tabindex')).toBe('0')
+            expect(document.activeElement).toBe(xlsxTab.element)
+            expect(wrapper.get('[role="tabpanel"]').attributes('id')).toBe(
+                'import-export-panel-xlsxModes',
             )
-            expect(nullEndpointWrapper.get('[data-testid="relationships-persona-badge"]').text()).toContain(
-                'Read-Only Mode (Viewer / Guest)',
+            expect(wrapper.get('[role="tabpanel"]').attributes('aria-labelledby')).toBe(
+                'import-export-tab-xlsxModes',
             )
-            expect(nullEndpointWrapper.get('[data-testid="xlsx-import-template-readonly"]').text()).toContain(
-                'Switch to Admin or Manager',
+            expect(wrapper.get('[data-testid="xlsx-modes-explainer"]').text()).toContain(
+                'XlsxMultiSelectMode::Slots',
             )
+            expect(wrapper.get('[data-testid="xlsx-modes-explainer"]').text()).toContain(
+                'XlsxMultiSelectMode::ChildSheet',
+            )
+            expect(wrapper.get('[data-testid="xlsx-modes-explainer"]').text()).toContain(
+                'XlsxMultiSelectMode::Matrix',
+            )
+            expect(wrapper.get('[data-tabula-table="relationships_xlsx_modes"]').text()).toContain(
+                'ORD-XLSX-0001',
+            )
+            expect(wrapper.get('[data-testid="ingestion-pipeline-card"]').text()).toContain(
+                'ERP Orders Standard CSV',
+            )
+
+            await xlsxTab.trigger('keydown', { key: 'ArrowLeft' })
+            await flushPromises()
+            expect(ordersTab.attributes('aria-selected')).toBe('true')
+            expect(document.activeElement).toBe(ordersTab.element)
         } finally {
-            nullEndpointWrapper.unmount()
+            wrapper.unmount()
         }
 
-        const guestServerWrapper = mountRelationshipsPage({
-            importTemplate: '/demo/relationships/import/template',
-            importsNull: true,
+        const guestWrapper = mount(DemoImportExportPage, {
+            attachTo: document.body,
+            props: {
+                importExportTable: {
+                    ...importExportTable,
+                    schema: { ...importExportTable.schema, imports: null },
+                    endpoints: { ...importExportTable.endpoints, import_template: null },
+                },
+                relationshipsXlsxModesTable: makeXlsxModesPayload({ importsNull: true, importTemplate: null }),
+                importSummary,
+            },
+            global: {
+                plugins: [
+                    [VueQueryPlugin, { queryClient: createTestQueryClient() }],
+                    [TabulaPlugin, { themes: DEMO_THEME_PRESETS }],
+                ],
+            },
         })
+        await flushPromises()
 
         try {
-            await flushPromises()
-            expect(guestServerWrapper.find('[data-testid="xlsx-import-template-link"]').exists()).toBe(
-                false,
-            )
-            expect(guestServerWrapper.get('[data-testid="relationships-persona-badge"]').text()).toContain(
-                'Read-Only Mode (Viewer / Guest)',
-            )
-            expect(guestServerWrapper.get('[data-testid="xlsx-import-template-readonly"]').text()).toContain(
-                'Switch to Admin or Manager',
+            expect(guestWrapper.find('[data-testid="xlsx-import-template-link"]').exists()).toBe(false)
+            expect(guestWrapper.get('[data-testid="xlsx-import-template-readonly"]').text()).toContain(
+                'switch to Manager/Admin to import',
             )
         } finally {
-            guestServerWrapper.unmount()
+            guestWrapper.unmount()
         }
     })
 
-    it('supports alias secondary prop names seamlessly alongside backend Inertia prop names', async () => {
-        const wrapper = mountRelationshipsPage({ useAliasPropNames: true })
+    it('only accepts the backend sub-table prop names and shows a fallback when a sub-table payload is missing', async () => {
+        const wrapper = mountRelationshipsPage({ omitNotesTable: true })
 
         try {
             await flushPromises()
+            const propNames = Object.keys(wrapper.vm.$props)
+            expect(propNames).toEqual(
+                expect.arrayContaining(['notesTable', 'labelsTable', 'nestedProductsTable']),
+            )
+            expect(propNames).not.toContain('relationshipsNotesTable')
+            expect(propNames).not.toContain('relationshipsLabelsTable')
+            expect(propNames).not.toContain('relationshipsNestedProductsTable')
+
             await wrapper.get('button[data-relationship-tab="notes"]').trigger('click')
             await flushPromises()
-            expect(wrapper.get('[data-tabula-table="relationships_notes"]').text()).toContain(
-                'Note-001: Customs Verified',
-            )
+            expect(wrapper.find('[data-tabula-table="relationships_notes"]').exists()).toBe(false)
+            expect(wrapper.get('[role="tabpanel"]').text()).toContain('Sub-table payload unavailable')
         } finally {
             wrapper.unmount()
         }
@@ -784,11 +892,8 @@ describe('Demo/Relationships.vue', () => {
             // Verify updated checklist entry highlights optionsForRow, maxVisibleTags, modalTitle, and per-product subcategories
             await wrapper.get('[data-testid="demo-feature-checklist-toggle"]').trigger('click')
             const panelText = wrapper.get('[data-testid="demo-feature-checklist-panel"]').text()
-            expect(panelText).toContain('Nested Categories -> Subcategories')
-            expect(panelText).toContain('optionsForRow()')
-            expect(panelText).toContain('maxVisibleTags')
-            expect(panelText).toContain('modalTitle')
-            expect(panelText).toContain('subcategories')
+            expect(panelText).toContain('Dedicated Notes, Labels & Nested Products Tables')
+            expect(panelText).toContain('RelationshipsNotesTable')
 
             // Switch to Nested Products tab
             await wrapper.get('button[data-relationship-tab="nested"]').trigger('click')
@@ -881,46 +986,6 @@ describe('Demo/Relationships.vue', () => {
             expect(readonlyModal?.textContent).toContain('Electronics > Audio')
             expect(readonlyModal?.querySelector('button[aria-label^="Remove "]')).toBeNull()
             expect(readonlyModal?.querySelector('[data-tabula-multiselect-modal-option]')).toBeNull()
-        } finally {
-            wrapper.unmount()
-        }
-    })
-
-    it('degrades gracefully on xlsxModes tab when relationshipsXlsxModesTable is omitted and wraps keyboard tab navigation to xlsxModes', async () => {
-        const queryClient = createTestQueryClient()
-        const wrapper = mount(DemoRelationshipsPage, {
-            attachTo: document.body,
-            props: {
-                relationshipsOrdersTable: makeOrdersPayload(),
-                transport: createMockTransport<TableRow<Record<string, unknown>>>(),
-            },
-            global: {
-                plugins: [
-                    [VueQueryPlugin, { queryClient }],
-                    [TabulaPlugin, { themes: DEMO_THEME_PRESETS }],
-                ],
-            },
-        })
-        await flushPromises()
-
-        try {
-            const ordersTab = wrapper.get('button[data-relationship-tab="orders"]')
-            const xlsxModesTab = wrapper.get('button[data-relationship-tab="xlsxModes"]')
-
-            await ordersTab.trigger('keydown', { key: 'End' })
-            await flushPromises()
-            await nextTick()
-
-            expect(xlsxModesTab.attributes('aria-selected')).toBe('true')
-            expect(wrapper.find('[data-testid="xlsx-modes-explainer"]').exists()).toBe(true)
-            expect(wrapper.findAll('[data-xlsx-mode-card]')).toHaveLength(3)
-            expect(wrapper.find('[data-testid="xlsx-import-template-link"]').exists()).toBe(false)
-            expect(wrapper.find('[data-testid="xlsx-import-template-readonly"]').exists()).toBe(true)
-            expect(wrapper.find('[data-tabula-table="relationships_xlsx_modes"]').exists()).toBe(false)
-
-            await xlsxModesTab.trigger('keydown', { key: 'ArrowRight' })
-            await flushPromises()
-            expect(ordersTab.attributes('aria-selected')).toBe('true')
         } finally {
             wrapper.unmount()
         }

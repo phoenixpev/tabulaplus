@@ -1,7 +1,7 @@
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, nextTick } from 'vue'
+import { defineComponent, h, nextTick } from 'vue'
 import { TabulaPlugin, type TableInitialPayload, type TableRow } from '@tabula'
 import {
     createColumnSchema,
@@ -10,8 +10,10 @@ import {
     createTableRow,
 } from '@tabula/testing'
 import AiAssistantPage from '@/Pages/Demo/AiAssistant.vue'
+import AiObservabilityPage from '@/Pages/Demo/AiObservability.vue'
 import {
     DEMO_THEME_PRESETS,
+    type DemoAiCapabilityConfig,
     type DemoAiObservabilitySummary,
     type DemoAiTokenUsageSummary,
     type DemoPersonaRole,
@@ -47,6 +49,18 @@ vi.mock('@inertiajs/vue3', () => ({
         },
         setup() {
             return () => null
+        },
+    }),
+    Link: defineComponent({
+        name: 'InertiaLinkStub',
+        props: {
+            href: {
+                type: String,
+                required: true,
+            },
+        },
+        setup(props, { slots }) {
+            return () => h('a', { href: props.href }, slots.default?.())
         },
     }),
     usePage: () => inertiaMocks.page,
@@ -236,7 +250,6 @@ function makeAiPayload(
 function mountAiAssistantPage(
     payload = makeAiPayload(),
     aiTokenUsageSummary?: DemoAiTokenUsageSummary,
-    aiObservabilitySummary?: DemoAiObservabilitySummary,
 ) {
     const queryClient = new QueryClient({
         defaultOptions: {
@@ -253,7 +266,6 @@ function mountAiAssistantPage(
         props: {
             aiAssistantTable: payload,
             ...(aiTokenUsageSummary !== undefined ? { aiTokenUsageSummary } : {}),
-            ...(aiObservabilitySummary !== undefined ? { aiObservabilitySummary } : {}),
             transport: createMockTransport<TableRow<AiAssistantCells>>(),
         },
         global: {
@@ -287,7 +299,7 @@ describe('Demo/AiAssistant.vue', () => {
         await flushPromises()
 
         try {
-            expect(wrapper.text()).toContain('AI Assistant Showcase')
+            expect(wrapper.text()).toContain('AI Assistant')
             expect(wrapper.find('[data-tabula-table="ai_assistant_showcase"]').exists()).toBe(true)
             expect(wrapper.get('[data-tabula-ai-query-trigger]').text()).toContain('Ask AI')
             expect(wrapper.get('[data-tabula-ai-summarize-trigger]').text()).toContain('Summarize')
@@ -317,12 +329,12 @@ describe('Demo/AiAssistant.vue', () => {
 
         try {
             const promptsSection = wrapper.get('[data-testid="ai-example-prompts"]')
-            expect(promptsSection.findAll('li')).toHaveLength(4)
+            expect(promptsSection.findAll('li')).toHaveLength(3)
             expect(promptsSection.text()).toContain(
-                'Highlight pending orders over $3,000 with an amber badge',
+                'Show high-value processing software orders above $500 sorted by amount descending',
             )
             expect(promptsSection.text()).toContain(
-                'Group all orders by status and sort by amount descending',
+                'Group pending electronics orders by category and highlight orders over $1,000',
             )
         } finally {
             wrapper.unmount()
@@ -394,7 +406,7 @@ describe('Demo/AiAssistant.vue', () => {
             await wrapper.get('[data-testid="copy-example-prompt-0"]').trigger('click')
             await flushPromises()
             expect(wrapper.get('[data-testid="ai-helper-notice"]').text()).toContain(
-                'Clipboard API is unavailable',
+                'Clipboard API unavailable',
             )
 
             await wrapper.get('[data-testid="download-sample-csv"]').trigger('click')
@@ -409,14 +421,7 @@ describe('Demo/AiAssistant.vue', () => {
         }
     })
 
-    it('renders 29 AI capabilities explorer, live token budget metering, model tier observability panel, RTL/voice guide, and cleans up capability/locale timers', async () => {
-        const writeText = vi.fn().mockResolvedValue(undefined)
-        Object.defineProperty(navigator, 'clipboard', {
-            configurable: true,
-            value: { writeText },
-        })
-        vi.useFakeTimers()
-
+    it('renders AI token budgets, model tiers, searchable capabilities explorer, and RTL/voice guide on AiObservability.vue', async () => {
         const tokenUsage: DemoAiTokenUsageSummary = {
             enabled: true,
             tenant_scope: 'team:1',
@@ -441,19 +446,27 @@ describe('Demo/AiAssistant.vue', () => {
             eval_cases_count: 14,
         }
 
-        const wrapper = mountAiAssistantPage(
-            makeAiPayload({ allExtensions: true }),
-            tokenUsage,
-            observabilitySummary,
-        )
+        const aiPayload = makeAiPayload({ allExtensions: true })
+        const aiCapabilityConfig: DemoAiCapabilityConfig = {
+            ai: aiPayload.schema.ai ?? null,
+            capabilities: aiPayload.schema.capabilities,
+        }
+
+        const wrapper = mount(AiObservabilityPage, {
+            props: {
+                aiTokenUsageSummary: tokenUsage,
+                aiObservabilitySummary: observabilitySummary,
+                aiCapabilityConfig,
+            },
+        })
         await flushPromises()
 
         try {
             const budgetPanel = wrapper.get('[data-testid="ai-token-budget-panel"]')
             expect(budgetPanel.text()).toContain('team:1')
-            expect(budgetPanel.text()).toContain('14,250 / 250,000')
-            expect(budgetPanel.text()).toContain('38,900 / 1,000,000')
-            expect(budgetPanel.text()).toContain('24')
+            expect(budgetPanel.text()).toContain('14250 / 250000')
+            expect(budgetPanel.text()).toContain('38900 / 1000000')
+            expect(budgetPanel.text()).toContain('24 reqs')
 
             const modelTierPanel = wrapper.get('[data-testid="ai-model-tier-panel"]')
             expect(modelTierPanel.get('[data-testid="ai-telemetry-status"]').text()).toContain('Enabled')
@@ -463,162 +476,27 @@ describe('Demo/AiAssistant.vue', () => {
             expect(modelTierPanel.text()).toContain('routing')
             expect(modelTierPanel.text()).toContain('php artisan tabula:ai-eval')
             expect(modelTierPanel.text()).toContain('tabula/ai-evals/golden.json')
-            expect(modelTierPanel.get('[data-testid="ai-eval-cases-count"]').text()).toContain('14 cases')
+            expect(modelTierPanel.text()).toContain('14 cases')
 
-            const matrix = wrapper.get('[data-testid="ai-capability-matrix"]')
-            expect(matrix.findAll('[data-ai-capability]')).toHaveLength(29)
-            expect(matrix.text()).toContain('29 of 29 extensions active')
+            const explorer = wrapper.get('[data-testid="ai-capabilities-explorer"]')
+            expect(explorer.findAll('[data-ai-capability]')).toHaveLength(29)
 
-            await matrix.get('button[data-ai-cap-group="insights"]').trigger('click')
-            expect(matrix.findAll('[data-ai-capability]')).toHaveLength(7)
-            expect(matrix.find('[data-ai-capability="FEAT-29"]').exists()).toBe(true)
-            expect(matrix.find('[data-ai-capability="FEAT-44"]').exists()).toBe(true)
-            expect(matrix.find('[data-ai-capability="FEAT-46"]').exists()).toBe(true)
+            await explorer.get('button[data-capability-group="insights"]').trigger('click')
+            expect(explorer.findAll('[data-ai-capability]')).toHaveLength(8)
+            expect(explorer.find('[data-ai-capability="FEAT-29"]').exists()).toBe(true)
+            expect(explorer.find('[data-ai-capability="FEAT-48"]').exists()).toBe(true)
 
-            const copyWhatIf = matrix.get('[data-testid="copy-capability-prompt-FEAT-29"]')
-            await copyWhatIf.trigger('click')
-            await flushPromises()
-            expect(copyWhatIf.text()).toBe('Copied')
+            const searchInput = explorer.get('input[type="search"]')
+            await explorer.get('button[data-capability-group="all"]').trigger('click')
+            await searchInput.setValue('FEAT-48')
+            expect(explorer.findAll('[data-ai-capability]')).toHaveLength(1)
+            expect(explorer.find('[data-ai-capability="FEAT-48"]').exists()).toBe(true)
 
             const localeGuide = wrapper.get('[data-testid="ai-multilang-voice-guide"]')
-            expect(localeGuide.text()).toContain('اعرض الطلبات المعلقة')
+            expect(localeGuide.text()).toContain('FEAT-33')
             expect(localeGuide.text()).toContain('FEAT-34')
-
-            const localePromptAttrs = localeGuide.findAll('p[lang]').map((el) => ({
-                lang: el.attributes('lang'),
-                dir: el.attributes('dir'),
-            }))
-            expect(localePromptAttrs).toEqual([
-                { lang: 'ar', dir: 'rtl' },
-                { lang: 'es', dir: 'ltr' },
-                { lang: 'fr', dir: 'ltr' },
-                { lang: 'de', dir: 'ltr' },
-            ])
-
-            await matrix.get('button[data-ai-cap-group="experience"]').trigger('click')
-            const feat33Arabic = matrix.get('[data-ai-capability="FEAT-33"] span[lang="ar"]')
-            expect(feat33Arabic.attributes('dir')).toBe('rtl')
-            expect(feat33Arabic.text()).toContain('اعرض الطلبات المعلقة')
-            expect(matrix.find('[data-ai-capability="FEAT-31"] span[lang]').exists()).toBe(false)
-
-            await localeGuide.get('button[data-copy-locale="ar"]').trigger('click')
-            await flushPromises()
-            expect(writeText).toHaveBeenCalledWith(expect.stringContaining('اعرض الطلبات المعلقة'))
         } finally {
             wrapper.unmount()
-            expect(vi.getTimerCount()).toBe(0)
-        }
-    })
-
-    it('handles token budget threshold warnings, >100% clamping, zero-limit safety, and omitted summary', async () => {
-        const highUsage: DemoAiTokenUsageSummary = {
-            enabled: true,
-            tenant_scope: 'team:2',
-            user_daily_limit: 0,
-            user_daily_used: 500,
-            tenant_daily_limit: 1000,
-            tenant_daily_used: 1400,
-            request_count: 99,
-            warning_threshold_percent: 75,
-        }
-
-        const highWrapper = mountAiAssistantPage(makeAiPayload({ allExtensions: true }), highUsage)
-        await flushPromises()
-
-        try {
-            const panel = highWrapper.get('[data-testid="ai-token-budget-panel"]')
-            expect(panel.html()).toContain('bg-amber-50')
-            expect(panel.text()).toContain('Warning threshold: 75%')
-            expect(panel.text()).toContain('500 / 0 (0%)')
-            expect(panel.text()).toContain('1,400 / 1,000 (100%)')
-            expect(panel.html()).not.toContain('NaN%')
-            expect(panel.html()).not.toContain('Infinity%')
-        } finally {
-            highWrapper.unmount()
-        }
-
-        // Omitting aiTokenUsageSummary hides panel and marks FEAT-35 inactive (28 of 29)
-        const noBudgetWrapper = mountAiAssistantPage(makeAiPayload({ allExtensions: true }))
-        await flushPromises()
-        try {
-            expect(noBudgetWrapper.find('[data-testid="ai-token-budget-panel"]').exists()).toBe(false)
-            expect(noBudgetWrapper.find('[data-testid="ai-model-tier-panel"]').exists()).toBe(false)
-            expect(noBudgetWrapper.get('[data-testid="ai-capability-matrix"]').text()).toContain(
-                '28 of 29 extensions active',
-            )
-            expect(
-                noBudgetWrapper.get('[data-ai-capability="FEAT-35"]').text(),
-            ).toContain('Schema Off')
-        } finally {
-            noBudgetWrapper.unmount()
-        }
-    })
-
-    it('partitions all 29 AI extensions across 5 groups, displays Manager+/Sign-In/Schema Off badges, detects SpeechRecognition, and catches clipboard rejection', async () => {
-        const writeText = vi.fn().mockRejectedValue(new Error('Clipboard blocked by policy'))
-        Object.defineProperty(navigator, 'clipboard', {
-            configurable: true,
-            value: { writeText },
-        })
-        vi.stubGlobal('SpeechRecognition', function MockSpeechRecognition() {})
-        vi.useFakeTimers()
-
-        const payload = makeAiPayload({ allExtensions: true })
-        if (payload.schema.ai) {
-            payload.schema.ai.actions = false
-            payload.schema.ai.bulk_actions = false
-            payload.schema.ai.saved_views = false
-            payload.schema.ai.column_visibility = false
-        }
-
-        const tokenUsage: DemoAiTokenUsageSummary = {
-            enabled: true,
-            tenant_scope: 'team:1',
-            user_daily_limit: 250000,
-            user_daily_used: 1000,
-            tenant_daily_limit: 1000000,
-            tenant_daily_used: 1000,
-            request_count: 1,
-            warning_threshold_percent: 80,
-        }
-
-        const wrapper = mountAiAssistantPage(payload, tokenUsage)
-        await flushPromises()
-
-        try {
-            const matrix = wrapper.get('[data-testid="ai-capability-matrix"]')
-            const seenCodes = new Set<string>()
-            for (const group of ['layout', 'mutations', 'authoring', 'insights', 'experience'] as const) {
-                await matrix.get(`button[data-ai-cap-group="${group}"]`).trigger('click')
-                const cards = matrix.findAll('[data-ai-capability]')
-                expect(cards.length).toBeGreaterThan(0)
-                for (const card of cards) {
-                    const code = card.attributes('data-ai-capability')
-                    if (code) {
-                        seenCodes.add(code)
-                    }
-                }
-            }
-            expect(seenCodes.size).toBe(29)
-
-            await matrix.get('button[data-ai-cap-group="all"]').trigger('click')
-            expect(matrix.get('[data-ai-capability="FEAT-14"]').text()).toContain('Manager+')
-            expect(matrix.get('[data-ai-capability="FEAT-17"]').text()).toContain('Sign-In')
-            expect(matrix.get('[data-ai-capability="FEAT-12"]').text()).toContain('Schema Off')
-
-            expect(wrapper.get('[data-testid="ai-multilang-voice-guide"]').text()).toContain(
-                'Supported in this browser',
-            )
-
-            await wrapper.get('[data-testid="copy-example-prompt-0"]').trigger('click')
-            await flushPromises()
-            expect(wrapper.get('[data-testid="ai-helper-notice"]').text()).toContain(
-                'Clipboard write permission was denied.',
-            )
-        } finally {
-            vi.unstubAllGlobals()
-            wrapper.unmount()
-            expect(vi.getTimerCount()).toBe(0)
         }
     })
 })

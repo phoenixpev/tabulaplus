@@ -32,164 +32,149 @@ class DemoPersonaTest extends TestCase
                     'name' => 'Guest Visitor',
                     'email' => null,
                 ])
-                ->has('demoNav', 23)
+                ->has('demoNav', 43)
                 ->where('demoNav.0', [
                     'key' => 'orders',
-                    'label' => 'Core Orders',
+                    'group' => 'core',
+                    'label' => 'Core Orders & Pagination',
                     'href' => '/demo/orders',
-                    'milestone' => 'M1',
-                    'description' => 'Query Engine, Pagination & Transports',
-                    'status' => 'live',
+                    'description' => 'Query engine, sorting, search & transports',
                     'active' => false,
                 ])
-                ->where('demoNav.1.status', 'live')
-                ->where('demoNav.2.status', 'live')
-                ->where('demoNav.3.status', 'live')
-                ->where('demoNav.4.status', 'live')
-                ->where('demoNav.5.status', 'live')
-                ->where('demoNav.6.status', 'live')
                 ->where('demoNav.7', [
-                    'key' => 'headless',
-                    'label' => 'Headless Markup',
-                    'href' => '/demo/headless',
-                    'milestone' => 'M1',
-                    'description' => 'Pure @tabula/headless Custom UI',
-                    'status' => 'live',
+                    'key' => 'prefill',
+                    'group' => 'core',
+                    'label' => 'Pre-Filled Tables',
+                    'href' => '/demo/prefill',
+                    'description' => 'Initial query state, filters, cohorts & draft edits',
                     'active' => false,
                 ])
                 ->where('demoNav.8', [
-                    'key' => 'prefill',
-                    'label' => 'Pre-Filled Tables',
-                    'href' => '/demo/prefill',
-                    'milestone' => 'M7',
-                    'description' => 'Query State, Rows, Cohorts & Draft Edits',
-                    'status' => 'live',
+                    'key' => 'headless',
+                    'group' => 'core',
+                    'label' => 'Headless (@tabula/headless)',
+                    'href' => '/demo/headless',
+                    'description' => 'Unstyled composables powering custom Tailwind markup',
                     'active' => false,
                 ])
-                ->where('demoNav.9', [
+                ->where('demoNav.2', [
                     'key' => 'paginated-pages',
-                    'label' => 'Paginated Pages',
+                    'group' => 'core',
+                    'label' => 'Paginated Pages & History',
                     'href' => '/demo/paginated-pages',
-                    'milestone' => 'M1',
-                    'description' => 'Separate Pages per Pagination & History',
-                    'status' => 'live',
+                    'description' => 'Offset/Cursor/Simple/Keyset & URL history modes',
                     'active' => false,
                 ])
-                ->where('demoNav.10', [
+                ->where('demoNav.23', [
                     'key' => 'extending',
+                    'group' => 'theming-dx',
                     'label' => 'Extending Classes',
                     'href' => '/demo/extending',
-                    'milestone' => 'M8',
-                    'description' => 'Custom Tables, Columns, Cells, Filters, Actions & Views',
-                    'status' => 'live',
-                    'active' => false,
-                ])
-                ->where('demoNav.11', [
-                    'key' => 'relationships',
-                    'label' => 'Relationships',
-                    'href' => '/demo/relationships',
-                    'milestone' => 'M8',
-                    'description' => 'All 12 Eloquent Relationships, XLSX Lookups & Import',
-                    'status' => 'live',
-                    'active' => false,
-                ])
-                ->where('demoNav.12', [
-                    'key' => 'enterprise',
-                    'label' => 'Enterprise & Policy',
-                    'href' => '/demo/enterprise',
-                    'milestone' => 'M9',
-                    'description' => 'Policies, Guardrails, AutoColumns, Observability & CLI',
-                    'status' => 'live',
-                    'active' => false,
-                ])
-                ->where('demoNav.13', [
-                    'key' => 'theming',
-                    'label' => 'Components & Theming',
-                    'href' => '/demo/theming',
-                    'milestone' => 'M10',
-                    'description' => 'Design Tokens, TabulaPlugin, Primitives, Slots & Ejection',
-                    'status' => 'live',
-                    'active' => false,
-                ])
-                ->where('demoNav.14', [
-                    'key' => 'stress-test',
-                    'label' => '1M+ Stress Test',
-                    'href' => '/demo/stress-test',
-                    'milestone' => 'Scale',
-                    'description' => '1.05M Shipments, 5.35M Total Rows & Cursor Telemetry',
-                    'status' => 'live',
-                    'active' => false,
-                ])
-                ->where('demoNav.15', [
-                    'key' => 'infinite-scroll',
-                    'label' => 'Infinite Scroll & Pinning',
-                    'href' => '/demo/infinite-scroll',
-                    'milestone' => 'M11',
-                    'description' => 'Auto-Load Scroll, Zero-Jump Skeletons & Multi-Pin',
-                    'status' => 'live',
-                    'active' => false,
-                ])
-                ->where('demoNav.16', [
-                    'key' => 'unpaginated',
-                    'label' => 'All Rows (No Pagination)',
-                    'href' => '/demo/unpaginated',
-                    'milestone' => 'M12',
-                    'description' => 'PaginationMode::None, Zero LIMIT/OFFSET & Slice Scaling',
-                    'status' => 'live',
-                    'active' => false,
-                ])
-                ->where('demoNav.17', [
-                    'key' => 'ai-assistant',
-                    'label' => 'AI Assistant',
-                    'href' => '/demo/ai-assistant',
-                    'milestone' => 'AI',
-                    'description' => 'NL Query, Executive Summary, Import Assist & Command Palette',
-                    'status' => 'live',
+                    'description' => 'Custom Table, Column, Cell, Filter, Action & View blueprints',
                     'active' => false,
                 ])
                 ->where('demoNav.18', [
-                    'key' => 'governance',
-                    'label' => 'Governance & Approvals',
-                    'href' => '/demo/governance',
-                    'milestone' => 'GOV',
-                    'description' => 'Export DLP Governance, Bulk Dry-Run Impact & Multi-Stage Approvals',
-                    'status' => 'live',
+                    'key' => 'relationships',
+                    'group' => 'relationships-io',
+                    'label' => 'Eloquent Relationships',
+                    'href' => '/demo/relationships',
+                    'description' => 'All 12 Eloquent relationships, nested dot-notation & labels',
                     'active' => false,
                 ])
-                ->where('demoNav.19', [
-                    'key' => 'automation-and-schema',
-                    'label' => 'Automation & Schema',
-                    'href' => '/demo/automation-and-schema',
-                    'milestone' => 'AUTO',
-                    'description' => 'Self-Service Schedules, Threshold Alerts, Formatting & Custom Schema',
-                    'status' => 'live',
+                ->where('demoNav.24', [
+                    'key' => 'security',
+                    'group' => 'enterprise-gov',
+                    'label' => 'Policies, Guardrails & Security',
+                    'href' => '/demo/security',
+                    'description' => 'OrderPolicy RBAC, signed row keys, guardrails & idempotency',
                     'active' => false,
                 ])
                 ->where('demoNav.20', [
+                    'key' => 'theming',
+                    'group' => 'theming-dx',
+                    'label' => 'CSS Tokens & Layout Presets',
+                    'href' => '/demo/theming',
+                    'description' => 'Live theme, dark mode, RTL, density & filter layouts',
+                    'active' => false,
+                ])
+                ->where('demoNav.39', [
+                    'key' => 'stress-test',
+                    'group' => 'scale',
+                    'label' => '1.05M Shipments & Plans',
+                    'href' => '/demo/stress-test',
+                    'description' => '1.05M shipments, cursor telemetry & EXPLAIN query plans',
+                    'active' => false,
+                ])
+                ->where('demoNav.1', [
+                    'key' => 'infinite-scroll',
+                    'group' => 'core',
+                    'label' => 'Infinite Scroll & Skeletons',
+                    'href' => '/demo/infinite-scroll',
+                    'description' => 'Auto-load scroll, zero-jump skeletons & pinning',
+                    'active' => false,
+                ])
+                ->where('demoNav.3', [
+                    'key' => 'unpaginated',
+                    'group' => 'core',
+                    'label' => 'Unpaginated (All Rows)',
+                    'href' => '/demo/unpaginated',
+                    'description' => 'PaginationMode::None, zero LIMIT/OFFSET',
+                    'active' => false,
+                ])
+                ->where('demoNav.37', [
+                    'key' => 'ai-assistant',
+                    'group' => 'automation-ai',
+                    'label' => 'AI Assistant',
+                    'href' => '/demo/ai-assistant',
+                    'description' => 'NL query bar, executive summary & AI command palette',
+                    'active' => false,
+                ])
+                ->where('demoNav.30', [
+                    'key' => 'governance',
+                    'group' => 'enterprise-gov',
+                    'label' => 'Export Governance & Dry-Run',
+                    'href' => '/demo/governance',
+                    'description' => 'DLP watermarks, export quotas & bulk action dry-run',
+                    'active' => false,
+                ])
+                ->where('demoNav.34', [
+                    'key' => 'automation',
+                    'group' => 'automation-ai',
+                    'label' => 'Schedules & Threshold Alerts',
+                    'href' => '/demo/automation',
+                    'description' => 'Self-service recurring reports & threshold/delta alerts',
+                    'active' => false,
+                ])
+                ->where('demoNav.17', [
                     'key' => 'planning',
-                    'label' => 'TreeGrid & Gantt',
+                    'group' => 'cells-views',
+                    'label' => 'TreeGrid & Gantt Planning',
                     'href' => '/demo/planning',
-                    'milestone' => 'PLAN',
-                    'description' => 'Hierarchical TreeGrid Rollups & Interactive Resource Gantt Planning',
-                    'status' => 'live',
+                    'description' => 'Hierarchical TreeGrid rollups & resource Gantt',
                     'active' => false,
                 ])
-                ->where('demoNav.21', [
-                    'key' => 'audit-and-collaboration',
-                    'label' => 'Audit & Collaboration',
-                    'href' => '/demo/audit-and-collaboration',
-                    'milestone' => 'AUDIT',
-                    'description' => 'Change History, Frozen Snapshots, Break-Glass Reveal, Comments & Record Merge',
-                    'status' => 'live',
+                ->where('demoNav.32', [
+                    'key' => 'audit',
+                    'group' => 'enterprise-gov',
+                    'label' => 'Audit, Snapshots & Break-Glass',
+                    'href' => '/demo/audit',
+                    'description' => 'Change history, frozen period snapshots & break-glass PII',
                     'active' => false,
                 ])
-                ->where('demoNav.22', [
-                    'key' => 'analytics-and-ingestion',
-                    'label' => 'Analytics & Ingestion',
-                    'href' => '/demo/analytics-and-ingestion',
-                    'milestone' => 'DATA',
-                    'description' => 'Inline Attachments, Period Comparison Sparklines, Mapping Profiles & Ingestion',
-                    'status' => 'live',
+                ->where('demoNav.36', [
+                    'key' => 'analytics',
+                    'group' => 'automation-ai',
+                    'label' => 'Attachments & Period Analytics',
+                    'href' => '/demo/analytics',
+                    'description' => 'Inline JSON file attachments & period-over-period sparklines',
+                    'active' => false,
+                ])
+                ->where('demoNav.42', [
+                    'key' => 'scale-virtualized',
+                    'group' => 'scale',
+                    'label' => 'Virtualized & High-Volume',
+                    'href' => '/demo/scale/virtualized',
+                    'description' => 'Virtual scroll & 1k-10k unpaginated slice performance',
                     'active' => false,
                 ])
             );
@@ -278,184 +263,80 @@ class DemoPersonaTest extends TestCase
             ->assertJsonValidationErrors(['persona']);
     }
 
-    public function test_demo_nav_marks_registered_get_route_as_live_and_active(): void
+    public function test_demo_nav_marks_registered_get_route_as_active_and_legacy_routes_redirect(): void
     {
         $this->seed(DemoShowcaseSeeder::class);
 
-        $this->get('/demo/orders')
-            ->assertOk()
-            ->assertInertia(fn (Assert $page) => $page
-                ->component('Demo/Orders', shouldExist: is_file(resource_path('js/Pages/Demo/Orders.vue')))
-                ->where('demoNav.0.status', 'live')
-                ->where('demoNav.0.active', true)
-                ->where('demoNav.1.status', 'live')
-                ->where('demoNav.1.active', false)
-                ->where('demoNav.7.status', 'live')
-                ->where('demoNav.7.active', false)
-                ->where('demoNav.8.status', 'live')
-                ->where('demoNav.8.active', false)
-                ->where('demoNav.9.status', 'live')
-                ->where('demoNav.9.active', false)
-                ->where('demoNav.10.status', 'live')
-                ->where('demoNav.10.active', false)
-            );
+        $routeChecks = [
+            ['/demo/orders', 'Demo/Orders', 0],
+            ['/demo/infinite-scroll', 'Demo/InfiniteScroll', 1],
+            ['/demo/paginated-pages', 'Demo/PaginatedPages', 2],
+            ['/demo/unpaginated', 'Demo/Unpaginated', 3],
+            ['/demo/details', 'Demo/Details', 4],
+            ['/demo/querying', 'Demo/Querying', 5],
+            ['/demo/data-sources', 'Demo/DataSources', 6],
+            ['/demo/prefill', 'Demo/Prefill', 7],
+            ['/demo/headless', 'Demo/Headless', 8],
+            ['/demo/extending', 'Demo/Extending', 23],
+            ['/demo/relationships', 'Demo/Relationships', 18],
+            ['/demo/theming', 'Demo/Theming', 20],
+            ['/demo/plugin-customization', 'Demo/PluginCustomization', 21],
+            ['/demo/ejecting', 'Demo/Ejecting', 22],
+            ['/demo/security', 'Demo/Security', 24],
+            ['/demo/realtime-and-hooks', 'Demo/RealtimeAndHooks', 25],
+            ['/demo/public-embed', 'Demo/PublicEmbed', 27],
+            ['/demo/scheduled-exports', 'Demo/ScheduledExports', 28],
+            ['/demo/cli-reference', 'Demo/CliReference', 29],
+            ['/demo/governance', 'Demo/Governance', 30],
+            ['/demo/approvals', 'Demo/Approvals', 31],
+            ['/demo/audit', 'Demo/Audit', 32],
+            ['/demo/collaboration', 'Demo/Collaboration', 33],
+            ['/demo/automation', 'Demo/Automation', 34],
+            ['/demo/dynamic-schema', 'Demo/DynamicSchema', 35],
+            ['/demo/analytics', 'Demo/Analytics', 36],
+            ['/demo/ai-assistant', 'Demo/AiAssistant', 37],
+            ['/demo/ai-observability', 'Demo/AiObservability', 38],
+            ['/demo/stress-test', 'Demo/StressTest', 39],
+            ['/demo/planning', 'Demo/Planning', 17],
+        ];
 
-        $this->get('/demo/headless')
-            ->assertOk()
-            ->assertInertia(fn (Assert $page) => $page
-                ->component('Demo/Headless', shouldExist: is_file(resource_path('js/Pages/Demo/Headless.vue')))
-                ->where('demoNav.0.status', 'live')
-                ->where('demoNav.0.active', false)
-                ->where('demoNav.7.status', 'live')
-                ->where('demoNav.7.active', true)
-                ->where('demoNav.8.status', 'live')
-                ->where('demoNav.8.active', false)
-                ->where('demoNav.9.status', 'live')
-                ->where('demoNav.9.active', false)
-                ->where('demoNav.10.status', 'live')
-                ->where('demoNav.10.active', false)
-            );
+        $ensurePagesExist = (bool) config('inertia.testing.ensure_pages_exist', true);
 
-        $this->get('/demo/paginated-pages')
-            ->assertOk()
-            ->assertInertia(fn (Assert $page) => $page
-                ->component('Demo/PaginatedPages', shouldExist: is_file(resource_path('js/Pages/Demo/PaginatedPages.vue')))
-                ->where('demoNav.0.status', 'live')
-                ->where('demoNav.0.active', false)
-                ->where('demoNav.8.status', 'live')
-                ->where('demoNav.8.active', false)
-                ->where('demoNav.9.status', 'live')
-                ->where('demoNav.9.active', true)
-                ->where('demoNav.10.status', 'live')
-                ->where('demoNav.10.active', false)
-            );
+        try {
+            foreach ($routeChecks as [$uri, $component, $activeIndex]) {
+                $shouldExist = is_file(resource_path("js/Pages/{$component}.vue"));
+                config(['inertia.testing.ensure_pages_exist' => $shouldExist]);
 
-        $this->get('/demo/extending')
-            ->assertOk()
-            ->assertInertia(fn (Assert $page) => $page
-                ->component('Demo/Extending', shouldExist: is_file(resource_path('js/Pages/Demo/Extending.vue')))
-                ->where('demoNav.0.status', 'live')
-                ->where('demoNav.0.active', false)
-                ->where('demoNav.8.status', 'live')
-                ->where('demoNav.8.active', false)
-                ->where('demoNav.9.status', 'live')
-                ->where('demoNav.9.active', false)
-                ->where('demoNav.10.status', 'live')
-                ->where('demoNav.10.active', true)
-                ->where('demoNav.11.status', 'live')
-                ->where('demoNav.11.active', false)
-            );
+                $prevIndex = $activeIndex > 0 ? $activeIndex - 1 : 1;
+                $nextIndex = $activeIndex < 42 ? $activeIndex + 1 : 41;
 
-        $this->get('/demo/relationships')
-            ->assertOk()
-            ->assertInertia(fn (Assert $page) => $page
-                ->component('Demo/Relationships', shouldExist: is_file(resource_path('js/Pages/Demo/Relationships.vue')))
-                ->where('demoNav.10.status', 'live')
-                ->where('demoNav.10.active', false)
-                ->where('demoNav.11.status', 'live')
-                ->where('demoNav.11.active', true)
-                ->where('demoNav.12.status', 'live')
-                ->where('demoNav.12.active', false)
-            );
+                $this->get($uri)
+                    ->assertOk()
+                    ->assertInertia(fn (Assert $page) => $page
+                        ->component($component, shouldExist: $shouldExist)
+                        ->has('demoNav', 43)
+                        ->where("demoNav.{$activeIndex}.active", true)
+                        ->where("demoNav.{$prevIndex}.active", false)
+                        ->where("demoNav.{$nextIndex}.active", false)
+                    );
+            }
+        } finally {
+            config(['inertia.testing.ensure_pages_exist' => $ensurePagesExist]);
+        }
 
-        $this->get('/demo/enterprise')
-            ->assertOk()
-            ->assertInertia(fn (Assert $page) => $page
-                ->component('Demo/Enterprise', shouldExist: is_file(resource_path('js/Pages/Demo/Enterprise.vue')))
-                ->where('demoNav.11.status', 'live')
-                ->where('demoNav.11.active', false)
-                ->where('demoNav.12.status', 'live')
-                ->where('demoNav.12.active', true)
-                ->where('demoNav.13.status', 'live')
-                ->where('demoNav.13.active', false)
-            );
+        $redirects = [
+            '/demo/enterprise' => '/demo/security',
+            '/demo/views-and-io' => '/demo/saved-views',
+            '/demo/details-and-querying' => '/demo/details',
+            '/demo/audit-and-collaboration' => '/demo/audit',
+            '/demo/automation-and-schema' => '/demo/automation',
+            '/demo/analytics-and-ingestion' => '/demo/analytics',
+        ];
 
-        $this->get('/demo/theming')
-            ->assertOk()
-            ->assertInertia(fn (Assert $page) => $page
-                ->component('Demo/Theming', shouldExist: is_file(resource_path('js/Pages/Demo/Theming.vue')))
-                ->where('demoNav.12.status', 'live')
-                ->where('demoNav.12.active', false)
-                ->where('demoNav.13.status', 'live')
-                ->where('demoNav.13.active', true)
-                ->where('demoNav.14.status', 'live')
-                ->where('demoNav.14.active', false)
-            );
-
-        $this->get('/demo/stress-test')
-            ->assertOk()
-            ->assertInertia(fn (Assert $page) => $page
-                ->component('Demo/StressTest', shouldExist: is_file(resource_path('js/Pages/Demo/StressTest.vue')))
-                ->where('demoNav.13.status', 'live')
-                ->where('demoNav.13.active', false)
-                ->where('demoNav.14.status', 'live')
-                ->where('demoNav.14.active', true)
-                ->where('demoNav.15.status', 'live')
-                ->where('demoNav.15.active', false)
-            );
-
-        $this->get('/demo/infinite-scroll')
-            ->assertOk()
-            ->assertInertia(fn (Assert $page) => $page
-                ->component('Demo/InfiniteScroll', shouldExist: is_file(resource_path('js/Pages/Demo/InfiniteScroll.vue')))
-                ->where('demoNav.14.status', 'live')
-                ->where('demoNav.14.active', false)
-                ->where('demoNav.15.status', 'live')
-                ->where('demoNav.15.active', true)
-                ->where('demoNav.16.status', 'live')
-                ->where('demoNav.16.active', false)
-            );
-
-        $this->get('/demo/unpaginated')
-            ->assertOk()
-            ->assertInertia(fn (Assert $page) => $page
-                ->component('Demo/Unpaginated', shouldExist: is_file(resource_path('js/Pages/Demo/Unpaginated.vue')))
-                ->where('demoNav.15.status', 'live')
-                ->where('demoNav.15.active', false)
-                ->where('demoNav.16.status', 'live')
-                ->where('demoNav.16.active', true)
-                ->where('demoNav.17.status', 'live')
-                ->where('demoNav.17.active', false)
-            );
-
-        $this->get('/demo/ai-assistant')
-            ->assertOk()
-            ->assertInertia(fn (Assert $page) => $page
-                ->component('Demo/AiAssistant', shouldExist: is_file(resource_path('js/Pages/Demo/AiAssistant.vue')))
-                ->where('demoNav.16.status', 'live')
-                ->where('demoNav.16.active', false)
-                ->where('demoNav.17.status', 'live')
-                ->where('demoNav.17.active', true)
-                ->where('demoNav.18.active', false)
-            );
-
-        $this->get('/demo/governance')
-            ->assertOk()
-            ->assertInertia(fn (Assert $page) => $page
-                ->component('Demo/Governance', shouldExist: is_file(resource_path('js/Pages/Demo/Governance.vue')))
-                ->where('demoNav.17.active', false)
-                ->where('demoNav.18.status', 'live')
-                ->where('demoNav.18.active', true)
-                ->where('demoNav.19.active', false)
-            );
-
-        $this->get('/demo/automation-and-schema')
-            ->assertOk()
-            ->assertInertia(fn (Assert $page) => $page
-                ->component('Demo/AutomationAndSchema', shouldExist: is_file(resource_path('js/Pages/Demo/AutomationAndSchema.vue')))
-                ->where('demoNav.18.active', false)
-                ->where('demoNav.19.status', 'live')
-                ->where('demoNav.19.active', true)
-                ->where('demoNav.20.active', false)
-            );
-
-        $this->get('/demo/planning')
-            ->assertOk()
-            ->assertInertia(fn (Assert $page) => $page
-                ->component('Demo/Planning', shouldExist: is_file(resource_path('js/Pages/Demo/Planning.vue')))
-                ->where('demoNav.19.active', false)
-                ->where('demoNav.20.status', 'live')
-                ->where('demoNav.20.active', true)
-            );
+        foreach ($redirects as $legacyUri => $canonicalUri) {
+            $this->get($legacyUri)
+                ->assertStatus(302)
+                ->assertRedirect($canonicalUri);
+        }
     }
 }

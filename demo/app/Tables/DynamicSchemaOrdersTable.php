@@ -8,18 +8,13 @@ use App\Enums\OrderCategory;
 use App\Enums\OrderStatus;
 use App\Models\Team;
 use Illuminate\Http\Request;
-use Tabula\Alerts\AlertConfig;
-use Tabula\Alerts\AlertMetric;
-use Tabula\Columns\DateColumn;
 use Tabula\Columns\EnumColumn;
-use Tabula\Columns\MoneyColumn;
 use Tabula\Columns\NumberColumn;
 use Tabula\Columns\TextColumn;
 use Tabula\Components\Cells\EnumCell;
 use Tabula\CustomFields\CustomFieldsConfig;
 use Tabula\CustomFields\DatabaseCustomFieldProvider;
 use Tabula\Exports\ExportConfig;
-use Tabula\Exports\ScheduledReportConfig;
 use Tabula\Filters\SelectFilter;
 use Tabula\Formatting\ConditionalFormattingRule;
 use Tabula\Formulas\DatabaseFormulaColumnProvider;
@@ -28,31 +23,27 @@ use Tabula\TableConfig;
 use Tabula\Views\PresetView;
 
 /**
- * Showcases FEAT-04 (Self-Service Scheduled Reports & Threshold Alerts),
- * FEAT-06 (User-Configurable Conditional Formatting), and
- * FEAT-08 (Tenant Custom Fields & Safe User-Defined Formula Columns).
+ * Showcases FEAT-06 (Conditional Formatting) and FEAT-08 (Tenant Custom Fields & Formula Columns).
  */
-final class AutomationAndSchemaOrdersTable extends AbstractDemoOrderTable
+final class DynamicSchemaOrdersTable extends AbstractDemoOrderTable
 {
-    public function authorize(Request $request): bool
-    {
-        return true;
-    }
+    public const string TABLE_NAME = 'dynamic_schema_orders';
 
     public function name(): string
     {
-        return 'automation_schema_orders';
+        return self::TABLE_NAME;
     }
 
     public function configure(TableConfig $config): void
     {
         $this->configureBase($config);
 
-        $canMutate = static fn (Request $request): bool => $request->user()?->role?->canMutate() === true;
+        $canMutate = fn (Request $request): bool => $this->canMutate($request);
 
         $config
-            ->inertiaPropName('automationAndSchemaTable')
-            ->routeNamePrefix('demo.automation_and_schema')
+            ->inertiaPropName('dynamicSchemaTable')
+            ->routeNamePrefix('demo.dynamic-schema')
+            ->urlParamPrefix('dyn_schema')
             ->allowGuestMutations(false)
             ->allowRowSelection(true, allowSelectAllMatching: true)
             ->allowSavedViews(true, allowShared: true)
@@ -95,32 +86,21 @@ final class AutomationAndSchemaOrdersTable extends AbstractDemoOrderTable
             TextColumn::make('currency', 'Currency')
                 ->sortable(),
 
-            MoneyColumn::make('amount_cents', 'Amount')
-                ->sortable()
-                ->alignRight()
-                ->currencyColumn('currency')
-                ->inCents(true),
+            $this->orderAmountColumn(),
 
             NumberColumn::make('items_count', 'Items')
                 ->sortable()
                 ->unindexedOk()
                 ->alignRight(),
 
-            DateColumn::make('ordered_at', 'Ordered')
-                ->sortable()
-                ->defaultSort('desc')
-                ->format('date'),
+            $this->orderOrderedAtColumn()->defaultSort('desc'),
         ];
     }
 
     public function filters(): array
     {
         return [
-            SelectFilter::make('status', 'Status')
-                ->options(OrderStatus::options()),
-
-            SelectFilter::make('category', 'Category')
-                ->options(OrderCategory::options()),
+            ...$this->orderStatusCategoryFilters(),
 
             SelectFilter::make('team_id', 'Team')
                 ->options(static fn (): array => Team::query()
@@ -158,29 +138,6 @@ final class AutomationAndSchemaOrdersTable extends AbstractDemoOrderTable
             ->authorize(static fn (Request $request): bool => $request->user() !== null)
             ->allowColumnSelection(true)
             ->allowScopeSelection(true)
-            ->selfServiceSchedules(
-                ScheduledReportConfig::make()
-                    ->authorize(static fn (Request $request): bool => $request->user() !== null)
-                    ->allowTeamRecipients(true)
-                    ->allowedRecipientDomains(['tabula.test'])
-                    ->allowRunNow(true)
-                    ->channels(['mail', 'notification']),
-            );
-    }
-
-    public function alerts(): ?AlertConfig
-    {
-        return AlertConfig::make()
-            ->authorize(static fn (Request $request): bool => $request->user() !== null)
-            ->allowTeamRecipients(true)
-            ->allowedRecipientDomains(['tabula.test'])
-            ->metrics([
-                AlertMetric::rowCount('Active Orders Count'),
-                AlertMetric::sum('amount_cents', 'Total Order Volume')->format('money', 'USD', 100),
-                AlertMetric::avg('amount_cents', 'Average Order Size')->format('money', 'USD', 100),
-            ])
-            ->channels(['mail', 'notification'])
-            ->allowDeltaConditions(true)
-            ->allowRecoveryNotification(true);
+            ->filename('dynamic-schema-orders');
     }
 }

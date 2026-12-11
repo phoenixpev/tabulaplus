@@ -55,13 +55,7 @@ final class OrdersTable extends AbstractTable
 
     public const DEFAULT_TRANSPORT_MODE = 'tanstack-query';
 
-    public const DEFAULT_URL_HISTORY_MODE = 'replace';
-
     public const DEFAULT_SEARCH_MODE = 'contains';
-
-    public const DEFAULT_DENSITY = 'comfortable';
-
-    public const DEFAULT_THEME = 'default';
 
     /** @var list<string> */
     public const ALLOWED_PAGINATION_MODES = ['offset', 'simple', 'cursor', 'load_more'];
@@ -73,16 +67,7 @@ final class OrdersTable extends AbstractTable
     public const ALLOWED_TRANSPORT_MODES = ['tanstack-query', 'inertia', 'fetch'];
 
     /** @var list<string> */
-    public const ALLOWED_URL_HISTORY_MODES = ['replace', 'push'];
-
-    /** @var list<string> */
     public const ALLOWED_SEARCH_MODES = ['contains', 'starts_with', 'exact'];
-
-    /** @var list<string> */
-    public const ALLOWED_DENSITIES = ['compact', 'comfortable', 'spacious'];
-
-    /** @var list<string> */
-    public const ALLOWED_THEMES = ['default', 'minimal'];
 
     public function authorize(Request $request): bool
     {
@@ -104,7 +89,6 @@ final class OrdersTable extends AbstractTable
      *     pagination_mode: 'offset'|'simple'|'cursor'|'load_more',
      *     count_strategy: 'exact'|'estimated'|'capped'|'cached',
      *     transport_mode: 'tanstack-query'|'inertia'|'fetch',
-     *     url_history_mode: 'replace'|'push',
      * }
      */
     public function showcaseOptions(?Request $request = null, bool $includeQuery = true): array
@@ -140,31 +124,21 @@ final class OrdersTable extends AbstractTable
             self::DEFAULT_TRANSPORT_MODE,
         );
 
-        /** @var 'replace'|'push' $urlHistoryMode */
-        $urlHistoryMode = $this->resolveAllowlistedOption(
-            $querySource,
-            $sessionValues,
-            'url_history_mode',
-            self::ALLOWED_URL_HISTORY_MODES,
-            self::DEFAULT_URL_HISTORY_MODE,
-        );
-
         return [
             'pagination_mode' => $paginationMode,
             'count_strategy' => $countStrategy,
             'transport_mode' => $transportMode,
-            'url_history_mode' => $urlHistoryMode,
         ];
     }
 
     /**
-     * Resolve extended display options (search mode, density, theme, scroll-load, multi-sort) separately from SESSION_KEY.
+     * Resolve display options (search mode, multi-sort) separately from SESSION_KEY.
+     *
+     * URL history, density, theme and scroll-load controls live on /demo/paginated-pages,
+     * /demo/theming and /demo/infinite-scroll; Orders keeps fixed defaults for those.
      *
      * @return array{
      *     search_mode: 'contains'|'starts_with'|'exact',
-     *     density: 'compact'|'comfortable'|'spacious',
-     *     theme: 'default'|'minimal',
-     *     auto_load_on_scroll: bool,
      *     multi_default_sort: bool,
      * }
      */
@@ -183,29 +157,8 @@ final class OrdersTable extends AbstractTable
             self::DEFAULT_SEARCH_MODE,
         );
 
-        /** @var 'compact'|'comfortable'|'spacious' $density */
-        $density = $this->resolveAllowlistedOption(
-            $querySource,
-            $sessionValues,
-            'density',
-            self::ALLOWED_DENSITIES,
-            self::DEFAULT_DENSITY,
-        );
-
-        /** @var 'default'|'minimal' $theme */
-        $theme = $this->resolveAllowlistedOption(
-            $querySource,
-            $sessionValues,
-            'theme',
-            self::ALLOWED_THEMES,
-            self::DEFAULT_THEME,
-        );
-
         return [
             'search_mode' => $searchMode,
-            'density' => $density,
-            'theme' => $theme,
-            'auto_load_on_scroll' => $this->resolveAllowlistedBool($querySource, $sessionValues, 'auto_load_on_scroll', false),
             'multi_default_sort' => $this->resolveAllowlistedBool($querySource, $sessionValues, 'multi_default_sort', false),
         ];
     }
@@ -213,18 +166,17 @@ final class OrdersTable extends AbstractTable
     public function configure(TableConfig $config): void
     {
         $options = $this->showcaseOptions();
-        $display = $this->showcaseDisplayOptions();
 
         $config
             ->paginationMode(PaginationMode::from($options['pagination_mode']))
-            ->autoLoadOnScroll($display['auto_load_on_scroll'])
+            ->autoLoadOnScroll(false)
             ->includeCursorTotal(true)
             ->clampOutOfRangePage(true)
             ->countStrategy(CountStrategy::from($options['count_strategy']), cap: 100, cacheTtl: 60)
             ->transport(TransportMode::from($options['transport_mode']))
-            ->paginateAsPages($options['url_history_mode'] === 'push')
-            ->defaultDensity(TableDensity::from($display['density']))
-            ->theme($display['theme'])
+            ->paginateAsPages(false)
+            ->defaultDensity(TableDensity::Comfortable)
+            ->theme('default')
             ->allowColumnResizing(true)
             ->allowColumnOrdering(true)
             ->inertiaPropName('ordersTable')
@@ -276,8 +228,6 @@ final class OrdersTable extends AbstractTable
                 ->monospace()
                 ->defaultPin(PinPosition::Left)
                 ->meta([
-                    'theme' => $display['theme'],
-                    'auto_load_on_scroll' => $display['auto_load_on_scroll'],
                     'multi_default_sort' => $display['multi_default_sort'],
                 ]),
 

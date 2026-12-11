@@ -9,6 +9,7 @@ use App\Http\Controllers\DemoAutomationAndSchemaController;
 use App\Http\Controllers\DemoEnterpriseController;
 use App\Http\Controllers\DemoExtensionsController;
 use App\Http\Controllers\DemoGovernanceController;
+use App\Http\Controllers\DemoImportExportController;
 use App\Http\Controllers\DemoOrdersShowcaseController;
 use App\Http\Controllers\DemoPaginatedPagesController;
 use App\Http\Controllers\DemoPersonaController;
@@ -18,15 +19,18 @@ use App\Http\Controllers\OrderController;
 use App\Models\AuditLog;
 use App\Models\Order;
 use App\Models\Team;
-use App\Policies\OrderPolicy;
 use App\Tables\ActionsShowcaseTable;
 use App\Tables\AiAssistantShowcaseTable;
 use App\Tables\AnalyticsAndIngestionOrdersTable;
 use App\Tables\AuditAndCollaborationOrdersTable;
-use App\Tables\AutomationAndSchemaOrdersTable;
+use App\Tables\AutomationOrdersTable;
+use App\Tables\BatchEditingOrdersTable;
+use App\Tables\BulkWorkflowsShowcaseTable;
+use App\Tables\CollaborationOrdersTable;
 use App\Tables\ComponentsCatalogTable;
 use App\Tables\CustomersDashboardTable;
 use App\Tables\DetailsAndQueryingTable;
+use App\Tables\DynamicSchemaOrdersTable;
 use App\Tables\Enterprise\AutoColumnsOrdersTable;
 use App\Tables\Enterprise\PolicyOrdersTable;
 use App\Tables\ExtendingShowcaseTable;
@@ -34,7 +38,9 @@ use App\Tables\ExtensionsShowcaseTable;
 use App\Tables\GovernanceApprovalsTable;
 use App\Tables\GovernanceOrdersTable;
 use App\Tables\HeadlessOrdersTable;
+use App\Tables\ImportExportOrdersTable;
 use App\Tables\InfiniteScrollOrdersTable;
+use App\Tables\InlineEditingCatalogTable;
 use App\Tables\InvoicesDashboardTable;
 use App\Tables\OrdersTable;
 use App\Tables\PaginatedPagesOrdersTable;
@@ -42,6 +48,7 @@ use App\Tables\PlanningWbsTable;
 use App\Tables\PrefillShowcaseTable;
 use App\Tables\ProductsCollectionTable;
 use App\Tables\ProductsQueryBuilderTable;
+use App\Tables\QueryingShowcaseTable;
 use App\Tables\Relationships\RelationshipsLabelsTable;
 use App\Tables\Relationships\RelationshipsNestedProductsTable;
 use App\Tables\Relationships\RelationshipsNotesTable;
@@ -60,12 +67,19 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use Inertia\Inertia;
 use Tabula\Query\TablePrefill;
-use Tabula\TabulaManager;
 
 Route::redirect('/', '/demo/orders');
+Route::redirect('/demo/enterprise', '/demo/security', 302)->name('demo.enterprise.legacy');
+Route::redirect('/demo/views-and-io', '/demo/saved-views', 302)->name('demo.views-and-io.legacy');
+Route::redirect('/demo/details-and-querying', '/demo/details', 302)->name('demo.details-and-querying.legacy');
+Route::redirect('/demo/audit-and-collaboration', '/demo/audit', 302)->name('demo.audit-and-collaboration.legacy');
+Route::redirect('/demo/automation-and-schema', '/demo/automation', 302)->name('demo.automation-and-schema.legacy');
+Route::redirect('/demo/analytics-and-ingestion', '/demo/analytics', 302)->name('demo.analytics-and-ingestion.legacy');
+
 Route::get('/orders', [OrderController::class, 'index'])->name('orders.index');
 Route::post('/demo/persona', [DemoPersonaController::class, 'store'])->name('demo.persona.store');
 
+// Group A: Core & Querying
 Route::table('/demo/orders', OrdersTable::class)
     ->name('demo.orders')
     ->withPage('Demo/Orders', static fn (Request $request): array => [
@@ -75,50 +89,40 @@ Route::table('/demo/orders', OrdersTable::class)
 Route::post('/demo/orders/showcase', [DemoOrdersShowcaseController::class, 'store'])
     ->name('demo.orders.showcase');
 
-Route::table('/demo/components', ComponentsCatalogTable::class)
-    ->name('demo.components')
-    ->withPage('Demo/Components', static fn (): array => [
-        'recentRevealLogs' => AuditLog::query()
-            ->where('event', 'customer.tax_id_revealed')
-            ->orderByDesc('created_at')
-            ->orderByDesc('id')
-            ->limit(10)
-            ->get(['id', 'order_id', 'event', 'actor_name', 'description', 'context', 'created_at'])
-            ->map(static fn (AuditLog $log): array => [
-                'id' => $log->id,
-                'order_id' => $log->order_id,
-                'event' => $log->event,
-                'actor_name' => $log->actor_name,
-                'description' => $log->description,
-                'column' => is_array($log->context) && is_string($log->context['column'] ?? null) ? $log->context['column'] : null,
-                'created_at' => $log->created_at?->toIso8601String() ?? '',
-            ])
-            ->values()
-            ->all(),
+Route::table('/demo/infinite-scroll/orders', InfiniteScrollOrdersTable::class)
+    ->name('demo.infinite-scroll.orders');
+
+Route::get('/demo/infinite-scroll', static fn (Request $request) => Inertia::render('Demo/InfiniteScroll', [
+    'infiniteTable' => app(InfiniteScrollOrdersTable::class)->toInertiaProp($request),
+    'deferredSkeletonTable' => app(InfiniteScrollOrdersTable::class)->withUrlPrefix('inf_def')->toDeferredInertiaProp($request),
+]))->name('demo.infinite-scroll');
+
+Route::table('/demo/paginated-pages', PaginatedPagesOrdersTable::class)
+    ->name('demo.paginated-pages')
+    ->withPage('Demo/PaginatedPages', static fn (Request $request): array => [
+        'showcaseMode' => app(PaginatedPagesOrdersTable::class)->showcaseMode($request),
+        'pageNumber' => max(1, (int) $request->query('page', 1)),
     ]);
 
-Route::table('/demo/actions', ActionsShowcaseTable::class)
-    ->name('demo.actions')
-    ->withPage('Demo/Actions');
+Route::post('/demo/paginated-pages/mode', [DemoPaginatedPagesController::class, 'store'])
+    ->name('demo.paginated-pages.mode');
 
-Route::table('/demo/views-and-io', ViewsAndIoOrdersTable::class)
-    ->name('demo.views-and-io')
-    ->withPage('Demo/ViewsAndIo', static fn (Request $request): array => [
-        'customersTable' => app(CustomersDashboardTable::class)->toInertiaProp($request),
-        'invoicesTable' => app(InvoicesDashboardTable::class)->toInertiaProp($request),
-        'filterLayout' => app(ViewsAndIoOrdersTable::class)->resolveFilterLayout($request)->value,
-    ]);
+Route::table('/demo/unpaginated/orders', UnpaginatedOrdersTable::class)
+    ->name('demo.unpaginated.orders');
 
-Route::table('/demo/views-and-io/customers', CustomersDashboardTable::class)
-    ->name('demo.views-and-io.customers');
+Route::table('/demo/unpaginated/stress-slice', UnpaginatedStressSliceTable::class)
+    ->name('demo.unpaginated.stress-slice');
 
-Route::table('/demo/views-and-io/invoices', InvoicesDashboardTable::class)
-    ->name('demo.views-and-io.invoices');
+Route::get('/demo/unpaginated', static fn (Request $request) => Inertia::render('Demo/Unpaginated', [
+    'unpaginatedTable' => app(UnpaginatedOrdersTable::class)->toInertiaProp($request),
+    'totalOrdersCount' => Order::query()->count(),
+]))->name('demo.unpaginated');
 
-Route::table('/demo/details-and-querying', DetailsAndQueryingTable::class)
-    ->name('demo.details-and-querying')
-    ->withPage('Demo/DetailsAndQuerying', static fn (Request $request): array => [
+Route::table('/demo/details', DetailsAndQueryingTable::class)
+    ->name('demo.details')
+    ->withPage('Demo/Details', static fn (Request $request): array => [
         'presentation' => app(DetailsAndQueryingTable::class)->resolvePresentation($request)->value,
+        'expandMode' => app(DetailsAndQueryingTable::class)->resolveExpandMode($request)->value,
         'teams' => Team::query()
             ->orderBy('name')
             ->get(['id', 'name', 'slug', 'region'])
@@ -159,11 +163,10 @@ Route::table('/demo/teams/{team:slug}/orders', TeamScopedOrdersTable::class)
         ];
     });
 
-Route::table('/demo/view-modes', ViewModesShowcaseTable::class)
-    ->name('demo.view-modes')
-    ->withPage('Demo/ViewModes', static fn (Request $request): array => [
-        'collectionProductsTable' => app(ProductsCollectionTable::class)->toInertiaProp($request),
-        'queryBuilderProductsTable' => app(ProductsQueryBuilderTable::class)->toDeferredInertiaProp($request),
+Route::table('/demo/querying', QueryingShowcaseTable::class)
+    ->name('demo.querying')
+    ->withPage('Demo/Querying', static fn (Request $request): array => [
+        'groupedDefault' => app(QueryingShowcaseTable::class)->resolveGroupedDefault($request),
     ]);
 
 Route::table('/demo/view-modes/products-collection', ProductsCollectionTable::class)
@@ -172,19 +175,10 @@ Route::table('/demo/view-modes/products-collection', ProductsCollectionTable::cl
 Route::table('/demo/view-modes/products-query-builder', ProductsQueryBuilderTable::class)
     ->name('demo.view-modes.products-query-builder');
 
-Route::table('/demo/extensions', ExtensionsShowcaseTable::class)
-    ->name('demo.extensions')
-    ->withPage('Demo/Extensions', static fn (): array => [
-        'embedUrl' => ExtensionsShowcaseTable::signedEmbedUrl(),
-        'scheduledExportsPreview' => app(DemoExtensionsController::class)->scheduledExportsPreview(app(TabulaManager::class)),
-    ]);
-
-Route::post('/demo/extensions/flush-cache', [DemoExtensionsController::class, 'flushCache'])
-    ->name('demo.extensions.flush-cache');
-
-Route::table('/demo/headless', HeadlessOrdersTable::class)
-    ->name('demo.headless')
-    ->withPage('Demo/Headless');
+Route::get('/demo/data-sources', static fn (Request $request) => Inertia::render('Demo/DataSources', [
+    'collectionProductsTable' => app(ProductsCollectionTable::class)->toInertiaProp($request),
+    'queryBuilderProductsTable' => app(ProductsQueryBuilderTable::class)->toDeferredInertiaProp($request),
+]))->name('demo.data-sources');
 
 Route::table('/demo/prefill', PrefillShowcaseTable::class)
     ->name('demo.prefill')
@@ -195,20 +189,73 @@ Route::table('/demo/prefill', PrefillShowcaseTable::class)
         PrefillShowcaseTable::resolvePreset($request),
     ));
 
-Route::table('/demo/paginated-pages', PaginatedPagesOrdersTable::class)
-    ->name('demo.paginated-pages')
-    ->withPage('Demo/PaginatedPages', static fn (Request $request): array => [
-        'showcaseMode' => app(PaginatedPagesOrdersTable::class)->showcaseMode($request),
-        'pageNumber' => max(1, (int) $request->query('page', 1)),
+Route::table('/demo/headless', HeadlessOrdersTable::class)
+    ->name('demo.headless')
+    ->withPage('Demo/Headless');
+
+// Group B: Cells, Actions & Views
+Route::table('/demo/components', ComponentsCatalogTable::class)
+    ->name('demo.components')
+    ->withPage('Demo/Components');
+
+Route::table('/demo/inline-editing', InlineEditingCatalogTable::class)
+    ->name('demo.inline-editing')
+    ->withPage('Demo/InlineEditing', static fn (): array => [
+        'recentRevealLogs' => AuditLog::query()
+            ->where('event', 'customer.tax_id_revealed')
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->limit(10)
+            ->get(['id', 'order_id', 'event', 'actor_name', 'description', 'context', 'created_at'])
+            ->map(static fn (AuditLog $log): array => [
+                'id' => $log->id,
+                'order_id' => $log->order_id,
+                'event' => $log->event,
+                'actor_name' => $log->actor_name,
+                'description' => $log->description,
+                'column' => is_array($log->context) && is_string($log->context['column'] ?? null) ? $log->context['column'] : null,
+                'created_at' => $log->created_at?->toIso8601String() ?? '',
+            ])
+            ->values()
+            ->all(),
     ]);
 
-Route::post('/demo/paginated-pages/mode', [DemoPaginatedPagesController::class, 'store'])
-    ->name('demo.paginated-pages.mode');
+Route::table('/demo/actions', ActionsShowcaseTable::class)
+    ->name('demo.actions')
+    ->withPage('Demo/Actions');
 
-Route::table('/demo/extending', ExtendingShowcaseTable::class)
-    ->name('demo.extending')
-    ->withPage('Demo/Extending');
+Route::table('/demo/bulk-workflows', BulkWorkflowsShowcaseTable::class)
+    ->name('demo.bulk-workflows')
+    ->withPage('Demo/BulkWorkflows');
 
+Route::table('/demo/view-modes', ViewModesShowcaseTable::class)
+    ->name('demo.view-modes')
+    ->withPage('Demo/ViewModes');
+
+Route::table('/demo/batch-editing', BatchEditingOrdersTable::class)
+    ->name('demo.batch-editing')
+    ->withPage('Demo/BatchEditing');
+
+Route::table('/demo/saved-views', ViewsAndIoOrdersTable::class)
+    ->name('demo.saved-views')
+    ->withPage('Demo/SavedViews');
+
+Route::table('/demo/views-and-io/customers', CustomersDashboardTable::class)
+    ->name('demo.views-and-io.customers');
+
+Route::table('/demo/views-and-io/invoices', InvoicesDashboardTable::class)
+    ->name('demo.views-and-io.invoices');
+
+Route::get('/demo/linked-tables', static fn (Request $request) => Inertia::render('Demo/LinkedTables', [
+    'customersTable' => app(CustomersDashboardTable::class)->toInertiaProp($request),
+    'invoicesTable' => app(InvoicesDashboardTable::class)->toInertiaProp($request),
+]))->name('demo.linked-tables');
+
+Route::table('/demo/planning', PlanningWbsTable::class)
+    ->name('demo.planning')
+    ->withPage('Demo/Planning');
+
+// Group C: Relationships, Import & Export
 Route::table('/demo/relationships', RelationshipsOrdersTable::class)
     ->name('demo.relationships')
     ->withPage('Demo/Relationships', static fn (Request $request): array => app(DemoRelationshipsController::class)->extraProps($request));
@@ -225,45 +272,24 @@ Route::table('/demo/relationships/labels', RelationshipsLabelsTable::class)
 Route::table('/demo/relationships/nested-products', RelationshipsNestedProductsTable::class)
     ->name('demo.relationships.nested-products');
 
-Route::table('/demo/enterprise', PolicyOrdersTable::class)
-    ->name('demo.enterprise')
-    ->withPage('Demo/Enterprise', static function (Request $request): array {
-        $controller = app(DemoEnterpriseController::class);
-        $autoColumnsTable = app(AutoColumnsOrdersTable::class)->toInertiaProp($request);
+Route::table('/demo/import-export', ImportExportOrdersTable::class)
+    ->name('demo.import-export')
+    ->withPage('Demo/ImportExport', static fn (Request $request): array => app(DemoImportExportController::class)->extraProps($request));
 
-        return [
-            'autoColumnsTable' => $autoColumnsTable,
-            'encoderMode' => app(PolicyOrdersTable::class)->resolveEncoderMode($request),
-            'guardrailsConfig' => [
-                'max_execution_ms' => 5000,
-                'max_filter_count' => 12,
-                'max_search_terms' => 6,
-                'throttle' => '120,1',
-            ],
-            'hookTelemetry' => PolicyOrdersTable::hookTelemetry($request),
-            'policyMatrix' => OrderPolicy::matrix(),
-            'recentEvents' => $controller->recentObservabilityEvents(),
-            'cliCommands' => $controller->cliCommandsReference(),
-            'generatorExamples' => $controller->generatorExamples(),
-        ];
-    });
-
-Route::table('/demo/enterprise/auto-columns', AutoColumnsOrdersTable::class)
-    ->name('demo.enterprise.auto-columns')
-    ->withoutExports()
-    ->withoutImports();
-
-Route::post('/demo/enterprise/idempotency-test', [DemoEnterpriseController::class, 'idempotencyTest'])
-    ->name('demo.enterprise.idempotency-test');
-
-Route::get('/demo/enterprise/observability', [DemoEnterpriseController::class, 'observability'])
-    ->name('demo.enterprise.observability');
-
+// Group D: Theming, Plugins & Extending
 Route::table('/demo/theming/table', ThemingShowcaseTable::class)
     ->name('demo.theming.table');
 
 Route::get('/demo/theming', static fn (Request $request) => Inertia::render('Demo/Theming', [
     'themingTable' => app(ThemingShowcaseTable::class)->toInertiaProp($request),
+    'filterLayout' => app(ThemingShowcaseTable::class)->resolveFilterLayout($request)->value,
+]))->name('demo.theming');
+
+Route::get('/demo/plugin-customization', static fn (Request $request) => Inertia::render('Demo/PluginCustomization', [
+    'themingTable' => app(ThemingShowcaseTable::class)->withUrlPrefix('plugin')->toInertiaProp($request),
+]))->name('demo.plugin-customization');
+
+Route::get('/demo/ejecting', static fn (Request $request) => Inertia::render('Demo/Ejecting', [
     'composedTable' => app(ThemingShowcaseTable::class)->withUrlPrefix('composed')->toInertiaProp($request),
     'ejectionReference' => [
         'publishCommand' => 'php artisan vendor:publish --tag=tabula-components',
@@ -304,8 +330,93 @@ TS,
             ],
         ],
     ],
-]))->name('demo.theming');
+]))->name('demo.ejecting');
 
+Route::table('/demo/extending', ExtendingShowcaseTable::class)
+    ->name('demo.extending')
+    ->withPage('Demo/Extending');
+
+// Group E: Enterprise, Governance & Audit
+Route::table('/demo/security', PolicyOrdersTable::class)
+    ->name('demo.security')
+    ->withPage('Demo/Security', static fn (Request $request): array => app(DemoEnterpriseController::class)->securityProps($request));
+
+Route::post('/demo/security/idempotency-test', [DemoEnterpriseController::class, 'idempotencyTest'])
+    ->name('demo.security.idempotency-test');
+
+Route::post('/demo/enterprise/idempotency-test', [DemoEnterpriseController::class, 'idempotencyTest'])
+    ->name('demo.enterprise.idempotency-test');
+
+Route::table('/demo/enterprise/auto-columns', AutoColumnsOrdersTable::class)
+    ->name('demo.enterprise.auto-columns')
+    ->withoutExports()
+    ->withoutImports();
+
+Route::get('/demo/realtime-and-hooks', [DemoEnterpriseController::class, 'realtimeAndHooks'])
+    ->name('demo.realtime-and-hooks');
+
+Route::get('/demo/realtime-and-hooks/observability', [DemoEnterpriseController::class, 'observability'])
+    ->name('demo.realtime-and-hooks.observability');
+
+Route::get('/demo/enterprise/observability', [DemoEnterpriseController::class, 'observability'])
+    ->name('demo.enterprise.observability');
+
+Route::table('/demo/extensions', ExtensionsShowcaseTable::class)
+    ->name('demo.extensions')
+    ->withPage('Demo/Extensions');
+
+Route::post('/demo/extensions/flush-cache', [DemoExtensionsController::class, 'flushCache'])
+    ->name('demo.extensions.flush-cache');
+
+Route::get('/demo/public-embed', [DemoExtensionsController::class, 'publicEmbed'])
+    ->name('demo.public-embed');
+
+Route::get('/demo/scheduled-exports', [DemoExtensionsController::class, 'scheduledExports'])
+    ->name('demo.scheduled-exports');
+
+Route::get('/demo/cli-reference', [DemoEnterpriseController::class, 'cliReference'])
+    ->name('demo.cli-reference');
+
+Route::table('/demo/governance', GovernanceOrdersTable::class)
+    ->name('demo.governance')
+    ->withPage('Demo/Governance', static fn (Request $request): array => app(DemoGovernanceController::class)->extraProps($request));
+
+Route::table('/demo/governance/approvals', GovernanceApprovalsTable::class)
+    ->name('demo.governance.approvals');
+
+Route::get('/demo/approvals', [DemoGovernanceController::class, 'approvals'])
+    ->name('demo.approvals');
+
+Route::table('/demo/audit', AuditAndCollaborationOrdersTable::class)
+    ->name('demo.audit')
+    ->withPage('Demo/Audit', static fn (Request $request): array => app(DemoAuditAndCollaborationController::class)->auditProps($request));
+
+Route::table('/demo/collaboration', CollaborationOrdersTable::class)
+    ->name('demo.collaboration')
+    ->withPage('Demo/Collaboration', static fn (Request $request): array => app(DemoAuditAndCollaborationController::class)->collaborationProps($request));
+
+// Group F: Automation, Analytics & AI
+Route::table('/demo/automation', AutomationOrdersTable::class)
+    ->name('demo.automation')
+    ->withPage('Demo/Automation', static fn (): array => app(DemoAutomationAndSchemaController::class)->automationProps());
+
+Route::table('/demo/dynamic-schema', DynamicSchemaOrdersTable::class)
+    ->name('demo.dynamic-schema')
+    ->withPage('Demo/DynamicSchema', static fn (): array => app(DemoAutomationAndSchemaController::class)->dynamicSchemaProps());
+
+Route::table('/demo/analytics', AnalyticsAndIngestionOrdersTable::class)
+    ->name('demo.analytics')
+    ->withAttachments(upload: true, delete: true)
+    ->withPage('Demo/Analytics', static fn (Request $request): array => app(DemoAnalyticsAndIngestionController::class)->extraProps($request));
+
+Route::table('/demo/ai-assistant', AiAssistantShowcaseTable::class)
+    ->name('demo.ai-assistant')
+    ->withPage('Demo/AiAssistant', static fn (Request $request): array => app(DemoAiAssistantController::class)->assistantProps($request));
+
+Route::get('/demo/ai-observability', [DemoAiAssistantController::class, 'observability'])
+    ->name('demo.ai-observability');
+
+// Group G: Scale & Stress Lab
 Route::get('/demo/stress-test', [DemoStressTestController::class, 'index'])
     ->name('demo.stress-test');
 
@@ -336,51 +447,11 @@ Route::post('/demo/stress-test/chaos/burst', [DemoStressTestController::class, '
     ->middleware('throttle:30,1')
     ->name('demo.stress-test.chaos.burst');
 
-Route::table('/demo/infinite-scroll/orders', InfiniteScrollOrdersTable::class)
-    ->name('demo.infinite-scroll.orders');
+Route::get('/demo/scale/wide-matrix', [DemoStressTestController::class, 'wideMatrix'])
+    ->name('demo.scale.wide-matrix');
 
-Route::get('/demo/infinite-scroll', static fn (Request $request) => Inertia::render('Demo/InfiniteScroll', [
-    'infiniteTable' => app(InfiniteScrollOrdersTable::class)->toInertiaProp($request),
-    'deferredSkeletonTable' => app(InfiniteScrollOrdersTable::class)->withUrlPrefix('inf_def')->toDeferredInertiaProp($request),
-]))->name('demo.infinite-scroll');
+Route::get('/demo/scale/chaos-lab', [DemoStressTestController::class, 'chaosLab'])
+    ->name('demo.scale.chaos-lab');
 
-Route::table('/demo/unpaginated/orders', UnpaginatedOrdersTable::class)
-    ->name('demo.unpaginated.orders');
-
-Route::table('/demo/unpaginated/stress-slice', UnpaginatedStressSliceTable::class)
-    ->name('demo.unpaginated.stress-slice');
-
-Route::get('/demo/unpaginated', static fn (Request $request) => Inertia::render('Demo/Unpaginated', [
-    'unpaginatedTable' => app(UnpaginatedOrdersTable::class)->toInertiaProp($request),
-    'unpaginatedStressTable' => app(UnpaginatedStressSliceTable::class)->toDeferredInertiaProp($request),
-    'activeSlice' => UnpaginatedStressSliceTable::resolveSlice($request),
-    'totalOrdersCount' => Order::query()->count(),
-]))->name('demo.unpaginated');
-
-Route::table('/demo/ai-assistant', AiAssistantShowcaseTable::class)
-    ->name('demo.ai-assistant')
-    ->withPage('Demo/AiAssistant', static fn (Request $request): array => app(DemoAiAssistantController::class)->extraProps($request));
-
-Route::table('/demo/governance', GovernanceOrdersTable::class)
-    ->name('demo.governance')
-    ->withPage('Demo/Governance', static fn (Request $request): array => app(DemoGovernanceController::class)->extraProps($request));
-
-Route::table('/demo/governance/approvals', GovernanceApprovalsTable::class)
-    ->name('demo.governance.approvals');
-
-Route::table('/demo/automation-and-schema', AutomationAndSchemaOrdersTable::class)
-    ->name('demo.automation_and_schema')
-    ->withPage('Demo/AutomationAndSchema', static fn (): array => app(DemoAutomationAndSchemaController::class)->extraProps());
-
-Route::table('/demo/planning', PlanningWbsTable::class)
-    ->name('demo.planning')
-    ->withPage('Demo/Planning');
-
-Route::table('/demo/audit-and-collaboration', AuditAndCollaborationOrdersTable::class)
-    ->name('demo.audit_and_collaboration')
-    ->withPage('Demo/AuditAndCollaboration', static fn (Request $request): array => app(DemoAuditAndCollaborationController::class)->extraProps($request));
-
-Route::table('/demo/analytics-and-ingestion', AnalyticsAndIngestionOrdersTable::class)
-    ->name('demo.analytics_and_ingestion')
-    ->withAttachments(upload: true, delete: true)
-    ->withPage('Demo/AnalyticsAndIngestion', static fn (Request $request): array => app(DemoAnalyticsAndIngestionController::class)->extraProps($request));
+Route::get('/demo/scale/virtualized', [DemoStressTestController::class, 'virtualized'])
+    ->name('demo.scale.virtualized');

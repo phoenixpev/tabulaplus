@@ -14,8 +14,15 @@ import {
     createTablePayload,
     createTableRow,
 } from '@tabula/testing'
-import { cleanActiveFilters, isEmptyFilterValue } from '@/components/stress/stressGuards'
+import {
+    cleanActiveFilters,
+    isEmptyFilterValue,
+    isValidExplainResponse,
+} from '@/components/stress/stressGuards'
 import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
+import ScaleChaosLabPage from '@/Pages/Demo/Scale/ChaosLab.vue'
+import ScaleVirtualizedPage from '@/Pages/Demo/Scale/Virtualized.vue'
+import ScaleWideMatrixPage from '@/Pages/Demo/Scale/WideMatrix.vue'
 import StressTestPage from '@/Pages/Demo/StressTest.vue'
 import type {
     DemoStressBenchmarkReport,
@@ -30,11 +37,13 @@ import type {
     StressShipmentsTableCells,
     StressVirtualizedShipmentsTableCells,
     StressWideMatrixTableCells,
+    UnpaginatedStressSliceTableCells,
 } from '@/types/tabula'
 
 type StressCells = TabulaCellRecord<StressShipmentsTableCells>
 type WideCells = TabulaCellRecord<StressWideMatrixTableCells>
 type VirtualizedCells = TabulaCellRecord<StressVirtualizedShipmentsTableCells>
+type StressSliceCells = TabulaCellRecord<UnpaginatedStressSliceTableCells>
 
 const inertiaMocks = vi.hoisted(() => ({
     post: vi.fn(),
@@ -1058,16 +1067,13 @@ describe('Demo/StressTest.vue', () => {
         }
     })
 
-    it('switches Stress Lab tabs cleanly and handles deferred Wide 50-Column Matrix skeleton, hydration, and null fallback', async () => {
+    it('renders Scale/WideMatrix 50-Column Matrix hydration, null fallback, and live telemetry', async () => {
         const queryClient = createTestQueryClient()
-        const wrapper = mount(StressTestPage, {
+        const wrapper = mount(ScaleWideMatrixPage, {
             props: {
-                stressTable: makeStressPayload([makeShipmentRow(1_050_000)]),
-                wideMatrixTable: undefined,
+                wideMatrixTable: makeWidePayload([makeWideRow(1_050_000)]),
                 datasetStats: MILLION_SCALE_STATS,
-                stressConfig: DEFAULT_CONFIG,
                 seedCommand: 'php artisan demo:seed-stress --rows=1050000',
-                transport: createMockTransport<TableRow<StressCells>>(),
                 wideTransport: createMockTransport<TableRow<WideCells>>(),
             },
             global: {
@@ -1077,58 +1083,26 @@ describe('Demo/StressTest.vue', () => {
         await flushPromises()
 
         try {
-            const tabShipments = wrapper.get('[data-stress-tab="shipments"]')
-            const tabWide = wrapper.get('[data-stress-tab="wide"]')
-            const tabChaos = wrapper.get('[data-stress-tab="chaos"]')
-
-            expect(tabShipments.attributes('aria-selected')).toBe('true')
-            expect(tabWide.attributes('aria-selected')).toBe('false')
-            expect(tabChaos.attributes('aria-selected')).toBe('false')
-
-            // Keyboard arrow navigation switches tabs
-            await tabShipments.trigger('keydown', { key: 'ArrowRight' })
-            await flushPromises()
-            expect(wrapper.get('[data-stress-tab="wide"]').attributes('aria-selected')).toBe('true')
-
-            // Undefined deferred prop renders <TableSkeleton>
             expect(wrapper.get('[data-testid="wide-matrix-deferred-status"]').text()).toContain(
-                'Streaming Deferred Prop',
-            )
-            expect(wrapper.findAll('[data-tabula-skeleton-row]')).toHaveLength(8)
-
-            // Hydrate wideMatrixTable prop -> renders 50-column DataTable
-            await wrapper.setProps({
-                wideMatrixTable: makeWidePayload([makeWideRow(1_050_000)]),
-            })
-            await flushPromises()
-
-            expect(wrapper.get('[data-testid="wide-matrix-deferred-status"]').text()).toContain(
-                '50 Columns Hydrated',
+                '50-Column Matrix Hydrated',
             )
             const wideTable = wrapper.get('[data-tabula-table="stress_wide_matrix"]')
             expect(wideTable.text()).toContain('SHP-1050000')
             expect(wideTable.findAll('thead th').length).toBeGreaterThanOrEqual(50)
             expect(wrapper.get('[data-testid="stress-live-telemetry"]').text()).toContain('9.12 ms')
 
-            // Null wideMatrixTable renders fallback card
             await wrapper.setProps({ wideMatrixTable: null })
             await flushPromises()
+            expect(wrapper.get('[data-testid="wide-matrix-deferred-status"]').text()).toContain(
+                'Not Ready',
+            )
             expect(wrapper.find('[data-testid="wide-matrix-not-ready"]').exists()).toBe(true)
-
-            // End jumps to the 4th (Virtualized) tab; ArrowLeft returns to the Chaos Lab tab
-            await wrapper.get('[data-stress-tab="wide"]').trigger('keydown', { key: 'End' })
-            await flushPromises()
-            expect(wrapper.get('[data-stress-tab="virtualized"]').attributes('aria-selected')).toBe('true')
-            await wrapper.get('[data-stress-tab="virtualized"]').trigger('keydown', { key: 'ArrowLeft' })
-            await flushPromises()
-            expect(wrapper.get('[data-stress-tab="chaos"]').attributes('aria-selected')).toBe('true')
-            expect(wrapper.find('[data-testid="stress-chaos-lab"]').exists()).toBe(true)
         } finally {
             wrapper.unmount()
         }
     })
 
-    it('renders the 4th All Rows (Virtualized) tab with Quick Jump buttons, row-number jump, and live telemetry', async () => {
+    it('renders Scale/Virtualized with Quick Jump controls, live telemetry, and deferred slice scaling navigation', async () => {
         const queryClient = createTestQueryClient()
         const total = 1_050_012
         const rows = [
@@ -1158,16 +1132,58 @@ describe('Demo/StressTest.vue', () => {
                 virtual: { offset: 0, limit: 200, total },
             },
         })
+        const slicePayload = createTablePayload<StressSliceCells>({
+            schema: {
+                name: 'unpaginated_stress_slice',
+                inertia_prop: 'unpaginatedStressTable',
+                url_param_prefix: 'unpag_stress',
+                transport: 'tanstack-query',
+                pagination_mode: 'none',
+            },
+            columns: [
+                createColumnSchema({ key: 'id', label: 'ID', sortable: true }),
+                createColumnSchema({ key: 'reference_code', label: 'Reference', sortable: true }),
+            ],
+            data: [
+                createTableRow<StressSliceCells>({
+                    _key: 'slice-1',
+                    cells: {
+                        id: 500,
+                        reference_code: 'SHP-000500',
+                        organization_name: 'Atlas Freight',
+                        region_code: 'US',
+                        warehouse_code: 'WH-01',
+                        carrier_name: 'FastCargo',
+                        priority: 'normal',
+                        declared_value_cents: 12000,
+                        is_insured: true,
+                        status: 'delivered',
+                    },
+                }),
+            ],
+            meta: {
+                mode: 'none',
+                current_page: 1,
+                per_page: 500,
+                total: 500,
+                last_page: 1,
+                from: 1,
+                to: 1,
+                has_more: false,
+                has_previous: false,
+            },
+        })
 
-        const wrapper = mount(StressTestPage, {
+        const wrapper = mount(ScaleVirtualizedPage, {
+            attachTo: document.body,
             props: {
-                stressTable: makeStressPayload([makeShipmentRow(1_050_000)]),
-                wideMatrixTable: undefined,
                 virtualizedTable: undefined,
+                unpaginatedStressTable: undefined,
                 datasetStats: MILLION_SCALE_STATS,
-                stressConfig: DEFAULT_CONFIG,
+                activeSlice: 500,
                 seedCommand: 'php artisan demo:seed-stress --rows=1050000',
-                transport: createMockTransport<TableRow<StressCells>>(),
+                virtualizedTransport: createMockTransport<TableRow<VirtualizedCells>>(),
+                stressTransport: createMockTransport<TableRow<StressSliceCells>>(),
             },
             global: {
                 plugins: [[VueQueryPlugin, { queryClient }], TabulaPlugin],
@@ -1176,25 +1192,23 @@ describe('Demo/StressTest.vue', () => {
         await flushPromises()
 
         try {
-            const tabs = wrapper.findAll('[data-stress-tab]')
-            expect(tabs.map((tab) => tab.attributes('data-stress-tab'))).toEqual([
-                'shipments',
-                'wide',
-                'chaos',
+            const tabs = wrapper.findAll('[data-virtualized-tab]')
+            expect(tabs.map((tab) => tab.attributes('data-virtualized-tab'))).toEqual([
                 'virtualized',
+                'slice',
             ])
-            expect(wrapper.get('[data-stress-tab="virtualized"]').text()).toContain(
-                'variable-height rows',
-            )
-
-            // Keyboard Right from the Chaos tab reaches the 4th tab; Right again wraps to the first.
-            await wrapper.get('[data-stress-tab="chaos"]').trigger('keydown', { key: 'ArrowRight' })
-            await flushPromises()
-            expect(wrapper.get('[data-stress-tab="virtualized"]').attributes('aria-selected')).toBe('true')
-            expect(wrapper.find('[data-testid="stress-tabpanel-virtualized"]').exists()).toBe(true)
-            expect(wrapper.get('[data-testid="stress-tabpanel-virtualized"]').text()).toContain(
-                'rowHeight: 60',
-            )
+            const virtualizedTab = wrapper.get('[data-virtualized-tab="virtualized"]')
+            const sliceTab = wrapper.get('[data-virtualized-tab="slice"]')
+            expect(virtualizedTab.attributes('id')).toBe('virtualized-tab-virtualized')
+            expect(virtualizedTab.attributes('aria-controls')).toBe('virtualized-panel-virtualized')
+            expect(virtualizedTab.attributes('tabindex')).toBe('0')
+            expect(virtualizedTab.attributes('aria-selected')).toBe('true')
+            expect(sliceTab.attributes('id')).toBe('virtualized-tab-slice')
+            expect(sliceTab.attributes('aria-controls')).toBe('virtualized-panel-slice')
+            expect(sliceTab.attributes('tabindex')).toBe('-1')
+            const virtPanel = wrapper.get('[data-testid="stress-tabpanel-virtualized"]')
+            expect(virtPanel.attributes('role')).toBe('tabpanel')
+            expect(virtPanel.attributes('aria-labelledby')).toBe('virtualized-tab-virtualized')
 
             // Undefined deferred prop renders the 10-row skeleton and disabled jump controls.
             expect(wrapper.findAll('[data-tabula-skeleton-row]')).toHaveLength(10)
@@ -1242,6 +1256,39 @@ describe('Demo/StressTest.vue', () => {
             await wrapper.get('[data-testid="virtual-jump-go"]').trigger('click')
             await wrapper.get('form').trigger('submit')
             expect(scrollToRow).toHaveBeenLastCalledWith(499_999)
+
+            // Switch to Deferred Slice Scaling tab via keyboard and verify ARIA + router.get('/demo/scale/virtualized', ...)
+            await wrapper.get('[data-virtualized-tab="virtualized"]').trigger('keydown', {
+                key: 'ArrowRight',
+            })
+            await flushPromises()
+            expect(wrapper.get('[data-virtualized-tab="slice"]').attributes('aria-selected')).toBe('true')
+            expect(wrapper.get('[data-virtualized-tab="slice"]').attributes('tabindex')).toBe('0')
+            expect(document.activeElement).toBe(wrapper.get('[data-virtualized-tab="slice"]').element)
+            const slicePanel = wrapper.get('[data-testid="unpaginated-stress-panel"]')
+            expect(slicePanel.attributes('role')).toBe('tabpanel')
+            expect(slicePanel.attributes('aria-labelledby')).toBe('virtualized-tab-slice')
+            expect(wrapper.find('[data-testid="unpaginated-stress-controls"]').exists()).toBe(true)
+            expect(wrapper.get('[data-testid="unpaginated-stress-deferred-status"]').text()).toContain(
+                'Streaming Deferred Prop',
+            )
+
+            await wrapper.setProps({ unpaginatedStressTable: slicePayload })
+            await flushPromises()
+            expect(wrapper.get('[data-testid="unpaginated-stress-deferred-status"]').text()).toContain(
+                'Slice <= 500 Hydrated',
+            )
+
+            await wrapper.get('[data-slice-option="2500"]').trigger('click')
+            expect(inertiaMocks.get).toHaveBeenCalledWith(
+                '/demo/scale/virtualized',
+                { slice: 2500 },
+                expect.objectContaining({
+                    only: ['unpaginatedStressTable', 'activeSlice'],
+                    preserveState: true,
+                    preserveScroll: true,
+                }),
+            )
         } finally {
             wrapper.unmount()
             expect(
@@ -1644,13 +1691,10 @@ describe('Demo/StressTest.vue', () => {
         })
         vi.stubGlobal('fetch', fetchSpy)
 
-        const wrapper = mount(StressTestPage, {
+        const wrapper = mount(ScaleChaosLabPage, {
             props: {
-                stressTable: makeStressPayload([makeShipmentRow(1_050_000)]),
                 datasetStats: MILLION_SCALE_STATS,
-                stressConfig: DEFAULT_CONFIG,
                 seedCommand: 'php artisan demo:seed-stress --rows=1050000',
-                transport: createMockTransport<TableRow<StressCells>>(),
             },
             global: {
                 plugins: [[VueQueryPlugin, { queryClient }], TabulaPlugin],
@@ -1659,14 +1703,6 @@ describe('Demo/StressTest.vue', () => {
         await flushPromises()
 
         try {
-            // Run benchmark on Tab 1 first so Scorecard sees benchmark_suite pass
-            await wrapper.get('[data-testid="run-stress-benchmark"]').trigger('click')
-            await flushPromises()
-
-            // Switch to Tab 3: Chaos, Drift & Race Lab
-            await wrapper.get('[data-stress-tab="chaos"]').trigger('click')
-            await flushPromises()
-
             // 1. Live Race
             await wrapper.get('[data-testid="run-live-race"]').trigger('click')
             await flushPromises()
@@ -1719,8 +1755,8 @@ describe('Demo/StressTest.vue', () => {
             // 5. SLA Scorecard + Copy Markdown + Download JSON
             const scorecard = wrapper.get('[data-testid="stress-sla-scorecard"]')
             expect(
-                scorecard.get('[data-scorecard-check="benchmark_suite"]').text().toLowerCase(),
-            ).toContain('pass')
+                scorecard.find('[data-scorecard-check="benchmark_suite"]').exists(),
+            ).toBe(true)
             expect(
                 scorecard.get('[data-scorecard-check="burst_sla"]').text().toLowerCase(),
             ).toContain('pass')
@@ -1804,20 +1840,31 @@ describe('Demo/StressTest.vue', () => {
             document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
             await flushPromises()
 
-            await wrapper.get('[data-stress-tab="chaos"]').trigger('click')
+            const chaosWrapper = mount(ScaleChaosLabPage, {
+                props: {
+                    datasetStats: MILLION_SCALE_STATS,
+                    seedCommand: 'php artisan demo:seed-stress --rows=1050000',
+                },
+                global: {
+                    plugins: [[VueQueryPlugin, { queryClient }], TabulaPlugin],
+                },
+            })
             await flushPromises()
+            try {
+                await chaosWrapper.get('[data-testid="drift-insert-btn"]').trigger('click')
+                await flushPromises()
+                expect(chaosWrapper.get('[data-testid="stress-drift-error"]').text()).toContain(
+                    'Invalid stream mutation response payload.',
+                )
 
-            await wrapper.get('[data-testid="drift-insert-btn"]').trigger('click')
-            await flushPromises()
-            expect(wrapper.get('[data-testid="stress-drift-error"]').text()).toContain(
-                'Invalid stream mutation response payload.',
-            )
-
-            await wrapper.get('[data-testid="run-chaos-burst"]').trigger('click')
-            await flushPromises()
-            expect(wrapper.get('[data-testid="stress-burst-error"]').text()).toContain(
-                'Invalid chaos burst response payload.',
-            )
+                await chaosWrapper.get('[data-testid="run-chaos-burst"]').trigger('click')
+                await flushPromises()
+                expect(chaosWrapper.get('[data-testid="stress-burst-error"]').text()).toContain(
+                    'Invalid chaos burst response payload.',
+                )
+            } finally {
+                chaosWrapper.unmount()
+            }
         } finally {
             wrapper.unmount()
         }
@@ -1910,12 +1957,10 @@ describe('Demo/StressTest.vue', () => {
         const wrapper = mount(StressTestPage, {
             props: {
                 stressTable: shipmentsInitial,
-                wideMatrixTable: wideInitial,
                 datasetStats: MILLION_SCALE_STATS,
                 stressConfig: DEFAULT_CONFIG,
                 seedCommand: 'php artisan demo:seed-stress --rows=1050000',
                 transport: createMockTransport<TableRow<StressCells>>(),
-                wideTransport: createMockTransport<TableRow<WideCells>>(),
             },
             global: {
                 plugins: [[VueQueryPlugin, { queryClient }], TabulaPlugin],
@@ -1924,7 +1969,7 @@ describe('Demo/StressTest.vue', () => {
         await flushPromises()
 
         try {
-            // 1. Tab 1 initial load with 10-key serialized empty filters -> sends filters: null
+            // 1. Shipments initial load with 10-key serialized empty filters -> sends filters: null
             await wrapper.get('[data-testid="inspect-sql-explain-btn"]').trigger('click')
             await flushPromises()
 
@@ -1941,31 +1986,7 @@ describe('Demo/StressTest.vue', () => {
             document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
             await flushPromises()
 
-            // 2. Tab 2 Wide 50-Column Matrix with 10-key serialized empty filters -> sends filters: null
-            await wrapper.get('[data-stress-tab="wide"]').trigger('click')
-            await flushPromises()
-            await wrapper.get('[data-testid="inspect-sql-explain-btn"]').trigger('click')
-            await flushPromises()
-
-            expect(explainBodies[1]).toMatchObject({
-                table: 'wide',
-                per_page: 20,
-                filters: null,
-            })
-            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
-            await flushPromises()
-
-            // Tab 2 explain snapshot carries over into Tab 3 SLA Scorecard
-            await wrapper.get('[data-stress-tab="chaos"]').trigger('click')
-            await flushPromises()
-            expect(
-                wrapper
-                    .get('[data-testid="stress-sla-scorecard"] [data-scorecard-check="explain_plan"]')
-                    .text()
-                    .toLowerCase(),
-            ).toContain('pass')
-
-            // 3. Active + falsy filters merged into 10-key state.filters -> sends only active keys
+            // 2. Active + falsy filters merged into 10-key state.filters -> sends only active keys
             const falsyAndFanoutFilters: Record<string, FilterValue> = {
                 ...serializedTenFilters,
                 status: 'in_transit',
@@ -1982,7 +2003,6 @@ describe('Demo/StressTest.vue', () => {
                 },
             }
 
-            await wrapper.get('[data-stress-tab="shipments"]').trigger('click')
             await wrapper.setProps({
                 stressTable: mixedShipmentsInitial,
                 stressConfig: {
@@ -1995,7 +2015,7 @@ describe('Demo/StressTest.vue', () => {
             await wrapper.get('[data-testid="inspect-sql-explain-btn"]').trigger('click')
             await flushPromises()
 
-            expect(explainBodies[2]?.filters).toEqual({
+            expect(explainBodies[1]?.filters).toEqual({
                 status: 'in_transit',
                 priority: 'critical',
                 tags: ['cold-chain'],
@@ -2005,5 +2025,39 @@ describe('Demo/StressTest.vue', () => {
         } finally {
             wrapper.unmount()
         }
+
+        // 3. Wide 50-Column Matrix on Scale/WideMatrix with 10-key serialized empty filters -> sends filters: null
+        const wideWrapper = mount(ScaleWideMatrixPage, {
+            props: {
+                wideMatrixTable: wideInitial,
+                datasetStats: MILLION_SCALE_STATS,
+                seedCommand: 'php artisan demo:seed-stress --rows=1050000',
+                wideTransport: createMockTransport<TableRow<WideCells>>(),
+            },
+            global: {
+                plugins: [[VueQueryPlugin, { queryClient }], TabulaPlugin],
+            },
+        })
+        await flushPromises()
+
+        try {
+            await wideWrapper.get('[data-testid="inspect-sql-explain-btn"]').trigger('click')
+            await flushPromises()
+
+            expect(explainBodies[2]).toMatchObject({
+                table: 'wide',
+                per_page: 20,
+                filters: null,
+            })
+        } finally {
+            wideWrapper.unmount()
+        }
+    })
+
+    it('validates explain responses for shipments, wide, and virtualized tables and rejects unknown tables', () => {
+        expect(isValidExplainResponse(makeExplainResponse({ table: 'shipments' }))).toBe(true)
+        expect(isValidExplainResponse(makeExplainResponse({ table: 'wide' }))).toBe(true)
+        expect(isValidExplainResponse(makeExplainResponse({ table: 'virtualized' }))).toBe(true)
+        expect(isValidExplainResponse({ ...makeExplainResponse(), table: 'unknown' })).toBe(false)
     })
 })

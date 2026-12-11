@@ -57,25 +57,25 @@ final class UnauthorizedPermissionMessagesTest extends TestCase
         $viewer = User::query()->where('email', 'viewer@tabula.test')->firstOrFail();
         $manager = User::query()->where('email', 'manager@tabula.test')->firstOrFail();
 
-        $guestEnterpriseRowKey = (string) $this->getJson('/demo/enterprise/data')
+        $guestEnterpriseRowKey = (string) $this->getJson('/demo/security/data')
             ->assertOk()
             ->json('data.0._key');
 
         // Guest denials include explicit sign-in guidance + action context
-        $this->postJson('/demo/enterprise/export', ['format' => 'csv', 'scope' => 'filtered'])
+        $this->postJson('/demo/security/export', ['format' => 'csv', 'scope' => 'filtered'])
             ->assertForbidden()
             ->assertJsonPath('message', 'Sign in required: guests do not have permission to export data.');
 
-        $this->getJson('/demo/enterprise/import/template')
+        $this->getJson('/demo/security/import/template')
             ->assertForbidden()
             ->assertJsonPath('message', 'Sign in required: guests do not have permission to download import templates.');
 
-        $this->postJson('/demo/enterprise/import/preview', [
+        $this->postJson('/demo/security/import/preview', [
             'file' => UploadedFile::fake()->createWithContent('orders.csv', "order_number\nORD-1"),
         ])->assertForbidden()
             ->assertJsonPath('message', 'Sign in required: guests do not have permission to import data.');
 
-        $this->postJson('/demo/enterprise/action', [
+        $this->postJson('/demo/security/action', [
             'scope' => 'row',
             'action' => 'edit',
             'row_key' => $guestEnterpriseRowKey,
@@ -83,7 +83,7 @@ final class UnauthorizedPermissionMessagesTest extends TestCase
         ])->assertForbidden()
             ->assertJsonPath('message', 'Sign in required: guests do not have permission to execute this action.');
 
-        $this->postJson('/demo/enterprise/set', [
+        $this->postJson('/demo/security/set', [
             'operation' => 'component_interaction',
             'row_key' => $guestEnterpriseRowKey,
             'column' => 'is_priority',
@@ -92,7 +92,7 @@ final class UnauthorizedPermissionMessagesTest extends TestCase
         ])->assertForbidden()
             ->assertJsonPath('message', 'Sign in required: guests do not have permission to edit this field.');
 
-        $this->postJson('/demo/automation-and-schema/set', [
+        $this->postJson('/demo/dynamic-schema/set', [
             'operation' => 'save_view',
             'name' => 'Guest View',
             'state' => ['filters' => ['status' => 'pending']],
@@ -101,11 +101,11 @@ final class UnauthorizedPermissionMessagesTest extends TestCase
 
         // Viewer (authenticated) receives clear permission denial without guest sign-in prompt
         $this->actingAs($viewer);
-        $viewerEnterpriseRowKey = (string) $this->getJson('/demo/enterprise/data')
+        $viewerEnterpriseRowKey = (string) $this->getJson('/demo/security/data')
             ->assertOk()
             ->json('data.0._key');
 
-        $this->postJson('/demo/enterprise/action', [
+        $this->postJson('/demo/security/action', [
             'scope' => 'row',
             'action' => 'edit',
             'row_key' => $viewerEnterpriseRowKey,
@@ -113,11 +113,11 @@ final class UnauthorizedPermissionMessagesTest extends TestCase
         ])->assertForbidden()
             ->assertJsonPath('message', 'You do not have permission to execute this action.');
 
-        $this->getJson('/demo/enterprise/import/template')
+        $this->getJson('/demo/security/import/template')
             ->assertForbidden()
             ->assertJsonPath('message', 'You do not have permission to download import templates.');
 
-        $this->postJson('/demo/enterprise/set', [
+        $this->postJson('/demo/security/set', [
             'operation' => 'component_interaction',
             'row_key' => $viewerEnterpriseRowKey,
             'column' => 'is_priority',
@@ -128,11 +128,11 @@ final class UnauthorizedPermissionMessagesTest extends TestCase
 
         // Manager still denied on admin-only force_delete & frozen snapshot deletion
         $this->actingAs($manager);
-        $managerEnterpriseRowKey = (string) $this->getJson('/demo/enterprise/data')
+        $managerEnterpriseRowKey = (string) $this->getJson('/demo/security/data')
             ->assertOk()
             ->json('data.0._key');
 
-        $this->postJson('/demo/enterprise/action', [
+        $this->postJson('/demo/security/action', [
             'scope' => 'row',
             'action' => 'force_delete',
             'row_key' => $managerEnterpriseRowKey,
@@ -140,7 +140,7 @@ final class UnauthorizedPermissionMessagesTest extends TestCase
         ])->assertForbidden()
             ->assertJsonPath('message', 'You do not have permission to execute this action.');
 
-        $this->deleteJson('/demo/audit-and-collaboration/frozen-snapshots/01J0000000FRZSNP0000000002')
+        $this->deleteJson('/demo/audit/frozen-snapshots/01J0000000FRZSNP0000000002')
             ->assertForbidden()
             ->assertJsonPath('message', 'You do not have permission to delete frozen snapshots.');
     }
@@ -321,12 +321,12 @@ final class UnauthorizedPermissionMessagesTest extends TestCase
             'tabula.errors.guest_action_unauthorized' => 'tabula::tabula.errors.guest_action_unauthorized',
         ], 'en', 'tabula');
 
-        $this->postJson('/demo/enterprise/export', ['format' => 'csv', 'scope' => 'filtered'])
+        $this->postJson('/demo/security/export', ['format' => 'csv', 'scope' => 'filtered'])
             ->assertForbidden()
             ->assertJsonPath('message', 'Sign in required: guests do not have permission to export data.');
 
         $this->actingAs($viewer)
-            ->postJson('/demo/enterprise/action', ['scope' => 'table', 'action' => 'create', 'input' => []])
+            ->postJson('/demo/security/action', ['scope' => 'table', 'action' => 'create', 'input' => []])
             ->assertForbidden()
             ->assertJsonPath('message', 'You do not have permission to execute this action.');
     }

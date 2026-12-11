@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Tables\GovernanceApprovalsTable;
-use App\Tables\GovernanceOrdersTable;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -14,41 +13,40 @@ use Inertia\Inertia;
 use Inertia\Response;
 
 /**
- * Provides Inertia props and governance/approval telemetry for /demo/governance.
+ * Provides Inertia props and export governance / multi-stage approval telemetry.
  */
 final class DemoGovernanceController extends Controller
 {
-    public function index(Request $request): Response
-    {
-        return Inertia::render('Demo/Governance', [
-            'governanceOrdersTable' => app(GovernanceOrdersTable::class)->toInertiaProp($request),
-            ...$this->extraProps($request),
-        ]);
-    }
-
     /**
      * @return array{
-     *     governanceApprovalsTable: array<string, mixed>,
-     *     governanceTelemetry: array<string, mixed>,
+     *     exportTelemetry: array<string, mixed>,
      * }
      */
     public function extraProps(Request $request): array
     {
         return [
-            'governanceApprovalsTable' => app(GovernanceApprovalsTable::class)->toInertiaProp($request),
-            'governanceTelemetry' => $this->telemetry(),
+            'exportTelemetry' => $this->exportTelemetry(),
         ];
+    }
+
+    public function approvals(Request $request): Response
+    {
+        return Inertia::render('Demo/Approvals', [
+            'governanceApprovalsTable' => app(GovernanceApprovalsTable::class)->toInertiaProp($request),
+            'approvalTelemetry' => [
+                'approval_requests' => $this->approvalRequests(),
+            ],
+        ]);
     }
 
     /**
      * @return array{
      *     export_audits: list<array<string, mixed>>,
      *     export_approvals: list<array<string, mixed>>,
-     *     approval_requests: list<array<string, mixed>>,
      *     quota_events_count: int,
      * }
      */
-    public function telemetry(): array
+    public function exportTelemetry(): array
     {
         $exportAudits = [];
 
@@ -113,6 +111,22 @@ final class DemoGovernanceController extends Controller
             }
         }
 
+        $quotaEventsCount = Schema::hasTable('tabula_export_quota_events')
+            ? (int) DB::table('tabula_export_quota_events')->count()
+            : 0;
+
+        return [
+            'export_audits' => $exportAudits,
+            'export_approvals' => $exportApprovals,
+            'quota_events_count' => $quotaEventsCount,
+        ];
+    }
+
+    /**
+     * @return list<array<string, mixed>>
+     */
+    public function approvalRequests(): array
+    {
         $approvalRequests = [];
 
         if (Schema::hasTable('tabula_approval_requests')) {
@@ -150,16 +164,7 @@ final class DemoGovernanceController extends Controller
             }
         }
 
-        $quotaEventsCount = Schema::hasTable('tabula_export_quota_events')
-            ? (int) DB::table('tabula_export_quota_events')->count()
-            : 0;
-
-        return [
-            'export_audits' => $exportAudits,
-            'export_approvals' => $exportApprovals,
-            'approval_requests' => $approvalRequests,
-            'quota_events_count' => $quotaEventsCount,
-        ];
+        return $approvalRequests;
     }
 
     private function formatTimestamp(mixed $value): ?string

@@ -16,13 +16,18 @@ use App\Models\Product;
 use App\Models\Team;
 use App\Models\User;
 use App\Tables\ActionsShowcaseTable;
-use App\Tables\ComponentsCatalogTable;
+use App\Tables\BatchEditingOrdersTable;
+use App\Tables\BulkWorkflowsShowcaseTable;
 use App\Tables\CustomersDashboardTable;
 use App\Tables\DetailsAndQueryingTable;
 use App\Tables\ExtensionsShowcaseTable;
+use App\Tables\ImportExportOrdersTable;
+use App\Tables\InlineEditingCatalogTable;
 use App\Tables\InvoicesDashboardTable;
 use App\Tables\ProductsCollectionTable;
 use App\Tables\ProductsQueryBuilderTable;
+use App\Tables\QueryingShowcaseTable;
+use App\Tables\ThemingShowcaseTable;
 use App\Tables\ViewModesShowcaseTable;
 use App\Tables\ViewsAndIoOrdersTable;
 use Carbon\CarbonImmutable;
@@ -67,34 +72,38 @@ class DemoFullShowcaseTest extends TestCase
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Orders/Index', shouldExist: is_file(resource_path('js/Pages/Orders/Index.vue')))
                 ->where('initialData.meta.total', 238)
-                ->has('demoNav', 23)
-                ->where('demoNav.0.status', 'live')
-                ->where('demoNav.1.status', 'live')
-                ->where('demoNav.2.status', 'live')
-                ->where('demoNav.3.status', 'live')
-                ->where('demoNav.4.status', 'live')
-                ->where('demoNav.5.status', 'live')
-                ->where('demoNav.6.status', 'live')
-                ->where('demoNav.7.status', 'live')
-                ->where('demoNav.8.status', 'live')
-                ->where('demoNav.9.status', 'live')
-                ->where('demoNav.9.href', '/demo/paginated-pages')
-                ->where('demoNav.10.status', 'live')
-                ->where('demoNav.10.href', '/demo/extending')
-                ->where('demoNav.11.status', 'live')
-                ->where('demoNav.11.href', '/demo/relationships')
-                ->where('demoNav.12.status', 'live')
-                ->where('demoNav.12.href', '/demo/enterprise')
-                ->where('demoNav.13.status', 'live')
-                ->where('demoNav.13.href', '/demo/theming')
-                ->where('demoNav.14.status', 'live')
-                ->where('demoNav.14.href', '/demo/stress-test')
-                ->where('demoNav.15.status', 'live')
-                ->where('demoNav.15.href', '/demo/infinite-scroll')
-                ->where('demoNav.16.status', 'live')
-                ->where('demoNav.16.href', '/demo/unpaginated')
-                ->where('demoNav.17.status', 'live')
-                ->where('demoNav.17.href', '/demo/ai-assistant')
+                ->has('demoNav', 43)
+                ->missing('demoNav.0.status')
+                ->missing('demoNav.0.milestone')
+                ->where('demoNav.0.key', 'orders')
+                ->where('demoNav.0.href', '/demo/orders')
+                ->where('demoNav.1.href', '/demo/infinite-scroll')
+                ->where('demoNav.2.href', '/demo/paginated-pages')
+                ->where('demoNav.3.href', '/demo/unpaginated')
+                ->where('demoNav.4.href', '/demo/details')
+                ->where('demoNav.5.href', '/demo/querying')
+                ->where('demoNav.6.href', '/demo/data-sources')
+                ->where('demoNav.7.href', '/demo/prefill')
+                ->where('demoNav.8.href', '/demo/headless')
+                ->where('demoNav.9.href', '/demo/components')
+                ->where('demoNav.10.href', '/demo/inline-editing')
+                ->where('demoNav.11.href', '/demo/actions')
+                ->where('demoNav.12.href', '/demo/bulk-workflows')
+                ->where('demoNav.13.href', '/demo/view-modes')
+                ->where('demoNav.14.href', '/demo/batch-editing')
+                ->where('demoNav.15.href', '/demo/saved-views')
+                ->where('demoNav.16.href', '/demo/linked-tables')
+                ->where('demoNav.17.href', '/demo/planning')
+                ->where('demoNav.18.href', '/demo/relationships')
+                ->where('demoNav.19.href', '/demo/import-export')
+                ->where('demoNav.20.href', '/demo/theming')
+                ->where('demoNav.23.href', '/demo/extending')
+                ->where('demoNav.24.href', '/demo/security')
+                ->where('demoNav.26.href', '/demo/extensions')
+                ->where('demoNav.29.href', '/demo/cli-reference')
+                ->where('demoNav.37.href', '/demo/ai-assistant')
+                ->where('demoNav.39.href', '/demo/stress-test')
+                ->where('demoNav.42.href', '/demo/scale/virtualized')
             );
     }
 
@@ -106,7 +115,15 @@ class DemoFullShowcaseTest extends TestCase
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Demo/Components', shouldExist: is_file(resource_path('js/Pages/Demo/Components.vue')))
-                ->has('componentsCatalogTable.schema.columns', 29)
+                ->has('componentsCatalogTable.schema.columns', 17)
+                ->missing('recentRevealLogs')
+            );
+
+        $this->get('/demo/inline-editing')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/InlineEditing', shouldExist: is_file(resource_path('js/Pages/Demo/InlineEditing.vue')))
+                ->has('inlineEditingTable.schema.columns', 13)
                 ->has('recentRevealLogs', 10)
             );
 
@@ -115,7 +132,7 @@ class DemoFullShowcaseTest extends TestCase
         $rawTaxId = (string) $order->customer?->tax_id;
 
         // Data payload masks customer tax_id (zero-leak invariant)
-        $listResponse = $this->table(ComponentsCatalogTable::class)
+        $listResponse = $this->table(InlineEditingCatalogTable::class)
             ->search($order->order_number)
             ->get()
             ->assertOk()
@@ -126,11 +143,11 @@ class DemoFullShowcaseTest extends TestCase
         $this->assertStringContainsString('•', (string) $maskedValue);
 
         // Guest cannot increment QuantityStepperCell or reveal tax_id
-        $this->table(ComponentsCatalogTable::class)
+        $this->table(InlineEditingCatalogTable::class)
             ->interact($order, 'items_count', 'increment')
             ->assertForbidden();
 
-        $this->table(ComponentsCatalogTable::class)
+        $this->table(InlineEditingCatalogTable::class)
             ->interact($order, 'tax_id', 'reveal')
             ->assertForbidden();
 
@@ -138,13 +155,13 @@ class DemoFullShowcaseTest extends TestCase
         $manager = User::query()->where('email', 'manager@tabula.test')->firstOrFail();
         $this->actingAs($manager);
 
-        $this->table(ComponentsCatalogTable::class)
+        $this->table(InlineEditingCatalogTable::class)
             ->interact($order, 'items_count', 'increment')
             ->assertOk();
 
         $this->assertSame($initialQty + 1, $order->fresh()?->items_count);
 
-        $this->table(ComponentsCatalogTable::class)
+        $this->table(InlineEditingCatalogTable::class)
             ->interact($order->fresh(), 'items_count', 'decrement')
             ->assertOk();
 
@@ -156,7 +173,7 @@ class DemoFullShowcaseTest extends TestCase
 
         $beforeCount = AuditLog::query()->where('event', 'customer.tax_id_revealed')->count();
 
-        $revealResponse = $this->table(ComponentsCatalogTable::class)
+        $revealResponse = $this->table(InlineEditingCatalogTable::class)
             ->interact($order->fresh(), 'tax_id', 'reveal')
             ->assertOk();
 
@@ -170,9 +187,10 @@ class DemoFullShowcaseTest extends TestCase
         $this->assertSame($order->id, $latestAudit->order_id);
         $this->assertSame('Alex Mercer', $latestAudit->actor_name);
 
-        $this->get('/demo/components')
+        $this->get('/demo/inline-editing')
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/InlineEditing', shouldExist: is_file(resource_path('js/Pages/Demo/InlineEditing.vue')))
                 ->where('recentRevealLogs.0.id', $latestAudit->id)
                 ->where('recentRevealLogs.0.order_id', $order->id)
                 ->where('recentRevealLogs.0.event', 'customer.tax_id_revealed')
@@ -203,7 +221,15 @@ class DemoFullShowcaseTest extends TestCase
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Demo/Actions', shouldExist: is_file(resource_path('js/Pages/Demo/Actions.vue')))
                 ->where('actionsTable.schema.inertia_prop', 'actionsTable')
-                ->where('actionsTable.schema.selection.match_columns', ['status', 'currency'])
+                ->where('actionsTable.schema.capabilities.row_selection', false)
+            );
+
+        $this->get('/demo/bulk-workflows')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/BulkWorkflows', shouldExist: is_file(resource_path('js/Pages/Demo/BulkWorkflows.vue')))
+                ->where('bulkWorkflowsTable.schema.inertia_prop', 'bulkWorkflowsTable')
+                ->where('bulkWorkflowsTable.schema.selection.match_columns', ['status', 'currency'])
             );
 
         $cancelledOrder = Order::query()->where('status', OrderStatus::Cancelled)->firstOrFail();
@@ -228,24 +254,24 @@ class DemoFullShowcaseTest extends TestCase
             'amount_cents' => 20000,
         ]);
 
-        // Unselectable flags for cancelled and refunded rows
-        $this->table(ActionsShowcaseTable::class)
+        // Unselectable flags for cancelled and refunded rows live on BulkWorkflowsShowcaseTable
+        $this->table(BulkWorkflowsShowcaseTable::class)
             ->search($cancelledOrder->order_number)
             ->get()
             ->assertOk()
             ->assertRowHas(0, '_selectable', false);
 
-        $this->table(ActionsShowcaseTable::class)
+        $this->table(BulkWorkflowsShowcaseTable::class)
             ->search($refundedOrder->order_number)
             ->get()
             ->assertOk()
             ->assertRowHas(0, '_selectable', false);
 
         // Selection summary endpoint returns scalar aggregate for matching USD cohort
-        $this->table(ActionsShowcaseTable::class)
+        $this->table(BulkWorkflowsShowcaseTable::class)
             ->set([
                 'operation' => 'selection_summary',
-                'keys' => $this->encodeKeys(ActionsShowcaseTable::class, [$pendingUsdOne, $pendingUsdTwo]),
+                'keys' => $this->encodeKeys(BulkWorkflowsShowcaseTable::class, [$pendingUsdOne, $pendingUsdTwo]),
             ])
             ->assertOk()
             ->baseResponse()
@@ -405,7 +431,7 @@ class DemoFullShowcaseTest extends TestCase
             ->assertForbidden();
 
         // Cohort mismatch fails bulk_edit
-        $this->table(ActionsShowcaseTable::class)
+        $this->table(BulkWorkflowsShowcaseTable::class)
             ->bulkAction('bulk_edit', [$pendingUsdOne, $processingUsd], [
                 'fields' => ['notes' => 'Should fail cohort'],
             ])
@@ -413,7 +439,7 @@ class DemoFullShowcaseTest extends TestCase
             ->assertJsonValidationErrors(['keys']);
 
         // Matching cohort succeeds sync bulk_expedite with undo
-        $syncExpedite = $this->table(ActionsShowcaseTable::class)
+        $syncExpedite = $this->table(BulkWorkflowsShowcaseTable::class)
             ->bulkAction('bulk_expedite', [$pendingUsdOne, $pendingUsdTwo], [
                 'courier' => 'DHL Express',
             ])
@@ -421,7 +447,7 @@ class DemoFullShowcaseTest extends TestCase
         $this->assertSame('DHL Express', $pendingUsdOne->fresh()?->metadata['courier'] ?? null);
         $this->assertSame('DHL Express', $pendingUsdTwo->fresh()?->metadata['courier'] ?? null);
 
-        $this->postJson('/demo/actions/action', [
+        $this->postJson('/demo/bulk-workflows/action', [
             'scope' => 'undo',
             'token' => (string) $syncExpedite->json('undo.token'),
         ])->assertOk();
@@ -433,7 +459,7 @@ class DemoFullShowcaseTest extends TestCase
         ]);
         Queue::fake();
 
-        $this->table(ActionsShowcaseTable::class)
+        $this->table(BulkWorkflowsShowcaseTable::class)
             ->filter('status', 'pending')
             ->filter('currency', 'USD')
             ->bulkAction('bulk_expedite', input: ['courier' => 'UPS Next Day'], selectAllMatching: true)
@@ -456,35 +482,42 @@ class DemoFullShowcaseTest extends TestCase
         $this->seed(DemoShowcaseSeeder::class);
         Storage::fake('local');
 
-        // Default preset active_pipeline + query-param switchable FilterLayout
-        $this->get('/demo/views-and-io?filter_layout=sidebar')
+        // Default preset active_pipeline lives on /demo/saved-views; FilterLayout switcher lives on /demo/theming
+        $this->get('/demo/saved-views')
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
-                ->component('Demo/ViewsAndIo', shouldExist: is_file(resource_path('js/Pages/Demo/ViewsAndIo.vue')))
-                ->where('filterLayout', 'sidebar')
+                ->component('Demo/SavedViews', shouldExist: is_file(resource_path('js/Pages/Demo/SavedViews.vue')))
+                ->missing('filterLayout')
+                ->missing('customersTable')
+                ->missing('invoicesTable')
                 ->where('viewsOrdersTable.state.view', 'preset:active_pipeline')
                 ->where('viewsOrdersTable.state.filters.status', 'processing')
-                ->where('viewsOrdersTable.schema.filter_layout', 'sidebar')
                 ->has('viewsOrdersTable.schema.column_sets', 3)
                 ->has('viewsOrdersTable.dynamic.views', 3)
-                ->where('customersTable.schema.url_param_prefix', 'customers')
-                ->where('invoicesTable.schema.url_param_prefix', 'invoices')
             );
 
-        $this->assertSame('sidebar', session(ViewsAndIoOrdersTable::SESSION_KEY));
+        $this->get('/demo/theming?filter_layout=sidebar')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Theming', shouldExist: is_file(resource_path('js/Pages/Demo/Theming.vue')))
+                ->where('filterLayout', 'sidebar')
+                ->where('themingTable.schema.filter_layout', 'sidebar')
+            );
 
-        $this->getJson('/demo/views-and-io/data')
+        $this->assertSame('sidebar', session(ThemingShowcaseTable::SESSION_KEY));
+
+        $this->getJson('/demo/theming/table')
             ->assertOk()
             ->assertJsonPath('schema.filter_layout', 'sidebar');
 
-        $this->get('/demo/views-and-io')
+        $this->get('/demo/theming')
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
                 ->where('filterLayout', 'sidebar')
-                ->where('viewsOrdersTable.schema.filter_layout', 'sidebar')
+                ->where('themingTable.schema.filter_layout', 'sidebar')
             );
 
-        // Saved Views & Locked Team Views
+        // Saved Views & Locked Team Views on /demo/saved-views
         $manager = User::query()->where('email', 'manager@tabula.test')->firstOrFail();
         $admin = User::query()->where('email', 'admin@tabula.test')->firstOrFail();
 
@@ -532,14 +565,14 @@ class DemoFullShowcaseTest extends TestCase
             ->assertStatus(201);
 
         $snapshotId = (string) $snap->json('snapshot_id');
-        $this->getJson('/demo/views-and-io/data?'.http_build_query(['orders' => ['snapshot' => $snapshotId]]))
+        $this->getJson('/demo/saved-views/data?'.http_build_query(['orders' => ['snapshot' => $snapshotId]]))
             ->assertOk()
             ->assertJsonPath('state.filters.status', 'completed')
             ->assertJsonPath('state.filters.currency', 'EUR')
             ->assertJsonPath('state.per_page', 25);
 
-        // Sync CSV export with metadata header + watermark, and queued export above threshold 100
-        $syncExport = $this->post('/demo/views-and-io/export', [
+        // Sync CSV export with metadata header + watermark, and queued export above threshold 100 on /demo/import-export
+        $syncExport = $this->post('/demo/import-export/export', [
             'format' => 'csv',
             'scope' => 'filtered',
             'query' => [
@@ -550,7 +583,7 @@ class DemoFullShowcaseTest extends TestCase
         $this->assertStringContainsString('Exported by Alex Mercer (admin)', $csvContent);
 
         Queue::fake();
-        $this->postJson('/demo/views-and-io/export', [
+        $this->postJson('/demo/import-export/export', [
             'format' => 'csv',
             'scope' => 'filtered',
             'query' => [
@@ -561,10 +594,10 @@ class DemoFullShowcaseTest extends TestCase
 
         // Import: Guest forbidden, Manager gets template + preview (with errors) + error CSV + idempotent commit
         auth()->logout();
-        $this->get('/demo/views-and-io/import/template')->assertForbidden();
+        $this->get('/demo/import-export/import/template')->assertForbidden();
 
         $this->actingAs($manager);
-        $templateRes = $this->get('/demo/views-and-io/import/template')->assertOk();
+        $templateRes = $this->get('/demo/import-export/import/template')->assertOk();
         $this->assertStringContainsString('ORD-2026-9001', $templateRes->streamedContent());
 
         $csvBody = implode("\n", [
@@ -574,7 +607,7 @@ class DemoFullShowcaseTest extends TestCase
         ]);
         $file = UploadedFile::fake()->createWithContent('orders.csv', $csvBody);
 
-        $preview = $this->postJson('/demo/views-and-io/import/preview', [
+        $preview = $this->postJson('/demo/import-export/import/preview', [
             'file' => $file,
         ])->assertOk();
 
@@ -583,7 +616,7 @@ class DemoFullShowcaseTest extends TestCase
         $this->assertSame(1, $preview->json('valid_rows'));
         $this->assertSame(1, $preview->json('invalid_rows'));
 
-        $commit = $this->postJson('/demo/views-and-io/import', [
+        $commit = $this->postJson('/demo/import-export/import', [
             'import_token' => $importToken,
             'mapping' => $mapping,
             'skip_invalid_rows' => true,
@@ -600,7 +633,15 @@ class DemoFullShowcaseTest extends TestCase
         $importedOrder = Order::query()->where('order_number', 'ORD-IMP-1001')->firstOrFail();
         $this->assertSame($manager->team_id, $importedOrder->team_id);
 
-        // Linked tables: Customers emits stringified id & Invoices filters async by customer_id
+        // Linked tables live on /demo/linked-tables while preserving /demo/views-and-io/* endpoints
+        $this->get('/demo/linked-tables')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/LinkedTables', shouldExist: is_file(resource_path('js/Pages/Demo/LinkedTables.vue')))
+                ->where('customersTable.schema.url_param_prefix', 'customers')
+                ->where('invoicesTable.schema.url_param_prefix', 'invoices')
+            );
+
         $customerRes = $this->getJson('/demo/views-and-io/customers')->assertOk();
         $firstCustomerId = $customerRes->json('data.0.cells.id');
         $this->assertIsString($firstCustomerId);
@@ -628,22 +669,18 @@ class DemoFullShowcaseTest extends TestCase
     {
         $this->seed(DemoShowcaseSeeder::class);
 
-        $this->get('/demo/details-and-querying?presentation=slide_over')
+        $this->get('/demo/details?presentation=slide_over')
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
-                ->component('Demo/DetailsAndQuerying', shouldExist: is_file(resource_path('js/Pages/Demo/DetailsAndQuerying.vue')))
+                ->component('Demo/Details', shouldExist: is_file(resource_path('js/Pages/Demo/Details.vue')))
                 ->where('presentation', 'slide_over')
                 ->has('teams', 4)
                 ->where('detailsTable.schema.row_component.props.presentation', 'slide_over')
-                ->where('detailsTable.schema.search.structured', true)
-                ->has('detailsTable.schema.column_groups', 3)
-                ->where('detailsTable.dynamic.tab_counts.all', 238)
-                ->where('detailsTable.summaries.amount_cents.0.key', 'sum')
             );
 
         $this->assertSame('slide_over', session(DetailsAndQueryingTable::SESSION_KEY));
 
-        $detailsDataRes = $this->getJson('/demo/details-and-querying/data')
+        $detailsDataRes = $this->getJson('/demo/details/data')
             ->assertOk()
             ->assertJsonPath('schema.row_component.props.presentation', 'slide_over');
 
@@ -651,16 +688,27 @@ class DemoFullShowcaseTest extends TestCase
             ->firstWhere('key', 'open_detail');
         $this->assertSame('slide_over', $openDetailAction['frontend']['data']['presentation'] ?? null);
 
-        $this->get('/demo/details-and-querying')
+        $this->get('/demo/details')
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Details', shouldExist: is_file(resource_path('js/Pages/Demo/Details.vue')))
                 ->where('presentation', 'slide_over')
                 ->where('detailsTable.schema.row_component.props.presentation', 'slide_over')
             );
 
-        // Tab filtering & counts invariant
+        $this->get('/demo/querying')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Querying', shouldExist: is_file(resource_path('js/Pages/Demo/Querying.vue')))
+                ->where('queryingTable.schema.search.structured', true)
+                ->has('queryingTable.schema.column_groups', 3)
+                ->where('queryingTable.dynamic.tab_counts.all', 238)
+                ->where('queryingTable.summaries.amount_cents.0.key', 'sum')
+            );
+
+        // Tab filtering & counts invariant live on QueryingShowcaseTable
         $pendingCount = Order::query()->where('status', OrderStatus::Pending)->count();
-        $this->table(DetailsAndQueryingTable::class)
+        $this->table(QueryingShowcaseTable::class)
             ->tab('pending')
             ->get()
             ->assertOk()
@@ -668,7 +716,7 @@ class DemoFullShowcaseTest extends TestCase
             ->assertTabCount('all', 238)
             ->assertTabCount('pending', $pendingCount);
 
-        // ExpandableRow & nested tb_sc_* OrderLineItemsTable
+        // ExpandableRow & nested tb_sc_* OrderLineItemsTable live on DetailsAndQueryingTable
         $order = Order::query()->whereHas('items')->firstOrFail();
         $details = $this->table(DetailsAndQueryingTable::class)
             ->rowDetails($order)
@@ -685,18 +733,22 @@ class DemoFullShowcaseTest extends TestCase
 
         // TableModalAction resolves OrderAuditLogsTable scoped to this Order via tb_sc_*
         $orderKey = $this->encodeKeys(DetailsAndQueryingTable::class, [$order])[0];
-        $auditModal = $this->getJson('/demo/details-and-querying/action/order_audit_logs/modal?row_key='.urlencode($orderKey))
+        $auditModal = $this->getJson('/demo/details/action/order_audit_logs/modal?row_key='.urlencode($orderKey))
             ->assertOk()
             ->assertJsonPath('schema.name', 'order_audit_logs');
         $this->assertStringContainsString('/scoped/tb_sc_', (string) $auditModal->json('endpoints.get'));
 
-        // HasRelationFilter (tags) & rowUrl (_url) on row data
-        $taggedRow = $this->table(DetailsAndQueryingTable::class)
+        // HasRelationFilter (tags) on QueryingShowcaseTable & rowUrl (_url) on DetailsAndQueryingTable
+        $taggedRow = $this->table(QueryingShowcaseTable::class)
             ->filter('tags', 'has')
             ->get()
             ->assertOk();
         $this->assertNotEmpty($taggedRow->rows());
-        $this->assertStringContainsString('/demo/teams/', (string) ($taggedRow->rows()[0]['_url'] ?? ''));
+
+        $detailRows = $this->table(DetailsAndQueryingTable::class)
+            ->get()
+            ->assertOk();
+        $this->assertStringContainsString('/demo/teams/', (string) ($detailRows->rows()[0]['_url'] ?? ''));
 
         // Manager updates nested OrderItem quantity via scoped endpoint and triggers scope='detail' action
         $manager = User::query()->where('email', 'manager@tabula.test')->firstOrFail();
@@ -706,7 +758,7 @@ class DemoFullShowcaseTest extends TestCase
         $itemKey = (string) $details->json('sub_tables.items.data.0._key');
         $newQty = min(98, $item->quantity + 1);
 
-        $this->postJson("/demo/details-and-querying/scoped/{$scopeToken}/set", [
+        $this->postJson("/demo/details/scoped/{$scopeToken}/set", [
             'operation' => 'component_interaction',
             'row_key' => $itemKey,
             'column' => 'quantity',
@@ -720,15 +772,15 @@ class DemoFullShowcaseTest extends TestCase
             ->assertActionSucceeded();
         $this->assertSame('vip', $order->fresh()?->metadata['priority_tier'] ?? null);
 
-        // Cascading async customer_id filter depends on team_id
-        $this->table(DetailsAndQueryingTable::class)
+        // Cascading async customer_id filter depends on team_id on QueryingShowcaseTable
+        $this->table(QueryingShowcaseTable::class)
             ->filterOptions('customer_id')
             ->assertOk()
             ->baseResponse()
             ->assertJsonCount(0, 'options');
 
         $europe = Team::query()->where('slug', 'europe')->firstOrFail();
-        $europeOpts = $this->table(DetailsAndQueryingTable::class)
+        $europeOpts = $this->table(QueryingShowcaseTable::class)
             ->filterOptions('customer_id', depends: ['team_id' => (string) $europe->id])
             ->assertOk()
             ->json('options');
@@ -740,7 +792,7 @@ class DemoFullShowcaseTest extends TestCase
         }
 
         // QueryBuilderFilter on JSON priority_tier + amount_cents & structured search
-        $qbRes = $this->table(DetailsAndQueryingTable::class)
+        $qbRes = $this->table(QueryingShowcaseTable::class)
             ->filter('advanced_rules', [
                 'combinator' => 'and',
                 'rules' => [
@@ -758,7 +810,7 @@ class DemoFullShowcaseTest extends TestCase
         }
 
         // Grouping options (including DateBucket Month)
-        $this->table(DetailsAndQueryingTable::class)
+        $this->table(QueryingShowcaseTable::class)
             ->groupBy('ordered_month')
             ->get()
             ->assertOk()
@@ -768,14 +820,14 @@ class DemoFullShowcaseTest extends TestCase
         // Reordering
         auth()->logout();
         $firstTwo = Order::query()->orderBy('sort_order')->limit(2)->get();
-        $swappedKeys = $this->encodeKeys(DetailsAndQueryingTable::class, [$firstTwo[1], $firstTwo[0]]);
+        $swappedKeys = $this->encodeKeys(QueryingShowcaseTable::class, [$firstTwo[1], $firstTwo[0]]);
 
-        $this->table(DetailsAndQueryingTable::class)
+        $this->table(QueryingShowcaseTable::class)
             ->set(['operation' => 'reorder', 'ordered_keys' => $swappedKeys])
             ->assertForbidden();
 
         $this->actingAs($manager);
-        $this->table(DetailsAndQueryingTable::class)
+        $this->table(QueryingShowcaseTable::class)
             ->set(['operation' => 'reorder', 'ordered_keys' => $swappedKeys])
             ->assertOk();
         $this->assertLessThan($firstTwo[0]->fresh()->sort_order, $firstTwo[1]->fresh()->sort_order);
@@ -796,9 +848,8 @@ class DemoFullShowcaseTest extends TestCase
                 ->has('allTeams', 4)
                 ->where('teamOrdersTable.endpoints.get', '/demo/teams/europe/orders/data')
                 ->where('teamOrdersTable.meta.total', $expectedTotal)
-                ->where('demoNav.4.key', 'details-and-querying')
+                ->where('demoNav.4.key', 'details')
                 ->where('demoNav.4.active', true)
-                ->where('demoNav.4.status', 'live')
             );
 
         $dataRes = $this->getJson('/demo/teams/europe/orders/data')->assertOk();
@@ -814,19 +865,27 @@ class DemoFullShowcaseTest extends TestCase
     {
         $this->seed(DemoShowcaseSeeder::class);
 
-        $ensurePagesExist = (bool) config('inertia.testing.ensure_pages_exist', true);
-        config(['inertia.testing.ensure_pages_exist' => is_file(resource_path('js/Pages/Demo/ViewModes.vue'))]);
+        $this->get('/demo/view-modes')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/ViewModes', shouldExist: is_file(resource_path('js/Pages/Demo/ViewModes.vue')))
+                ->has('viewModesTable.schema.view_modes', 9)
+                ->where('viewModesTable.schema.view_modes.8.component', 'demo:view-invoice-strip')
+                ->where('viewModesTable.schema.charts_enabled', true)
+                ->has('viewModesTable.schema.filter_presets', 3)
+                ->where('viewModesTable.schema.capabilities.batch_cell_editing', false)
+                ->missing('collectionProductsTable')
+                ->missing('queryBuilderProductsTable')
+            );
+
+        $ensureDataSourcesExist = (bool) config('inertia.testing.ensure_pages_exist', true);
+        config(['inertia.testing.ensure_pages_exist' => is_file(resource_path('js/Pages/Demo/DataSources.vue'))]);
 
         try {
-            $this->get('/demo/view-modes')
+            $this->get('/demo/data-sources')
                 ->assertOk()
                 ->assertInertia(fn (Assert $page) => $page
-                    ->component('Demo/ViewModes', shouldExist: is_file(resource_path('js/Pages/Demo/ViewModes.vue')))
-                    ->has('viewModesTable.schema.view_modes', 9)
-                    ->where('viewModesTable.schema.view_modes.8.component', 'demo:view-invoice-strip')
-                    ->where('viewModesTable.schema.charts_enabled', true)
-                    ->has('viewModesTable.schema.filter_presets', 3)
-                    ->where('viewModesTable.schema.capabilities.batch_cell_editing', true)
+                    ->component('Demo/DataSources', shouldExist: is_file(resource_path('js/Pages/Demo/DataSources.vue')))
                     ->where('collectionProductsTable.meta.total', 40)
                     ->missing('queryBuilderProductsTable')
                     ->loadDeferredProps(fn (Assert $reload) => $reload
@@ -834,8 +893,15 @@ class DemoFullShowcaseTest extends TestCase
                     )
                 );
         } finally {
-            config(['inertia.testing.ensure_pages_exist' => $ensurePagesExist]);
+            config(['inertia.testing.ensure_pages_exist' => $ensureDataSourcesExist]);
         }
+
+        $this->get('/demo/batch-editing')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/BatchEditing', shouldExist: is_file(resource_path('js/Pages/Demo/BatchEditing.vue')))
+                ->where('batchEditingTable.schema.capabilities.batch_cell_editing', true)
+            );
 
         // Chart data resolves when switching modes or requesting include[]=charts
         $chartsRes = $this->table(ViewModesShowcaseTable::class)
@@ -919,10 +985,10 @@ class DemoFullShowcaseTest extends TestCase
             $this->assertSame('vip', $row['cells']['priority_tier']);
         }
 
-        // Batch cell editing updates multiple rows atomically
+        // Batch cell editing updates multiple rows atomically on BatchEditingOrdersTable
         $batchOrders = Order::query()->limit(2)->get()->all();
-        $batchKeys = $this->encodeKeys(ViewModesShowcaseTable::class, $batchOrders);
-        $this->table(ViewModesShowcaseTable::class)
+        $batchKeys = $this->encodeKeys(BatchEditingOrdersTable::class, $batchOrders);
+        $this->table(BatchEditingOrdersTable::class)
             ->set([
                 'operation' => 'batch_component_interaction',
                 'changes' => [
@@ -974,20 +1040,38 @@ class DemoFullShowcaseTest extends TestCase
         $this->assertArrayHasKey('daily-orders-ops', $manager->scheduledExports());
         $this->assertArrayHasKey('weekly-completed-orders', $manager->scheduledExports());
 
-        $pageResponse = $this->get('/demo/extensions')->assertOk();
-        $embedUrl = '';
+        $this->get('/demo/extensions')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Extensions', shouldExist: is_file(resource_path('js/Pages/Demo/Extensions.vue')))
+                ->missing('embedUrl')
+                ->missing('scheduledExportsPreview')
+                ->where('extensionsTable.schema.capabilities.clipboard_copy', true)
+            );
 
-        $pageResponse->assertInertia(function (Assert $page) use (&$embedUrl): void {
-            $page->component('Demo/Extensions', shouldExist: is_file(resource_path('js/Pages/Demo/Extensions.vue')))
+        $embedUrl = '';
+        $this->get('/demo/public-embed')
+            ->assertOk()
+            ->assertInertia(function (Assert $page) use (&$embedUrl): void {
+                $page->component('Demo/PublicEmbed', shouldExist: is_file(resource_path('js/Pages/Demo/PublicEmbed.vue')))
+                    ->where('demoNav.27.key', 'public-embed')
+                    ->where('demoNav.27.active', true);
+
+                $embedUrl = (string) $page->toArray()['props']['embedUrl'];
+            });
+
+        $this->assertStringContainsString('/demo/extensions/embed', $embedUrl);
+
+        $this->get('/demo/scheduled-exports')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/ScheduledExports', shouldExist: is_file(resource_path('js/Pages/Demo/ScheduledExports.vue')))
+                ->where('demoNav.28.key', 'scheduled-exports')
+                ->where('demoNav.28.active', true)
                 ->has('scheduledExportsPreview', 2)
                 ->where('scheduledExportsPreview.0.key', 'daily-orders-ops')
                 ->where('scheduledExportsPreview.1.key', 'weekly-completed-orders')
-                ->where('extensionsTable.schema.capabilities.clipboard_copy', true);
-
-            $embedUrl = (string) $page->toArray()['props']['embedUrl'];
-        });
-
-        $this->assertStringContainsString('/demo/extensions/embed', $embedUrl);
+            );
 
         // Response caching & manual flush (authenticatable actor ensures deterministic session-independent cache key)
         $viewer = User::query()->where('email', 'viewer@tabula.test')->firstOrFail();
@@ -1169,7 +1253,7 @@ class DemoFullShowcaseTest extends TestCase
             'ORD-OTHER-TRASHED,Hijack Trashed,hijack2@tabula.test,software,pending,2,25000,USD,Cross team trashed',
         ]);
 
-        $crossPreview = $this->postJson('/demo/views-and-io/import/preview', [
+        $crossPreview = $this->postJson('/demo/import-export/import/preview', [
             'file' => UploadedFile::fake()->createWithContent('cross-team.csv', $crossTeamCsv),
         ])->assertOk();
 
@@ -1178,7 +1262,7 @@ class DemoFullShowcaseTest extends TestCase
         $this->assertSame('order_number', $crossPreview->json('errors.0.field'));
         $this->assertSame('order_number', $crossPreview->json('errors.1.field'));
 
-        $this->postJson('/demo/views-and-io/import', [
+        $this->postJson('/demo/import-export/import', [
             'import_token' => (string) $crossPreview->json('import_token'),
             'mapping' => (array) $crossPreview->json('detected_mapping'),
             'skip_invalid_rows' => false,
@@ -1199,14 +1283,14 @@ class DemoFullShowcaseTest extends TestCase
             'ORD-NULL-TEAM,Claimed Customer,claimed@tabula.test,software,pending,1,11100,USD,Claimed null team',
         ]);
 
-        $validPreview = $this->postJson('/demo/views-and-io/import/preview', [
+        $validPreview = $this->postJson('/demo/import-export/import/preview', [
             'file' => UploadedFile::fake()->createWithContent('valid-upsert.csv', $validCsv),
         ])->assertOk();
 
         $this->assertSame(3, $validPreview->json('valid_rows'));
         $this->assertSame(0, $validPreview->json('invalid_rows'));
 
-        $this->postJson('/demo/views-and-io/import', [
+        $this->postJson('/demo/import-export/import', [
             'import_token' => (string) $validPreview->json('import_token'),
             'mapping' => (array) $validPreview->json('detected_mapping'),
             'skip_invalid_rows' => false,
@@ -1228,14 +1312,14 @@ class DemoFullShowcaseTest extends TestCase
         $this->assertSame('Claimed Customer', $claimed?->customer_name);
 
         // Defense-in-depth: handleRow also rejects cross-team mutation directly and preserves non-null team_id
-        $handleRow = (new ViewsAndIoOrdersTable)->import()?->getHandleRow();
+        $handleRow = (new ImportExportOrdersTable)->import()?->getHandleRow();
         $this->assertNotNull($handleRow);
 
         $europeManager = User::factory()->create([
             'role' => UserRole::Manager,
             'team_id' => $europe->id,
         ]);
-        $europeRequest = Request::create('/demo/views-and-io/import', 'POST');
+        $europeRequest = Request::create('/demo/import-export/import', 'POST');
         $europeRequest->setUserResolver(static fn (): User => $europeManager);
 
         try {
@@ -1291,61 +1375,64 @@ class DemoFullShowcaseTest extends TestCase
     {
         $this->seed(DemoShowcaseSeeder::class);
 
-        // Null and sessionless requests resolve cleanly without throwing
-        $table = new ViewsAndIoOrdersTable;
+        // Null and sessionless requests resolve cleanly without throwing on ThemingShowcaseTable
+        $table = new ThemingShowcaseTable;
         $this->assertSame(FilterLayout::Toolbar, $table->resolveFilterLayout(null));
         $this->assertSame(
             FilterLayout::Sidebar,
-            $table->resolveFilterLayout(Request::create('/demo/views-and-io', 'GET', ['filter_layout' => 'sidebar'])),
+            $table->resolveFilterLayout(Request::create('/demo/theming', 'GET', ['filter_layout' => 'sidebar'])),
         );
         $this->assertSame(
             FilterLayout::Toolbar,
-            $table->resolveFilterLayout(Request::create('/demo/views-and-io/data')),
+            $table->resolveFilterLayout(Request::create('/demo/theming/table')),
         );
 
-        // Clean session defaults to toolbar on both page and /data
-        $this->get('/demo/views-and-io')
+        // Clean session defaults to toolbar on both page and /table
+        $this->get('/demo/theming')
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Theming', shouldExist: is_file(resource_path('js/Pages/Demo/Theming.vue')))
                 ->where('filterLayout', 'toolbar')
-                ->where('viewsOrdersTable.schema.filter_layout', 'toolbar')
+                ->where('themingTable.schema.filter_layout', 'toolbar')
             );
 
-        $this->getJson('/demo/views-and-io/data')
+        $this->getJson('/demo/theming/table')
             ->assertOk()
             ->assertJsonPath('schema.filter_layout', 'toolbar');
 
-        $this->assertNull(session(ViewsAndIoOrdersTable::SESSION_KEY));
+        $this->assertNull(session(ThemingShowcaseTable::SESSION_KEY));
 
         // Invalid query param on empty session does not persist and falls back to toolbar
-        $this->get('/demo/views-and-io?filter_layout=invalid')
+        $this->get('/demo/theming?filter_layout=invalid')
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Theming', shouldExist: is_file(resource_path('js/Pages/Demo/Theming.vue')))
                 ->where('filterLayout', 'toolbar')
-                ->where('viewsOrdersTable.schema.filter_layout', 'toolbar')
+                ->where('themingTable.schema.filter_layout', 'toolbar')
             );
-        $this->assertNull(session(ViewsAndIoOrdersTable::SESSION_KEY));
+        $this->assertNull(session(ThemingShowcaseTable::SESSION_KEY));
 
         // Valid query param persists to session, and subsequent invalid query param preserves session value
-        $this->get('/demo/views-and-io?filter_layout=popover')->assertOk();
-        $this->assertSame('popover', session(ViewsAndIoOrdersTable::SESSION_KEY));
+        $this->get('/demo/theming?filter_layout=popover')->assertOk();
+        $this->assertSame('popover', session(ThemingShowcaseTable::SESSION_KEY));
 
-        $this->get('/demo/views-and-io?filter_layout=not_a_layout')
+        $this->get('/demo/theming?filter_layout=not_a_layout')
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Theming', shouldExist: is_file(resource_path('js/Pages/Demo/Theming.vue')))
                 ->where('filterLayout', 'popover')
-                ->where('viewsOrdersTable.schema.filter_layout', 'popover')
+                ->where('themingTable.schema.filter_layout', 'popover')
             );
-        $this->assertSame('popover', session(ViewsAndIoOrdersTable::SESSION_KEY));
+        $this->assertSame('popover', session(ThemingShowcaseTable::SESSION_KEY));
 
-        $this->getJson('/demo/views-and-io/data?filter_layout=not_a_layout')
+        $this->getJson('/demo/theming/table?filter_layout=not_a_layout')
             ->assertOk()
             ->assertJsonPath('schema.filter_layout', 'popover');
 
         // Sessionless Request still resolves cleanly even when container holds a sessioned request
         $this->assertSame(
             FilterLayout::Toolbar,
-            $table->resolveFilterLayout(Request::create('/demo/views-and-io/data')),
+            $table->resolveFilterLayout(Request::create('/demo/theming/table')),
         );
     }
 
@@ -1358,60 +1445,63 @@ class DemoFullShowcaseTest extends TestCase
         $this->assertSame(DetailPresentation::Inline, $table->resolvePresentation(null));
         $this->assertSame(
             DetailPresentation::SlideOver,
-            $table->resolvePresentation(Request::create('/demo/details-and-querying', 'GET', ['presentation' => 'slide_over'])),
+            $table->resolvePresentation(Request::create('/demo/details', 'GET', ['presentation' => 'slide_over'])),
         );
         $this->assertSame(
             DetailPresentation::Inline,
-            $table->resolvePresentation(Request::create('/demo/details-and-querying', 'GET', ['presentation' => 'modal'])),
+            $table->resolvePresentation(Request::create('/demo/details', 'GET', ['presentation' => 'modal'])),
         );
         $this->assertSame(
             DetailPresentation::Inline,
-            $table->resolvePresentation(Request::create('/demo/details-and-querying/data')),
+            $table->resolvePresentation(Request::create('/demo/details/data')),
         );
 
         // Clean session defaults to inline on both page and /data
-        $this->get('/demo/details-and-querying')
+        $this->get('/demo/details')
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Details', shouldExist: is_file(resource_path('js/Pages/Demo/Details.vue')))
                 ->where('presentation', 'inline')
                 ->where('detailsTable.schema.row_component.props.presentation', 'inline')
             );
 
-        $this->getJson('/demo/details-and-querying/data')
+        $this->getJson('/demo/details/data')
             ->assertOk()
             ->assertJsonPath('schema.row_component.props.presentation', 'inline');
 
         $this->assertNull(session(DetailsAndQueryingTable::SESSION_KEY));
 
         // 'modal' and arbitrary invalid values are rejected and not stored in session
-        $this->get('/demo/details-and-querying?presentation=modal')
+        $this->get('/demo/details?presentation=modal')
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Details', shouldExist: is_file(resource_path('js/Pages/Demo/Details.vue')))
                 ->where('presentation', 'inline')
                 ->where('detailsTable.schema.row_component.props.presentation', 'inline')
             );
         $this->assertNull(session(DetailsAndQueryingTable::SESSION_KEY));
 
         // Allowlisted 'slide_over' persists, and subsequent 'modal' or invalid param preserves session value
-        $this->get('/demo/details-and-querying?presentation=slide_over')->assertOk();
+        $this->get('/demo/details?presentation=slide_over')->assertOk();
         $this->assertSame('slide_over', session(DetailsAndQueryingTable::SESSION_KEY));
 
-        $this->get('/demo/details-and-querying?presentation=modal')
+        $this->get('/demo/details?presentation=modal')
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Details', shouldExist: is_file(resource_path('js/Pages/Demo/Details.vue')))
                 ->where('presentation', 'slide_over')
                 ->where('detailsTable.schema.row_component.props.presentation', 'slide_over')
             );
         $this->assertSame('slide_over', session(DetailsAndQueryingTable::SESSION_KEY));
 
-        $this->getJson('/demo/details-and-querying/data?presentation=bogus')
+        $this->getJson('/demo/details/data?presentation=bogus')
             ->assertOk()
             ->assertJsonPath('schema.row_component.props.presentation', 'slide_over');
 
         // Sessionless Request still resolves cleanly even when container holds a sessioned request
         $this->assertSame(
             DetailPresentation::Inline,
-            $table->resolvePresentation(Request::create('/demo/details-and-querying/data')),
+            $table->resolvePresentation(Request::create('/demo/details/data')),
         );
     }
 

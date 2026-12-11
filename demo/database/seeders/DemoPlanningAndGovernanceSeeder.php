@@ -9,7 +9,8 @@ use App\Models\Order;
 use App\Models\PlanningTask;
 use App\Models\Team;
 use App\Models\User;
-use App\Tables\AutomationAndSchemaOrdersTable;
+use App\Tables\AutomationOrdersTable;
+use App\Tables\DynamicSchemaOrdersTable;
 use App\Tables\GovernanceOrdersTable;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Seeder;
@@ -812,8 +813,8 @@ final class DemoPlanningAndGovernanceSeeder extends Seeder
         $schedules = [
             [
                 'id' => '01J0000000SCHEDEXP00000001',
-                'table_name' => 'automation_schema_orders',
-                'table_class' => AutomationAndSchemaOrdersTable::class,
+                'table_name' => AutomationOrdersTable::TABLE_NAME,
+                'table_class' => AutomationOrdersTable::class,
                 'owner_type' => User::class,
                 'owner_id' => (string) $admin->id,
                 'tenant_scope' => null,
@@ -821,7 +822,7 @@ final class DemoPlanningAndGovernanceSeeder extends Seeder
                 'schema_version' => 1,
                 'name' => 'Daily Ops Ledger CSV',
                 'format' => 'csv',
-                'columns' => json_encode(['order_number', 'customer_name', 'status', 'amount_cents', 'po_reference'], JSON_THROW_ON_ERROR),
+                'columns' => json_encode(['order_number', 'customer_name', 'status', 'amount_cents', 'ordered_at'], JSON_THROW_ON_ERROR),
                 'state' => json_encode(['filters' => ['status' => OrderStatus::Processing->value]], JSON_THROW_ON_ERROR),
                 'execution_meta' => json_encode(['timezone' => 'UTC', 'locale' => 'en'], JSON_THROW_ON_ERROR),
                 'cadence_preset' => $daily->preset->value,
@@ -841,8 +842,8 @@ final class DemoPlanningAndGovernanceSeeder extends Seeder
             ],
             [
                 'id' => '01J0000000SCHEDEXP00000002',
-                'table_name' => 'automation_schema_orders',
-                'table_class' => AutomationAndSchemaOrdersTable::class,
+                'table_name' => AutomationOrdersTable::TABLE_NAME,
+                'table_class' => AutomationOrdersTable::class,
                 'owner_type' => User::class,
                 'owner_id' => (string) $admin->id,
                 'tenant_scope' => null,
@@ -850,7 +851,7 @@ final class DemoPlanningAndGovernanceSeeder extends Seeder
                 'schema_version' => 1,
                 'name' => 'Weekday VIP & Formula Workbook',
                 'format' => 'xlsx',
-                'columns' => json_encode(['order_number', 'customer_name', 'amount_cents', 'avg_item_value', 'priority_score'], JSON_THROW_ON_ERROR),
+                'columns' => json_encode(['order_number', 'customer_name', 'category', 'status', 'amount_cents', 'ordered_at'], JSON_THROW_ON_ERROR),
                 'state' => json_encode(['sort' => ['amount_cents' => 'desc']], JSON_THROW_ON_ERROR),
                 'execution_meta' => json_encode(['timezone' => 'UTC', 'locale' => 'en'], JSON_THROW_ON_ERROR),
                 'cadence_preset' => $weekdays->preset->value,
@@ -879,8 +880,8 @@ final class DemoPlanningAndGovernanceSeeder extends Seeder
         $alerts = [
             [
                 'id' => '01J0000000TBLALERT00000001',
-                'table_name' => 'automation_schema_orders',
-                'table_class' => AutomationAndSchemaOrdersTable::class,
+                'table_name' => AutomationOrdersTable::TABLE_NAME,
+                'table_class' => AutomationOrdersTable::class,
                 'owner_type' => User::class,
                 'owner_id' => (string) $admin->id,
                 'tenant_scope' => null,
@@ -914,8 +915,8 @@ final class DemoPlanningAndGovernanceSeeder extends Seeder
             ],
             [
                 'id' => '01J0000000TBLALERT00000002',
-                'table_name' => 'automation_schema_orders',
-                'table_class' => AutomationAndSchemaOrdersTable::class,
+                'table_name' => AutomationOrdersTable::TABLE_NAME,
+                'table_class' => AutomationOrdersTable::class,
                 'owner_type' => User::class,
                 'owner_id' => (string) $admin->id,
                 'tenant_scope' => null,
@@ -954,10 +955,10 @@ final class DemoPlanningAndGovernanceSeeder extends Seeder
         }
 
         $runs = [
-            ['id' => '01J0000000ALERTRUN00000001', 'alert_id' => '01J0000000TBLALERT00000001', 'table_name' => 'automation_schema_orders', 'tenant_scope' => null, 'outcome' => 'ok', 'value' => 48, 'previous_value' => 45, 'error' => null, 'evaluated_at' => $anchor->subHours(3)->format('Y-m-d H:i:s')],
-            ['id' => '01J0000000ALERTRUN00000002', 'alert_id' => '01J0000000TBLALERT00000001', 'table_name' => 'automation_schema_orders', 'tenant_scope' => null, 'outcome' => 'triggered', 'value' => 61, 'previous_value' => 48, 'error' => null, 'evaluated_at' => $anchor->subHours(2)->format('Y-m-d H:i:s')],
-            ['id' => '01J0000000ALERTRUN00000003', 'alert_id' => '01J0000000TBLALERT00000001', 'table_name' => 'automation_schema_orders', 'tenant_scope' => null, 'outcome' => 'ok', 'value' => 62, 'previous_value' => 61, 'error' => null, 'evaluated_at' => $anchor->subHour()->format('Y-m-d H:i:s')],
-            ['id' => '01J0000000ALERTRUN00000004', 'alert_id' => '01J0000000TBLALERT00000002', 'table_name' => 'automation_schema_orders', 'tenant_scope' => null, 'outcome' => 'ok', 'value' => 7850000, 'previous_value' => 7640000, 'error' => null, 'evaluated_at' => $anchor->subHours(4)->format('Y-m-d H:i:s')],
+            ['id' => '01J0000000ALERTRUN00000001', 'alert_id' => '01J0000000TBLALERT00000001', 'table_name' => AutomationOrdersTable::TABLE_NAME, 'tenant_scope' => null, 'outcome' => 'ok', 'value' => 48, 'previous_value' => 45, 'error' => null, 'evaluated_at' => $anchor->subHours(3)->format('Y-m-d H:i:s')],
+            ['id' => '01J0000000ALERTRUN00000002', 'alert_id' => '01J0000000TBLALERT00000001', 'table_name' => AutomationOrdersTable::TABLE_NAME, 'tenant_scope' => null, 'outcome' => 'triggered', 'value' => 61, 'previous_value' => 48, 'error' => null, 'evaluated_at' => $anchor->subHours(2)->format('Y-m-d H:i:s')],
+            ['id' => '01J0000000ALERTRUN00000003', 'alert_id' => '01J0000000TBLALERT00000001', 'table_name' => AutomationOrdersTable::TABLE_NAME, 'tenant_scope' => null, 'outcome' => 'ok', 'value' => 62, 'previous_value' => 61, 'error' => null, 'evaluated_at' => $anchor->subHour()->format('Y-m-d H:i:s')],
+            ['id' => '01J0000000ALERTRUN00000004', 'alert_id' => '01J0000000TBLALERT00000002', 'table_name' => AutomationOrdersTable::TABLE_NAME, 'tenant_scope' => null, 'outcome' => 'ok', 'value' => 7850000, 'previous_value' => 7640000, 'error' => null, 'evaluated_at' => $anchor->subHours(4)->format('Y-m-d H:i:s')],
         ];
 
         foreach ($runs as $run) {
@@ -972,7 +973,7 @@ final class DemoPlanningAndGovernanceSeeder extends Seeder
         $customFields = [
             [
                 'id' => '01J0000000CFIELD0000000001',
-                'table_name' => 'automation_schema_orders',
+                'table_name' => DynamicSchemaOrdersTable::TABLE_NAME,
                 'tenant_scope' => null,
                 'key' => 'po_reference',
                 'label' => 'PO Reference',
@@ -998,7 +999,7 @@ final class DemoPlanningAndGovernanceSeeder extends Seeder
             ],
             [
                 'id' => '01J0000000CFIELD0000000002',
-                'table_name' => 'automation_schema_orders',
+                'table_name' => DynamicSchemaOrdersTable::TABLE_NAME,
                 'tenant_scope' => null,
                 'key' => 'risk_tier',
                 'label' => 'Risk Tier',
@@ -1028,7 +1029,7 @@ final class DemoPlanningAndGovernanceSeeder extends Seeder
             ],
             [
                 'id' => '01J0000000CFIELD0000000003',
-                'table_name' => 'automation_schema_orders',
+                'table_name' => DynamicSchemaOrdersTable::TABLE_NAME,
                 'tenant_scope' => null,
                 'key' => 'vip_priority',
                 'label' => 'VIP Priority',
@@ -1061,7 +1062,7 @@ final class DemoPlanningAndGovernanceSeeder extends Seeder
         $formulas = [
             [
                 'id' => '01J0000000FRMCOL0000000001',
-                'table_name' => 'automation_schema_orders',
+                'table_name' => DynamicSchemaOrdersTable::TABLE_NAME,
                 'tenant_scope' => null,
                 'owner_type' => User::class,
                 'owner_id' => (string) $admin->id,
@@ -1079,7 +1080,7 @@ final class DemoPlanningAndGovernanceSeeder extends Seeder
             ],
             [
                 'id' => '01J0000000FRMCOL0000000002',
-                'table_name' => 'automation_schema_orders',
+                'table_name' => DynamicSchemaOrdersTable::TABLE_NAME,
                 'tenant_scope' => null,
                 'owner_type' => User::class,
                 'owner_id' => (string) $admin->id,

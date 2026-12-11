@@ -9,10 +9,13 @@ import {
     createTablePayload,
     createTableRow,
 } from '@tabula/testing'
+import DemoApprovalsPage from '@/Pages/Demo/Approvals.vue'
 import DemoGovernancePage from '@/Pages/Demo/Governance.vue'
 import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
 import {
     DEMO_THEME_PRESETS,
+    type DemoApprovalTelemetry,
+    type DemoExportGovernanceTelemetry,
     type DemoGovernanceTelemetry,
     type DemoPersonaRole,
     type DemoSharedPageProps,
@@ -214,17 +217,15 @@ const SAMPLE_TELEMETRY: DemoGovernanceTelemetry = {
 }
 
 function mountGovernancePage(
-    telemetry: DemoGovernanceTelemetry = SAMPLE_TELEMETRY,
+    telemetry: DemoExportGovernanceTelemetry = SAMPLE_TELEMETRY,
 ) {
     const queryClient = createTestQueryClient()
     return mount(DemoGovernancePage, {
         attachTo: document.body,
         props: {
             governanceOrdersTable: makeOrdersPayload(),
-            governanceApprovalsTable: makeApprovalsPayload(),
-            governanceTelemetry: telemetry,
+            exportTelemetry: telemetry,
             transport: createMockTransport<TableRow<OrdersCells>>(),
-            approvalsTransport: createMockTransport<TableRow<ApprovalsCells>>(),
         },
         global: {
             plugins: [
@@ -252,7 +253,7 @@ describe('Demo/Governance.vue', () => {
         document.body.innerHTML = ''
     })
 
-    it('renders DemoFeatureChecklist, persona banner, governance telemetry, and switches between Orders and Approval Queue tabs', async () => {
+    it('renders DemoFeatureChecklist, persona banner, and export governance telemetry on Governance.vue', async () => {
         const wrapper = mountGovernancePage()
         await flushPromises()
 
@@ -266,23 +267,8 @@ describe('Demo/Governance.vue', () => {
             expect(wrapper.get('[data-testid="governance-persona-banner"]').text()).toContain('manager')
             expect(wrapper.get('[data-testid="governance-quota-events-count"]').text()).toBe('2')
             expect(wrapper.get('[data-testid="export-audits-panel"]').text()).toContain('customer.tax_id')
-            expect(wrapper.get('[data-testid="approval-requests-panel"]').text()).toContain('manager_review')
             expect(wrapper.find('[data-tabula-table="governance_orders"]').exists()).toBe(true)
-
-            const approvalsTab = wrapper.get('button[data-governance-tab="approvals"]')
-            await approvalsTab.trigger('click')
-            await flushPromises()
-            await nextTick()
-
-            expect(approvalsTab.attributes('aria-selected')).toBe('true')
-            expect(wrapper.find('[data-tabula-table="governance_approvals"]').exists()).toBe(true)
-            expect(wrapper.text()).toContain('ORD-2026-0002')
-
-            await approvalsTab.trigger('keydown', { key: 'Home' })
-            await flushPromises()
-            expect(
-                wrapper.get('button[data-governance-tab="orders"]').attributes('aria-selected'),
-            ).toBe('true')
+            expect(wrapper.find('[data-governance-tab="approvals"]').exists()).toBe(false)
         } finally {
             wrapper.unmount()
         }
@@ -317,14 +303,21 @@ describe('Demo/Governance.vue', () => {
                     }),
                 }),
             )
-            expect(wrapper.get('[data-testid="export-decision-notice"]').text()).toContain('exp-pending-1 approved')
+            const notice = wrapper.get('[data-testid="export-decision-notice"]')
+            expect(notice.text()).toContain('exp-pending-1 approved')
+            expect(notice.attributes('role')).toBe('status')
+            expect(notice.attributes('aria-live')).toBe('polite')
             expect(inertiaMocks.reload).toHaveBeenCalledTimes(1)
 
-            // Reject flow focuses input on open, validates empty reason with aria-invalid/aria-describedby + focus, then posts
+            // Reject flow focuses input on open, links sr-only label, validates empty reason with aria-invalid/aria-describedby + focus, then posts
             await wrapper.get('[data-export-reject-open="exp-pending-1"]').trigger('click')
             await flushPromises()
 
             const rejectInput = wrapper.get('[data-export-reject-reason="exp-pending-1"]')
+            expect(rejectInput.attributes('id')).toBe('reject-reason-exp-pending-1')
+            const rejectLabel = wrapper.get('label[for="reject-reason-exp-pending-1"]')
+            expect(rejectLabel.classes()).toContain('sr-only')
+            expect(rejectLabel.text().trim()).toBe('Rejection reason')
             expect(document.activeElement).toBe(rejectInput.element)
             expect(rejectInput.attributes('aria-invalid')).toBeUndefined()
             expect(rejectInput.attributes('aria-describedby')).toBeUndefined()
@@ -338,7 +331,7 @@ describe('Demo/Governance.vue', () => {
             await flushPromises()
 
             const errorBanner = wrapper.get('[data-testid="export-decision-error"]')
-            expect(errorBanner.text()).toContain('rejection reason is required')
+            expect(errorBanner.text()).toContain('Please enter a rejection reason before submitting.')
             expect(errorBanner.attributes('id')).toBe('governance-decision-error')
             expect(rejectInput.attributes('aria-invalid')).toBe('true')
             expect(rejectInput.attributes('aria-describedby')).toBe('governance-decision-error')
@@ -408,7 +401,6 @@ describe('Demo/Governance.vue', () => {
 
             // In-flight guard disables controls and blocks duplicate submission
             expect(approveBtn.attributes('disabled')).toBeDefined()
-            expect(approveBtn.text()).toContain('Processing')
             await approveBtn.trigger('click')
             expect(fetchSpy).toHaveBeenCalledTimes(1)
 
@@ -437,7 +429,7 @@ describe('Demo/Governance.vue', () => {
             await approveBtn.trigger('click')
             await flushPromises()
             expect(wrapper.get('[data-testid="export-decision-error"]').text()).toContain(
-                'Network connection reset',
+                'Network failure while submitting approve decision.',
             )
             expect(approveBtn.attributes('disabled')).toBeUndefined()
 
@@ -458,12 +450,35 @@ describe('Demo/Governance.vue', () => {
             expect(document.activeElement).toBe(
                 wrapper.get('[data-export-reject-open="exp-pending-1"]').element,
             )
+
+            // 5) Confirm Reject is disabled during an in-flight reject submission
+            let resolveReject!: (res: Response) => void
+            fetchSpy.mockImplementationOnce(
+                () =>
+                    new Promise<Response>((resolve) => {
+                        resolveReject = resolve
+                    }),
+            )
+            await wrapper.get('[data-export-reject-open="exp-pending-1"]').trigger('click')
+            await flushPromises()
+            await wrapper.get('[data-export-reject-reason="exp-pending-1"]').setValue('Policy breach')
+            const confirmRejectBtn = wrapper.get('[data-export-reject-confirm="exp-pending-1"]')
+            await confirmRejectBtn.trigger('click')
+            await nextTick()
+            expect(confirmRejectBtn.attributes('disabled')).toBeDefined()
+            resolveReject(
+                new Response(JSON.stringify({ ok: true, status: 'rejected' }), {
+                    status: 200,
+                    headers: { 'Content-Type': 'application/json' },
+                }),
+            )
+            await flushPromises()
         } finally {
             wrapper.unmount()
         }
     })
 
-    it('supports Guest persona, omitted telemetry fallback, and ArrowRight/ArrowLeft/End keyboard tab navigation', async () => {
+    it('supports Guest persona on Governance.vue and renders multi-stage approvals queue on Approvals.vue', async () => {
         inertiaMocks.page.props.demoPersona = {
             role: 'guest',
             name: 'Guest Visitor',
@@ -475,9 +490,12 @@ describe('Demo/Governance.vue', () => {
             attachTo: document.body,
             props: {
                 governanceOrdersTable: makeOrdersPayload(),
-                governanceApprovalsTable: makeApprovalsPayload(),
+                exportTelemetry: {
+                    export_audits: [],
+                    export_approvals: [],
+                    quota_events_count: 0,
+                },
                 transport: createMockTransport<TableRow<OrdersCells>>(),
-                approvalsTransport: createMockTransport<TableRow<ApprovalsCells>>(),
             },
             global: {
                 plugins: [
@@ -499,23 +517,41 @@ describe('Demo/Governance.vue', () => {
             expect(wrapper.get('[data-testid="export-audits-panel"]').text()).toContain(
                 'No export audit entries recorded yet.',
             )
-
-            const ordersTab = wrapper.get('button[data-governance-tab="orders"]')
-            const approvalsTab = wrapper.get('button[data-governance-tab="approvals"]')
-
-            await ordersTab.trigger('keydown', { key: 'ArrowRight' })
-            await flushPromises()
-            expect(approvalsTab.attributes('aria-selected')).toBe('true')
-
-            await approvalsTab.trigger('keydown', { key: 'ArrowLeft' })
-            await flushPromises()
-            expect(ordersTab.attributes('aria-selected')).toBe('true')
-
-            await ordersTab.trigger('keydown', { key: 'End' })
-            await flushPromises()
-            expect(approvalsTab.attributes('aria-selected')).toBe('true')
         } finally {
             wrapper.unmount()
+        }
+
+        const approvalTelemetry: DemoApprovalTelemetry = {
+            approval_requests: SAMPLE_TELEMETRY.approval_requests,
+        }
+        const approvalsWrapper = mount(DemoApprovalsPage, {
+            attachTo: document.body,
+            props: {
+                governanceApprovalsTable: makeApprovalsPayload(),
+                approvalTelemetry,
+                approvalsTransport: createMockTransport<TableRow<ApprovalsCells>>(),
+            },
+            global: {
+                plugins: [
+                    [VueQueryPlugin, { queryClient }],
+                    [TabulaPlugin, { themes: DEMO_THEME_PRESETS }],
+                ],
+            },
+        })
+        await flushPromises()
+
+        try {
+            expect(approvalsWrapper.find('[data-tabula-table="governance_approvals"]').exists()).toBe(true)
+            expect(approvalsWrapper.text()).toContain('ORD-2026-0002')
+            expect(approvalsWrapper.get('[data-testid="approval-requests-panel"]').text()).toContain(
+                'manager_review',
+            )
+            await approvalsWrapper.get('[data-testid="refresh-approval-telemetry-btn"]').trigger('click')
+            expect(inertiaMocks.reload).toHaveBeenCalledWith(
+                expect.objectContaining({ only: ['approvalTelemetry'] }),
+            )
+        } finally {
+            approvalsWrapper.unmount()
         }
     })
 })

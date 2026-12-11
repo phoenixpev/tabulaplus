@@ -591,15 +591,21 @@ class StressQueryPlanRegressionTest extends TestCase
 
         $this->assertSame(['cold-chain', 'vip-sla'], $targetShipment->fresh(['tags'])->tags->pluck('slug')->sort()->values()->all());
 
-        // Deferred Inertia prop check on GET /demo/stress-test
+        // Split Scale route check: GET /demo/stress-test omits wideMatrixTable while GET /demo/scale/wide-matrix renders it
         $this->get('/demo/stress-test')
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
-                ->loadDeferredProps(fn (Assert $reload) => $reload
-                    ->where('wideMatrixTable.schema.name', 'stress_wide_matrix')
-                    ->has('wideMatrixTable.schema.columns', 50)
-                    ->has('wideMatrixTable.data', 20)
-                )
+                ->component('Demo/StressTest', shouldExist: is_file(resource_path('js/Pages/Demo/StressTest.vue')))
+                ->missing('wideMatrixTable')
+            );
+
+        $this->get('/demo/scale/wide-matrix')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Scale/WideMatrix', shouldExist: is_file(resource_path('js/Pages/Demo/Scale/WideMatrix.vue')))
+                ->where('wideMatrixTable.schema.name', 'stress_wide_matrix')
+                ->has('wideMatrixTable.schema.columns', 50)
+                ->has('wideMatrixTable.data', 20)
             );
     }
 

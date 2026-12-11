@@ -1,12 +1,8 @@
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent } from 'vue'
-import {
-    TabulaPlugin,
-    type TableInitialPayload,
-    type TableRow,
-} from '@tabula'
+import { defineComponent, nextTick } from 'vue'
+import { TabulaPlugin, type TableInitialPayload, type TableRow } from '@tabula'
 import {
     createColumnSchema,
     createFilterSchema,
@@ -14,34 +10,38 @@ import {
     createTablePayload,
     createTableRow,
 } from '@tabula/testing'
-import DemoEnterprisePage from '@/Pages/Demo/Enterprise.vue'
-import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
+import DemoCliReferencePage from '@/Pages/Demo/CliReference.vue'
+import DemoRealtimeAndHooksPage from '@/Pages/Demo/RealtimeAndHooks.vue'
+import DemoSecurityPage from '@/Pages/Demo/Security.vue'
 import {
     DEMO_THEME_PRESETS,
     type DemoCliCommandRef,
     type DemoEnterpriseEncoderMode,
     type DemoGeneratorExample,
+    type DemoGuardrailsConfig,
     type DemoHookTelemetry,
     type DemoObservabilityEvent,
     type DemoPersonaRole,
-    type DemoPolicyMatrixRow,
     type DemoSharedPageProps,
     type TabulaCellRecord,
 } from '@/types/demo'
-import type { AutoColumnsOrdersTableCells, PolicyOrdersTableCells } from '@/types/tabula'
+import type {
+    AutoColumnsOrdersTableCells,
+    PolicyOrdersTableCells,
+} from '@/types/tabula'
 
 type PolicyCells = TabulaCellRecord<PolicyOrdersTableCells>
-type AutoCells = TabulaCellRecord<AutoColumnsOrdersTableCells>
+type AutoColumnsCells = TabulaCellRecord<AutoColumnsOrdersTableCells>
 
 const inertiaMocks = vi.hoisted(() => ({
     page: {
-        url: '/demo/enterprise',
+        url: '/demo/security',
         props: {
             appName: 'Tabula Showcase',
             demoPersona: {
-                role: 'guest' as DemoPersonaRole,
-                name: 'Guest Visitor',
-                email: null,
+                role: 'manager' as DemoPersonaRole,
+                name: 'Manager User',
+                email: 'manager@tabula.test',
             },
         } as DemoSharedPageProps,
     },
@@ -55,12 +55,7 @@ const inertiaMocks = vi.hoisted(() => ({
 vi.mock('@inertiajs/vue3', () => ({
     Head: defineComponent({
         name: 'InertiaHeadStub',
-        props: {
-            title: {
-                type: String,
-                default: '',
-            },
-        },
+        props: { title: { type: String, default: '' } },
         setup() {
             return () => null
         },
@@ -75,133 +70,6 @@ vi.mock('@inertiajs/vue3', () => ({
     },
 }))
 
-const SAMPLE_CLI_COMMANDS: DemoCliCommandRef[] = [
-    { command: 'tabula:install', signature: 'php artisan tabula:install', category: 'Setup', description: 'Install Tabula' },
-    { command: 'make:table', signature: 'php artisan make:table {name} {--table=} {--from-table=}', category: 'Scaffolding', description: 'Create table' },
-    { command: 'make:table-component', signature: 'php artisan make:table-component {name}', category: 'Scaffolding', description: 'Create cell' },
-    { command: 'make:table-view', signature: 'php artisan make:table-view {name}', category: 'Scaffolding', description: 'Create view' },
-    { command: 'tabula:types', signature: 'php artisan tabula:types', category: 'Contracts', description: 'Generate TS types' },
-    { command: 'tabula:doctor', signature: 'php artisan tabula:doctor', category: 'Diagnostics', description: 'Inspect tables' },
-    { command: 'tabula:inspect', signature: 'php artisan tabula:inspect {table}', category: 'Diagnostics', description: 'Inspect SQL' },
-    { command: 'tabula:diff-components', signature: 'php artisan tabula:diff-components', category: 'Diagnostics', description: 'Diff components' },
-    { command: 'tabula:schema', signature: 'php artisan tabula:schema', category: 'Contracts', description: 'Export JSON schema' },
-    { command: 'tabula:fixtures', signature: 'php artisan tabula:fixtures {table}', category: 'Testing', description: 'Export fixture' },
-    { command: 'tabula:prune', signature: 'php artisan tabula:prune', category: 'Maintenance', description: 'Prune exports' },
-    { command: 'tabula:run-scheduled-exports', signature: 'php artisan tabula:run-scheduled-exports', category: 'Maintenance', description: 'Run scheduled exports' },
-    { command: 'tabula:generate', signature: 'php artisan tabula:generate {table}', category: 'Scaffolding', description: 'Generate table from schema' },
-    { command: 'tabula:run-alerts', signature: 'php artisan tabula:run-alerts', category: 'Automations', description: 'Evaluate threshold alerts' },
-    { command: 'tabula:approvals:check-sla', signature: 'php artisan tabula:approvals:check-sla', category: 'Governance', description: 'Check approval SLAs' },
-    { command: 'tabula:run-import-ingestion', signature: 'php artisan tabula:run-import-ingestion', category: 'Ingestion', description: 'Run import ingestion pipeline' },
-    { command: 'tabula:ai-eval', signature: 'php artisan tabula:ai-eval', category: 'AI', description: 'Run AI evaluation suite' },
-]
-
-const SAMPLE_GENERATOR_EXAMPLES: DemoGeneratorExample[] = [
-    {
-        title: 'Generate OrdersTable from live SQLite schema',
-        command: 'php artisan tabula:generate orders --with-relations --dry-run',
-        summary: 'Introspects columns, foreign keys, and starter filters.',
-        generated_snippet: "TextColumn::make('order_number', 'Order Number')->sortable(),",
-    },
-    {
-        title: 'Scaffold PlanningTasks table with make:table --table=',
-        command: 'php artisan make:table PlanningTasksTable --table=demo_planning_tasks --dry-run',
-        summary: 'Emits Table class and Vue page stub.',
-        generated_snippet: "Route::table('/planning-tasks', PlanningTasksTable::class);",
-    },
-]
-
-const SAMPLE_POLICY_MATRIX: DemoPolicyMatrixRow[] = [
-    {
-        role: 'admin',
-        label: 'Admin',
-        permissions: {
-            viewAny: true,
-            view: true,
-            create: true,
-            update: true,
-            delete: true,
-            restore: true,
-            forceDelete: true,
-            export: true,
-            import: true,
-        },
-    },
-    {
-        role: 'manager',
-        label: 'Manager',
-        permissions: {
-            viewAny: true,
-            view: true,
-            create: true,
-            update: true,
-            delete: true,
-            restore: true,
-            forceDelete: false,
-            export: true,
-            import: true,
-        },
-    },
-    {
-        role: 'viewer',
-        label: 'Viewer',
-        permissions: {
-            viewAny: true,
-            view: true,
-            create: false,
-            update: false,
-            delete: false,
-            restore: false,
-            forceDelete: false,
-            export: true,
-            import: false,
-        },
-    },
-    {
-        role: 'guest',
-        label: 'Guest',
-        permissions: {
-            viewAny: true,
-            view: true,
-            create: false,
-            update: false,
-            delete: false,
-            restore: false,
-            forceDelete: false,
-            export: false,
-            import: false,
-        },
-    },
-]
-
-const SAMPLE_HOOK_TELEMETRY: DemoHookTelemetry = {
-    hooks_executed: ['beforeQuery', 'afterPaginate', 'authorizeMany', 'transformRow'],
-    last_run_at: '2026-12-06T22:00:00Z',
-    last_endpoint: 'inertia',
-    before_query_filters: 0,
-    page_row_count: 10,
-    page_total_cents: 125000,
-    updatable_rows_in_page: 10,
-    request_hooks: [
-        { hook: 'beforeQuery', detail: 'Endpoint [inertia] prepared query with 0 active filter(s)' },
-        { hook: 'afterPaginate', detail: 'Hydrated 10 page row(s) totaling 125000 cents' },
-        { hook: 'authorizeMany', detail: 'Batch-checked update ability across 10/10 page row(s)' },
-        { hook: 'transformRow', detail: 'Annotated row meta.lifecycle_hooks (encoder: encrypted)' },
-    ],
-}
-
-const SAMPLE_EVENTS: DemoObservabilityEvent[] = [
-    {
-        id: 'evt-1',
-        event_type: 'TableQueryExecuted',
-        table_name: 'policy_orders',
-        table_class: 'PolicyOrdersTable',
-        actor: 'Admin User (admin)',
-        summary: 'Query [inertia] returned 10 row(s) in 3.21 ms (4 SQL)',
-        details: {},
-        occurred_at: '2026-12-06T22:00:00Z',
-    },
-]
-
 function createTestQueryClient(): QueryClient {
     return new QueryClient({
         defaultOptions: {
@@ -215,8 +83,41 @@ function createTestQueryClient(): QueryClient {
     })
 }
 
-function makePolicyPayload(encoderMode: DemoEnterpriseEncoderMode = 'encrypted'): TableInitialPayload<PolicyCells> {
-    const rowKey = encoderMode === 'plain' ? '42' : 'tb1_abc123encryptedkey'
+function makePolicyPayload(overrides: {
+    data?: TableRow<PolicyCells>[]
+    total?: number
+} = {}): TableInitialPayload<PolicyCells> {
+    const rows = overrides.data ?? [
+        createTableRow<PolicyCells>({
+            _key: '101',
+            cells: {
+                order_number: 'ORD-5101',
+                customer_name: 'Ada Lovelace',
+                status: 'processing',
+                category: 'electronics',
+                amount_cents: 24500,
+                items_count: 3,
+                is_priority: true,
+                ordered_at: '2026-11-10T09:00:00Z',
+            },
+            meta: {},
+        }),
+        createTableRow<PolicyCells>({
+            _key: '102',
+            cells: {
+                order_number: 'ORD-5102',
+                customer_name: 'Grace Hopper',
+                status: 'completed',
+                category: 'software',
+                amount_cents: 8900,
+                items_count: 1,
+                is_priority: false,
+                ordered_at: '2026-11-11T10:00:00Z',
+            },
+            meta: {},
+        }),
+    ]
+    const total = overrides.total ?? rows.length
 
     return createTablePayload<PolicyCells>({
         schema: {
@@ -225,14 +126,77 @@ function makePolicyPayload(encoderMode: DemoEnterpriseEncoderMode = 'encrypted')
             url_param_prefix: 'ent_policy',
             transport: 'tanstack-query',
             pagination_mode: 'offset',
-            per_page_options: [10, 25, 50],
+            per_page_options: [10, 25],
             default_per_page: 10,
-            command_palette: true,
-            capabilities: {
-                keyboard_navigation: true,
-                row_selection: true,
-                multi_sort: true,
-                row_expanding: true,
+            broadcast: {
+                channel: 'orders',
+                events: ['.OrderUpdated'],
+                mode: 'banner',
+            },
+        },
+        columns: [
+            createColumnSchema({ key: 'order_number', label: 'Order #', sortable: true, searchable: true }),
+            createColumnSchema({ key: 'customer_name', label: 'Customer', sortable: true, searchable: true }),
+            createColumnSchema({ key: 'status', label: 'Status', sortable: true }),
+            createColumnSchema({ key: 'amount_cents', label: 'Amount', sortable: true }),
+        ],
+        data: rows,
+        state: { page: 1, per_page: 10 },
+        meta: {
+            mode: 'offset',
+            current_page: 1,
+            per_page: 10,
+            total,
+            last_page: Math.max(1, Math.ceil(total / 10)),
+            from: rows.length > 0 ? 1 : null,
+            to: rows.length > 0 ? rows.length : null,
+            has_more: total > rows.length,
+            has_previous: false,
+        },
+        endpoints: {
+            page: '/demo/security',
+            get: '/demo/security/data',
+            set: '/demo/security/data',
+            action: '/demo/security/action',
+        },
+    })
+}
+
+function makeAutoColumnsPayload(rows?: TableRow<AutoColumnsCells>[]): TableInitialPayload<AutoColumnsCells> {
+    const data = rows ?? [
+        createTableRow<AutoColumnsCells>({
+            _key: '201',
+            cells: {
+                order_number: 'ORD-6201',
+                customer_name: 'Alan Turing',
+                customer_email: 'alan@bletchley.uk',
+                category: 'hardware',
+                status: 'processing',
+                items_count: 2,
+                amount_cents: 56000,
+                ordered_at: '2026-11-12T08:00:00Z',
+                created_at: '2026-11-12T08:00:00Z',
+                currency: 'USD',
+                shipped_at: null,
+                sort_order: 1,
+            },
+            meta: {},
+        }),
+    ]
+
+    return createTablePayload<AutoColumnsCells>({
+        schema: {
+            name: 'auto_columns_orders',
+            inertia_prop: 'autoColumnsTable',
+            url_param_prefix: 'auto_cols',
+            transport: 'tanstack-query',
+            pagination_mode: 'offset',
+            per_page_options: [10, 25],
+            default_per_page: 10,
+            broadcast: {
+                channel: 'orders',
+                events: ['.OrderUpdated'],
+                mode: 'banner',
             },
         },
         columns: [
@@ -241,562 +205,363 @@ function makePolicyPayload(encoderMode: DemoEnterpriseEncoderMode = 'encrypted')
             createColumnSchema({ key: 'status', label: 'Status', sortable: true }),
             createColumnSchema({ key: 'amount_cents', label: 'Amount', sortable: true }),
         ],
-        data: [
-            createTableRow<PolicyCells>({
-                _key: rowKey,
-                meta: {
-                    lifecycle_hooks: {
-                        beforeQuery: true,
-                        afterPaginate: true,
-                        authorizeMany: true,
-                        transformRow: true,
-                        encoder_mode: encoderMode,
-                    },
-                },
-                cells: {
-                    order_number: 'ORD-2026-1001',
-                    customer_name: 'Ada Lovelace',
-                    status: 'processing',
-                    category: 'software',
-                    amount_cents: 125000,
-                    items_count: 3,
-                    is_priority: true,
-                    ordered_at: '2026-12-01T10:00:00Z',
-                },
-            }),
-        ],
-        endpoints: {
-            page: '/demo/enterprise',
-            get: '/demo/enterprise/data',
-            set: '/demo/enterprise/set',
-            action: '/demo/enterprise/action',
-        },
-    })
-}
-
-function makeAutoColumnsPayload(options: {
-    empty?: boolean
-    search?: string
-    filterStatus?: string
-} = {}): TableInitialPayload<AutoCells> {
-    const rows = options.empty
-        ? []
-        : [
-              createTableRow<AutoCells>({
-                  _key: '10',
-                  cells: {
-                      order_number: 'ORD-2026-2002',
-                      customer_name: 'Grace Hopper',
-                      customer_email: 'grace@cobol.test',
-                      category: 'software',
-                      status: 'pending',
-                      items_count: 2,
-                      amount_cents: 64000,
-                      currency: 'USD',
-                      ordered_at: '2026-12-02T12:00:00Z',
-                      shipped_at: null,
-                      sort_order: 1,
-                      created_at: '2026-12-02T12:00:00Z',
-                  },
-              }),
-          ]
-
-    return createTablePayload<AutoCells>({
-        schema: {
-            name: 'auto_columns_orders',
-            inertia_prop: 'autoColumnsTable',
-            url_param_prefix: 'ent_auto',
-            transport: 'tanstack-query',
-            pagination_mode: 'offset',
-            default_density: 'compact',
-            broadcast: {
-                channel: 'orders.demo',
-                events: ['OrderUpdated'],
-                mode: 'banner',
-            },
-            capabilities: {
-                exports: false,
-                imports: false,
-                search: true,
-            },
-            search: {
-                placeholder: 'Search auto-derived orders...',
-                debounce_ms: 250,
-                min_length: 1,
-                max_length: 120,
-            },
-            empty_state: {
-                heading: 'No orders found',
-                description: 'No auto-columns rows available.',
-                icon: null,
-                action: null,
-                filtered_heading: 'No matching auto-columns orders',
-                filtered_description: 'Try clearing active filters.',
-            },
-        },
-        columns: [
-            createColumnSchema({ key: 'order_number', label: 'Order Number', sortable: true, searchable: true }),
-            createColumnSchema({ key: 'customer_name', label: 'Customer Name', searchable: true }),
-            createColumnSchema({ key: 'status', label: 'Status' }),
-        ],
         filters: [
             createFilterSchema({
                 key: 'status',
                 label: 'Status',
                 type: 'select',
-                options: [{ value: 'pending', label: 'Pending' }],
+                options: [{ value: 'processing', label: 'Processing' }],
             }),
         ],
-        state: {
-            search: options.search ?? '',
-            filters: options.filterStatus ? { status: options.filterStatus } : {},
+        data,
+        state: { page: 1, per_page: 10 },
+        meta: {
+            mode: 'offset',
+            current_page: 1,
+            per_page: 10,
+            total: data.length,
+            last_page: 1,
+            from: data.length > 0 ? 1 : null,
+            to: data.length > 0 ? data.length : null,
+            has_more: false,
+            has_previous: false,
         },
-        data: rows,
         endpoints: {
             page: '/demo/enterprise/auto-columns',
             get: '/demo/enterprise/auto-columns/data',
             set: null,
             action: null,
-            export: null,
-            import: null,
-            import_template: null,
         },
     })
 }
 
-function mountEnterprisePage(options: {
-    encoderMode?: DemoEnterpriseEncoderMode
-    autoColumnsEmpty?: boolean
-    autoColumnsFilterStatus?: string
-    useRealPolicyTransport?: boolean
-    queryClient?: QueryClient
-} = {}) {
-    const queryClient = options.queryClient ?? createTestQueryClient()
-    const encoderMode = options.encoderMode ?? 'encrypted'
-
-    return mount(DemoEnterprisePage, {
-        attachTo: document.body,
-        props: {
-            policyTable: makePolicyPayload(encoderMode),
-            autoColumnsTable: makeAutoColumnsPayload({
-                empty: options.autoColumnsEmpty,
-                filterStatus: options.autoColumnsFilterStatus,
-            }),
-            encoderMode,
-            guardrailsConfig: {
-                max_execution_ms: 5000,
-                max_filter_count: 12,
-                max_search_terms: 6,
-                throttle: '120,1',
-            },
-            hookTelemetry: SAMPLE_HOOK_TELEMETRY,
-            policyMatrix: SAMPLE_POLICY_MATRIX,
-            recentEvents: SAMPLE_EVENTS,
-            cliCommands: SAMPLE_CLI_COMMANDS,
-            generatorExamples: SAMPLE_GENERATOR_EXAMPLES,
-            ...(options.useRealPolicyTransport
-                ? {}
-                : { transport: createMockTransport<TableRow<PolicyCells>>() }),
-            autoColumnsTransport: createMockTransport<TableRow<AutoCells>>(),
-        },
-        global: {
-            plugins: [
-                [VueQueryPlugin, { queryClient }],
-                [TabulaPlugin, { themes: DEMO_THEME_PRESETS }],
-            ],
-        },
-    })
+const sampleHookTelemetry: DemoHookTelemetry = {
+    hooks_executed: ['authorize', 'beforeQuery', 'afterQuery'],
+    last_run_at: '2026-11-15T12:00:00Z',
+    last_endpoint: '/demo/security',
+    before_query_filters: 2,
+    page_row_count: 10,
+    page_total_cents: 125000,
+    updatable_rows_in_page: 4,
+    request_hooks: [
+        { hook: 'beforeQuery', detail: 'Scoped to visible tenant orders' },
+    ],
 }
 
-describe('Demo/Enterprise.vue', () => {
+const sampleGuardrails: DemoGuardrailsConfig = {
+    max_execution_ms: 2500,
+    max_filter_count: 12,
+    max_search_terms: 5,
+    throttle: '60 requests / minute',
+}
+
+describe('Demo/Security.vue', () => {
     beforeEach(() => {
-        window.history.replaceState({}, '', '/demo/enterprise')
-        inertiaMocks.page.props = {
-            appName: 'Tabula Showcase',
-            demoPersona: {
-                role: 'guest',
-                name: 'Guest Visitor',
-                email: null,
-            },
-        }
-        inertiaMocks.get.mockReset()
-        inertiaMocks.get.mockImplementation((_url, _data, options?: { onFinish?: () => void }) => {
-            options?.onFinish?.()
-        })
-        document.cookie = 'XSRF-TOKEN=test-xsrf-token'
-    })
-
-    afterEach(() => {
-        vi.unstubAllGlobals()
-        document.body.innerHTML = ''
-    })
-
-    it('renders retracted DemoFeatureChecklist, policy matrix highlighting active persona, guardrails, hooks, and keyboard legend', async () => {
+        window.history.replaceState({}, '', '/demo/security')
+        inertiaMocks.page.url = '/demo/security'
         inertiaMocks.page.props.demoPersona = {
             role: 'manager',
             name: 'Manager User',
             email: 'manager@tabula.test',
         }
-
-        const wrapper = mountEnterprisePage()
-        try {
-            await flushPromises()
-
-            const checklist = wrapper.get('[data-testid="demo-feature-checklist"]')
-            const toggle = checklist.get('[data-testid="demo-feature-checklist-toggle"]')
-            expect(toggle.attributes('aria-expanded')).toBe('false')
-            await toggle.trigger('click')
-            const checklistPanel = checklist.get('[data-testid="demo-feature-checklist-panel"]')
-            for (const group of DEMO_PAGE_FEATURES.enterprise) {
-                expect(checklistPanel.text()).toContain(group.category)
-            }
-
-            const matrix = wrapper.get('[data-testid="policy-matrix"]')
-            expect(matrix.text()).toContain('Active role: manager')
-            expect(matrix.get('tr[data-policy-role="manager"]').attributes('data-active-role')).toBe('true')
-            expect(matrix.get('tr[data-policy-role="manager"]').text()).toContain('Active')
-            expect(matrix.get('tr[data-policy-role="admin"]').attributes('data-active-role')).toBeUndefined()
-
-            const guardrails = wrapper.get('[data-testid="guardrails-summary"]')
-            expect(guardrails.text()).toContain('5000 ms')
-            expect(guardrails.text()).toContain('12 filters')
-            expect(guardrails.text()).toContain('6 terms')
-            expect(guardrails.text()).toContain('120,1')
-
-            const hooks = wrapper.get('[data-testid="hook-telemetry"]')
-            expect(hooks.text()).toContain('beforeQuery')
-            expect(hooks.text()).toContain('afterPaginate')
-            expect(hooks.text()).toContain('authorizeMany')
-            expect(hooks.text()).toContain('transformRow')
-            expect(hooks.text()).toContain('$1,250.00')
-
-            const legend = wrapper.get('[data-testid="keyboard-legend"]')
-            expect(legend.text()).toContain('ArrowDown')
-            expect(legend.text()).toContain('ArrowUp')
-            expect(legend.text()).toContain('Space')
-            expect(legend.text()).toContain('Enter')
-            expect(legend.text()).toContain('Esc')
-            expect(legend.text()).toContain('Cmd/Ctrl')
-
-            const policyTable = wrapper.get('[data-tabula-table="policy_orders"]')
-            await policyTable.trigger('keydown', { key: 'j' })
-            await flushPromises()
-            expect(policyTable.get('tr[data-tabula-row="tb1_abc123encryptedkey"]').attributes('data-tabula-focused')).toBe('true')
-        } finally {
-            wrapper.unmount()
-        }
-    })
-
-    it('displays encrypted vs plain sample row keys, toggles encoder via router.get, and appends encoder=plain in httpClient', async () => {
-        const queryClient = createTestQueryClient()
-        const removeQueriesSpy = vi.spyOn(queryClient, 'removeQueries')
-        const encryptedWrapper = mountEnterprisePage({ encoderMode: 'encrypted', queryClient })
-
-        try {
-            await flushPromises()
-            expect(encryptedWrapper.get('[data-testid="sample-row-key"]').text()).toBe(
-                'tb1_abc123encryptedkey',
-            )
-
-            const encoderToggle = encryptedWrapper.get('[data-testid="encoder-toggle"]')
-            const encryptedBtn = encoderToggle.get('button[data-encoder-mode="encrypted"]')
-            const plainBtn = encoderToggle.get('button[data-encoder-mode="plain"]')
-
-            expect(encryptedBtn.attributes('aria-pressed')).toBe('true')
-            expect(plainBtn.attributes('aria-pressed')).toBe('false')
-
-            await plainBtn.trigger('click')
-            expect(removeQueriesSpy).toHaveBeenCalledWith({ queryKey: ['/demo/enterprise/data'] })
-            expect(inertiaMocks.get).toHaveBeenCalledWith(
-                '/demo/enterprise',
-                { encoder: 'plain' },
-                expect.objectContaining({ preserveScroll: true }),
-            )
-        } finally {
-            encryptedWrapper.unmount()
-        }
-
-        const fetchSpy = vi.fn().mockResolvedValue(
-            new Response(
-                JSON.stringify({
-                    ...makePolicyPayload('plain'),
-                }),
-                { status: 200, headers: { 'Content-Type': 'application/json' } },
-            ),
-        )
-        vi.stubGlobal('fetch', fetchSpy)
-
-        const plainWrapper = mountEnterprisePage({
-            encoderMode: 'plain',
-            useRealPolicyTransport: true,
+        inertiaMocks.get.mockReset()
+        inertiaMocks.get.mockImplementation((_url, _params, opts?: { onFinish?: () => void }) => {
+            opts?.onFinish?.()
         })
-
-        try {
-            await flushPromises()
-            expect(plainWrapper.get('[data-testid="sample-row-key"]').text()).toBe('42')
-
-            const policyTable = plainWrapper.get('[data-tabula-table="policy_orders"]')
-            const sortBtn = policyTable.findAll('thead button').find((btn) => btn.text().includes('Order #'))
-            expect(sortBtn).toBeDefined()
-            await sortBtn!.trigger('click')
-            await flushPromises()
-
-            const dataCalls = fetchSpy.mock.calls.filter(([url]) =>
-                String(url).includes('/demo/enterprise/data'),
-            )
-            expect(dataCalls.length).toBeGreaterThanOrEqual(1)
-            expect(String(dataCalls[0]![0])).toContain('encoder=plain')
-        } finally {
-            plainWrapper.unmount()
-        }
     })
 
-    it('renders embedded AutoColumns table with scoped slots and reveals TableRealtimeBanner on simulate button click', async () => {
-        const wrapper = mountEnterprisePage()
-        try {
-            await flushPromises()
-
-            const autoTable = wrapper.get('[data-tabula-table="auto_columns_orders"]')
-            expect(autoTable.attributes('data-tabula-density')).toBe('compact')
-            expect(autoTable.classes()).not.toContain('rounded-tabula')
-
-            expect(autoTable.get('[data-testid="slot-toolbar-actions"]').text()).toContain(
-                '#toolbar-actions',
-            )
-            const customHeader = autoTable.get('[data-testid="slot-header-order-number"]')
-            expect(customHeader.text()).toContain('Order Number')
-            expect(customHeader.text()).toContain('Auto')
-
-            expect(autoTable.find('[data-tabula-realtime-banner]').exists()).toBe(false)
-
-            await autoTable.get('[data-testid="simulate-realtime-btn"]').trigger('click')
-            await vi.dynamicImportSettled()
-            await flushPromises()
-
-            const banner = autoTable.get('[data-tabula-realtime-banner]')
-            expect(banner.text()).toContain('1 new update available')
-
-            await banner.get('[data-tabula-realtime-refresh]').trigger('click')
-            await flushPromises()
-            expect(autoTable.find('[data-tabula-realtime-banner]').exists()).toBe(false)
-        } finally {
-            wrapper.unmount()
-        }
+    afterEach(() => {
+        vi.unstubAllGlobals()
     })
 
-    it('renders custom #empty scoped slot with Clear Filters button when autoColumnsTable has no rows and active filter', async () => {
-        const wrapper = mountEnterprisePage({
-            autoColumnsEmpty: true,
-            autoColumnsFilterStatus: 'pending',
-        })
-        try {
-            await flushPromises()
-
-            const autoTable = wrapper.get('[data-tabula-table="auto_columns_orders"]')
-            const emptySlot = autoTable.get('[data-testid="slot-empty-state"]')
-            expect(emptySlot.text()).toContain('No matching auto-columns orders')
-            expect(emptySlot.text()).toContain('#empty')
-
-            const clearBtn = emptySlot.get('[data-testid="slot-empty-clear-filters"]')
-            await clearBtn.trigger('click')
-            await flushPromises()
-
-            expect(emptySlot.text()).toContain('No orders found')
-        } finally {
-            wrapper.unmount()
-        }
-    })
-
-    it('refreshes observability feed, runs idempotency replay and mismatch checks, and displays 17 CLI commands, FEAT-10 generator examples, and blueprints', async () => {
-        const refreshedEvent: DemoObservabilityEvent = {
-            id: 'evt-2',
-            event_type: 'TableComponentInteracted',
-            table_name: 'policy_orders',
-            table_class: 'PolicyOrdersTable',
-            actor: 'Manager User (manager)',
-            summary: 'Interaction [toggle] on [is_priority]',
-            details: {},
-            occurred_at: '2026-12-06T22:05:00Z',
-        }
-
-        const fetchSpy = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-            const url = String(input)
-            if (url.endsWith('/demo/enterprise/observability')) {
-                return new Response(JSON.stringify({ events: [refreshedEvent, ...SAMPLE_EVENTS] }), {
-                    status: 200,
-                    headers: { 'Content-Type': 'application/json' },
-                })
-            }
-            if (url.endsWith('/demo/enterprise/idempotency-test')) {
-                const body = JSON.parse(String(init?.body ?? '{}')) as { reference?: string }
-                if (body.reference?.includes('MODIFIED')) {
-                    return new Response(
-                        JSON.stringify({
-                            message: 'Idempotency key reused with a different payload.',
-                            code: 'idempotency_key_reused',
-                            errors: { idempotency_key: ['Idempotency key reused with a different payload.'] },
-                        }),
-                        { status: 422, headers: { 'Content-Type': 'application/json' } },
-                    )
-                }
-
-                const priorCalls = fetchSpy.mock.calls.filter(([reqUrl]) =>
-                    String(reqUrl).endsWith('/demo/enterprise/idempotency-test'),
-                ).length
-                const isReplay = priorCalls > 1
-                return new Response(
-                    JSON.stringify({
-                        ok: true,
-                        execution_id: 'exec-uuid-1',
-                        reference: body.reference ?? 'ENT-PING',
-                        actor_role: 'guest',
-                        processed_at: '2026-12-06T22:05:00Z',
-                        payload_digest: 'sha256-abc',
-                    }),
-                    {
-                        status: 200,
-                        headers: {
-                            'Content-Type': 'application/json',
-                            ...(isReplay ? { 'Idempotent-Replayed': 'true' } : {}),
-                        },
-                    },
-                )
-            }
-            return new Response('{}', { status: 404 })
-        })
-        vi.stubGlobal('fetch', fetchSpy)
-
-        const wrapper = mountEnterprisePage()
-        try {
-            await flushPromises()
-
-            const obsFeed = wrapper.get('[data-testid="observability-feed"]')
-            expect(obsFeed.text()).toContain('TableQueryExecuted')
-            await obsFeed.get('[data-testid="refresh-observability-btn"]').trigger('click')
-            await flushPromises()
-            expect(obsFeed.text()).toContain('TableComponentInteracted')
-            expect(obsFeed.text()).toContain('Interaction [toggle] on [is_priority]')
-
-            const idempPanel = wrapper.get('[data-testid="idempotency-panel"]')
-            await idempPanel.get('[data-testid="run-idempotency-test-btn"]').trigger('click')
-            await flushPromises()
-
-            const postCalls = fetchSpy.mock.calls.filter(([url]) =>
-                String(url).endsWith('/demo/enterprise/idempotency-test'),
-            )
-            expect(postCalls).toHaveLength(2)
-            expect(postCalls[0]![1]?.headers).toMatchObject({
-                'X-XSRF-TOKEN': 'test-xsrf-token',
-                'Idempotency-Key': expect.any(String),
-            })
-            expect(idempPanel.text()).toContain('HTTP 200')
-            expect(idempPanel.text()).toContain('Idempotent-Replayed: true')
-            expect(idempPanel.text()).toContain('exec-uuid-1')
-
-            await idempPanel.get('[data-testid="test-idempotency-mismatch-btn"]').trigger('click')
-            await flushPromises()
-            expect(idempPanel.text()).toContain('HTTP 422')
-            expect(idempPanel.text()).toContain('idempotency_key_reused')
-
-            const cliPanel = wrapper.get('[data-testid="cli-commands-panel"]')
-            expect(cliPanel.findAll('[data-cli-command]')).toHaveLength(17)
-            expect(cliPanel.text()).toContain('tabula:doctor')
-            expect(cliPanel.text()).toContain('tabula:run-scheduled-exports')
-            expect(cliPanel.text()).toContain('tabula:generate')
-            expect(cliPanel.text()).toContain('tabula:run-alerts')
-            expect(cliPanel.text()).toContain('tabula:approvals:check-sla')
-            expect(cliPanel.text()).toContain('tabula:run-import-ingestion')
-            expect(cliPanel.text()).toContain('tabula:ai-eval')
-
-            const generatorPanel = wrapper.get('[data-testid="generator-examples-panel"]')
-            expect(generatorPanel.findAll('[data-generator-example]')).toHaveLength(2)
-            expect(generatorPanel.text()).toContain('php artisan tabula:generate orders')
-            expect(generatorPanel.text()).toContain('make:table PlanningTasksTable --table=demo_planning_tasks')
-
-            const blueprints = wrapper.get('[data-testid="enterprise-blueprints-panel"]')
-            expect(blueprints.text()).toContain('ScoutDataSource')
-            expect(blueprints.text()).toContain('forceWriteAfterMutation')
-            expect(blueprints.text()).toContain('TabulaPlugin')
-
-            const blueprintCopyLabels = blueprints
-                .findAll('[data-blueprint-card] button')
-                .map((button) => button.attributes('aria-label'))
-            expect(blueprintCopyLabels).toEqual([
-                'Copy ScoutDataSource + Bounded Eloquent Hydration snippet',
-                'Copy Read-Replica Connection & X-Tabula-Fresh Fallback snippet',
-                'Copy TabulaPlugin Global Registration Options snippet',
-            ])
-        } finally {
-            wrapper.unmount()
-        }
-    })
-
-    it('falls back to DEFAULT_GENERATOR_EXAMPLES when omitted and handles generator copy success and clipboard denial cleanly', async () => {
-        const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
-        const writeText = vi
-            .fn()
-            .mockResolvedValueOnce(undefined)
-            .mockResolvedValueOnce(undefined)
-            .mockRejectedValueOnce(new Error('Clipboard write blocked'))
-
-        Object.defineProperty(navigator, 'clipboard', {
-            configurable: true,
-            value: { writeText },
-        })
-        vi.useFakeTimers()
-
-        const queryClient = createTestQueryClient()
-        const wrapper = mount(DemoEnterprisePage, {
-            attachTo: document.body,
+    it('renders policy_orders above the fold without a static policy matrix wall and reflects active persona', async () => {
+        const transport = createMockTransport<TableRow<PolicyCells>>()
+        const wrapper = mount(DemoSecurityPage, {
             props: {
-                policyTable: makePolicyPayload('encrypted'),
-                autoColumnsTable: makeAutoColumnsPayload(),
-                transport: createMockTransport<TableRow<PolicyCells>>(),
-                autoColumnsTransport: createMockTransport<TableRow<AutoCells>>(),
+                policyTable: makePolicyPayload(),
+                encoderMode: 'encrypted',
+                guardrailsConfig: sampleGuardrails,
+                hookTelemetry: sampleHookTelemetry,
+                transport,
             },
             global: {
                 plugins: [
-                    [VueQueryPlugin, { queryClient }],
+                    [VueQueryPlugin, { queryClient: createTestQueryClient() }],
                     [TabulaPlugin, { themes: DEMO_THEME_PRESETS }],
                 ],
             },
         })
+        await flushPromises()
 
-        try {
-            await flushPromises()
+        expect(wrapper.find('[data-tabula-table="policy_orders"]').exists()).toBe(true)
+        expect(wrapper.find('[data-testid="policy-matrix"]').exists()).toBe(false)
+        expect(wrapper.get('[data-testid="security-persona-callout"]').text()).toContain('Manager:')
+        expect(wrapper.get('[data-testid="sample-row-key"]').text()).toContain('101')
+        expect(wrapper.get('[data-testid="guardrails-summary"]').text()).toContain('2500 ms')
 
-            const generatorPanel = wrapper.get('[data-testid="generator-examples-panel"]')
-            expect(generatorPanel.findAll('[data-generator-example]')).toHaveLength(2)
-            expect(generatorPanel.text()).toContain('tabula:generate orders')
+        const legendText = wrapper.get('[data-testid="keyboard-legend"]').text()
+        expect(legendText).toContain('↑ / ↓')
+        expect(legendText).toContain('Enter / Space')
+        expect(legendText).toContain('Cmd / Ctrl + K')
+        expect(legendText).toContain('Esc')
 
-            const copyCmdBtn = generatorPanel.get('button[data-copy-generator-cmd="0"]')
-            await copyCmdBtn.trigger('click')
-            await flushPromises()
-            expect(writeText).toHaveBeenCalledWith(
-                'php artisan tabula:generate orders --with-relations --with-filters --with-actions --dry-run',
-            )
-            expect(copyCmdBtn.text()).toBe('Copied CMD')
+        wrapper.unmount()
+    })
 
-            const copySnippetBtn = generatorPanel.get('button[data-copy-generator-snippet="1"]')
-            await copySnippetBtn.trigger('click')
-            await flushPromises()
-            expect(copySnippetBtn.text()).toBe('Copied')
-            expect(copyCmdBtn.text()).toBe('Copy CMD')
+    it('toggles encrypted vs plain URL encoder mode via Inertia and forwards encoder=plain on table GET requests', async () => {
+        const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+            new Response(
+                JSON.stringify({
+                    ...makePolicyPayload({
+                        data: [
+                            createTableRow<PolicyCells>({
+                                _key: '103',
+                                cells: {
+                                    order_number: 'ORD-5103',
+                                    customer_name: 'Margaret Hamilton',
+                                    status: 'completed',
+                                    category: 'aerospace',
+                                    amount_cents: 99000,
+                                    items_count: 5,
+                                    is_priority: true,
+                                    ordered_at: '2026-11-12T09:00:00Z',
+                                },
+                                meta: {},
+                            }),
+                        ],
+                        total: 25,
+                    }),
+                    schema: null,
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } },
+            ),
+        )
+        vi.stubGlobal('fetch', fetchMock)
 
-            // Subsequent clipboard rejection does not throw or leave a dangling timer
-            vi.runOnlyPendingTimers()
-            await copyCmdBtn.trigger('click')
-            await flushPromises()
-            expect(copyCmdBtn.text()).toBe('Copy CMD')
-        } finally {
-            wrapper.unmount()
-            expect(vi.getTimerCount()).toBe(0)
-            vi.useRealTimers()
-            if (originalClipboard) {
-                Object.defineProperty(navigator, 'clipboard', originalClipboard)
-            } else {
-                Reflect.deleteProperty(navigator, 'clipboard')
+        const wrapper = mount(DemoSecurityPage, {
+            props: {
+                policyTable: makePolicyPayload({ total: 25 }),
+                encoderMode: 'plain' as DemoEnterpriseEncoderMode,
+                guardrailsConfig: sampleGuardrails,
+                hookTelemetry: sampleHookTelemetry,
+            },
+            global: {
+                plugins: [
+                    [VueQueryPlugin, { queryClient: createTestQueryClient() }],
+                    [TabulaPlugin, { themes: DEMO_THEME_PRESETS }],
+                ],
+            },
+        })
+        await flushPromises()
+
+        await wrapper.get('button[aria-label="Next"]').trigger('click')
+        await flushPromises()
+
+        expect(fetchMock).toHaveBeenCalled()
+        const requestUrl = String(fetchMock.mock.calls[0]?.[0])
+        expect(requestUrl).toContain('encoder=plain')
+
+        await wrapper.get('[data-testid="encoder-toggle"]').trigger('click')
+        expect(inertiaMocks.get).toHaveBeenCalledWith(
+            '/demo/security',
+            { encoder: 'encrypted' },
+            expect.objectContaining({ preserveScroll: true }),
+        )
+
+        wrapper.unmount()
+    })
+
+    it('runs idempotency replay and mismatch checks against /demo/security/idempotency-test', async () => {
+        const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (_input, init) => {
+            const rawBody = typeof init?.body === 'string' ? init.body : '{}'
+            const parsed = JSON.parse(rawBody) as { reference?: string }
+            if (parsed.reference === 'ORD-IDEMP-02') {
+                return new Response(JSON.stringify({ code: 'idempotency_key_reused' }), {
+                    status: 422,
+                    headers: { 'Content-Type': 'application/json' },
+                })
             }
+            return new Response(JSON.stringify({ ok: true, idempotent_replay: true }), {
+                status: 200,
+                headers: { 'Content-Type': 'application/json' },
+            })
+        })
+        vi.stubGlobal('fetch', fetchMock)
+
+        const wrapper = mount(DemoSecurityPage, {
+            props: {
+                policyTable: makePolicyPayload(),
+                encoderMode: 'encrypted',
+                guardrailsConfig: sampleGuardrails,
+                hookTelemetry: sampleHookTelemetry,
+                transport: createMockTransport<TableRow<PolicyCells>>(),
+            },
+            global: {
+                plugins: [
+                    [VueQueryPlugin, { queryClient: createTestQueryClient() }],
+                    [TabulaPlugin, { themes: DEMO_THEME_PRESETS }],
+                ],
+            },
+        })
+        await flushPromises()
+
+        await wrapper.get('[data-testid="run-idempotency-test-btn"]').trigger('click')
+        await flushPromises()
+        expect(String(fetchMock.mock.calls[0]?.[0])).toBe('/demo/security/idempotency-test')
+        expect(wrapper.get('[data-testid="idempotency-panel"]').text()).toContain('Replay check HTTP 200')
+
+        await wrapper.get('[data-testid="test-idempotency-mismatch-btn"]').trigger('click')
+        await flushPromises()
+        expect(wrapper.get('[data-testid="idempotency-panel"]').text()).toContain(
+            'Mismatch blocked (HTTP 422: idempotency_key_reused)',
+        )
+
+        wrapper.unmount()
+    })
+})
+
+describe('Demo/RealtimeAndHooks.vue', () => {
+    beforeEach(() => {
+        window.history.replaceState({}, '', '/demo/realtime-and-hooks')
+        inertiaMocks.page.url = '/demo/realtime-and-hooks'
+    })
+
+    afterEach(() => {
+        vi.unstubAllGlobals()
+    })
+
+    it('renders auto_columns_orders with scoped slots, hook telemetry, observability feed refresh, and blueprints', async () => {
+        const initialEvent: DemoObservabilityEvent = {
+            id: 'evt-1',
+            event_type: 'TableQueryExecuted',
+            table_name: 'auto_columns_orders',
+            table_class: 'AutoColumnsOrdersTable',
+            actor: 'Manager User',
+            summary: 'Loaded 10 rows',
+            details: {},
+            occurred_at: '2026-11-15T12:00:00Z',
         }
+        const refreshedEvent: DemoObservabilityEvent = {
+            ...initialEvent,
+            id: 'evt-2',
+            event_type: 'TableActionExecuted',
+            summary: 'Bulk status transitioned',
+        }
+
+        const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
+            new Response(
+                JSON.stringify({
+                    events: [refreshedEvent, initialEvent],
+                    hookTelemetry: sampleHookTelemetry,
+                }),
+                { status: 200, headers: { 'Content-Type': 'application/json' } },
+            ),
+        )
+        vi.stubGlobal('fetch', fetchMock)
+
+        const writeTextMock = vi.fn().mockResolvedValue(undefined)
+        vi.stubGlobal('navigator', { clipboard: { writeText: writeTextMock } })
+
+        const wrapper = mount(DemoRealtimeAndHooksPage, {
+            props: {
+                autoColumnsTable: makeAutoColumnsPayload(),
+                hookTelemetry: sampleHookTelemetry,
+                recentEvents: [initialEvent],
+                autoColumnsTransport: createMockTransport<TableRow<AutoColumnsCells>>(),
+            },
+            global: {
+                plugins: [
+                    [VueQueryPlugin, { queryClient: createTestQueryClient() }],
+                    [TabulaPlugin, { themes: DEMO_THEME_PRESETS }],
+                ],
+            },
+        })
+        await flushPromises()
+
+        expect(wrapper.find('[data-tabula-table="auto_columns_orders"]').exists()).toBe(true)
+        expect(wrapper.find('[data-testid="slot-toolbar-actions"]').exists()).toBe(true)
+        expect(wrapper.find('[data-testid="slot-header-order-number"]').exists()).toBe(true)
+        expect(wrapper.get('[data-testid="hook-telemetry"]').text()).toContain('beforeQuery')
+        expect(wrapper.get('[data-testid="observability-feed"]').text()).toContain('Loaded 10 rows')
+
+        await wrapper.get('[data-testid="simulate-realtime-btn"]').trigger('click')
+        await vi.dynamicImportSettled()
+        await flushPromises()
+        expect(wrapper.find('[data-tabula-realtime-banner]').exists()).toBe(true)
+
+        await wrapper.get('[data-testid="refresh-observability-btn"]').trigger('click')
+        await flushPromises()
+        expect(String(fetchMock.mock.calls[0]?.[0])).toBe('/demo/realtime-and-hooks/observability')
+        expect(wrapper.get('[data-testid="observability-feed"]').text()).toContain('Bulk status transitioned')
+
+        const blueprintCards = wrapper.findAll('[data-testid="enterprise-blueprints-panel"] [data-blueprint-card]')
+        expect(blueprintCards).toHaveLength(3)
+        expect(wrapper.get('[data-testid="enterprise-blueprints-panel"]').text()).toContain('ScoutDataSource')
+
+        const copyBtn = wrapper
+            .findAll('[data-testid="enterprise-blueprints-panel"] button')
+            .find((b) => b.text().includes('Copy ScoutDataSource'))
+        expect(copyBtn).toBeDefined()
+        await copyBtn!.trigger('click')
+        expect(writeTextMock).toHaveBeenCalledTimes(1)
+
+        wrapper.unmount()
+    })
+})
+
+describe('Demo/CliReference.vue', () => {
+    it('filters Artisan commands and renders generator snippets', async () => {
+        const commands: DemoCliCommandRef[] = [
+            {
+                command: 'php artisan tabula:types',
+                signature: 'tabula:types {--check}',
+                category: 'TypeScript',
+                description: 'Generate strict TypeScript interfaces for tables.',
+            },
+            {
+                command: 'php artisan tabula:table',
+                signature: 'tabula:table {name}',
+                category: 'Scaffolding',
+                description: 'Scaffold a new AbstractTable class.',
+            },
+        ]
+        const examples: DemoGeneratorExample[] = [
+            {
+                title: 'Orders DataTable',
+                command: 'php artisan tabula:table OrdersTable --model=Order',
+                summary: 'Generates typed columns, filters, and search hooks.',
+                generated_snippet: 'class OrdersTable extends AbstractTable {}',
+            },
+        ]
+
+        const wrapper = mount(DemoCliReferencePage, {
+            props: {
+                cliCommands: commands,
+                generatorExamples: examples,
+            },
+            global: {
+                plugins: [
+                    [VueQueryPlugin, { queryClient: createTestQueryClient() }],
+                    [TabulaPlugin, { themes: DEMO_THEME_PRESETS }],
+                ],
+            },
+        })
+        await flushPromises()
+
+        expect(wrapper.findAll('[data-testid="cli-commands-panel"] tbody tr')).toHaveLength(2)
+        expect(wrapper.findAll('[data-testid="generator-examples-panel"] article')).toHaveLength(1)
+        expect(wrapper.get('[data-testid="generator-examples-panel"]').text()).toContain(
+            'class OrdersTable extends AbstractTable {}',
+        )
+
+        const searchInput = wrapper.get('input[aria-label="Filter Artisan commands"]')
+        await searchInput.setValue('tabula:types')
+        await nextTick()
+
+        const visibleRows = wrapper.findAll('[data-testid="cli-commands-panel"] tbody tr')
+        expect(visibleRows).toHaveLength(1)
+        expect(visibleRows[0]?.text()).toContain('tabula:types')
+
+        wrapper.unmount()
     })
 })

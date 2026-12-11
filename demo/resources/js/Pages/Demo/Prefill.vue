@@ -230,6 +230,12 @@ function getSwitcherButtonClasses(active: boolean): string {
             </p>
         </section>
 
+        <DataTable
+            :key="props.preset"
+            :initial="props.prefillTable"
+            :transport="props.transport"
+        />
+
         <section
             data-testid="prefill-status-strip"
             aria-label="Initial pre-fill hydration status"
@@ -380,11 +386,5 @@ function getSwitcherButtonClasses(active: boolean): string {
                 </div>
             </div>
         </section>
-
-        <DataTable
-            :key="props.preset"
-            :initial="props.prefillTable"
-            :transport="props.transport"
-        />
     </section>
 </template>

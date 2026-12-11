@@ -68,16 +68,17 @@ final class AiAssistantDemoTest extends TestCase
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Demo/AiAssistant', shouldExist: $shouldExist)
-                ->has('demoNav', 23)
-                ->where('demoNav.17', [
+                ->has('demoNav', 43)
+                ->where('demoNav.37', [
                     'key' => 'ai-assistant',
+                    'group' => 'automation-ai',
                     'label' => 'AI Assistant',
                     'href' => '/demo/ai-assistant',
-                    'milestone' => 'AI',
-                    'description' => 'NL Query, Executive Summary, Import Assist & Command Palette',
-                    'status' => 'live',
+                    'description' => 'NL query bar, executive summary & AI command palette',
                     'active' => true,
                 ])
+                ->missing('aiObservabilitySummary')
+                ->missing('aiCapabilityConfig')
                 ->where('aiAssistantTable.schema.name', 'ai_assistant_showcase')
                 ->where('aiAssistantTable.schema.inertia_prop', 'aiAssistantTable')
                 ->where('aiAssistantTable.schema.command_palette', true)
@@ -1174,10 +1175,22 @@ final class AiAssistantDemoTest extends TestCase
         $fake = Tabula::fakeAi();
         Tabula::extendAiDriver('gemini', static fn (): TableAiDriver => $fake);
 
-        // Guest: observability summary & grounding schema exposed; compound proposals gated to signed-in users
-        $this->get('/demo/ai-assistant')
+        // Guest: observability summary & capability schema live on /demo/ai-observability; compound proposals gated on /demo/ai-assistant
+        $obsShouldExist = is_file(resource_path('js/Pages/Demo/AiObservability.vue'));
+        $this->get('/demo/ai-observability')
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/AiObservability', shouldExist: $obsShouldExist)
+                ->has('demoNav', 43)
+                ->where('demoNav.38', [
+                    'key' => 'ai-observability',
+                    'group' => 'automation-ai',
+                    'label' => 'AI Budgets & Capabilities',
+                    'href' => '/demo/ai-observability',
+                    'description' => 'Per-user/tenant token quotas, golden evals & capability schema',
+                    'active' => true,
+                ])
+                ->where('aiTokenUsageSummary.tenant_scope', 'demo-public')
                 ->where('aiObservabilitySummary.telemetry_enabled', true)
                 ->where('aiObservabilitySummary.feedback_enabled', true)
                 ->where('aiObservabilitySummary.eval_command', 'php artisan tabula:ai-eval')
@@ -1189,6 +1202,17 @@ final class AiAssistantDemoTest extends TestCase
                     'what_if_simulation' => 'reasoning',
                     'outlier_investigation' => 'reasoning',
                 ])
+                ->where('aiCapabilityConfig.ai.query', true)
+                ->where('aiCapabilityConfig.ai.summarize', true)
+                ->where('aiCapabilityConfig.capabilities.ai_query', true),
+            );
+
+        $this->get('/demo/ai-assistant')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/AiAssistant', shouldExist: is_file(resource_path('js/Pages/Demo/AiAssistant.vue')))
+                ->missing('aiObservabilitySummary')
+                ->missing('aiCapabilityConfig')
                 ->where('aiAssistantTable.schema.ai.unit_grounding', true)
                 ->where('aiAssistantTable.schema.ai.value_hints', true)
                 ->where('aiAssistantTable.schema.ai.clarification_chips', true)

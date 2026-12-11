@@ -434,19 +434,19 @@ class DemoShowcaseSeederTest extends TestCase
         $this->assertSame(2, DB::table('tabula_table_alerts')->count());
         $this->assertSame(4, DB::table('tabula_alert_runs')->count());
         $this->assertSame(3, DB::table('tabula_custom_fields')->count());
-        $this->assertSame(2, DB::table('tabula_formula_columns')->where('table_name', 'automation_schema_orders')->count());
+        $this->assertSame(2, DB::table('tabula_formula_columns')->where('table_name', 'dynamic_schema_orders')->count());
         $this->assertSame(2, DB::table('tabula_formula_columns')->where('table_name', 'ai_assistant_showcase')->count());
         $this->assertSame(4, DB::table('tabula_ai_prompt_templates')->count());
         $this->assertSame(4, DB::table('tabula_ai_token_usage')->count());
 
         // FEAT-36..48 DemoAuditAnalyticsSeeder exact counts & invariants
-        $this->assertSame(6, DB::table('tabula_change_history')->where('table_name', 'audit_collab_orders')->count());
-        $this->assertSame(2, DB::table('tabula_frozen_snapshots')->where('table_name', 'audit_collab_orders')->count());
-        $this->assertSame(3, DB::table('tabula_pii_reveal_audits')->where('table_name', 'audit_collab_orders')->count());
-        $this->assertSame(5, DB::table('tabula_comments')->where('table_name', 'audit_collab_orders')->count());
-        $this->assertSame(2, DB::table('tabula_comment_mentions')->where('table_name', 'audit_collab_orders')->count());
-        $this->assertSame(2, DB::table('tabula_comment_reads')->where('table_name', 'audit_collab_orders')->count());
-        $this->assertSame(2, DB::table('tabula_import_mapping_profiles')->where('table_name', 'analytics_ingestion_orders')->count());
+        $this->assertSame(6, DB::table('tabula_change_history')->where('table_name', 'audit_orders')->count());
+        $this->assertSame(2, DB::table('tabula_frozen_snapshots')->where('table_name', 'audit_orders')->count());
+        $this->assertSame(3, DB::table('tabula_pii_reveal_audits')->where('table_name', 'audit_orders')->count());
+        $this->assertSame(5, DB::table('tabula_comments')->where('table_name', 'collaboration_orders')->count());
+        $this->assertSame(2, DB::table('tabula_comment_mentions')->where('table_name', 'collaboration_orders')->count());
+        $this->assertSame(2, DB::table('tabula_comment_reads')->where('table_name', 'collaboration_orders')->count());
+        $this->assertSame(2, DB::table('tabula_import_mapping_profiles')->where('table_name', 'import_export_orders')->count());
 
         $docOrders = Order::query()->whereNotNull('documents')->get();
         $this->assertSame(6, $docOrders->count());

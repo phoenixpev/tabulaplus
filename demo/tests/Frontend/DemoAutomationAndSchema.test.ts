@@ -1,6 +1,6 @@
 import { QueryClient, VueQueryPlugin } from '@tanstack/vue-query'
 import { flushPromises, mount } from '@vue/test-utils'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent } from 'vue'
 import { TabulaPlugin, type TableInitialPayload, type TableRow } from '@tabula'
 import {
@@ -9,28 +9,33 @@ import {
     createTablePayload,
     createTableRow,
 } from '@tabula/testing'
-import DemoAutomationAndSchemaPage from '@/Pages/Demo/AutomationAndSchema.vue'
-import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
+import DemoAutomationPage from '@/Pages/Demo/Automation.vue'
+import DemoDynamicSchemaPage from '@/Pages/Demo/DynamicSchema.vue'
 import {
     DEMO_THEME_PRESETS,
-    type DemoAutomationAndSchemaSummary,
+    type DemoAutomationSummary,
+    type DemoDynamicSchemaSummary,
     type DemoPersonaRole,
     type DemoSharedPageProps,
     type TabulaCellRecord,
 } from '@/types/demo'
-import type { AutomationAndSchemaOrdersTableCells } from '@/types/tabula'
+import type {
+    AutomationOrdersTableCells,
+    DynamicSchemaOrdersTableCells,
+} from '@/types/tabula'
 
-type AutomationCells = TabulaCellRecord<AutomationAndSchemaOrdersTableCells>
+type AutomationCells = TabulaCellRecord<AutomationOrdersTableCells>
+type DynamicSchemaCells = TabulaCellRecord<DynamicSchemaOrdersTableCells>
 
 const inertiaMocks = vi.hoisted(() => ({
     page: {
-        url: '/demo/automation-and-schema',
+        url: '/demo/automation',
         props: {
             appName: 'Tabula Showcase',
             demoPersona: {
-                role: 'admin' as DemoPersonaRole,
-                name: 'Admin User',
-                email: 'admin@tabula.test',
+                role: 'manager' as DemoPersonaRole,
+                name: 'Manager User',
+                email: 'manager@tabula.test',
             },
         } as DemoSharedPageProps,
     },
@@ -68,346 +73,302 @@ function createTestQueryClient(): QueryClient {
     })
 }
 
-const SAMPLE_SUMMARY: DemoAutomationAndSchemaSummary = {
-    custom_fields: [
-        {
-            id: 'cf-1',
-            key: 'po_reference',
-            label: 'PO Reference',
-            type: 'text',
-            storage_mode: 'json',
-            storage_target: 'metadata',
-            filterable: true,
-            editable: true,
-        },
-    ],
-    formula_columns: [
-        {
-            id: 'fc-1',
-            key: 'avg_item_value',
-            label: 'Avg Item Value',
-            expression: 'ROUND((amount_cents / MAX(items_count, 1)) / 100, 2)',
-            format: 'money',
-            sql_sortable: true,
-        },
-    ],
-    scheduled_exports_count: 2,
-    alerts_count: 2,
-    recent_alert_runs: [
-        {
-            id: 'ar-1',
-            alert_name: 'High Pending Backlog Alert',
-            metric_key: 'row_count',
-            outcome: 'triggered',
-            value: 64,
-            evaluated_at: '2026-12-06T12:00:00Z',
-        },
-    ],
-}
-
-function makePayload(): TableInitialPayload<AutomationCells> {
+function makeAutomationPayload(): TableInitialPayload<AutomationCells> {
     return createTablePayload<AutomationCells>({
         schema: {
-            name: 'automation_schema_orders',
-            inertia_prop: 'automationAndSchemaTable',
+            name: 'automation_orders',
+            inertia_prop: 'automationTable',
+            url_param_prefix: 'auto',
             transport: 'tanstack-query',
             pagination_mode: 'offset',
             per_page_options: [10, 25],
             default_per_page: 10,
-            capabilities: {
-                exports: true,
-                saved_views: true,
-                scheduled_reports: true,
-                table_alerts: true,
-                conditional_formatting: true,
-                formula_columns_manage: true,
-            },
-            scheduled_reports: {
-                presets: ['daily', 'weekly'],
-                allow_custom_time: true,
-                allow_column_selection: true,
-                allow_team_recipients: true,
-                allow_run_now: true,
-                allowed_recipient_domains: ['tabula.test'],
-                max_per_user: 10,
-                max_recipients: 5,
-                min_interval_minutes: 60,
-                formats: [{ key: 'csv', label: 'CSV' }],
-                channels: [{ key: 'mail', label: 'Email', target_mode: 'emails' }],
-                default_timezone: 'UTC',
-            },
-            alerts: {
-                metrics: [{ key: 'row_count', label: 'Active Orders', aggregate: 'count', column: null }],
-                operators: ['gt', 'gte', 'lt'],
-                presets: ['hourly', 'daily'],
-                allow_delta_conditions: true,
-                allow_recovery_notification: true,
-                allow_team_recipients: true,
-                allowed_recipient_domains: ['tabula.test'],
-                default_cooldown_minutes: 60,
-                min_cooldown_minutes: 15,
-                max_per_user: 10,
-                max_recipients: 5,
-                min_interval_minutes: 60,
-                channels: [{ key: 'notification', label: 'In-App', target_mode: 'self_only' }],
-                default_timezone: 'UTC',
-            },
-            conditional_formatting: {
-                can_manage: true,
-                max_rules: 20,
-                max_condition_depth: 2,
-                max_predicates_per_rule: 5,
-                max_in_values: 10,
-                precedence: 'user_wins',
-                merge_strategy: 'merge',
-                allow_row_scope: true,
-                allow_cell_scope: true,
-                allow_column_comparison: true,
-                allow_curated_palette: true,
-                allow_export_styling: true,
-                fields: [],
-            },
         },
         columns: [
             createColumnSchema({ key: 'order_number', label: 'Order #', sortable: true }),
             createColumnSchema({ key: 'customer_name', label: 'Customer', sortable: true }),
+            createColumnSchema({ key: 'status', label: 'Status', sortable: true }),
             createColumnSchema({ key: 'amount_cents', label: 'Amount', sortable: true }),
-            createColumnSchema({ key: 'avg_item_value', label: 'Avg Item Value', sortable: true }),
         ],
         data: [
             createTableRow<AutomationCells>({
-                _key: 'auto-1',
+                _key: '1',
                 cells: {
-                    order_number: 'ORD-2026-0001',
+                    order_number: 'ORD-8001',
                     customer_name: 'Ada Lovelace',
-                    team_name: 'Core Platform',
-                    status: 'pending',
-                    category: 'software',
+                    team_name: 'Core',
+                    status: 'processing',
+                    category: 'electronics',
                     currency: 'USD',
-                    amount_cents: 120000,
-                    items_count: 3,
-                    ordered_at: '2026-12-01T10:00:00Z',
-                    avg_item_value: '$400.00',
-                    priority_score: '120.0',
+                    amount_cents: 52000,
+                    items_count: 4,
+                    ordered_at: '2026-11-12T09:00:00Z',
                 },
+                meta: {},
             }),
         ],
+        state: { page: 1, per_page: 10 },
+        meta: {
+            mode: 'offset',
+            current_page: 1,
+            per_page: 10,
+            total: 1,
+            last_page: 1,
+            from: 1,
+            to: 1,
+            has_more: false,
+            has_previous: false,
+        },
         endpoints: {
-            page: '/demo/automation-and-schema',
-            get: '/demo/automation-and-schema/data',
-            set: '/demo/automation-and-schema/set',
-            action: '/demo/automation-and-schema/action',
-            export: '/demo/automation-and-schema/export',
+            page: '/demo/automation',
+            get: '/demo/automation/data',
+            set: null,
+            action: null,
         },
     })
 }
 
-describe('Demo/AutomationAndSchema.vue', () => {
+function makeDynamicSchemaPayload(): TableInitialPayload<DynamicSchemaCells> {
+    return createTablePayload<DynamicSchemaCells>({
+        schema: {
+            name: 'dynamic_schema_orders',
+            inertia_prop: 'dynamicSchemaTable',
+            url_param_prefix: 'dyn_schema',
+            transport: 'tanstack-query',
+            pagination_mode: 'offset',
+            per_page_options: [10, 25],
+            default_per_page: 10,
+        },
+        columns: [
+            createColumnSchema({ key: 'order_number', label: 'Order #', sortable: true }),
+            createColumnSchema({ key: 'customer_name', label: 'Customer', sortable: true }),
+            createColumnSchema({ key: 'status', label: 'Status', sortable: true }),
+            createColumnSchema({ key: 'amount_cents', label: 'Amount', sortable: true }),
+        ],
+        data: [
+            createTableRow<DynamicSchemaCells>({
+                _key: '2',
+                cells: {
+                    order_number: 'ORD-8102',
+                    customer_name: 'Grace Hopper',
+                    team_name: 'Ops',
+                    status: 'completed',
+                    category: 'hardware',
+                    currency: 'USD',
+                    amount_cents: 34000,
+                    items_count: 2,
+                    ordered_at: '2026-11-13T09:00:00Z',
+                },
+                meta: {},
+            }),
+        ],
+        state: { page: 1, per_page: 10 },
+        meta: {
+            mode: 'offset',
+            current_page: 1,
+            per_page: 10,
+            total: 1,
+            last_page: 1,
+            from: 1,
+            to: 1,
+            has_more: false,
+            has_previous: false,
+        },
+        endpoints: {
+            page: '/demo/dynamic-schema',
+            get: '/demo/dynamic-schema/data',
+            set: null,
+            action: null,
+        },
+    })
+}
+
+describe('Demo/Automation.vue', () => {
     beforeEach(() => {
-        window.history.replaceState({}, '', '/demo/automation-and-schema')
-        inertiaMocks.reload.mockReset()
-        inertiaMocks.reload.mockImplementation((options?: { onFinish?: () => void }) => {
-            options?.onFinish?.()
-        })
-    })
-
-    afterEach(() => {
-        document.body.innerHTML = ''
-    })
-
-    it('renders checklist, custom fields, formulas, alert runs, toolbar automation buttons, and reloads schemaSummary', async () => {
-        const queryClient = createTestQueryClient()
-        const wrapper = mount(DemoAutomationAndSchemaPage, {
-            props: {
-                automationAndSchemaTable: makePayload(),
-                schemaSummary: SAMPLE_SUMMARY,
-                transport: createMockTransport<TableRow<AutomationCells>>(),
-            },
-            global: {
-                plugins: [
-                    [VueQueryPlugin, { queryClient }],
-                    [TabulaPlugin, { themes: DEMO_THEME_PRESETS }],
-                ],
-            },
-        })
-
-        await flushPromises()
-
-        try {
-            const checklist = wrapper.get('[data-testid="demo-feature-checklist"]')
-            await checklist.get('[data-testid="demo-feature-checklist-toggle"]').trigger('click')
-            for (const group of DEMO_PAGE_FEATURES.automationAndSchema) {
-                expect(checklist.text()).toContain(group.category)
-            }
-
-            expect(wrapper.get('[data-testid="scheduled-exports-count"]').text()).toBe('2')
-            expect(wrapper.get('[data-testid="alerts-count"]').text()).toBe('2')
-            expect(wrapper.get('[data-testid="custom-fields-panel"]').text()).toContain('po_reference')
-            expect(wrapper.get('[data-testid="formula-columns-panel"]').text()).toContain('avg_item_value')
-            expect(wrapper.get('[data-testid="alert-runs-panel"]').text()).toContain('High Pending Backlog Alert')
-
-            expect(wrapper.find('[data-tabula-table="automation_schema_orders"]').exists()).toBe(true)
-            expect(wrapper.find('[data-tabula-schedule-btn]').exists()).toBe(true)
-            expect(wrapper.find('[data-tabula-alerts-btn]').exists()).toBe(true)
-            expect(wrapper.find('[data-tabula-formatting-trigger]').exists()).toBe(true)
-
-            await wrapper.get('[data-testid="refresh-schema-summary-btn"]').trigger('click')
-            expect(inertiaMocks.reload).toHaveBeenCalledWith(
-                expect.objectContaining({
-                    only: ['schemaSummary'],
-                }),
-            )
-        } finally {
-            wrapper.unmount()
-        }
-    })
-
-    it('renders Guest and Viewer persona guidance and falls back safely when schemaSummary is omitted', async () => {
+        window.history.replaceState({}, '', '/demo/automation')
+        inertiaMocks.page.url = '/demo/automation'
         inertiaMocks.page.props.demoPersona = {
-            role: 'guest',
-            name: 'Guest User',
-            email: null,
+            role: 'manager',
+            name: 'Manager User',
+            email: 'manager@tabula.test',
+        }
+        inertiaMocks.reload.mockReset()
+    })
+
+    it('renders automation_orders, persona banner, alert runs, and refreshes automationSummary', async () => {
+        const automationSummary: DemoAutomationSummary = {
+            scheduled_exports_count: 2,
+            alerts_count: 3,
+            recent_alert_runs: [
+                {
+                    id: 'run-1',
+                    alert_name: 'High Pending Value',
+                    metric_key: 'sum(amount_cents)',
+                    outcome: 'triggered',
+                    value: 950000,
+                    evaluated_at: '2026-11-15T08:00:00Z',
+                },
+            ],
         }
 
-        const guestClient = createTestQueryClient()
-        const guestWrapper = mount(DemoAutomationAndSchemaPage, {
+        const wrapper = mount(DemoAutomationPage, {
             props: {
-                automationAndSchemaTable: makePayload(),
+                automationTable: makeAutomationPayload(),
+                automationSummary,
                 transport: createMockTransport<TableRow<AutomationCells>>(),
             },
             global: {
                 plugins: [
-                    [VueQueryPlugin, { queryClient: guestClient }],
+                    [VueQueryPlugin, { queryClient: createTestQueryClient() }],
                     [TabulaPlugin, { themes: DEMO_THEME_PRESETS }],
                 ],
             },
         })
         await flushPromises()
 
-        try {
-            expect(guestWrapper.get('[data-testid="automation-persona-banner"]').text()).toContain(
-                'Guest: read-only view.',
-            )
-            expect(guestWrapper.get('[data-testid="scheduled-exports-count"]').text()).toBe('0')
-            expect(guestWrapper.get('[data-testid="alerts-count"]').text()).toBe('0')
-            expect(guestWrapper.get('[data-testid="custom-fields-panel"]').text()).toContain(
-                'No custom fields configured.',
-            )
-            expect(guestWrapper.get('[data-testid="formula-columns-panel"]').text()).toContain(
-                'No formula columns configured.',
-            )
-            expect(guestWrapper.get('[data-testid="alert-runs-panel"]').text()).toContain(
-                'No alert evaluations recorded yet.',
-            )
-        } finally {
-            guestWrapper.unmount()
-        }
+        expect(wrapper.find('[data-tabula-table="automation_orders"]').exists()).toBe(true)
+        expect(wrapper.get('[data-testid="automation-persona-banner"]').text()).toContain(
+            'Schedule & Alert Creation Enabled',
+        )
+        expect(wrapper.get('[data-testid="scheduled-exports-count"]').text()).toContain('2')
+        expect(wrapper.get('[data-testid="alerts-count"]').text()).toContain('3')
+        expect(wrapper.get('[data-testid="alert-runs-panel"]').text()).toContain('High Pending Value')
 
+        await wrapper.get('[data-testid="refresh-automation-summary-btn"]').trigger('click')
+        expect(inertiaMocks.reload).toHaveBeenCalledWith(
+            expect.objectContaining({
+                only: ['automationSummary'],
+            }),
+        )
+
+        wrapper.unmount()
+    })
+
+    it('shows read-only persona scope and empty alert runs notice when viewer active', async () => {
         inertiaMocks.page.props.demoPersona = {
             role: 'viewer',
             name: 'Viewer User',
             email: 'viewer@tabula.test',
         }
-        const viewerClient = createTestQueryClient()
-        const viewerWrapper = mount(DemoAutomationAndSchemaPage, {
+
+        const wrapper = mount(DemoAutomationPage, {
             props: {
-                automationAndSchemaTable: makePayload(),
-                schemaSummary: SAMPLE_SUMMARY,
+                automationTable: makeAutomationPayload(),
+                automationSummary: {
+                    scheduled_exports_count: 0,
+                    alerts_count: 0,
+                    recent_alert_runs: [],
+                },
                 transport: createMockTransport<TableRow<AutomationCells>>(),
             },
             global: {
                 plugins: [
-                    [VueQueryPlugin, { queryClient: viewerClient }],
+                    [VueQueryPlugin, { queryClient: createTestQueryClient() }],
                     [TabulaPlugin, { themes: DEMO_THEME_PRESETS }],
                 ],
             },
         })
         await flushPromises()
 
-        try {
-            expect(viewerWrapper.get('[data-testid="automation-persona-banner"]').text()).toContain(
-                'Viewer: create self-service schedules & alerts',
-            )
-        } finally {
-            viewerWrapper.unmount()
-        }
+        expect(wrapper.get('[data-testid="automation-persona-banner"]').text()).toContain(
+            'Read-Only Preview',
+        )
+        expect(wrapper.get('[data-testid="alert-runs-panel"]').text()).toContain(
+            'No alert runs recorded yet.',
+        )
+
+        wrapper.unmount()
+    })
+})
+
+describe('Demo/DynamicSchema.vue', () => {
+    beforeEach(() => {
+        window.history.replaceState({}, '', '/demo/dynamic-schema')
+        inertiaMocks.page.url = '/demo/dynamic-schema'
+        inertiaMocks.reload.mockReset()
     })
 
-    it('guards against double-click refresh while reloading and styles all alert outcomes including null values', async () => {
-        let capturedFinish: (() => void) | undefined
-        inertiaMocks.reload.mockImplementation((options?: { onFinish?: () => void }) => {
-            capturedFinish = options?.onFinish
-        })
-
-        const edgeSummary: DemoAutomationAndSchemaSummary = {
-            ...SAMPLE_SUMMARY,
-            recent_alert_runs: [
+    it('renders dynamic_schema_orders, custom fields, formula columns, and refreshes dynamicSchemaSummary', async () => {
+        const dynamicSchemaSummary: DemoDynamicSchemaSummary = {
+            custom_fields: [
                 {
-                    id: 'ar-ok',
-                    alert_name: 'Healthy Queue Alert',
-                    metric_key: 'row_count',
-                    outcome: 'ok',
-                    value: 12,
-                    evaluated_at: '2026-12-06T12:00:00Z',
+                    id: 'cf-1',
+                    key: 'erp_cost_center',
+                    label: 'Cost Center',
+                    type: 'string',
+                    storage_mode: 'json',
+                    storage_target: 'meta->erp_cost_center',
+                    filterable: true,
+                    editable: true,
                 },
+            ],
+            formula_columns: [
                 {
-                    id: 'ar-fail',
-                    alert_name: 'Broken Threshold Alert',
-                    metric_key: 'sum_amount',
-                    outcome: 'failed',
-                    value: null,
-                    evaluated_at: '2026-12-06T12:05:00Z',
-                },
-                {
-                    id: 'ar-paused',
-                    alert_name: 'Paused Unauthorized Alert',
-                    metric_key: 'row_count',
-                    outcome: 'paused_unauthorized',
-                    value: 0,
-                    evaluated_at: '2026-12-06T12:10:00Z',
+                    id: 'fc-1',
+                    key: 'unit_average_cents',
+                    label: 'Unit Average',
+                    expression: 'amount_cents / items_count',
+                    format: 'money',
+                    sql_sortable: true,
                 },
             ],
         }
 
-        const queryClient = createTestQueryClient()
-        const wrapper = mount(DemoAutomationAndSchemaPage, {
+        const wrapper = mount(DemoDynamicSchemaPage, {
             props: {
-                automationAndSchemaTable: makePayload(),
-                schemaSummary: edgeSummary,
-                transport: createMockTransport<TableRow<AutomationCells>>(),
+                dynamicSchemaTable: makeDynamicSchemaPayload(),
+                dynamicSchemaSummary,
+                transport: createMockTransport<TableRow<DynamicSchemaCells>>(),
             },
             global: {
                 plugins: [
-                    [VueQueryPlugin, { queryClient }],
+                    [VueQueryPlugin, { queryClient: createTestQueryClient() }],
                     [TabulaPlugin, { themes: DEMO_THEME_PRESETS }],
                 ],
             },
         })
         await flushPromises()
 
-        try {
-            const refreshBtn = wrapper.get('[data-testid="refresh-schema-summary-btn"]')
-            await refreshBtn.trigger('click')
-            expect(refreshBtn.attributes('disabled')).toBeDefined()
-            expect(refreshBtn.text()).toContain('Refreshing')
+        expect(wrapper.find('[data-tabula-table="dynamic_schema_orders"]').exists()).toBe(true)
+        expect(wrapper.get('[data-testid="custom-fields-panel"]').text()).toContain('Cost Center')
+        expect(wrapper.get('[data-testid="formula-columns-panel"]').text()).toContain('Unit Average')
 
-            // Duplicate click while in-flight is ignored
-            await refreshBtn.trigger('click')
-            expect(inertiaMocks.reload).toHaveBeenCalledTimes(1)
+        await wrapper.get('[data-testid="refresh-dynamic-schema-btn"]').trigger('click')
+        expect(inertiaMocks.reload).toHaveBeenCalledWith(
+            expect.objectContaining({
+                only: ['dynamicSchemaSummary'],
+            }),
+        )
 
-            capturedFinish?.()
-            await flushPromises()
-            expect(refreshBtn.attributes('disabled')).toBeUndefined()
-            expect(refreshBtn.text()).toContain('Refresh Summary')
+        wrapper.unmount()
+    })
 
-            const runsPanel = wrapper.get('[data-testid="alert-runs-panel"]')
-            const runsHtml = runsPanel.html()
-            expect(runsHtml).toContain('bg-emerald-50')
-            expect(runsHtml).toContain('bg-rose-50')
-            expect(runsPanel.text()).toContain('Broken Threshold Alert')
-            expect(runsPanel.text()).not.toContain('sum_amount · Value:')
-        } finally {
-            wrapper.unmount()
-        }
+    it('renders empty state notices when no custom fields or formula columns are defined', async () => {
+        const wrapper = mount(DemoDynamicSchemaPage, {
+            props: {
+                dynamicSchemaTable: makeDynamicSchemaPayload(),
+                dynamicSchemaSummary: {
+                    custom_fields: [],
+                    formula_columns: [],
+                },
+                transport: createMockTransport<TableRow<DynamicSchemaCells>>(),
+            },
+            global: {
+                plugins: [
+                    [VueQueryPlugin, { queryClient: createTestQueryClient() }],
+                    [TabulaPlugin, { themes: DEMO_THEME_PRESETS }],
+                ],
+            },
+        })
+        await flushPromises()
+
+        expect(wrapper.get('[data-testid="custom-fields-panel"]').text()).toContain(
+            'No custom fields defined yet.',
+        )
+        expect(wrapper.get('[data-testid="formula-columns-panel"]').text()).toContain(
+            'No formula columns defined yet.',
+        )
+
+        wrapper.unmount()
     })
 })

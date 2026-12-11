@@ -31,32 +31,42 @@ final class DemoAnalyticsAndIngestionShowcaseTest extends TestCase
         $this->seed(DemoShowcaseSeeder::class);
         Model::preventLazyLoading(true);
 
-        $shouldExist = is_file(resource_path('js/Pages/Demo/AnalyticsAndIngestion.vue'));
+        $shouldExist = is_file(resource_path('js/Pages/Demo/Analytics.vue'));
+        $importExportShouldExist = is_file(resource_path('js/Pages/Demo/ImportExport.vue'));
 
-        $this->get('/demo/analytics-and-ingestion')
+        $this->get('/demo/analytics')
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
-                ->component('Demo/AnalyticsAndIngestion', shouldExist: $shouldExist)
-                ->has('demoNav', 23)
-                ->where('demoNav.22', [
-                    'key' => 'analytics-and-ingestion',
-                    'label' => 'Analytics & Ingestion',
-                    'href' => '/demo/analytics-and-ingestion',
-                    'milestone' => 'DATA',
-                    'description' => 'Inline Attachments, Period Comparison Sparklines, Mapping Profiles & Ingestion',
-                    'status' => 'live',
+                ->component('Demo/Analytics', shouldExist: $shouldExist)
+                ->has('demoNav', 43)
+                ->where('demoNav.36', [
+                    'key' => 'analytics',
+                    'group' => 'automation-ai',
+                    'label' => 'Attachments & Period Analytics',
+                    'href' => '/demo/analytics',
+                    'description' => 'Inline JSON file attachments & period-over-period sparklines',
                     'active' => true,
                 ])
-                ->where('analyticsIngestionTable.schema.name', 'analytics_ingestion_orders')
-                ->where('analyticsIngestionTable.schema.inertia_prop', 'analyticsIngestionTable')
-                ->where('analyticsIngestionTable.schema.url_param_prefix', 'analytics_ingest')
-                ->where('analyticsIngestionTable.schema.period_comparison.enabled', true)
-                ->where('analyticsIngestionTable.schema.period_comparison.sparkline_buckets', 7)
+                ->where('analyticsTable.schema.name', 'analytics_orders')
+                ->where('analyticsTable.schema.inertia_prop', 'analyticsTable')
+                ->where('analyticsTable.schema.url_param_prefix', 'analytics')
+                ->where('analyticsTable.schema.period_comparison.enabled', true)
+                ->where('analyticsTable.schema.period_comparison.sparkline_buckets', 7)
                 ->where('analyticsSummary.seeded_documents_orders_count', 6)
-                ->where('analyticsSummary.seeded_documents_files_count', 8)
-                ->has('analyticsSummary.mapping_profiles', 2)
-                ->where('analyticsSummary.ingestion_pipeline.pipeline_key', 'analytics_orders_erp_dropin')
-                ->where('analyticsSummary.ingestion_pipeline.driver', 'filesystem'),
+                ->where('analyticsSummary.seeded_documents_files_count', 8),
+            );
+
+        $this->get('/demo/import-export')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/ImportExport', shouldExist: $importExportShouldExist)
+                ->where('demoNav.19.key', 'import-export')
+                ->where('demoNav.19.active', true)
+                ->where('importExportTable.schema.name', 'import_export_orders')
+                ->where('importExportTable.schema.inertia_prop', 'importExportTable')
+                ->has('importSummary.mapping_profiles', 2)
+                ->where('importSummary.ingestion_pipeline.pipeline_key', 'analytics_orders_erp_dropin')
+                ->where('importSummary.ingestion_pipeline.driver', 'filesystem'),
             );
     }
 
@@ -81,7 +91,7 @@ final class DemoAnalyticsAndIngestionShowcaseTest extends TestCase
 
         $listRes = $this->withCredentials()
             ->withCookie($sessionCookieName, $sessionId)
-            ->getJson('/demo/analytics-and-ingestion/attachments/'.urlencode($guestKey).'/documents')
+            ->getJson('/demo/analytics/attachments/'.urlencode($guestKey).'/documents')
             ->assertOk()
             ->assertJsonCount(2, 'items');
 
@@ -103,25 +113,25 @@ final class DemoAnalyticsAndIngestionShowcaseTest extends TestCase
         // Guest & Viewer are forbidden from uploading or deleting attachments
         $file = UploadedFile::fake()->createWithContent('manifest.txt', 'Sample upload content');
 
-        $this->post('/demo/analytics-and-ingestion/attachments/'.urlencode($guestKey).'/documents', [
+        $this->post('/demo/analytics/attachments/'.urlencode($guestKey).'/documents', [
             'files' => [$file],
         ])->assertForbidden()
             ->assertJsonPath('message', 'Sign in required: guests do not have permission to upload attachments.');
 
         $this->actingAs($viewer)
-            ->post('/demo/analytics-and-ingestion/attachments/'.urlencode($viewerKey).'/documents', [
+            ->post('/demo/analytics/attachments/'.urlencode($viewerKey).'/documents', [
                 'files' => [$file],
             ])->assertForbidden()
             ->assertJsonPath('message', 'You do not have permission to upload attachments.');
 
         $this->actingAs($viewer)
-            ->deleteJson('/demo/analytics-and-ingestion/attachments/'.urlencode($viewerKey).'/documents/'.urlencode($attachmentId))
+            ->deleteJson('/demo/analytics/attachments/'.urlencode($viewerKey).'/documents/'.urlencode($attachmentId))
             ->assertForbidden()
             ->assertJsonPath('message', 'You do not have permission to delete attachments.');
 
         // Manager can upload & delete attachments persisted in orders.documents JSON column
         $uploadRes = $this->actingAs($manager)
-            ->post('/demo/analytics-and-ingestion/attachments/'.urlencode($managerKey).'/documents', [
+            ->post('/demo/analytics/attachments/'.urlencode($managerKey).'/documents', [
                 'files' => [$file],
             ])
             ->assertStatus(201);
@@ -131,7 +141,7 @@ final class DemoAnalyticsAndIngestionShowcaseTest extends TestCase
         $this->assertCount(3, $firstOrder->fresh()?->documents ?? []);
 
         $this->actingAs($manager)
-            ->deleteJson('/demo/analytics-and-ingestion/attachments/'.urlencode($managerKey).'/documents/'.urlencode($uploadedId))
+            ->deleteJson('/demo/analytics/attachments/'.urlencode($managerKey).'/documents/'.urlencode($uploadedId))
             ->assertOk();
 
         $this->assertCount(2, $firstOrder->fresh()?->documents ?? []);
@@ -143,7 +153,7 @@ final class DemoAnalyticsAndIngestionShowcaseTest extends TestCase
         Model::preventLazyLoading(true);
 
         $query = http_build_query([
-            'analytics_ingest' => [
+            'analytics' => [
                 'compare' => 'mom',
                 'group_by' => 'status',
                 'filters' => [
@@ -156,7 +166,7 @@ final class DemoAnalyticsAndIngestionShowcaseTest extends TestCase
             'include' => ['summaries', 'groups'],
         ]);
 
-        $res = $this->getJson('/demo/analytics-and-ingestion/data?'.$query)
+        $res = $this->getJson('/demo/analytics/data?'.$query)
             ->assertOk()
             ->assertJsonPath('meta.comparison.active', true)
             ->assertJsonPath('meta.comparison.mode', 'mom')
@@ -184,17 +194,17 @@ final class DemoAnalyticsAndIngestionShowcaseTest extends TestCase
         $manager = User::query()->where('email', 'manager@tabula.test')->firstOrFail();
 
         // Guest & Viewer cannot list or mutate import profiles (requires ImportConfig::authorize); Manager can list preset + team + personal profiles and CRUD personal profiles
-        $this->getJson('/demo/analytics-and-ingestion/import/profiles')
+        $this->getJson('/demo/import-export/import/profiles')
             ->assertForbidden()
             ->assertJsonPath('message', 'Sign in required: guests do not have permission to view import mapping profiles.');
 
         $this->actingAs($viewer)
-            ->getJson('/demo/analytics-and-ingestion/import/profiles')
+            ->getJson('/demo/import-export/import/profiles')
             ->assertForbidden()
             ->assertJsonPath('message', 'You do not have permission to view import mapping profiles.');
 
         $managerProfiles = $this->actingAs($manager)
-            ->getJson('/demo/analytics-and-ingestion/import/profiles')
+            ->getJson('/demo/import-export/import/profiles')
             ->assertOk();
 
         $profileIds = array_column($managerProfiles->json('profiles') ?? [], 'id');
@@ -203,7 +213,7 @@ final class DemoAnalyticsAndIngestionShowcaseTest extends TestCase
         $this->assertContains('01J0000000PRFMAP0000000002', $profileIds);
 
         $this->actingAs($viewer)
-            ->postJson('/demo/analytics-and-ingestion/import/profiles', [
+            ->postJson('/demo/import-export/import/profiles', [
                 'name' => 'Viewer Profile',
                 'mapping' => ['order_number' => 'Order #'],
             ])->assertForbidden()
@@ -211,7 +221,7 @@ final class DemoAnalyticsAndIngestionShowcaseTest extends TestCase
 
         // Manager creates, updates, and deletes a personal mapping profile
         $created = $this->actingAs($manager)
-            ->postJson('/demo/analytics-and-ingestion/import/profiles', [
+            ->postJson('/demo/import-export/import/profiles', [
                 'name' => 'Manager Custom ERP Profile',
                 'description' => 'Saved for custom ERP CSV exports',
                 'visibility' => 'personal',
@@ -236,14 +246,14 @@ final class DemoAnalyticsAndIngestionShowcaseTest extends TestCase
         $this->assertNotSame('', $profileId);
 
         $this->actingAs($manager)
-            ->patchJson('/demo/analytics-and-ingestion/import/profiles/'.urlencode($profileId), [
+            ->patchJson('/demo/import-export/import/profiles/'.urlencode($profileId), [
                 'name' => 'Manager Custom ERP Profile v2',
             ])
             ->assertOk()
             ->assertJsonPath('profile.name', 'Manager Custom ERP Profile v2');
 
         $this->actingAs($manager)
-            ->deleteJson('/demo/analytics-and-ingestion/import/profiles/'.urlencode($profileId))
+            ->deleteJson('/demo/import-export/import/profiles/'.urlencode($profileId))
             ->assertOk();
 
         // Automated drop-in ingestion pipeline imports CSV from inbox and moves it to processed
@@ -254,12 +264,12 @@ final class DemoAnalyticsAndIngestionShowcaseTest extends TestCase
         Storage::disk('local')->put('tabula/demo-ingestion/inbox/erp-batch.csv', $dropCsv);
 
         $this->artisan('tabula:run-import-ingestion', [
-            '--table' => 'analytics_ingestion_orders',
+            '--table' => 'import_export_orders',
             '--dry-run' => true,
         ])->assertSuccessful();
 
         $this->artisan('tabula:run-import-ingestion', [
-            '--table' => 'analytics_ingestion_orders',
+            '--table' => 'import_export_orders',
             '--sync' => true,
         ])->assertSuccessful();
 
@@ -283,8 +293,8 @@ final class DemoAnalyticsAndIngestionShowcaseTest extends TestCase
 
         $request = $actingUser !== null ? $this->actingAs($actingUser) : $this;
 
-        $res = $request->getJson('/demo/analytics-and-ingestion/data?'.http_build_query([
-            'analytics_ingest' => ['search' => $order->order_number],
+        $res = $request->getJson('/demo/analytics/data?'.http_build_query([
+            'analytics' => ['search' => $order->order_number],
         ]))->assertOk();
 
         foreach ($res->json('data') ?? [] as $row) {

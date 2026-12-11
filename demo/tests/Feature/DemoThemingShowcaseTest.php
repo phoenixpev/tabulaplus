@@ -42,32 +42,35 @@ class DemoThemingShowcaseTest extends TestCase
         Model::preventLazyLoading(true);
 
         $shouldExist = is_file(resource_path('js/Pages/Demo/Theming.vue'));
+        $ejectingShouldExist = is_file(resource_path('js/Pages/Demo/Ejecting.vue'));
+        $pluginShouldExist = is_file(resource_path('js/Pages/Demo/PluginCustomization.vue'));
         $props = [];
+        $ejectingProps = [];
 
         $this->get('/demo/theming')
             ->assertOk()
             ->assertInertia(function (Assert $page) use ($shouldExist, &$props): void {
                 $page->component('Demo/Theming', shouldExist: $shouldExist)
-                    ->has('demoNav', 23)
-                    ->where('demoNav.12.key', 'enterprise')
-                    ->where('demoNav.12.active', false)
-                    ->where('demoNav.13', [
+                    ->has('demoNav', 43)
+                    ->where('demoNav.24.key', 'security')
+                    ->where('demoNav.24.active', false)
+                    ->where('demoNav.20', [
                         'key' => 'theming',
-                        'label' => 'Components & Theming',
+                        'group' => 'theming-dx',
+                        'label' => 'CSS Tokens & Layout Presets',
                         'href' => '/demo/theming',
-                        'milestone' => 'M10',
-                        'description' => 'Design Tokens, TabulaPlugin, Primitives, Slots & Ejection',
-                        'status' => 'live',
+                        'description' => 'Live theme, dark mode, RTL, density & filter layouts',
                         'active' => true,
                     ])
-                    ->where('demoNav.14.key', 'stress-test')
-                    ->where('demoNav.14.active', false)
-                    ->where('demoNav.15.key', 'infinite-scroll')
-                    ->where('demoNav.15.active', false)
-                    ->where('demoNav.16.key', 'unpaginated')
-                    ->where('demoNav.16.active', false)
-                    ->where('demoNav.17.key', 'ai-assistant')
-                    ->where('demoNav.17.active', false)
+                    ->where('demoNav.39.key', 'stress-test')
+                    ->where('demoNav.39.active', false)
+                    ->where('demoNav.1.key', 'infinite-scroll')
+                    ->where('demoNav.1.active', false)
+                    ->where('demoNav.3.key', 'unpaginated')
+                    ->where('demoNav.3.active', false)
+                    ->where('demoNav.37.key', 'ai-assistant')
+                    ->where('demoNav.37.active', false)
+                    ->where('filterLayout', 'toolbar')
                     ->where('themingTable.schema.name', 'theming_showcase')
                     ->where('themingTable.schema.inertia_prop', 'themingTable')
                     ->where('themingTable.schema.url_param_prefix', 'theming')
@@ -77,7 +80,29 @@ class DemoThemingShowcaseTest extends TestCase
                     ->where('themingTable.meta.per_page', 6)
                     ->has('themingTable.data', 6)
                     ->has('themingTable.schema.columns', 8)
-                    ->has('themingTable.schema.filters', 3)
+                    ->has('themingTable.schema.filters', 3);
+
+                $props = $page->toArray()['props'];
+            });
+
+        $this->get('/demo/plugin-customization')
+            ->assertOk()
+            ->assertInertia(function (Assert $page) use ($pluginShouldExist): void {
+                $page->component('Demo/PluginCustomization', shouldExist: $pluginShouldExist)
+                    ->where('demoNav.21.key', 'plugin-customization')
+                    ->where('demoNav.21.active', true)
+                    ->where('themingTable.schema.name', 'theming_showcase')
+                    ->where('themingTable.schema.url_param_prefix', 'plugin')
+                    ->where('themingTable.endpoints.get', '/demo/theming/table')
+                    ->has('themingTable.data', 6);
+            });
+
+        $this->get('/demo/ejecting')
+            ->assertOk()
+            ->assertInertia(function (Assert $page) use ($ejectingShouldExist, &$ejectingProps): void {
+                $page->component('Demo/Ejecting', shouldExist: $ejectingShouldExist)
+                    ->where('demoNav.22.key', 'ejecting')
+                    ->where('demoNav.22.active', true)
                     ->where('composedTable.schema.name', 'theming_showcase')
                     ->where('composedTable.schema.url_param_prefix', 'composed')
                     ->where('composedTable.schema.per_page_options', [6, 10, 25])
@@ -92,7 +117,7 @@ class DemoThemingShowcaseTest extends TestCase
                     ->where('ejectionReference.packageComponentsAlias', '@tabula/components/*')
                     ->has('ejectionReference.steps', 3);
 
-                $props = $page->toArray()['props'];
+                $ejectingProps = $page->toArray()['props'];
             });
 
         $this->assertIsArray($props['themingTable'] ?? null);
@@ -128,36 +153,45 @@ class DemoThemingShowcaseTest extends TestCase
 
         $this->assertStringContainsString(
             "ejectedDir: 'resources/js/vendor/tabula/components'",
-            (string) ($props['ejectionReference']['viteConfigSnippet'] ?? ''),
+            (string) ($ejectingProps['ejectionReference']['viteConfigSnippet'] ?? ''),
         );
     }
 
-    public function test_theming_page_isolates_theming_and_composed_url_parameters(): void
+    public function test_theming_and_ejecting_pages_preserve_url_parameter_prefixes(): void
     {
         $this->seed(DemoShowcaseSeeder::class);
         Model::preventLazyLoading(true);
 
         $props = [];
+        $composedProps = [];
 
         $this->get('/demo/theming?'.http_build_query([
             'theming' => ['page' => 2],
-            'composed' => ['filters' => ['status' => OrderStatus::Pending->value]],
         ]))
             ->assertOk()
             ->assertInertia(function (Assert $page) use (&$props): void {
                 $page->where('themingTable.state.page', 2)
-                    ->where('themingTable.meta.current_page', 2)
-                    ->where('composedTable.state.page', 1)
-                    ->where('composedTable.meta.current_page', 1)
-                    ->where('composedTable.state.filters.status', OrderStatus::Pending->value);
+                    ->where('themingTable.meta.current_page', 2);
 
                 $props = $page->toArray()['props'];
             });
 
-        $this->assertNull($props['themingTable']['state']['filters']['status'] ?? null);
-        $this->assertNotEmpty($props['composedTable']['data']);
+        $this->get('/demo/ejecting?'.http_build_query([
+            'composed' => ['filters' => ['status' => OrderStatus::Pending->value]],
+        ]))
+            ->assertOk()
+            ->assertInertia(function (Assert $page) use (&$composedProps): void {
+                $page->where('composedTable.state.page', 1)
+                    ->where('composedTable.meta.current_page', 1)
+                    ->where('composedTable.state.filters.status', OrderStatus::Pending->value);
 
-        foreach ($props['composedTable']['data'] as $row) {
+                $composedProps = $page->toArray()['props'];
+            });
+
+        $this->assertNull($props['themingTable']['state']['filters']['status'] ?? null);
+        $this->assertNotEmpty($composedProps['composedTable']['data']);
+
+        foreach ($composedProps['composedTable']['data'] as $row) {
             $this->assertSame(OrderStatus::Pending->value, $row['cells']['status']);
         }
 

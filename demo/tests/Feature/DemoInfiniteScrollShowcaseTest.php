@@ -53,20 +53,19 @@ class DemoInfiniteScrollShowcaseTest extends TestCase
                 ->assertOk()
                 ->assertInertia(function (Assert $page) use ($shouldExist, &$schema): void {
                     $page->component('Demo/InfiniteScroll', shouldExist: $shouldExist)
-                        ->has('demoNav', 23)
-                        ->where('demoNav.15', [
+                        ->has('demoNav', 43)
+                        ->where('demoNav.1', [
                             'key' => 'infinite-scroll',
-                            'label' => 'Infinite Scroll & Pinning',
+                            'group' => 'core',
+                            'label' => 'Infinite Scroll & Skeletons',
                             'href' => '/demo/infinite-scroll',
-                            'milestone' => 'M11',
-                            'description' => 'Auto-Load Scroll, Zero-Jump Skeletons & Multi-Pin',
-                            'status' => 'live',
+                            'description' => 'Auto-load scroll, zero-jump skeletons & pinning',
                             'active' => true,
                         ])
-                        ->where('demoNav.16.key', 'unpaginated')
-                        ->where('demoNav.16.active', false)
-                        ->where('demoNav.17.key', 'ai-assistant')
-                        ->where('demoNav.17.active', false)
+                        ->where('demoNav.3.key', 'unpaginated')
+                        ->where('demoNav.3.active', false)
+                        ->where('demoNav.37.key', 'ai-assistant')
+                        ->where('demoNav.37.active', false)
                         ->where('infiniteTable.schema.name', 'infinite_scroll_orders')
                         ->where('infiniteTable.schema.pagination_mode', 'load_more')
                         ->where('infiniteTable.schema.auto_load_on_scroll', true)

@@ -92,15 +92,12 @@ export interface AuditAndCollaborationOrdersTableCells {
 export interface AuditAndCollaborationOrdersTableFilters {
     status?: string | null | undefined;
     category?: string | null | undefined;
-    comments?: FilterValue | undefined;
-    has_unresolved_comments?: FilterValue | undefined;
-    mentioned_me?: FilterValue | undefined;
 }
 
 export type AuditAndCollaborationOrdersTableRow = TableRow<AuditAndCollaborationOrdersTableCells>;
 export type AuditAndCollaborationOrdersTablePayload = TableInitialPayload<AuditAndCollaborationOrdersTableCells, AuditAndCollaborationOrdersTableRow>;
 
-export type AutomationAndSchemaOrdersTableCells = {
+export interface AutomationOrdersTableCells {
     order_number: string | null;
     customer_name: string | null;
     team_name: string | null;
@@ -110,26 +107,87 @@ export type AutomationAndSchemaOrdersTableCells = {
     amount_cents: number | null;
     items_count: number | null;
     ordered_at: string | null;
-    avg_item_value: string | null;
-    priority_score: string | null;
-} & Record<string, unknown>;
+}
 
-export interface AutomationAndSchemaOrdersTableFilters {
+export interface AutomationOrdersTableFilters {
     status?: string | null | undefined;
     category?: string | null | undefined;
     team_id?: string | null | undefined;
-    po_reference?: FilterValue | undefined;
-    risk_tier?: string | null | undefined;
-    vip_priority?: boolean | null | undefined;
 }
 
-export type AutomationAndSchemaOrdersTableRow = TableRow<AutomationAndSchemaOrdersTableCells>;
-export type AutomationAndSchemaOrdersTablePayload = TableInitialPayload<AutomationAndSchemaOrdersTableCells, AutomationAndSchemaOrdersTableRow>;
+export type AutomationOrdersTableRow = TableRow<AutomationOrdersTableCells>;
+export type AutomationOrdersTablePayload = TableInitialPayload<AutomationOrdersTableCells, AutomationOrdersTableRow>;
+
+export interface BatchEditingOrdersTableCells {
+    order_number: string | null;
+    customer_name: string | null;
+    status: string | null;
+    category: string | null;
+    priority_tier: string | null;
+    items_count: number | null;
+    amount_cents: number | null;
+    ordered_at: string | null;
+    shipped_at: string | null;
+}
+
+export interface BatchEditingOrdersTableFilters {
+    status?: string | null | undefined;
+    category?: string | null | undefined;
+}
+
+export type BatchEditingOrdersTableRow = TableRow<BatchEditingOrdersTableCells>;
+export type BatchEditingOrdersTablePayload = TableInitialPayload<BatchEditingOrdersTableCells, BatchEditingOrdersTableRow>;
+
+export interface BulkWorkflowsShowcaseTableCells {
+    order_number: string | null;
+    customer_name: string | null;
+    team_name: string | null;
+    status: string | null;
+    category: string | null;
+    priority_tier: string | null;
+    amount_cents: number | null;
+    currency: string | null;
+    shipped_at: string | null;
+    ordered_at: string | null;
+    deleted_at: string | null;
+}
+
+export interface BulkWorkflowsShowcaseTableFilters {
+    status?: string | null | undefined;
+    category?: string | null | undefined;
+    currency?: string | null | undefined;
+    trashed?: string | null | undefined;
+}
+
+export type BulkWorkflowsShowcaseTableRow = TableRow<BulkWorkflowsShowcaseTableCells>;
+export type BulkWorkflowsShowcaseTablePayload = TableInitialPayload<BulkWorkflowsShowcaseTableCells, BulkWorkflowsShowcaseTableRow>;
+
+export interface CollaborationOrdersTableCells {
+    order_number: string | null;
+    customer_name: string | null;
+    team_name: string | null;
+    status: string | null;
+    category: string | null;
+    currency: string | null;
+    amount_cents: number | null;
+    items_count: number | null;
+    notes: string | null;
+    ordered_at: string | null;
+}
+
+export interface CollaborationOrdersTableFilters {
+    status?: string | null | undefined;
+    category?: string | null | undefined;
+    comments?: FilterValue | undefined;
+    has_unresolved_comments?: FilterValue | undefined;
+    mentioned_me?: FilterValue | undefined;
+}
+
+export type CollaborationOrdersTableRow = TableRow<CollaborationOrdersTableCells>;
+export type CollaborationOrdersTablePayload = TableInitialPayload<CollaborationOrdersTableCells, CollaborationOrdersTableRow>;
 
 export interface ComponentsCatalogTableCells {
     order_number: string | null;
-    items_count: number | null;
-    tax_id: string | null;
     customer_avatar: string | null;
     customer_stack: string | null;
     team_region: string | null;
@@ -146,16 +204,6 @@ export interface ComponentsCatalogTableCells {
     category: string | null;
     status_dot: string | null;
     tags: string[];
-    channel_pill: string | null;
-    customer_name: string | null;
-    customer_company: string | null;
-    items_count_edit: number | null;
-    amount_cents: number | null;
-    shipped_at: string | null;
-    vip_toggle: boolean;
-    express_check: boolean;
-    status: string | null;
-    quick_complete: string | null;
 }
 
 export interface ComponentsCatalogTableFilters {
@@ -186,38 +234,45 @@ export type CustomersDashboardTableRow = TableRow<CustomersDashboardTableCells>;
 export type CustomersDashboardTablePayload = TableInitialPayload<CustomersDashboardTableCells, CustomersDashboardTableRow>;
 
 export interface DetailsAndQueryingTableCells {
-    sort_order: number | null;
     order_number: string | null;
     customer_name: string | null;
     team_name: string | null;
-    amount_cents: number | null;
-    items_count: number | null;
-    avg_item_value_cents: string | null;
     status: string | null;
     category: string | null;
-    priority_tier: string | null;
-    line_items_count: number | null;
-    invoiced_total_cents: number | null;
-    has_invoices: boolean;
+    amount_cents: number | null;
+    items_count: number | null;
     ordered_at: string | null;
 }
 
 export interface DetailsAndQueryingTableFilters {
     team_id?: string | null | undefined;
-    customer_id?: string | null | undefined;
-    tags?: 'has' | 'doesnt_have' | { op: 'gte' | 'lte' | 'eq'; count: number } | null | undefined;
-    invoices?: 'has' | 'doesnt_have' | { op: 'gte' | 'lte' | 'eq'; count: number } | null | undefined;
-    channel?: string | null | undefined;
-    currency?: string | null | undefined;
-    category?: string[] | undefined;
-    shipped_at?: { from?: string; to?: string } | { preset: string } | null | undefined;
-    amount_cents?: { min?: number; max?: number } | null | undefined;
-    min_line_items?: FilterValue | undefined;
-    advanced_rules?: FilterValue | undefined;
+    status?: string | null | undefined;
+    category?: string | null | undefined;
 }
 
 export type DetailsAndQueryingTableRow = TableRow<DetailsAndQueryingTableCells>;
 export type DetailsAndQueryingTablePayload = TableInitialPayload<DetailsAndQueryingTableCells, DetailsAndQueryingTableRow>;
+
+export interface DynamicSchemaOrdersTableCells {
+    order_number: string | null;
+    customer_name: string | null;
+    team_name: string | null;
+    status: string | null;
+    category: string | null;
+    currency: string | null;
+    amount_cents: number | null;
+    items_count: number | null;
+    ordered_at: string | null;
+}
+
+export interface DynamicSchemaOrdersTableFilters {
+    status?: string | null | undefined;
+    category?: string | null | undefined;
+    team_id?: string | null | undefined;
+}
+
+export type DynamicSchemaOrdersTableRow = TableRow<DynamicSchemaOrdersTableCells>;
+export type DynamicSchemaOrdersTablePayload = TableInitialPayload<DynamicSchemaOrdersTableCells, DynamicSchemaOrdersTableRow>;
 
 export interface AutoColumnsOrdersTableCells {
     order_number: string | null;
@@ -362,6 +417,31 @@ export interface HeadlessOrdersTableFilters {
 export type HeadlessOrdersTableRow = TableRow<HeadlessOrdersTableCells>;
 export type HeadlessOrdersTablePayload = TableInitialPayload<HeadlessOrdersTableCells, HeadlessOrdersTableRow>;
 
+export interface ImportExportOrdersTableCells {
+    order_number: string | null;
+    customer_name: string | null;
+    team_name: string | null;
+    status: string | null;
+    category: string | null;
+    items_count: number | null;
+    amount_cents: number | null;
+    currency: string | null;
+    shipped_at: string | null;
+    ordered_at: string | null;
+    notes: string | null;
+}
+
+export interface ImportExportOrdersTableFilters {
+    status?: string | null | undefined;
+    category?: string | null | undefined;
+    currency?: string | null | undefined;
+    is_shipped?: boolean | null | undefined;
+    amount_cents?: { min?: number; max?: number } | null | undefined;
+}
+
+export type ImportExportOrdersTableRow = TableRow<ImportExportOrdersTableCells>;
+export type ImportExportOrdersTablePayload = TableInitialPayload<ImportExportOrdersTableCells, ImportExportOrdersTableRow>;
+
 export interface InfiniteScrollOrdersTableCells {
     order_number: string | null;
     customer_name: string | null;
@@ -386,6 +466,30 @@ export interface InfiniteScrollOrdersTableFilters {
 
 export type InfiniteScrollOrdersTableRow = TableRow<InfiniteScrollOrdersTableCells>;
 export type InfiniteScrollOrdersTablePayload = TableInitialPayload<InfiniteScrollOrdersTableCells, InfiniteScrollOrdersTableRow>;
+
+export interface InlineEditingCatalogTableCells {
+    order_number: string | null;
+    items_count: number | null;
+    tax_id: string | null;
+    channel_pill: string | null;
+    customer_name: string | null;
+    customer_company: string | null;
+    items_count_edit: number | null;
+    amount_cents: number | null;
+    shipped_at: string | null;
+    vip_toggle: boolean;
+    express_check: boolean;
+    status: string | null;
+    quick_complete: string | null;
+}
+
+export interface InlineEditingCatalogTableFilters {
+    status?: string | null | undefined;
+    category?: string | null | undefined;
+}
+
+export type InlineEditingCatalogTableRow = TableRow<InlineEditingCatalogTableCells>;
+export type InlineEditingCatalogTablePayload = TableInitialPayload<InlineEditingCatalogTableCells, InlineEditingCatalogTableRow>;
 
 export interface InvoicesDashboardTableCells {
     invoice_number: string | null;
@@ -559,6 +663,40 @@ export interface ProductsQueryBuilderTableFilters {
 
 export type ProductsQueryBuilderTableRow = TableRow<ProductsQueryBuilderTableCells>;
 export type ProductsQueryBuilderTablePayload = TableInitialPayload<ProductsQueryBuilderTableCells, ProductsQueryBuilderTableRow>;
+
+export interface QueryingShowcaseTableCells {
+    sort_order: number | null;
+    order_number: string | null;
+    customer_name: string | null;
+    team_name: string | null;
+    amount_cents: number | null;
+    items_count: number | null;
+    avg_item_value_cents: string | null;
+    status: string | null;
+    category: string | null;
+    priority_tier: string | null;
+    line_items_count: number | null;
+    invoiced_total_cents: number | null;
+    has_invoices: boolean;
+    ordered_at: string | null;
+}
+
+export interface QueryingShowcaseTableFilters {
+    team_id?: string | null | undefined;
+    customer_id?: string | null | undefined;
+    tags?: 'has' | 'doesnt_have' | { op: 'gte' | 'lte' | 'eq'; count: number } | null | undefined;
+    invoices?: 'has' | 'doesnt_have' | { op: 'gte' | 'lte' | 'eq'; count: number } | null | undefined;
+    channel?: string | null | undefined;
+    currency?: string | null | undefined;
+    category?: string[] | undefined;
+    shipped_at?: { from?: string; to?: string } | { preset: string } | null | undefined;
+    amount_cents?: { min?: number; max?: number } | null | undefined;
+    min_line_items?: FilterValue | undefined;
+    advanced_rules?: FilterValue | undefined;
+}
+
+export type QueryingShowcaseTableRow = TableRow<QueryingShowcaseTableCells>;
+export type QueryingShowcaseTablePayload = TableInitialPayload<QueryingShowcaseTableCells, QueryingShowcaseTableRow>;
 
 export interface RelationshipsLabelsTableCells {
     slug: string | null;
