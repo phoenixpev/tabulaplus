@@ -9,7 +9,7 @@ import {
     resolveRowActionDisabledReason,
     resolveRowActionLabel,
 } from '../components/rowHelpers'
-import { formatSummaryItem } from '../formatters'
+import { formatSummaryItem, resolveHttpErrorMessage } from '../formatters'
 import { useTabulaContext } from '../plugin'
 import type { ViewModeComponentProps } from '../types/components'
 import type { ActionSchema, ColumnSchema, SemanticTone } from '../types/schema'
@@ -224,7 +224,7 @@ async function moveCard(row: TableRow<TCells>, targetColumnKey: string): Promise
             { optimisticValue: targetColumnKey },
         )
     } catch (err) {
-        moveError.value = err instanceof Error ? err.message : String(err)
+        moveError.value = resolveHttpErrorMessage(err, props.schema, plugin.t, 'errors.generic')
     }
 }
 

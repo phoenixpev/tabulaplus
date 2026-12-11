@@ -1010,8 +1010,8 @@ describe('Demo full feature coverage (frontend)', () => {
         }
     })
 
-    it('exposes all 21 showcase routes and FEAT-01..FEAT-35 checklist entries across demo navigation and feature catalog', () => {
-        expect(DEFAULT_DEMO_NAV).toHaveLength(21)
+    it('exposes all 23 showcase routes and FEAT-01..FEAT-48 checklist entries across demo navigation and feature catalog', () => {
+        expect(DEFAULT_DEMO_NAV).toHaveLength(23)
         expect(DEFAULT_DEMO_NAV.map((item) => item.href)).toEqual(
             expect.arrayContaining([
                 '/demo/governance',
@@ -1020,6 +1020,8 @@ describe('Demo full feature coverage (frontend)', () => {
                 '/demo/enterprise',
                 '/demo/relationships',
                 '/demo/ai-assistant',
+                '/demo/audit-and-collaboration',
+                '/demo/analytics-and-ingestion',
             ]),
         )
 
@@ -1060,6 +1062,19 @@ describe('Demo full feature coverage (frontend)', () => {
             'FEAT-33',
             'FEAT-34',
             'FEAT-35',
+            'FEAT-36',
+            'FEAT-37',
+            'FEAT-38',
+            'FEAT-39',
+            'FEAT-40',
+            'FEAT-41',
+            'FEAT-42',
+            'FEAT-43',
+            'FEAT-44',
+            'FEAT-45',
+            'FEAT-46',
+            'FEAT-47',
+            'FEAT-48',
         ]) {
             expect(catalogText).toContain(featCode)
         }

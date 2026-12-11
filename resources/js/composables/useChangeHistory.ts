@@ -1,5 +1,5 @@
 import { computed, getCurrentScope, onScopeDispose, shallowRef, type ComputedRef, type Ref } from 'vue'
-import { translate } from '../formatters'
+import { resolveHttpErrorMessage, translate } from '../formatters'
 import { TableHttpError, buildRowHistoryUrl, generateIdempotencyKey } from '../transports/types'
 import { isAbortError } from '../utils/http'
 import type {
@@ -42,14 +42,18 @@ const DEFAULT_FILTERS: ChangeHistoryFilterState = {
     to: null,
 }
 
-function resolveErrorMessage(err: unknown): string {
+function resolveErrorMessage(
+    err: unknown,
+    schema?: TableSchema | null,
+    translator?: TabulaTranslator,
+): string {
     if (err instanceof TableHttpError) {
         const firstFieldError = Object.values(err.errors)
             .flat()
             .find((msg) => typeof msg === 'string' && msg.trim() !== '')
-        return firstFieldError ?? err.message
+        return firstFieldError ?? resolveHttpErrorMessage(err, schema, translator, 'errors.generic')
     }
-    return err instanceof Error ? err.message : String(err)
+    return resolveHttpErrorMessage(err, schema, translator, 'errors.generic')
 }
 
 export function useChangeHistory<
@@ -228,7 +232,7 @@ export function useChangeHistory<
             if (seq !== listSeq || controller.signal.aborted || isAbortError(err)) {
                 return
             }
-            const message = resolveErrorMessage(err)
+            const message = resolveErrorMessage(err, options.schema.value, options.translator)
             error.value = message
             statusAnnouncement.value = message
             options.onError?.(err instanceof Error ? err : new Error(message))
@@ -401,7 +405,7 @@ export function useChangeHistory<
             if (seq !== snapshotSeq || controller.signal.aborted || isAbortError(err)) {
                 return
             }
-            const message = resolveErrorMessage(err)
+            const message = resolveErrorMessage(err, options.schema.value, options.translator)
             snapshotError.value = message
             statusAnnouncement.value = message
             options.onError?.(err instanceof Error ? err : new Error(message))
@@ -524,16 +528,28 @@ export function useChangeHistory<
                     statusAnnouncement.value = err.message
                 } else if (err.status === 422) {
                     revertFieldErrors.value = { ...err.errors }
-                    const msg = resolveErrorMessage(err)
+                    const msg = resolveErrorMessage(err, options.schema.value, options.translator)
                     revertError.value = msg
                     statusAnnouncement.value = msg
                 } else {
-                    revertError.value = err.message
-                    statusAnnouncement.value = err.message
+                    const msg = resolveHttpErrorMessage(
+                        err,
+                        options.schema.value,
+                        options.translator,
+                        'errors.generic',
+                    )
+                    revertError.value = msg
+                    statusAnnouncement.value = msg
                 }
             } else {
-                revertError.value = errObj.message
-                statusAnnouncement.value = errObj.message
+                const msg = resolveHttpErrorMessage(
+                    err,
+                    options.schema.value,
+                    options.translator,
+                    'errors.generic',
+                )
+                revertError.value = msg
+                statusAnnouncement.value = msg
             }
 
             options.onError?.(errObj)

@@ -59,7 +59,7 @@ final class TableAiCompoundController
             }
 
             if (! PolicyResolver::authorizeAi($aiConfig, 'compound_proposals', $table, $config, $request)) {
-                return $this->aiUnauthorizedResponse();
+                return $this->aiUnauthorizedResponse($request, 'use the AI assistant');
             }
 
             $rawInput = $request->all();
@@ -202,6 +202,6 @@ final class TableAiCompoundController
             return response()->json([
                 'compound_proposal' => $proposal->toWireArray(),
             ]);
-        });
+        }, 'use the AI assistant');
     }
 }

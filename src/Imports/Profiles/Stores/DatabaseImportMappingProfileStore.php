@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tabula\Imports\Profiles\Stores;
 
 use Carbon\CarbonImmutable;
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\Request;
@@ -17,6 +16,7 @@ use Tabula\Enums\ImportMatchMode;
 use Tabula\Enums\ImportProfileVisibility;
 use Tabula\Imports\Profiles\ImportMappingProfileData;
 use Tabula\Security\ActorResolver;
+use Tabula\Security\UnauthorizedMessageResolver;
 use WeakMap;
 
 /**
@@ -172,7 +172,7 @@ final class DatabaseImportMappingProfileStore implements ImportMappingProfileSto
     public function save(Request $request, string $tableName, ImportMappingProfileData $profile, ?string $tenantScope = null): ImportMappingProfileData
     {
         if ($request->user() === null) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage import mapping profiles');
         }
 
         $actorId = $this->actorResolver->resolve($request);

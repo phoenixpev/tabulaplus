@@ -63,7 +63,7 @@ final class TableCommentsController
         }
 
         if (! $service->isActiveForTable($table, $config, $request, 'comments')) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'view comments');
         }
 
         $encodedRowKey = (string) $request->route('rowKey', '');
@@ -71,7 +71,7 @@ final class TableCommentsController
         try {
             $decodedId = $this->decodeRowKey($table, $config, $request, $encodedRowKey);
         } catch (InvalidRowKeyException) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'access this row');
         }
 
         $validated = Validator::make($request->query(), [
@@ -107,8 +107,8 @@ final class TableCommentsController
                 limit: isset($validated['limit']) ? (int) $validated['limit'] : 25,
                 markRead: $markRead,
             );
-        } catch (AuthorizationException) {
-            return $this->unauthorizedResponse();
+        } catch (AuthorizationException $e) {
+            return $this->unauthorizedResponse($request, 'view comments', $e);
         }
 
         return response()->json($payload);
@@ -128,7 +128,7 @@ final class TableCommentsController
         }
 
         if (! $service->canCreateComments($table, $config, $request, 'comment_mentions')) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'post comments');
         }
 
         $rawLimit = $request->query('limit');
@@ -148,7 +148,7 @@ final class TableCommentsController
         try {
             $decodedId = $this->decodeRowKey($table, $config, $request, $encodedRowKey);
         } catch (InvalidRowKeyException) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'access this row');
         }
 
         $row = $this->findAuthorizedTableRow($table, $config, $request, $decodedId, 'comment_mentions');
@@ -168,8 +168,8 @@ final class TableCommentsController
                 query: is_string($validated['q'] ?? null) ? $validated['q'] : '',
                 limit: $limit,
             );
-        } catch (AuthorizationException) {
-            return $this->unauthorizedResponse();
+        } catch (AuthorizationException $e) {
+            return $this->unauthorizedResponse($request, 'post comments', $e);
         }
 
         return response()->json($payload);

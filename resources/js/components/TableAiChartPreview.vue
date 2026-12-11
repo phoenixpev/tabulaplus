@@ -269,7 +269,10 @@ function onSelectCurrencyFilter(code: string): void {
                 role="alert"
                 class="mt-1.5 text-[11px] text-tabula-danger"
             >
-                {{ translate(props.table.schema.value, plugin.t, 'errors.generic') }}
+                {{
+                    props.table.ai.chartPreviewError?.value ??
+                    translate(props.table.schema.value, plugin.t, 'errors.generic')
+                }}
             </p>
         </div>
 

@@ -14,6 +14,7 @@ use Tabula\AbstractTable;
 use Tabula\Exceptions\InvalidScopeTokenException;
 use Tabula\Routing\ScopedTableResolver;
 use Tabula\Routing\TableRouteRegistry;
+use Tabula\Security\UnauthorizedMessageResolver;
 
 /**
  * Dispatches signed tb_sc_... scoped sub-table and TableModalAction requests through standard table controllers.
@@ -242,9 +243,9 @@ final class TableSubTableController
     {
         try {
             $response = $this->dispatch($request, $handler);
-        } catch (AuthorizationException) {
+        } catch (AuthorizationException $e) {
             $response = response()->json([
-                'message' => trans('tabula::tabula.errors.unauthorized'),
+                'message' => UnauthorizedMessageResolver::resolve($request, 'reveal sensitive values', $e),
                 'code' => 'unauthorized',
             ], 403);
         } catch (NotFoundHttpException) {

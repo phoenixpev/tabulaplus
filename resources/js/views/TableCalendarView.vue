@@ -6,6 +6,7 @@ import {
     computeDateWindowRange,
     formatUtcIsoDate,
     isMinimalTheme,
+    resolveHttpErrorMessage,
     toIsoDateString,
     translate,
 } from '../formatters'
@@ -248,7 +249,7 @@ async function rescheduleRow(row: TableRow<TCells>, targetIsoDate: string): Prom
             { optimisticValue: targetIsoDate },
         )
     } catch (err) {
-        rescheduleError.value = err instanceof Error ? err.message : String(err)
+        rescheduleError.value = resolveHttpErrorMessage(err, props.schema, plugin.t, 'errors.generic')
     }
 }
 

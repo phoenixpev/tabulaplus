@@ -32,6 +32,7 @@ use Tabula\Exceptions\ApprovalSubmissionException;
 use Tabula\Exceptions\MakerCheckerViolationException;
 use Tabula\Exceptions\MergeConflictException;
 use Tabula\Security\ActorResolver;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Support\ContainerConfig;
 use Tabula\Support\ScalarNormalizer;
 use WeakMap;
@@ -1059,7 +1060,7 @@ final class ApprovalEngine
                 $actorLabel = $chain->resolveActorLabel($actor);
 
                 if ($actorId === null) {
-                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                    throw UnauthorizedMessageResolver::exception($request, 'approve or reject requests');
                 }
 
                 if ($decision === ApprovalDecision::Approve && $this->hasActorAlreadyApprovedCurrentAttempt($steps, $existing, $actorId, $actorType)) {

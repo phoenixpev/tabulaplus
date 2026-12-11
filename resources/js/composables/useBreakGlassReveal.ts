@@ -1,5 +1,5 @@
 import { onScopeDispose, shallowRef, watch, type Ref } from 'vue'
-import { translate } from '../formatters'
+import { resolveHttpErrorMessage, translate } from '../formatters'
 import { TableHttpError } from '../transports/types'
 import type {
     ActiveBreakGlassReveal,
@@ -82,12 +82,27 @@ function sanitizeReauthUrl(rawUrl: string | null | undefined): string | null {
     return safe
 }
 
+function isGenericUnauthorizedText(value: string): boolean {
+    const normalized = value.trim().toLowerCase()
+    return normalized === 'forbidden' || normalized === 'unauthorized' || normalized === 'http 403'
+}
+
 function readServerErrorMessage(err: TableHttpError): string | null {
     const payloadMsg = err.payload?.message
     if (typeof payloadMsg === 'string' && payloadMsg.trim() !== '') {
+        if (err.status === 403 && isGenericUnauthorizedText(payloadMsg)) {
+            return null
+        }
         return payloadMsg
     }
-    return err.message.trim() !== '' ? err.message : null
+    const msg = err.message.trim()
+    if (msg === '') {
+        return null
+    }
+    if (err.status === 403 && isGenericUnauthorizedText(msg)) {
+        return null
+    }
+    return err.message
 }
 
 /**
@@ -319,10 +334,12 @@ export function useBreakGlassReveal<
         if (!(err instanceof TableHttpError)) {
             stepUpRequired.value = false
             reauthUrl.value = null
-            submitError.value =
-                err instanceof Error && err.message.trim() !== ''
-                    ? err.message
-                    : tr('errors.generic')
+            submitError.value = resolveHttpErrorMessage(
+                err,
+                options.schema.value,
+                options.t,
+                'errors.generic',
+            )
             return
         }
 
@@ -335,6 +352,16 @@ export function useBreakGlassReveal<
 
         stepUpRequired.value = false
         reauthUrl.value = null
+
+        if (err.status === 403) {
+            submitError.value = resolveHttpErrorMessage(
+                err,
+                options.schema.value,
+                options.t,
+                'errors.unauthorized',
+            )
+            return
+        }
 
         if (err.status === 422) {
             const incoming = err.errors

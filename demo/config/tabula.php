@@ -94,12 +94,92 @@ return [
             'max_matrix_cells' => 500000,
             'max_uncompressed_xml_bytes' => 52428800,
         ],
+        'profiles' => [
+            'driver' => env('TABULA_IMPORT_PROFILES_DRIVER', 'database'),
+            'allow_team_sharing' => true,
+            'auto_apply_threshold' => 0.85,
+            'max_profiles_per_table' => 50,
+            'max_per_user_per_table' => 25,
+            'max_team_per_table' => 50,
+            'max_default_value_length' => 255,
+            'table' => 'tabula_import_mapping_profiles',
+            'connection' => null,
+            'cache_store' => null,
+            'ttl_days' => 365,
+            'scope_resolver' => null,
+        ],
+        'transforms' => [
+            'max_transforms_per_column' => 5,
+            'max_total_transforms_per_profile' => 50,
+            'max_regex_pattern_length' => 512,
+            'max_value_map_entries' => 200,
+            'max_split_items' => 250,
+            'max_default_value_length' => 255,
+        ],
+        'ingestion' => [
+            'driver' => env('TABULA_IMPORT_INGESTION_DRIVER', 'filesystem'),
+            'allowed_disks' => null,
+            'stale_processing_minutes' => 60,
+            'dedup_cache_store' => null,
+            'dedup_window_hours' => 168,
+            'retention_days' => null,
+            'queue' => [
+                'connection' => null,
+                'queue' => 'default',
+            ],
+            'pipelines' => [],
+        ],
     ],
     'snapshots' => [
         'driver' => 'database',
         'cache_store' => null,
         'table' => 'tabula_shareable_snapshots',
         'default_ttl_days' => 30,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Immutable Period-Close / Sign-Off Frozen Dataset Snapshots (Opt-In)
+    |--------------------------------------------------------------------------
+    | Store drivers: "null" (default), "database", "array", or custom driver
+    */
+    'frozen_snapshots' => [
+        'driver' => env('TABULA_FROZEN_SNAPSHOTS_DRIVER', 'database'),
+        'mode' => 'auto',
+        'sync_row_threshold' => 2000,
+        'chunk_size' => 500,
+        'max_rows' => 50000,
+        'hard_max_rows' => 250000,
+        'max_snapshots_per_table' => null,
+        'max_diff_rows' => 5000,
+        'max_sortable_offset' => 10000,
+        'default_retention_days' => null,
+        'failed_capture_ttl_hours' => 24,
+        'block_tampered_reads' => false,
+        'pdf_fallback' => null,
+        'blob' => [
+            'driver' => env('TABULA_FROZEN_SNAPSHOTS_BLOB_DRIVER', 'filesystem'),
+            'disk' => env('TABULA_FROZEN_SNAPSHOTS_DISK', 'local'),
+            'path' => 'tabula/frozen-snapshots',
+            'compression' => 'gzip',
+            'worm_object_lock' => false,
+            'worm_lock_mode' => 'GOVERNANCE',
+        ],
+        'signing' => [
+            'active_key_id' => env('TABULA_FROZEN_SNAPSHOTS_KEY_ID', 'app-primary'),
+            'keys' => [],
+        ],
+        'queue' => [
+            'connection' => null,
+            'queue' => 'default',
+        ],
+        'drivers' => [
+            'database' => [
+                'connection' => null,
+                'table' => 'tabula_frozen_snapshots',
+                'scope_resolver' => null,
+            ],
+        ],
     ],
     'undo' => [
         'cache_store' => null,
@@ -386,6 +466,42 @@ return [
         'bind_row_keys_to_route_scope' => true,
         'bind_row_keys_to_user' => false,
         'encrypt_inertia_history' => 'auto',
+        'break_glass' => [
+            'default_ttl_seconds' => 30,
+            'max_ttl_seconds' => 300,
+            'reason_required' => true,
+            'reason_min_length' => 10,
+            'reason_max_length' => 500,
+            'reason_codes' => [
+                'support_ticket' => ['label' => 'Customer support / incident ticket', 'requires_note' => true],
+                'fraud_review' => ['label' => 'Fraud or compliance investigation', 'requires_note' => true],
+                'billing_dispute' => ['label' => 'Billing verification', 'requires_note' => true],
+                'other' => ['label' => 'Other (specify)', 'requires_note' => true],
+            ],
+            'audit_store' => env('TABULA_BREAK_GLASS_AUDIT_STORE', 'database'),
+            'log_channel' => env('TABULA_BREAK_GLASS_LOG_CHANNEL'),
+            'database_connection' => env('TABULA_BREAK_GLASS_DB_CONNECTION'),
+            'audit_table' => 'tabula_pii_reveal_audits',
+            'retention_days' => 365,
+            'store_ip' => true,
+            'store_user_agent_hash' => true,
+            'record_denied' => true,
+            'rate_limit' => [
+                'driver' => env('TABULA_BREAK_GLASS_RATE_LIMITER', 'cache'),
+                'cache_store' => null,
+                'fail_closed' => true,
+                'max_reveals' => 20,
+                'decay_seconds' => 3600,
+                'scope' => 'user_table',
+            ],
+            'step_up' => [
+                'enabled' => false,
+                'max_age_seconds' => 900,
+                'reauth_url' => null,
+                'confirmed_at_resolver' => null,
+            ],
+            'tenant_resolver' => null,
+        ],
     ],
 
     /*
@@ -447,6 +563,11 @@ return [
         ],
         'clarification_chips' => [
             'confidence_threshold' => 0.6,
+        ],
+        'dry_run_preview' => [
+            'max_scan_rows' => env('TABULA_AI_DRY_RUN_MAX_SCAN_ROWS', 5000),
+            'max_execution_ms' => env('TABULA_AI_DRY_RUN_MAX_EXECUTION_MS'),
+            'cache_ttl_seconds' => env('TABULA_AI_DRY_RUN_CACHE_TTL', 0),
         ],
         'prompt_library' => [
             'driver' => env('TABULA_AI_PROMPT_LIBRARY_DRIVER', 'database'),
@@ -553,8 +674,8 @@ return [
         |----------------------------------------------------------------------
         */
         'telemetry' => [
-            'enabled' => (bool) env('TABULA_AI_TELEMETRY_ENABLED', false),
-            'feedback' => (bool) env('TABULA_AI_FEEDBACK_ENABLED', false),
+            'enabled' => (bool) env('TABULA_AI_TELEMETRY_ENABLED', true),
+            'feedback' => (bool) env('TABULA_AI_FEEDBACK_ENABLED', true),
             'feedback_ttl_minutes' => 30,
             'cache_store' => null,
             'redact_prompts' => true,
@@ -604,11 +725,18 @@ return [
         'export_throttle' => '10,1',
         'filter_options_throttle' => '60,1',
         'action_preview_throttle' => '30,1',
+        'reveal_throttle' => env('TABULA_REVEAL_THROTTLE', '30,1'),
+        'reveal_copy_throttle' => env('TABULA_REVEAL_COPY_THROTTLE', '60,1'),
         'ai_throttle' => '20,1',
         'ai_action_propose_throttle' => 20,
         'ai_action_items_throttle' => 60,
         'ai_approval_triage_throttle' => null,
         'ai_feedback_throttle' => '60,1',
+        'history_throttle' => '60,1',
+        'history_revert_throttle' => '30,1',
+        'frozen_snapshot_capture_throttle' => '10,1',
+        'frozen_snapshot_read_throttle' => '60,1',
+        'comments_mentions_throttle' => '60,1',
     ],
 
     /*
@@ -679,5 +807,150 @@ return [
         'connection' => null,
         'cache_store' => null,
         'cache_ttl_seconds' => 0,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Field-Level Change History, Row Diff & Optional Field Revert (Opt-In)
+    |--------------------------------------------------------------------------
+    */
+    'change_history' => [
+        'enabled' => env('TABULA_CHANGE_HISTORY_ENABLED', false),
+        'driver' => env('TABULA_CHANGE_HISTORY_DRIVER', 'database'),
+        'per_page' => 20,
+        'retention_days' => null,
+        'store_ip' => true,
+        'store_user_agent' => false,
+        'show_ip' => false,
+        'show_user_agent' => false,
+        'anonymize_ip' => false,
+        'store_redacted_for_sensitive' => true,
+        'max_snapshot_walk_entries' => 500,
+        'default_excluded_attributes' => [
+            'password',
+            'remember_token',
+            'two_factor_secret',
+            'two_factor_recovery_codes',
+            'api_token',
+            'secret',
+            'created_at',
+            'updated_at',
+            'deleted_at',
+        ],
+        'drivers' => [
+            'database' => [
+                'connection' => null,
+                'table' => 'tabula_change_history',
+                'scope_resolver' => null,
+            ],
+            'spatie' => [
+                'log_name' => null,
+                'model' => null,
+                'record_tabula_writes' => false,
+            ],
+            'owen_it' => [
+                'model' => null,
+            ],
+        ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Contextual Row & Cell Comments (Opt-In)
+    |--------------------------------------------------------------------------
+    */
+    'comments' => [
+        'driver' => env('TABULA_COMMENTS_DRIVER', 'database'),
+        'mention_resolver' => null,
+        'actor_profile_resolver' => null,
+        'max_body_length' => 2000,
+        'max_mentions_per_comment' => 10,
+        'max_comments_per_row' => 500,
+        'max_replies_per_thread' => 100,
+        'edit_window_minutes' => 15,
+        'prune_deleted_after_days' => null,
+        'drivers' => [
+            'database' => [
+                'connection' => null,
+                'comments_table' => 'tabula_comments',
+                'mentions_table' => 'tabula_comment_mentions',
+                'reads_table' => 'tabula_comment_reads',
+                'scope_resolver' => null,
+            ],
+        ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Inline Document / Attachment Preview & Row Uploads (Opt-In)
+    |--------------------------------------------------------------------------
+    */
+    'attachments' => [
+        'enabled' => false,
+        'disk' => env('TABULA_ATTACHMENT_DISK', 'local'),
+        'directory' => 'tabula/attachments',
+        'visibility' => 'private',
+        'default_provider' => 'json_column',
+        'url_strategy' => 'proxy',
+        'allowed_mimes' => [
+            'image/jpeg',
+            'image/png',
+            'image/gif',
+            'image/webp',
+            'image/avif',
+            'application/pdf',
+            'text/plain',
+            'text/csv',
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+            'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+            'application/msword',
+            'application/vnd.ms-excel',
+            'application/vnd.ms-powerpoint',
+            'application/zip',
+        ],
+        'max_file_size_kb' => 10240,
+        'hard_max_file_size_kb' => 51200,
+        'max_files_per_row' => 20,
+        'signed_url_ttl_seconds' => 300,
+        'max_image_pixels' => 25000000,
+        'max_zip_entries' => 1000,
+        'max_zip_uncompressed_bytes' => 52428800,
+        'max_text_preview_bytes' => 524288,
+        'throttle_upload' => '30,1',
+        'throttle_delete' => '30,1',
+        'throttle_download' => '120,1',
+        'scan' => [
+            'driver' => env('TABULA_ATTACHMENT_SCAN_DRIVER', 'null'),
+            'strict' => true,
+            'timeout_ms' => 5000,
+            'clamav' => [
+                'socket' => env('TABULA_CLAMAV_SOCKET', 'unix:///var/run/clamav/clamd.ctl'),
+                'host' => env('TABULA_CLAMAV_HOST', '127.0.0.1'),
+                'port' => (int) env('TABULA_CLAMAV_PORT', 3310),
+                'chunk_bytes' => 8192,
+            ],
+        ],
+        'thumbnails' => [
+            'enabled' => true,
+            'width' => 128,
+            'height' => 128,
+            'max_source_bytes' => 10485760,
+            'cache_ttl_seconds' => 300,
+        ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Optional Period-over-Period Comparison Overlay
+    |--------------------------------------------------------------------------
+    */
+    'period_comparison' => [
+        'max_window_days' => 366,
+        'hard_max_window_days' => 1096,
+        'max_sparkline_buckets' => 14,
+        'max_group_comparison_groups' => 100,
+        'max_row_matcher_keys' => 250,
+        'default_infinity_cap_percent' => 999.9,
     ],
 ];

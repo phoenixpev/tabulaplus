@@ -1050,10 +1050,10 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
                         'Capture query timing, action mutations, and cell interaction events in a bounded live feed as you interact.',
                 },
                 {
-                    name: '15 Artisan CLI Commands & Schema Generator (FEAT-10)',
-                    api: 'tabula:generate / make:table --table= / tabula:run-alerts / tabula:approvals:check-sla',
+                    name: '17 Artisan CLI Commands & Schema Generator (FEAT-10)',
+                    api: 'tabula:generate / make:table --table= / tabula:run-import-ingestion / tabula:ai-eval',
                     description:
-                        'Reference all 15 setup, database-to-table generation (tabula:generate, make:table --table=), contract export, diagnostics, alerts, approval SLA checks, and maintenance commands.',
+                        'Reference all 17 setup, database-to-table generation (tabula:generate, make:table --table=), contract export, diagnostics, alerts, approval SLA checks, import ingestion, AI evaluation, and maintenance commands.',
                 },
                 {
                     name: 'ScoutDataSource, Read-Replica & TabulaPlugin',
@@ -1475,6 +1475,41 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
                 },
             ],
         },
+        {
+            category: 'Intent Routing, Grounding, Dry-Run & Eval Harness (FEAT-44..48)',
+            items: [
+                {
+                    name: 'Intent-Routed Two-Stage Schemas (FEAT-44)',
+                    api: 'intentRouting(true, maxCapabilities: 2) / twoStageSchemas(true)',
+                    description:
+                        'Route Ask AI prompts to compact two-stage capability schemas without bloating every turn with all extensions.',
+                },
+                {
+                    name: 'Compound Proposals & Transient Highlights (FEAT-45)',
+                    api: 'compoundProposals(true) / transientHighlights(true)',
+                    description:
+                        'Execute multi-intent proposals and apply non-persistent transient row/cell highlights cleanly in one turn.',
+                },
+                {
+                    name: 'Unit Grounding, Value Hints & Clarification Chips (FEAT-46)',
+                    api: 'unitGrounding(true) / valueHints(true) / clarificationChips(true, 0.6)',
+                    description:
+                        'Ground currency/scale multipliers, sample distinct low-cardinality column values, and offer clarification chips below 0.6 confidence.',
+                },
+                {
+                    name: 'Pre-Execution AI Dry-Run Preview (FEAT-47)',
+                    api: 'dryRunPreview(true, maxScanRows: 5000)',
+                    description:
+                        'Preview bounded matching row counts and sample targets before applying proposed AI queries, actions, or batch edits.',
+                },
+                {
+                    name: 'Model Tier Routing, Telemetry, Feedback & Eval CLI (FEAT-48)',
+                    api: 'modelTier() / ai_feedback / php artisan tabula:ai-eval',
+                    description:
+                        'Assign routing, fast, and reasoning model tiers per capability, capture thumbs up/down feedback, and run golden evaluation suites.',
+                },
+            ],
+        },
     ],
 
     governance: [
@@ -1613,6 +1648,86 @@ export const DEMO_PAGE_FEATURES: Record<DemoPageKey, readonly DemoFeatureGroup[]
                     api: 'onReschedule() / onResize() / onReassign() / allowedPeriods([day, week, month, quarter])',
                     description:
                         'Drag bars to reschedule, drag edges to resize, drag across team lanes to reassign (Manager/Admin), and switch Day/Week/Month/Quarter zoom.',
+                },
+            ],
+        },
+    ],
+
+    auditAndCollaboration: [
+        {
+            category: 'Change History, Frozen Snapshots & Break-Glass PII (FEAT-36, FEAT-37, FEAT-38)',
+            items: [
+                {
+                    name: 'Field-Level Change History & Point-in-Time Revert (FEAT-36)',
+                    api: 'ChangeHistoryConfig::allowFieldRevert()->allowVersionRestore()->requireRevertReason(true, 5)',
+                    description:
+                        'Inspect per-field audit diffs in row detail drawers with sensitive tax_id redaction for non-admins and reason-required field revert/version restore.',
+                },
+                {
+                    name: 'Immutable Frozen Snapshots & Dual Sign-Off (FEAT-37)',
+                    api: 'FrozenSnapshotConfig::requirePeriodLabel()->signOffRoles([manager, admin])->allowLiveDiff(true)',
+                    description:
+                        'Capture signed point-in-time table snapshots with redacted masked columns, attestation sign-offs, live diff inspection, and CSV/XLSX export.',
+                },
+                {
+                    name: 'Break-Glass PII Reveal & Copy Auditing (FEAT-38)',
+                    api: 'MaskedTextCell::breakGlassReveal(ttlSeconds: 30, reasonRequired: true, allowCopy: true)',
+                    description:
+                        'Require Manager/Admin justification (min 10 chars) and rate limits to reveal or copy customer.tax_id with 30s auto-relock and database audit logging.',
+                },
+            ],
+        },
+        {
+            category: 'Row/Cell Comments, @Mentions & Record Merge (FEAT-39, FEAT-43)',
+            items: [
+                {
+                    name: 'Contextual Row/Cell Comments & @Mentions (FEAT-39)',
+                    api: 'CommentsConfig::allowCellComments()->mentions()->trackUnread() / CommentsFilter',
+                    description:
+                        'Post threaded comments on rows or cells, @mention team members, resolve threads, track unread counts, and filter by unresolved or mentioned-me.',
+                },
+                {
+                    name: 'Two-Phase Record Merge & Deduplication (FEAT-43)',
+                    api: 'MergeRecordsAction::minRows(2)->maxRows(4)->impactRelations()->dangerConfirm(MERGE)',
+                    description:
+                        'Select 2–4 duplicate orders to choose a master record, resolve field strategies (Max, ConcatUnique, custom input), preview relation impacts, and soft-delete duplicates.',
+                },
+            ],
+        },
+    ],
+
+    analyticsAndIngestion: [
+        {
+            category: 'Inline Attachments & Period Comparison (FEAT-40, FEAT-41)',
+            items: [
+                {
+                    name: 'Inline Row Document Attachments on JSON Column (FEAT-40)',
+                    api: 'AttachmentColumn::jsonColumn(documents)->allowUpload()->allowPreview()->showThumbnails(true)',
+                    description:
+                        'Upload, preview, download, and delete up to 10 PDF/image/CSV files per order directly inside the Documents cell stored in JSON.',
+                },
+                {
+                    name: 'Period-over-Period Comparison & Sparklines (FEAT-41)',
+                    api: 'PeriodComparisonConfig::allowedModes([PreviousPeriod, MoM, QoQ, YoY, Custom])->sparklineBuckets(7)',
+                    description:
+                        'Compare current period metrics against previous, MoM, QoQ, YoY, or custom date windows with summary delta badges, 7-bucket sparklines, and group subtotals.',
+                },
+            ],
+        },
+        {
+            category: 'Saved Import Mapping Profiles & Automated Ingestion (FEAT-42)',
+            items: [
+                {
+                    name: 'Saved & Preset Import Mapping Profiles (FEAT-42)',
+                    api: 'ImportMappingProfileConfig::allowPersonal()->allowTeamSharing()->autoApplyThreshold(0.85)',
+                    description:
+                        'Auto-match or manage personal and team-shared CSV/XLSX mapping profiles including the ERP Orders Standard CSV preset with trim/uppercase transforms.',
+                },
+                {
+                    name: 'Automated Folder/Disk Ingestion Pipeline (FEAT-42)',
+                    api: 'ImportIngestionConfig::prefixes()->deduplicateByChecksum() / tabula:run-import-ingestion',
+                    description:
+                        'Poll inbox prefixes on disk with checksum deduplication, move processed/failed files cleanly, and run dry-run checks via php artisan tabula:run-import-ingestion.',
                 },
             ],
         },

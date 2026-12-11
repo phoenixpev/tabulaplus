@@ -91,6 +91,8 @@ const SAMPLE_CLI_COMMANDS: DemoCliCommandRef[] = [
     { command: 'tabula:generate', signature: 'php artisan tabula:generate {table}', category: 'Scaffolding', description: 'Generate table from schema' },
     { command: 'tabula:run-alerts', signature: 'php artisan tabula:run-alerts', category: 'Automations', description: 'Evaluate threshold alerts' },
     { command: 'tabula:approvals:check-sla', signature: 'php artisan tabula:approvals:check-sla', category: 'Governance', description: 'Check approval SLAs' },
+    { command: 'tabula:run-import-ingestion', signature: 'php artisan tabula:run-import-ingestion', category: 'Ingestion', description: 'Run import ingestion pipeline' },
+    { command: 'tabula:ai-eval', signature: 'php artisan tabula:ai-eval', category: 'AI', description: 'Run AI evaluation suite' },
 ]
 
 const SAMPLE_GENERATOR_EXAMPLES: DemoGeneratorExample[] = [
@@ -605,7 +607,7 @@ describe('Demo/Enterprise.vue', () => {
         }
     })
 
-    it('refreshes observability feed, runs idempotency replay and mismatch checks, and displays 15 CLI commands, FEAT-10 generator examples, and blueprints', async () => {
+    it('refreshes observability feed, runs idempotency replay and mismatch checks, and displays 17 CLI commands, FEAT-10 generator examples, and blueprints', async () => {
         const refreshedEvent: DemoObservabilityEvent = {
             id: 'evt-2',
             event_type: 'TableComponentInteracted',
@@ -697,12 +699,14 @@ describe('Demo/Enterprise.vue', () => {
             expect(idempPanel.text()).toContain('idempotency_key_reused')
 
             const cliPanel = wrapper.get('[data-testid="cli-commands-panel"]')
-            expect(cliPanel.findAll('[data-cli-command]')).toHaveLength(15)
+            expect(cliPanel.findAll('[data-cli-command]')).toHaveLength(17)
             expect(cliPanel.text()).toContain('tabula:doctor')
             expect(cliPanel.text()).toContain('tabula:run-scheduled-exports')
             expect(cliPanel.text()).toContain('tabula:generate')
             expect(cliPanel.text()).toContain('tabula:run-alerts')
             expect(cliPanel.text()).toContain('tabula:approvals:check-sla')
+            expect(cliPanel.text()).toContain('tabula:run-import-ingestion')
+            expect(cliPanel.text()).toContain('tabula:ai-eval')
 
             const generatorPanel = wrapper.get('[data-testid="generator-examples-panel"]')
             expect(generatorPanel.findAll('[data-generator-example]')).toHaveLength(2)

@@ -1,4 +1,5 @@
 import { computed, getCurrentScope, onScopeDispose, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
+import { resolveHttpErrorMessage } from '../formatters'
 import { buildRowDetailsUrl, generateIdempotencyKey, TableHttpError } from '../transports/types'
 import { isAbortError } from '../utils/http'
 import type {
@@ -6,6 +7,7 @@ import type {
     CommentPopoverAnchorRect,
     CommentsStatusFilter,
     CreateCommentInput,
+    TabulaTranslator,
     UseTableCommentsReturn,
 } from '../types/components'
 import type { TableCommentsSchema, TableSchema } from '../types/schema'
@@ -37,6 +39,7 @@ export interface UseTableCommentsOptions<
     findRow?: ((rowKey: string) => TableRow<TCells> | undefined) | undefined
     patchRow?: ((rowKey: string, nextRow: TableRow<TCells>) => void) | undefined
     registerActiveOverlay?: ((id: string, isOpen: boolean) => void) | undefined
+    pluginTranslator?: TabulaTranslator | undefined
     onError?: ((error: Error) => void) | undefined
 }
 
@@ -73,7 +76,11 @@ function resolveAnchorRect(anchor: HTMLElement | CommentPopoverAnchorRect): Comm
     }
 }
 
-function extractCommentError(err: unknown): {
+function extractCommentError(
+    err: unknown,
+    schema?: TableSchema | null,
+    pluginTranslator?: TabulaTranslator,
+): {
     message: string
     fieldErrors: Record<string, string[]>
 } {
@@ -82,12 +89,12 @@ function extractCommentError(err: unknown): {
             .flat()
             .find((msg) => typeof msg === 'string' && msg.trim() !== '')
         return {
-            message: firstField ?? err.message,
+            message: firstField ?? resolveHttpErrorMessage(err, schema, pluginTranslator, 'errors.generic'),
             fieldErrors: err.errors,
         }
     }
     return {
-        message: err instanceof Error ? err.message : String(err),
+        message: resolveHttpErrorMessage(err, schema, pluginTranslator, 'errors.generic'),
         fieldErrors: {},
     }
 }
@@ -143,7 +150,7 @@ export function useTableComments<
     }
 
     function captureError(err: unknown): void {
-        const parsed = extractCommentError(err)
+        const parsed = extractCommentError(err, options.schema.value, options.pluginTranslator)
         error.value = parsed.message
         fieldErrors.value = parsed.fieldErrors
         options.onError?.(err instanceof Error ? err : new Error(parsed.message))

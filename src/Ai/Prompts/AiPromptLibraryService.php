@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Ai\Prompts;
 
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Validator;
@@ -21,6 +20,7 @@ use Tabula\Filters\SelectFilter;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Support\ContainerConfig;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
@@ -189,7 +189,7 @@ final class AiPromptLibraryService
         $store = $this->manager->resolveForTable($aiConfig);
 
         if (! $this->canSaveForActor($table, $config, $aiConfig, $request, $store)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage AI prompt templates');
         }
 
         $validated = $this->validateMutationInput($input, $aiConfig, isUpdate: false);
@@ -207,7 +207,7 @@ final class AiPromptLibraryService
         $scope = (string) ($validated['scope'] ?? 'personal');
 
         if ($scope === 'team' && ($request->user() === null || ! PolicyResolver::authorizeAiPromptLibrary($aiConfig, 'share', $table, $config, $request))) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage AI prompt templates');
         }
 
         $cleanTemplate = AiPromptInterpolator::sanitizePlainText((string) $validated['template']);
@@ -295,13 +295,13 @@ final class AiPromptLibraryService
         }
 
         if (str_starts_with($promptId, 'code:')) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage AI prompt templates');
         }
 
         $store = $this->manager->resolveForTable($aiConfig);
 
         if (! $this->isStoreActorWritable($aiConfig, $request, $store)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage AI prompt templates');
         }
 
         $existing = $store->findTemplate($request, $table->name(), $promptId);
@@ -311,7 +311,7 @@ final class AiPromptLibraryService
         }
 
         if (! PolicyResolver::authorizeAiPromptLibrary($aiConfig, 'update', $table, $config, $request, $existing)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage AI prompt templates');
         }
 
         $validated = $this->validateMutationInput($input, $aiConfig, isUpdate: true);
@@ -332,7 +332,7 @@ final class AiPromptLibraryService
         $scope = array_key_exists('scope', $validated) ? (string) $validated['scope'] : $existing->scope;
 
         if ($scope === 'team' && ($request->user() === null || ! PolicyResolver::authorizeAiPromptLibrary($aiConfig, 'share', $table, $config, $request))) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage AI prompt templates');
         }
 
         if ($scope === 'team' && $existing->scope !== 'team') {
@@ -428,13 +428,13 @@ final class AiPromptLibraryService
         string $promptId,
     ): void {
         if (str_starts_with($promptId, 'code:')) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage AI prompt templates');
         }
 
         $store = $this->manager->resolveForTable($aiConfig);
 
         if (! $this->isStoreActorWritable($aiConfig, $request, $store)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage AI prompt templates');
         }
 
         $existing = $store->findTemplate($request, $table->name(), $promptId);
@@ -444,7 +444,7 @@ final class AiPromptLibraryService
         }
 
         if (! PolicyResolver::authorizeAiPromptLibrary($aiConfig, 'delete', $table, $config, $request, $existing)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage AI prompt templates');
         }
 
         $store->deleteTemplate($request, $table->name(), $promptId);
@@ -696,7 +696,7 @@ final class AiPromptLibraryService
         }
 
         if (! PolicyResolver::authorizeAi($aiConfig, $target, $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'use the AI assistant');
         }
     }
 

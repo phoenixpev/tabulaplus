@@ -6,7 +6,6 @@ namespace Tabula\Actions;
 
 use BackedEnum;
 use Closure;
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -24,6 +23,7 @@ use Tabula\Contracts\ApprovalSubmissionDriver;
 use Tabula\Enums\ActionVariant;
 use Tabula\Exceptions\ApprovalConflictException;
 use Tabula\Exceptions\ApprovalSubmissionException;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Support\ScalarNormalizer;
 use UnitEnum;
 
@@ -341,10 +341,10 @@ class WithdrawApprovalAction extends TransitionAction
 
         if ($this->hasExplicitAuthorize()) {
             if (! $this->isExplicitlyAuthorized($request, $locked)) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'withdraw approvals');
             }
         } elseif (! $this->isCurrentUserSubmitter($request, $locked, $lockedReq)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'withdraw approvals');
         }
 
         return $lockedReq;

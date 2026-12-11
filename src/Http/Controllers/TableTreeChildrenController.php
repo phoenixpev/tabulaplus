@@ -91,7 +91,7 @@ final class TableTreeChildrenController
         try {
             $decodedParentId = $this->decodeRowKey($table, $config, $request, $encodedRowKey);
         } catch (InvalidRowKeyException) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'access this row');
         }
 
         $maxChildrenPerPage = ContainerConfig::int('tabula.tree.max_children_per_page', 500, 1);

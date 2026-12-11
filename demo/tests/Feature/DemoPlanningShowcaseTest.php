@@ -37,7 +37,7 @@ final class DemoPlanningShowcaseTest extends TestCase
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Demo/Planning', shouldExist: $shouldExist)
-                ->has('demoNav', 21)
+                ->has('demoNav', 23)
                 ->where('demoNav.20', [
                     'key' => 'planning',
                     'label' => 'TreeGrid & Gantt',

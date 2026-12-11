@@ -44,6 +44,7 @@ use Tabula\Query\TableResponseCache;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Search\SearchConfig;
 use Tabula\Security\PolicyResolver;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Tabs\TableTab;
 use Tabula\Views\Modes\TableViewMode;
 use Tabula\Views\PresetView;
@@ -560,7 +561,7 @@ abstract class AbstractTable
         $config = $table->resolveConfig();
 
         if (! PolicyResolver::authorizeTable($table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'view this table');
         }
 
         $prefill = $table->resolvePrefill($request);
@@ -689,7 +690,7 @@ abstract class AbstractTable
         $config = $table->resolveConfig();
 
         if (! PolicyResolver::authorizeTable($table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'view this table');
         }
 
         return Inertia::defer(

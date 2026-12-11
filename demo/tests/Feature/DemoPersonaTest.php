@@ -32,7 +32,7 @@ class DemoPersonaTest extends TestCase
                     'name' => 'Guest Visitor',
                     'email' => null,
                 ])
-                ->has('demoNav', 21)
+                ->has('demoNav', 23)
                 ->where('demoNav.0', [
                     'key' => 'orders',
                     'label' => 'Core Orders',
@@ -171,6 +171,24 @@ class DemoPersonaTest extends TestCase
                     'href' => '/demo/planning',
                     'milestone' => 'PLAN',
                     'description' => 'Hierarchical TreeGrid Rollups & Interactive Resource Gantt Planning',
+                    'status' => 'live',
+                    'active' => false,
+                ])
+                ->where('demoNav.21', [
+                    'key' => 'audit-and-collaboration',
+                    'label' => 'Audit & Collaboration',
+                    'href' => '/demo/audit-and-collaboration',
+                    'milestone' => 'AUDIT',
+                    'description' => 'Change History, Frozen Snapshots, Break-Glass Reveal, Comments & Record Merge',
+                    'status' => 'live',
+                    'active' => false,
+                ])
+                ->where('demoNav.22', [
+                    'key' => 'analytics-and-ingestion',
+                    'label' => 'Analytics & Ingestion',
+                    'href' => '/demo/analytics-and-ingestion',
+                    'milestone' => 'DATA',
+                    'description' => 'Inline Attachments, Period Comparison Sparklines, Mapping Profiles & Ingestion',
                     'status' => 'live',
                     'active' => false,
                 ])

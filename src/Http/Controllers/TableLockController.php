@@ -32,7 +32,7 @@ final class TableLockController
     public function release(Request $request): Response|Responsable
     {
         if (! URL::hasValidSignature($request, false) && ! URL::hasValidSignature($request, true)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'lock or unlock rows');
         }
 
         return $this->registry->dispatchAuthorized(
@@ -48,11 +48,11 @@ final class TableLockController
     public function handleReleaseForTable(AbstractTable $table, Request $request): JsonResponse
     {
         if (! URL::hasValidSignature($request, false) && ! URL::hasValidSignature($request, true)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'lock or unlock rows');
         }
 
         if ($request->user() === null) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'lock or unlock rows');
         }
 
         $config = $table->resolveConfig();
@@ -70,7 +70,7 @@ final class TableLockController
         try {
             $rawId = $this->decodeRowKey($table, $config, $request, $rowKey);
         } catch (InvalidRowKeyException) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'access this row');
         }
 
         $released = $this->locks->release($table->name(), $rawId, $request);

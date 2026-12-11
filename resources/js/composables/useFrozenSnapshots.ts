@@ -1,10 +1,12 @@
 import { computed, getCurrentScope, onScopeDispose, shallowRef, type ComputedRef, type Ref } from 'vue'
+import { resolveHttpErrorMessage } from '../formatters'
 import { TableHttpError, generateIdempotencyKey, triggerBlobDownload } from '../transports/types'
 import { isAbortError } from '../utils/http'
 import { cloneQueryState } from '../utils/queryState'
 import { useStatusPoller, type UseStatusPollerReturn } from './useStatusPoller'
 import type {
     FrozenSnapshotArchiveQuery,
+    TabulaTranslator,
     UseFrozenSnapshotsReturn,
 } from '../types/components'
 import type { TableSchema } from '../types/schema'
@@ -34,6 +36,7 @@ export interface UseFrozenSnapshotsOptions {
     endpoints: ComputedRef<TableEndpoints>
     liveQueryState: Readonly<Ref<TableQueryState>>
     httpClient: TableHttpClient
+    pluginTranslator?: TabulaTranslator | undefined
     onError?: ((error: Error) => void) | undefined
 }
 
@@ -71,7 +74,11 @@ function appendQueryParams(url: string, params: URLSearchParams): string {
     return `${url}${url.includes('?') ? '&' : '?'}${queryString}`
 }
 
-function extractErrorMessage(err: unknown): string {
+function extractErrorMessage(
+    err: unknown,
+    schema?: TableSchema | null,
+    pluginTranslator?: TabulaTranslator,
+): string {
     if (err instanceof TableHttpError) {
         const firstFieldError = Object.values(err.errors)
             .flat()
@@ -79,9 +86,9 @@ function extractErrorMessage(err: unknown): string {
         if (firstFieldError) {
             return firstFieldError
         }
-        return err.message
+        return resolveHttpErrorMessage(err, schema, pluginTranslator, 'errors.generic')
     }
-    return err instanceof Error ? err.message : String(err)
+    return resolveHttpErrorMessage(err, schema, pluginTranslator, 'errors.generic')
 }
 
 function isTerminalSnapshotStatus(status: FrozenSnapshotStatus): boolean {
@@ -154,7 +161,7 @@ export function useFrozenSnapshots<
     }
 
     function recordError(err: unknown): string {
-        const message = extractErrorMessage(err)
+        const message = extractErrorMessage(err, options.schema.value, options.pluginTranslator)
         error.value = message
         options.onError?.(err instanceof Error ? err : new Error(message))
         return message

@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tabula\Ai\Prompts\Stores;
 
 use Carbon\CarbonImmutable;
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Query\Builder;
 use Illuminate\Http\Request;
@@ -14,6 +13,7 @@ use Illuminate\Support\Str;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\Ai\Prompts\AiPromptTemplateData;
 use Tabula\Contracts\AiPromptLibraryStore;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Throwable;
 use WeakMap;
 
@@ -140,7 +140,7 @@ final class DatabaseAiPromptLibraryStore implements AiPromptLibraryStore
         $owner = PromptStoreSupport::resolveAuthenticatedOwner($request);
 
         if ($user === null || $owner === null) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage AI prompt templates');
         }
 
         [$ownerType, $ownerId, $ownerName] = $owner;
@@ -230,7 +230,7 @@ final class DatabaseAiPromptLibraryStore implements AiPromptLibraryStore
         $owner = PromptStoreSupport::resolveAuthenticatedOwner($request);
 
         if ($user === null || $owner === null) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage AI prompt templates');
         }
 
         [$ownerType, $ownerId] = $owner;
@@ -333,7 +333,7 @@ final class DatabaseAiPromptLibraryStore implements AiPromptLibraryStore
         $owner = PromptStoreSupport::resolveAuthenticatedOwner($request);
 
         if ($user === null || $owner === null) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage AI prompt templates');
         }
 
         [$ownerType, $ownerId] = $owner;

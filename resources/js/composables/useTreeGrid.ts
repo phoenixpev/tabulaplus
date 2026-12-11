@@ -9,7 +9,7 @@ import {
     type MaybeRefOrGetter,
     type Ref,
 } from 'vue'
-import { translate } from '../formatters'
+import { resolveHttpErrorMessage, translate } from '../formatters'
 import { useTabulaContext } from '../plugin'
 import {
     buildTreeChildrenUrl,
@@ -184,7 +184,7 @@ function resolveReparentErrorMessage(
     schema: UseServerTableReturn['schema']['value'],
     pluginT: ReturnType<typeof useTabulaContext>['t'],
 ): string {
-    if (err instanceof TableHttpError) {
+    if (err instanceof TableHttpError && err.status !== 403) {
         if (err.message && err.message.trim() !== '') {
             return err.message
         }
@@ -197,11 +197,8 @@ function resolveReparentErrorMessage(
         if (err.code === 'tree_invalid_target') {
             return translate(schema, pluginT, 'errors.tree_invalid_target')
         }
-        return translate(schema, pluginT, 'errors.generic')
     }
-    return err instanceof Error && err.message !== ''
-        ? err.message
-        : translate(schema, pluginT, 'errors.generic')
+    return resolveHttpErrorMessage(err, schema, pluginT, 'errors.generic')
 }
 
 export interface UseTreeGridReturn<
@@ -781,10 +778,12 @@ export function useTreeGrid<
             ) {
                 return
             }
-            const message =
-                err instanceof Error && err.message !== ''
-                    ? err.message
-                    : translate(tableController.schema.value, plugin.t, 'tree.children_load_error')
+            const message = resolveHttpErrorMessage(
+                err,
+                tableController.schema.value,
+                plugin.t,
+                'tree.children_load_error',
+            )
             const current = childBuckets.value.get(parentKey)
             updateBucket(parentKey, {
                 rows: current?.rows ?? [],

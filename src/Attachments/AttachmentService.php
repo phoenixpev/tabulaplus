@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Attachments;
 
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Database\Eloquent\Model;
@@ -30,6 +29,7 @@ use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowLockManager;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Support\ContainerConfig;
 use Tabula\TableConfig;
 use Throwable;
@@ -664,7 +664,7 @@ final class AttachmentService
             }
 
             if (! PolicyResolver::authorizeAttachmentAction('delete', $cell, $table, $config, $request, $row, $record)) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'delete attachments');
             }
 
             if (! $provider->delete($row, $record, $column, $cell, $request)) {

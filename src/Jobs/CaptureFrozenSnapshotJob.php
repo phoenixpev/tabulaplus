@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Jobs;
 
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Bus\Queueable;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -19,6 +18,7 @@ use Tabula\FrozenSnapshots\FrozenSnapshotCaptureService;
 use Tabula\FrozenSnapshots\FrozenSnapshotManager;
 use Tabula\Query\TableExecutionContext;
 use Tabula\Security\PolicyResolver;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Throwable;
 
 /**
@@ -70,18 +70,18 @@ final class CaptureFrozenSnapshotJob implements ShouldQueue
             $periodLabel = $record->periodLabel;
 
             if ($request->attributes->get('tabula.missing_serialized_models') === true) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'create frozen snapshots');
             }
 
             if ($this->executionContext->userId !== null && $request->user() === null) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'create frozen snapshots');
             }
 
             if (
                 ! PolicyResolver::authorizeTable($table, $config, $request)
                 || ! PolicyResolver::authorizeCreateFrozenSnapshot($frozenConfig, $table, $config, $request)
             ) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'create frozen snapshots');
             }
 
             $claimedOwnership = $store->markCapturing($record->id, $record->tableName, $record->tenantScope);

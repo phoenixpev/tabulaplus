@@ -43,6 +43,7 @@ class Order extends Model
         'shipped_at',
         'notes',
         'metadata',
+        'documents',
         'sort_order',
     ];
 
@@ -69,6 +70,7 @@ class Order extends Model
             'ordered_at' => 'immutable_datetime',
             'shipped_at' => 'immutable_datetime',
             'metadata' => 'array',
+            'documents' => 'array',
             'sort_order' => 'integer',
         ];
     }

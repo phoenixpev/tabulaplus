@@ -1,5 +1,5 @@
 import { computed, onScopeDispose, ref, shallowRef, type ComputedRef, type Ref } from 'vue'
-import { translate } from '../formatters'
+import { resolveHttpErrorMessage, translate } from '../formatters'
 import { generateIdempotencyKey, TableHttpError } from '../transports/types'
 import { stripErrorKeyPrefix } from '../utils/actionFields'
 import { isAbortError } from '../utils/http'
@@ -274,13 +274,12 @@ export function useTableMerge<
             }
 
             const errorObj = err instanceof Error ? err : new Error(String(err))
-            previewError.value =
-                errorObj.message ||
-                translate(
-                    options.schema.value,
-                    options.pluginTranslator,
-                    'merge.errors.preview_failed',
-                )
+            previewError.value = resolveHttpErrorMessage(
+                err,
+                options.schema.value,
+                options.pluginTranslator,
+                'merge.errors.preview_failed',
+            )
             options.onError?.(errorObj)
             return null
         } finally {
@@ -654,13 +653,12 @@ export function useTableMerge<
             }
 
             const errorObj = err instanceof Error ? err : new Error(String(err))
-            commitError.value =
-                errorObj.message ||
-                translate(
-                    options.schema.value,
-                    options.pluginTranslator,
-                    'merge.errors.commit_failed',
-                )
+            commitError.value = resolveHttpErrorMessage(
+                err,
+                options.schema.value,
+                options.pluginTranslator,
+                'merge.errors.commit_failed',
+            )
             options.onError?.(errorObj)
             return null
         } finally {

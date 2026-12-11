@@ -12,6 +12,7 @@ import {
 import AiAssistantPage from '@/Pages/Demo/AiAssistant.vue'
 import {
     DEMO_THEME_PRESETS,
+    type DemoAiObservabilitySummary,
     type DemoAiTokenUsageSummary,
     type DemoPersonaRole,
     type DemoSharedPageProps,
@@ -156,6 +157,13 @@ function makeAiPayload(
                                 chart_composer: true,
                                 multi_language: true,
                                 voice_input: true,
+                                intent_routing: true,
+                                compound_proposals: true,
+                                transient_highlights: true,
+                                unit_grounding: true,
+                                value_hints: true,
+                                clarification_chips: true,
+                                dry_run_preview: true,
                             }
                           : {}),
                   },
@@ -164,6 +172,7 @@ function makeAiPayload(
                 ai_summarize: true,
                 ai_import_assist: true,
                 imports: true,
+                ...(options.allExtensions ? { ai_feedback: true } : {}),
             },
             imports: {
                 formats: ['csv', 'xlsx'],
@@ -227,6 +236,7 @@ function makeAiPayload(
 function mountAiAssistantPage(
     payload = makeAiPayload(),
     aiTokenUsageSummary?: DemoAiTokenUsageSummary,
+    aiObservabilitySummary?: DemoAiObservabilitySummary,
 ) {
     const queryClient = new QueryClient({
         defaultOptions: {
@@ -243,6 +253,7 @@ function mountAiAssistantPage(
         props: {
             aiAssistantTable: payload,
             ...(aiTokenUsageSummary !== undefined ? { aiTokenUsageSummary } : {}),
+            ...(aiObservabilitySummary !== undefined ? { aiObservabilitySummary } : {}),
             transport: createMockTransport<TableRow<AiAssistantCells>>(),
         },
         global: {
@@ -307,6 +318,9 @@ describe('Demo/AiAssistant.vue', () => {
         try {
             const promptsSection = wrapper.get('[data-testid="ai-example-prompts"]')
             expect(promptsSection.findAll('li')).toHaveLength(4)
+            expect(promptsSection.text()).toContain(
+                'Highlight pending orders over $3,000 with an amber badge',
+            )
             expect(promptsSection.text()).toContain(
                 'Group all orders by status and sort by amount descending',
             )
@@ -395,7 +409,7 @@ describe('Demo/AiAssistant.vue', () => {
         }
     })
 
-    it('renders 24 AI capabilities explorer, live token budget metering, RTL/voice guide, and cleans up capability/locale timers', async () => {
+    it('renders 29 AI capabilities explorer, live token budget metering, model tier observability panel, RTL/voice guide, and cleans up capability/locale timers', async () => {
         const writeText = vi.fn().mockResolvedValue(undefined)
         Object.defineProperty(navigator, 'clipboard', {
             configurable: true,
@@ -414,7 +428,24 @@ describe('Demo/AiAssistant.vue', () => {
             warning_threshold_percent: 80,
         }
 
-        const wrapper = mountAiAssistantPage(makeAiPayload({ allExtensions: true }), tokenUsage)
+        const observabilitySummary: DemoAiObservabilitySummary = {
+            telemetry_enabled: true,
+            feedback_enabled: true,
+            model_tiers: {
+                query: 'routing',
+                summarize: 'fast',
+                what_if_simulation: 'reasoning',
+            },
+            eval_command: 'php artisan tabula:ai-eval',
+            eval_dataset_path: 'tabula/ai-evals/golden.json',
+            eval_cases_count: 14,
+        }
+
+        const wrapper = mountAiAssistantPage(
+            makeAiPayload({ allExtensions: true }),
+            tokenUsage,
+            observabilitySummary,
+        )
         await flushPromises()
 
         try {
@@ -424,13 +455,25 @@ describe('Demo/AiAssistant.vue', () => {
             expect(budgetPanel.text()).toContain('38,900 / 1,000,000')
             expect(budgetPanel.text()).toContain('24')
 
+            const modelTierPanel = wrapper.get('[data-testid="ai-model-tier-panel"]')
+            expect(modelTierPanel.get('[data-testid="ai-telemetry-status"]').text()).toContain('Enabled')
+            expect(modelTierPanel.get('[data-testid="ai-feedback-status"]').text()).toContain('Enabled')
+            expect(modelTierPanel.findAll('[data-testid="ai-model-tier-badge"]')).toHaveLength(3)
+            expect(modelTierPanel.text()).toContain('query')
+            expect(modelTierPanel.text()).toContain('routing')
+            expect(modelTierPanel.text()).toContain('php artisan tabula:ai-eval')
+            expect(modelTierPanel.text()).toContain('tabula/ai-evals/golden.json')
+            expect(modelTierPanel.get('[data-testid="ai-eval-cases-count"]').text()).toContain('14 cases')
+
             const matrix = wrapper.get('[data-testid="ai-capability-matrix"]')
-            expect(matrix.findAll('[data-ai-capability]')).toHaveLength(24)
-            expect(matrix.text()).toContain('24 of 24 extensions active')
+            expect(matrix.findAll('[data-ai-capability]')).toHaveLength(29)
+            expect(matrix.text()).toContain('29 of 29 extensions active')
 
             await matrix.get('button[data-ai-cap-group="insights"]').trigger('click')
-            expect(matrix.findAll('[data-ai-capability]')).toHaveLength(5)
+            expect(matrix.findAll('[data-ai-capability]')).toHaveLength(7)
             expect(matrix.find('[data-ai-capability="FEAT-29"]').exists()).toBe(true)
+            expect(matrix.find('[data-ai-capability="FEAT-44"]').exists()).toBe(true)
+            expect(matrix.find('[data-ai-capability="FEAT-46"]').exists()).toBe(true)
 
             const copyWhatIf = matrix.get('[data-testid="copy-capability-prompt-FEAT-29"]')
             await copyWhatIf.trigger('click')
@@ -494,13 +537,14 @@ describe('Demo/AiAssistant.vue', () => {
             highWrapper.unmount()
         }
 
-        // Omitting aiTokenUsageSummary hides panel and marks FEAT-35 inactive (23 of 24)
+        // Omitting aiTokenUsageSummary hides panel and marks FEAT-35 inactive (28 of 29)
         const noBudgetWrapper = mountAiAssistantPage(makeAiPayload({ allExtensions: true }))
         await flushPromises()
         try {
             expect(noBudgetWrapper.find('[data-testid="ai-token-budget-panel"]').exists()).toBe(false)
+            expect(noBudgetWrapper.find('[data-testid="ai-model-tier-panel"]').exists()).toBe(false)
             expect(noBudgetWrapper.get('[data-testid="ai-capability-matrix"]').text()).toContain(
-                '23 of 24 extensions active',
+                '28 of 29 extensions active',
             )
             expect(
                 noBudgetWrapper.get('[data-ai-capability="FEAT-35"]').text(),
@@ -510,7 +554,7 @@ describe('Demo/AiAssistant.vue', () => {
         }
     })
 
-    it('partitions all 24 AI extensions across 5 groups, displays Manager+/Sign-In/Schema Off badges, detects SpeechRecognition, and catches clipboard rejection', async () => {
+    it('partitions all 29 AI extensions across 5 groups, displays Manager+/Sign-In/Schema Off badges, detects SpeechRecognition, and catches clipboard rejection', async () => {
         const writeText = vi.fn().mockRejectedValue(new Error('Clipboard blocked by policy'))
         Object.defineProperty(navigator, 'clipboard', {
             configurable: true,
@@ -555,7 +599,7 @@ describe('Demo/AiAssistant.vue', () => {
                     }
                 }
             }
-            expect(seenCodes.size).toBe(24)
+            expect(seenCodes.size).toBe(29)
 
             await matrix.get('button[data-ai-cap-group="all"]').trigger('click')
             expect(matrix.get('[data-ai-capability="FEAT-14"]').text()).toContain('Manager+')

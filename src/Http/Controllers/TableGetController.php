@@ -79,7 +79,7 @@ final class TableGetController
                 $payload = $this->serializer->serialize($table, $config, $state, $execution, $request, $includeSchema);
             }
         } catch (InvalidRowKeyException) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'view this table');
         }
 
         return response()->json($payload);

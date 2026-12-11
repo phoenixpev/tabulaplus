@@ -19,7 +19,9 @@ use Tabula\Exceptions\AiRateLimitException;
 use Tabula\Exceptions\AiTokenBudgetExceededException;
 use Tabula\Exceptions\InvalidAiTriageHandoffTokenException;
 use Tabula\Exceptions\TableQueryTimeoutException;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Support\Bcp47Locale;
+use Throwable;
 
 /**
  * Shared execution wrapper, history sanitizer resolution, and HTTP error responses for AI table controllers.
@@ -44,7 +46,7 @@ trait HandlesAiControllerResponses
     /**
      * @param  Closure(): JsonResponse  $callback
      */
-    private function executeAiAction(Request $request, Closure $callback): JsonResponse
+    protected function executeAiAction(Request $request, callable $callback, ?string $action = null): JsonResponse
     {
         if ($this->isEmbedRequest($request)) {
             return $this->aiNotFoundResponse();
@@ -62,8 +64,8 @@ trait HandlesAiControllerResponses
             ], 422);
         } catch (NotFoundHttpException) {
             return $this->aiNotFoundResponse();
-        } catch (AuthorizationException) {
-            return $this->aiUnauthorizedResponse();
+        } catch (AuthorizationException $e) {
+            return $this->aiUnauthorizedResponse($request, $action ?? 'use the AI assistant', $e);
         }
     }
 
@@ -101,10 +103,13 @@ trait HandlesAiControllerResponses
         ], 404);
     }
 
-    private function aiUnauthorizedResponse(): JsonResponse
-    {
+    protected function aiUnauthorizedResponse(
+        ?Request $request = null,
+        ?string $action = null,
+        ?Throwable $exception = null,
+    ): JsonResponse {
         return response()->json([
-            'message' => trans('tabula::tabula.errors.unauthorized'),
+            'message' => UnauthorizedMessageResolver::resolve($request, $action, $exception),
             'code' => 'unauthorized',
         ], 403);
     }

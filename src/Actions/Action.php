@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tabula\Actions;
 
 use Closure;
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
@@ -25,6 +24,7 @@ use Tabula\Enums\RouteDispatch;
 use Tabula\Routing\SubTableScopeToken;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\TableContext;
 
 /**
@@ -850,7 +850,7 @@ abstract class Action
 
         return [
             'code' => 'unauthorized',
-            'message' => trans('tabula::tabula.errors.unauthorized'),
+            'message' => UnauthorizedMessageResolver::resolve($request, 'execute this action'),
         ];
     }
 
@@ -1346,7 +1346,7 @@ abstract class Action
         $subConfig = $subTable->resolveConfig();
 
         if (! PolicyResolver::authorizeTable($subTable, $subConfig, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'view nested table data');
         }
 
         return $subTable->toInertiaProp($this->duplicateCleanSubRequest($request));

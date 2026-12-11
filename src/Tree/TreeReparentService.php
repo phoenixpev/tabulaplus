@@ -36,6 +36,7 @@ use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Security\RowLockManager;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Support\ContainerConfig;
 use Tabula\Support\FriendlyValidationMessages;
 use Tabula\TableBuilder;
@@ -141,7 +142,7 @@ final class TreeReparentService
                 ? $this->decodeRowKey($table, $config, $request, $siblingEncoded)
                 : null;
         } catch (InvalidRowKeyException) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'access this row');
         }
 
         $context = $this->buildSetContext($table, $config, $builder, $request);
@@ -193,7 +194,7 @@ final class TreeReparentService
 
         // Authorization MUST run before _version conflict checks & validation
         if (! PolicyResolver::authorizeTreeReparent($treeView, $table, $config, $request, $sourceModel, $targetParentModel)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'reorganize tree items');
         }
 
         $lockResponse = $this->checkLocks($table, $config, $sourceId, $sourceModel, $targetParentId, $targetParentModel, $request);
@@ -373,8 +374,8 @@ final class TreeReparentService
             $outcome = $transactional
                 ? $connection->transaction($runReparent)
                 : $runReparent();
-        } catch (AuthorizationException) {
-            return $this->unauthorizedResponse();
+        } catch (AuthorizationException $e) {
+            return $this->unauthorizedResponse($request, 'reorganize tree items', $e);
         }
 
         if (isset($outcome['error']) && $outcome['error'] instanceof Response) {
@@ -549,7 +550,7 @@ final class TreeReparentService
             }
 
             if (! PolicyResolver::authorizeTreeReparent($treeView, $table, $config, $request, $sourceRow, $targetRow)) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'reorganize tree items');
             }
 
             return $treeView->executeReparent(
@@ -575,7 +576,7 @@ final class TreeReparentService
         }
 
         if (! PolicyResolver::authorizeTreeReparent($treeView, $table, $config, $request, $sourceModel, $targetParentModel)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'reorganize tree items');
         }
 
         $context = $this->buildSetContext($table, $config, $builder, $request);
@@ -623,7 +624,7 @@ final class TreeReparentService
             }
 
             if (! PolicyResolver::authorizeTreeReparent($treeView, $table, $config, $request, $freshSource, $freshTarget)) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'reorganize tree items');
             }
 
             $freshBaseScoped = $this->buildBaseScopedQuery($table, $config, $context);
@@ -1380,7 +1381,7 @@ final class TreeReparentService
         }
 
         if (! PolicyResolver::authorizeTreeReparent($treeView, $table, $config, $request, $sourceRow, $targetRow)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'reorganize tree items');
         }
 
         if ($targetParentId !== null && (string) $targetParentId === (string) $sourceId) {

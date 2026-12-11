@@ -28,6 +28,7 @@ use Tabula\Query\TableQueryState;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\TableConfig;
 use UnitEnum;
 
@@ -113,7 +114,7 @@ final class ImportExecutor
             $actorId = $this->actorResolver->resolve($request);
 
             if (($metadata['owner_id'] ?? null) !== $actorId) {
-                throw new AccessDeniedHttpException(trans('tabula::tabula.errors.unauthorized'));
+                throw new AccessDeniedHttpException(UnauthorizedMessageResolver::resolve($request, 'import data'));
             }
 
             $currentStatus = $metadata['status'] ?? null;
@@ -1127,6 +1128,7 @@ final class ImportExecutor
                 columnDefaults: $columnDefaults,
                 sheetMappings: $sheetMappings,
                 matchMode: $matchMode,
+                request: $request,
             );
         }
 

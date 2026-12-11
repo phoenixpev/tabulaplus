@@ -40,7 +40,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Demo/AutomationAndSchema', shouldExist: $shouldExist)
-                ->has('demoNav', 21)
+                ->has('demoNav', 23)
                 ->where('demoNav.19', [
                     'key' => 'automation-and-schema',
                     'label' => 'Automation & Schema',

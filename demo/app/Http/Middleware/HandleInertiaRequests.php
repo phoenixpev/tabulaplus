@@ -236,6 +236,20 @@ class HandleInertiaRequests extends Middleware
                 'milestone' => 'PLAN',
                 'description' => 'Hierarchical TreeGrid Rollups & Interactive Resource Gantt Planning',
             ],
+            [
+                'key' => 'audit-and-collaboration',
+                'label' => 'Audit & Collaboration',
+                'href' => '/demo/audit-and-collaboration',
+                'milestone' => 'AUDIT',
+                'description' => 'Change History, Frozen Snapshots, Break-Glass Reveal, Comments & Record Merge',
+            ],
+            [
+                'key' => 'analytics-and-ingestion',
+                'label' => 'Analytics & Ingestion',
+                'href' => '/demo/analytics-and-ingestion',
+                'milestone' => 'DATA',
+                'description' => 'Inline Attachments, Period Comparison Sparklines, Mapping Profiles & Ingestion',
+            ],
         ];
 
         return array_map(

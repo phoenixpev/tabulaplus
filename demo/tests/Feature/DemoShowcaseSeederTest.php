@@ -89,10 +89,26 @@ class DemoShowcaseSeederTest extends TestCase
         $this->assertTrue(Schema::hasTable('tabula_ai_prompt_templates'));
         $this->assertTrue(Schema::hasTable('tabula_ai_token_usage'));
         $this->assertTrue(Schema::hasTable('demo_planning_tasks'));
+        $this->assertTrue(Schema::hasTable('tabula_change_history'));
+        $this->assertTrue(Schema::hasTable('tabula_frozen_snapshots'));
+        $this->assertTrue(Schema::hasTable('tabula_pii_reveal_audits'));
+        $this->assertTrue(Schema::hasTable('tabula_comments'));
+        $this->assertTrue(Schema::hasTable('tabula_comment_mentions'));
+        $this->assertTrue(Schema::hasTable('tabula_comment_reads'));
+        $this->assertTrue(Schema::hasTable('tabula_import_mapping_profiles'));
+        $this->assertTrue(Schema::hasColumn('orders', 'documents'));
 
-        // SQLite DDL inside RefreshDatabase transaction rollback test: ensure 13 FEAT + 2 relationships + 4 tabula_* + 9 showcase migrations roll back and re-run.
-        $this->artisan('migrate:rollback', ['--step' => 28])->assertExitCode(0);
+        // SQLite DDL inside RefreshDatabase transaction rollback test: ensure 8 FEAT-36..48 + 13 FEAT + 2 relationships + 4 tabula_* + 9 showcase migrations roll back and re-run.
+        $this->artisan('migrate:rollback', ['--step' => 36])->assertExitCode(0);
 
+        $this->assertFalse(Schema::hasColumn('orders', 'documents'));
+        $this->assertFalse(Schema::hasTable('tabula_import_mapping_profiles'));
+        $this->assertFalse(Schema::hasTable('tabula_comment_reads'));
+        $this->assertFalse(Schema::hasTable('tabula_comment_mentions'));
+        $this->assertFalse(Schema::hasTable('tabula_comments'));
+        $this->assertFalse(Schema::hasTable('tabula_pii_reveal_audits'));
+        $this->assertFalse(Schema::hasTable('tabula_frozen_snapshots'));
+        $this->assertFalse(Schema::hasTable('tabula_change_history'));
         $this->assertFalse(Schema::hasTable('demo_planning_tasks'));
         $this->assertFalse(Schema::hasTable('tabula_ai_token_usage'));
         $this->assertFalse(Schema::hasTable('tabula_ai_prompt_templates'));
@@ -181,6 +197,14 @@ class DemoShowcaseSeederTest extends TestCase
         $this->assertTrue(Schema::hasTable('tabula_ai_prompt_templates'));
         $this->assertTrue(Schema::hasTable('tabula_ai_token_usage'));
         $this->assertTrue(Schema::hasTable('demo_planning_tasks'));
+        $this->assertTrue(Schema::hasTable('tabula_change_history'));
+        $this->assertTrue(Schema::hasTable('tabula_frozen_snapshots'));
+        $this->assertTrue(Schema::hasTable('tabula_pii_reveal_audits'));
+        $this->assertTrue(Schema::hasTable('tabula_comments'));
+        $this->assertTrue(Schema::hasTable('tabula_comment_mentions'));
+        $this->assertTrue(Schema::hasTable('tabula_comment_reads'));
+        $this->assertTrue(Schema::hasTable('tabula_import_mapping_profiles'));
+        $this->assertTrue(Schema::hasColumn('orders', 'documents'));
     }
 
     public function test_factories_work_with_zero_arguments_and_models_wire_relationships(): void
@@ -414,6 +438,19 @@ class DemoShowcaseSeederTest extends TestCase
         $this->assertSame(2, DB::table('tabula_formula_columns')->where('table_name', 'ai_assistant_showcase')->count());
         $this->assertSame(4, DB::table('tabula_ai_prompt_templates')->count());
         $this->assertSame(4, DB::table('tabula_ai_token_usage')->count());
+
+        // FEAT-36..48 DemoAuditAnalyticsSeeder exact counts & invariants
+        $this->assertSame(6, DB::table('tabula_change_history')->where('table_name', 'audit_collab_orders')->count());
+        $this->assertSame(2, DB::table('tabula_frozen_snapshots')->where('table_name', 'audit_collab_orders')->count());
+        $this->assertSame(3, DB::table('tabula_pii_reveal_audits')->where('table_name', 'audit_collab_orders')->count());
+        $this->assertSame(5, DB::table('tabula_comments')->where('table_name', 'audit_collab_orders')->count());
+        $this->assertSame(2, DB::table('tabula_comment_mentions')->where('table_name', 'audit_collab_orders')->count());
+        $this->assertSame(2, DB::table('tabula_comment_reads')->where('table_name', 'audit_collab_orders')->count());
+        $this->assertSame(2, DB::table('tabula_import_mapping_profiles')->where('table_name', 'analytics_ingestion_orders')->count());
+
+        $docOrders = Order::query()->whereNotNull('documents')->get();
+        $this->assertSame(6, $docOrders->count());
+        $this->assertSame(8, $docOrders->sum(static fn (Order $o): int => count($o->documents ?? [])));
     }
 
     public function test_demo_showcase_seeder_is_deterministic_across_fresh_database_runs(): void
@@ -437,8 +474,28 @@ class DemoShowcaseSeederTest extends TestCase
             'custom_fields' => DB::table('tabula_custom_fields')->orderBy('key')->pluck('label', 'key')->all(),
             'formulas' => DB::table('tabula_formula_columns')->orderBy('table_name')->orderBy('key')->pluck('expression', 'key')->all(),
             'ai_prompts' => DB::table('tabula_ai_prompt_templates')->orderBy('id')->pluck('template', 'title')->all(),
+            'change_history' => DB::table('tabula_change_history')->orderBy('id')->get(['id', 'event', 'reason', 'changed_fields'])->map(static fn (object $r): array => (array) $r)->all(),
+            'frozen_snapshots' => DB::table('tabula_frozen_snapshots')->orderBy('id')->get(['id', 'period_label', 'status', 'row_count', 'masked_mode'])->map(static fn (object $r): array => (array) $r)->all(),
+            'pii_audits' => DB::table('tabula_pii_reveal_audits')->orderBy('id')->get(['id', 'event_type', 'outcome', 'reason_code'])->map(static fn (object $r): array => (array) $r)->all(),
+            'comments' => DB::table('tabula_comments')->orderBy('id')->get(['id', 'column_key', 'body', 'is_resolved'])->map(static fn (object $r): array => (array) $r)->all(),
+            'import_profiles' => DB::table('tabula_import_mapping_profiles')->orderBy('id')->get(['id', 'name', 'visibility', 'match_mode'])->map(static fn (object $r): array => (array) $r)->all(),
+            'order_documents' => Order::query()->whereNotNull('documents')->orderBy('order_number')->get(['order_number', 'documents'])->mapWithKeys(
+                static fn (Order $o): array => [
+                    $o->order_number => array_map(
+                        static fn (array $doc): array => array_diff_key($doc, ['uploaded_by' => true]),
+                        $o->documents ?? [],
+                    ),
+                ],
+            )->all(),
         ];
 
+        DB::table('tabula_import_mapping_profiles')->delete();
+        DB::table('tabula_comment_reads')->delete();
+        DB::table('tabula_comment_mentions')->delete();
+        DB::table('tabula_comments')->delete();
+        DB::table('tabula_pii_reveal_audits')->delete();
+        DB::table('tabula_frozen_snapshots')->delete();
+        DB::table('tabula_change_history')->delete();
         DB::table('tabula_ai_token_usage')->delete();
         DB::table('tabula_ai_prompt_templates')->delete();
         DB::table('tabula_formula_columns')->delete();
@@ -494,6 +551,19 @@ class DemoShowcaseSeederTest extends TestCase
             'custom_fields' => DB::table('tabula_custom_fields')->orderBy('key')->pluck('label', 'key')->all(),
             'formulas' => DB::table('tabula_formula_columns')->orderBy('table_name')->orderBy('key')->pluck('expression', 'key')->all(),
             'ai_prompts' => DB::table('tabula_ai_prompt_templates')->orderBy('id')->pluck('template', 'title')->all(),
+            'change_history' => DB::table('tabula_change_history')->orderBy('id')->get(['id', 'event', 'reason', 'changed_fields'])->map(static fn (object $r): array => (array) $r)->all(),
+            'frozen_snapshots' => DB::table('tabula_frozen_snapshots')->orderBy('id')->get(['id', 'period_label', 'status', 'row_count', 'masked_mode'])->map(static fn (object $r): array => (array) $r)->all(),
+            'pii_audits' => DB::table('tabula_pii_reveal_audits')->orderBy('id')->get(['id', 'event_type', 'outcome', 'reason_code'])->map(static fn (object $r): array => (array) $r)->all(),
+            'comments' => DB::table('tabula_comments')->orderBy('id')->get(['id', 'column_key', 'body', 'is_resolved'])->map(static fn (object $r): array => (array) $r)->all(),
+            'import_profiles' => DB::table('tabula_import_mapping_profiles')->orderBy('id')->get(['id', 'name', 'visibility', 'match_mode'])->map(static fn (object $r): array => (array) $r)->all(),
+            'order_documents' => Order::query()->whereNotNull('documents')->orderBy('order_number')->get(['order_number', 'documents'])->mapWithKeys(
+                static fn (Order $o): array => [
+                    $o->order_number => array_map(
+                        static fn (array $doc): array => array_diff_key($doc, ['uploaded_by' => true]),
+                        $o->documents ?? [],
+                    ),
+                ],
+            )->all(),
         ];
 
         $this->assertSame($firstSnapshot, $secondSnapshot);

@@ -44,7 +44,7 @@ final class TablePageController
             try {
                 $payload = $table->toInertiaProp($request);
             } catch (InvalidRowKeyException) {
-                return $this->unauthorizedResponse();
+                return $this->unauthorizedResponse($request, 'view this table');
             }
 
             $config = $table->resolveConfig();

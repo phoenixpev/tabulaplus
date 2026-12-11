@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tabula\Jobs;
 
 use Carbon\CarbonImmutable;
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
@@ -29,6 +28,7 @@ use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableResponseCache;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Support\ContainerConfig;
 use Tabula\Support\IndexedCacheStore;
 use Tabula\TableBuilder;
@@ -74,7 +74,7 @@ final class RunBulkActionJob implements ShouldQueue
             ['table' => $table, 'request' => $request, 'state' => $state, 'config' => $config] = $this->executionContext->rehydrate();
 
             if (! PolicyResolver::authorizeTable($table, $config, $request)) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'view this table');
             }
 
             $builder = TableBuilder::resolve($table, $config, $request);
@@ -85,7 +85,7 @@ final class RunBulkActionJob implements ShouldQueue
             }
 
             if (! PolicyResolver::authorizeAction($action, $table, $config, $request)) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'execute this action');
             }
 
             $this->updateBatch([

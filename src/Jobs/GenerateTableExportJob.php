@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tabula\Jobs;
 
 use Carbon\CarbonImmutable;
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Bus\Queueable;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Auth\Authenticatable;
@@ -52,6 +51,7 @@ use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableRequestValidator;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\PolicyResolver;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Support\ContainerConfig;
 use Tabula\TableBuilder;
 use Tabula\TabulaManager;
@@ -198,21 +198,21 @@ final class GenerateTableExportJob implements ShouldQueue
                 $shouldAuthorize = ! $this->isScheduled || $this->enforceScheduleAuthorization;
 
                 if ($shouldAuthorize && $request->attributes->get('tabula.missing_serialized_models') === true) {
-                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                    throw UnauthorizedMessageResolver::exception($request, 'view this table');
                 }
 
                 if ($shouldAuthorize && ! PolicyResolver::authorizeTable($table, $config, $request)) {
-                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                    throw UnauthorizedMessageResolver::exception($request, 'view this table');
                 }
 
                 $exportConfig = $table->export() ?? ($this->isScheduled ? ($this->fallbackExportConfig ?? ExportConfig::make()->formats([$this->format])) : null);
 
                 if (! $exportConfig instanceof ExportConfig) {
-                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                    throw UnauthorizedMessageResolver::exception($request, 'export data');
                 }
 
                 if ($shouldAuthorize && ! PolicyResolver::authorizeExport($exportConfig, $table, $config, $request)) {
-                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                    throw UnauthorizedMessageResolver::exception($request, 'export data');
                 }
             }
 

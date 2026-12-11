@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tabula\Support;
 
 use Closure;
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
@@ -23,6 +22,7 @@ use Illuminate\Validation\ValidationException;
 use LogicException;
 use Tabula\Columns\Column;
 use Tabula\Security\PolicyResolver;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\TableConfig;
 use Throwable;
 
@@ -760,7 +760,7 @@ final class EditableRelationSaver
 
         if ($config instanceof TableConfig && $config->usesPolicy() && ! $explicitAuthorize) {
             if (! PolicyResolver::allowsRelatedModelClass($request, $config, 'create', $relation->getRelated()::class, $row::class)) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'edit related records');
             }
         }
 
@@ -793,7 +793,7 @@ final class EditableRelationSaver
     ): void {
         if ($config instanceof TableConfig && $config->usesPolicy() && ! $explicitAuthorize) {
             if (! PolicyResolver::allowsRelatedModel($request, $config, 'update', $target, $row::class)) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'edit related records');
             }
         }
 
@@ -868,7 +868,7 @@ final class EditableRelationSaver
         }
 
         if (! PolicyResolver::allowsRelatedModel($request, $config, 'view', $target, $row::class)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'edit related records');
         }
     }
 
@@ -964,7 +964,7 @@ final class EditableRelationSaver
                     foreach ($omittedRows as $omittedChild) {
                         if ($config instanceof TableConfig && $config->usesPolicy() && ! $explicitAuthorize) {
                             if (! PolicyResolver::allowsRelatedModel($request, $config, 'delete', $omittedChild, $rootModelClass)) {
-                                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                                throw UnauthorizedMessageResolver::exception($request, 'edit related records');
                             }
                         }
 

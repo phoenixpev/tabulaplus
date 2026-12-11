@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Http\Controllers;
 
 use App\Models\User;
+use App\Tables\AiAssistantShowcaseTable;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -14,17 +15,59 @@ use Tabula\Ai\TokenBudgets\AiTokenBudgetEnforcer;
 use Tabula\Ai\TokenBudgets\AiTokenBudgetScope;
 
 /**
- * Supplies live AI token budget usage summary props for /demo/ai-assistant.
+ * Supplies live AI token budget usage and observability summary props for /demo/ai-assistant.
  */
 final class DemoAiAssistantController extends Controller
 {
     /**
-     * @return array{aiTokenUsageSummary: array<string, mixed>}
+     * @return array{
+     *     aiTokenUsageSummary: array<string, mixed>,
+     *     aiObservabilitySummary: array<string, mixed>,
+     * }
      */
     public function extraProps(Request $request): array
     {
         return [
             'aiTokenUsageSummary' => $this->tokenUsageSummary($request),
+            'aiObservabilitySummary' => $this->observabilitySummary(),
+        ];
+    }
+
+    /**
+     * @return array{
+     *     telemetry_enabled: bool,
+     *     feedback_enabled: bool,
+     *     model_tiers: array<string, string>,
+     *     eval_command: string,
+     *     eval_dataset_path: string,
+     *     eval_cases_count: int,
+     * }
+     */
+    public function observabilitySummary(): array
+    {
+        $aiConfig = app(AiAssistantShowcaseTable::class)->resolveConfig()->getAiConfig();
+        $datasetFullPath = base_path('tabula/ai-evals/golden.json');
+        $evalCasesCount = 0;
+
+        if (is_file($datasetFullPath) && is_readable($datasetFullPath)) {
+            $raw = file_get_contents($datasetFullPath);
+
+            if (is_string($raw)) {
+                $decoded = json_decode($raw, true);
+
+                if (is_array($decoded) && is_array($decoded['cases'] ?? null)) {
+                    $evalCasesCount = count($decoded['cases']);
+                }
+            }
+        }
+
+        return [
+            'telemetry_enabled' => (bool) config('tabula.ai.telemetry.enabled', true),
+            'feedback_enabled' => (bool) config('tabula.ai.telemetry.feedback', true),
+            'model_tiers' => $aiConfig?->getModelTiers() ?? [],
+            'eval_command' => 'php artisan tabula:ai-eval',
+            'eval_dataset_path' => 'tabula/ai-evals/golden.json',
+            'eval_cases_count' => $evalCasesCount,
         ];
     }
 

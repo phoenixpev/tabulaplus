@@ -38,6 +38,7 @@ use Tabula\Query\TablePrefill;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\TableConfig;
 use Throwable;
 
@@ -1145,7 +1146,7 @@ final class PendingTableTest
 
         try {
             if (! PolicyResolver::authorizeTable($table, $config, $request)) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'view this table');
             }
 
             $response = $handler($request);

@@ -96,7 +96,7 @@ final class TableAttachmentController
         ['config' => $config, 'column' => $column, 'cell' => $cell, 'row' => $row, 'encodedKey' => $encodedKey] = $target;
 
         if (! PolicyResolver::authorizeAttachmentAction('view', $cell, $table, $config, $request, $row)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'view attachments');
         }
 
         $payload = $this->attachments->buildListPayload(
@@ -143,7 +143,7 @@ final class TableAttachmentController
             ['config' => $config, 'column' => $column, 'cell' => $cell, 'row' => $row, 'rawId' => $rawId, 'encodedKey' => $encodedKey] = $target;
 
             if (! PolicyResolver::authorizeAttachmentAction('upload', $cell, $table, $config, $request, $row)) {
-                return $this->unauthorizedResponse();
+                return $this->unauthorizedResponse($request, 'upload attachments');
             }
 
             $holder = $this->attachments->checkOtherRowLockHolder($table, $config, $rawId, $request);
@@ -204,7 +204,7 @@ final class TableAttachmentController
             ['config' => $config, 'column' => $column, 'cell' => $cell, 'row' => $row, 'rawId' => $rawId, 'encodedKey' => $encodedKey] = $target;
 
             if (! PolicyResolver::authorizeAttachmentAction('delete', $cell, $table, $config, $request, $row)) {
-                return $this->unauthorizedResponse();
+                return $this->unauthorizedResponse($request, 'delete attachments');
             }
 
             $holder = $this->attachments->checkOtherRowLockHolder($table, $config, $rawId, $request);
@@ -230,8 +230,8 @@ final class TableAttachmentController
                     attachmentId: $attachmentId,
                     request: $request,
                 );
-            } catch (AuthorizationException) {
-                return $this->unauthorizedResponse();
+            } catch (AuthorizationException $e) {
+                return $this->unauthorizedResponse($request, 'delete attachments', $e);
             }
 
             if ($cellValue === null) {
@@ -260,7 +260,7 @@ final class TableAttachmentController
                 throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));
             }
 
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'view attachments');
         }
 
         $isEmbed = $request->query('embed') === '1';
@@ -276,7 +276,7 @@ final class TableAttachmentController
     private function handleStreamForTable(AbstractTable $table, Request $request, string $forcedMode): Response
     {
         if (! URL::hasValidSignature($request, absolute: false) && ! URL::hasValidSignature($request, absolute: true)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'view attachments');
         }
 
         $encodedRowKey = (string) $request->route('rowKey', '');
@@ -301,7 +301,7 @@ final class TableAttachmentController
             mode: $mode,
             isEmbed: $isEmbed,
         )) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'view attachments');
         }
 
         $target = $this->resolveRowAndColumn($table, $request);
@@ -319,7 +319,7 @@ final class TableAttachmentController
                 || ! $cell->allowsPublicEmbedPreview()
                 || ($cell->hasExplicitAuthorization('view') && ! $cell->evaluateExplicitAuthorization('view', $request, $row))
             ) {
-                return $this->unauthorizedResponse();
+                return $this->unauthorizedResponse($request, 'view attachments');
             }
         }
 
@@ -330,7 +330,7 @@ final class TableAttachmentController
         }
 
         if ($isEmbed && $cell->hasExplicitAuthorization('view') && ! $cell->evaluateExplicitAuthorization('view', $request, $row, $record)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'view attachments');
         }
 
         if ($mode === 'thumbnail' && ! $cell->resolveShowThumbnails()) {
@@ -346,13 +346,13 @@ final class TableAttachmentController
                 : ($cell->isPreviewConfigured() && $cell->evaluatesAllowPreview($request, $row, $record));
 
             if (! $permitted) {
-                return $this->unauthorizedResponse();
+                return $this->unauthorizedResponse($request, 'view attachments');
             }
         } else {
             $action = $mode === 'download' ? 'download' : 'preview';
 
             if (! PolicyResolver::authorizeAttachmentAction($action, $cell, $table, $config, $request, $row, $record)) {
-                return $this->unauthorizedResponse();
+                return $this->unauthorizedResponse($request, 'view attachments');
             }
         }
 
@@ -420,7 +420,7 @@ final class TableAttachmentController
         try {
             $rawId = $this->decodeRowKey($table, $config, $request, $encodedKey);
         } catch (InvalidRowKeyException) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'access this row');
         }
 
         $row = $this->loadScopedRow($table, $config, $matchedColumn, $rawId, $request, $forMutation);
@@ -431,8 +431,8 @@ final class TableAttachmentController
 
         try {
             $table->authorizeMany(new Collection([$row]), $request);
-        } catch (AuthorizationException) {
-            return $this->unauthorizedResponse();
+        } catch (AuthorizationException $e) {
+            return $this->unauthorizedResponse($request, 'view attachments', $e);
         }
 
         return [

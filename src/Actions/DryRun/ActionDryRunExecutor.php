@@ -6,7 +6,6 @@ namespace Tabula\Actions\DryRun;
 
 use Carbon\CarbonImmutable;
 use Closure;
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
@@ -38,6 +37,7 @@ use Tabula\Query\TableRequestValidator;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Summaries\Count;
 use Tabula\Summaries\CustomSummary;
 use Tabula\Summaries\Summarizer;
@@ -109,7 +109,7 @@ final class ActionDryRunExecutor
         }
 
         if (! PolicyResolver::authorizeAction($action, $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'preview this action');
         }
 
         $rawInput = $this->extractInputArray($request);
@@ -2220,7 +2220,7 @@ final class ActionDryRunExecutor
             try {
                 $decodedIds[] = $this->decodeRowKey($table, $config, $request, $rawToken);
             } catch (InvalidRowKeyException) {
-                return $this->unauthorizedResponse();
+                return $this->unauthorizedResponse($request, 'access this row');
             }
         }
 
@@ -2253,7 +2253,7 @@ final class ActionDryRunExecutor
                 try {
                     $excludedIds[] = $this->decodeRowKey($table, $config, $request, $token);
                 } catch (InvalidRowKeyException) {
-                    return $this->unauthorizedResponse();
+                    return $this->unauthorizedResponse($request, 'access this row');
                 }
             }
         }

@@ -1,5 +1,5 @@
 import { onScopeDispose, shallowRef, watch, type Ref } from 'vue'
-import { translate } from '../formatters'
+import { resolveHttpErrorMessage, translate } from '../formatters'
 import {
     buildAttachmentDeleteUrl,
     buildAttachmentsUrl,
@@ -334,16 +334,22 @@ export function useTableAttachments<
             return {
                 message:
                     fieldMsg ||
-                    err.message ||
-                    translate(options.schema.value, options.pluginTranslator, fallbackKey),
+                    resolveHttpErrorMessage(
+                        err,
+                        options.schema.value,
+                        options.pluginTranslator,
+                        fallbackKey,
+                    ),
                 wasLocked: false,
             }
         }
-        if (err instanceof Error && err.message.trim() !== '') {
-            return { message: err.message, wasLocked: false }
-        }
         return {
-            message: translate(options.schema.value, options.pluginTranslator, fallbackKey),
+            message: resolveHttpErrorMessage(
+                err,
+                options.schema.value,
+                options.pluginTranslator,
+                fallbackKey,
+            ),
             wasLocked: false,
         }
     }
@@ -496,10 +502,16 @@ export function useTableAttachments<
                 return
             }
             const errObj = err instanceof Error ? err : new Error(String(err))
+            const resolvedMessage = resolveHttpErrorMessage(
+                err,
+                options.schema.value,
+                options.pluginTranslator,
+                'errors.generic',
+            )
             updateOpenDrawer(rowKey, columnKey, (current) => ({
                 ...current,
                 isLoading: false,
-                error: errObj.message,
+                error: resolvedMessage,
             }))
             options.onError?.(errObj)
         } finally {

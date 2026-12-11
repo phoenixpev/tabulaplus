@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Http\Controllers;
 
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Http\JsonResponse;
@@ -30,6 +29,7 @@ use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\IdempotencyStore;
 use Tabula\Security\PolicyResolver;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 
@@ -71,7 +71,7 @@ final class TableImportProfileController
         }
 
         if (! PolicyResolver::authorizeViewImportProfiles($importConfig, $table, $config, $request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'view import mapping profiles');
         }
 
         $canManage = PolicyResolver::authorizeManageImportProfiles($importConfig, $table, $config, $request);
@@ -118,7 +118,7 @@ final class TableImportProfileController
         }
 
         if (! PolicyResolver::authorizeManageImportProfiles($importConfig, $table, $config, $request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage import mapping profiles');
         }
 
         $execute = function () use ($table, $config, $importConfig, $request): Response {
@@ -224,7 +224,7 @@ final class TableImportProfileController
         }
 
         if (! PolicyResolver::authorizeViewImportProfiles($importConfig, $table, $config, $request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'view import mapping profiles');
         }
 
         $profileId = (string) $request->route('profileId', '');
@@ -235,13 +235,13 @@ final class TableImportProfileController
         }
 
         if (! PolicyResolver::authorizeManageImportProfiles($importConfig, $table, $config, $request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage import mapping profiles');
         }
 
         $canShare = PolicyResolver::authorizeShareImportProfiles($importConfig, $table, $config, $request);
 
         if ($existing->visibility === ImportProfileVisibility::Team && ! $canShare) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage import mapping profiles');
         }
 
         $validated = $this->validateProfileInput($request, $importConfig, $table, $config, isCreate: false, existing: $existing);
@@ -339,7 +339,7 @@ final class TableImportProfileController
         }
 
         if (! PolicyResolver::authorizeViewImportProfiles($importConfig, $table, $config, $request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'view import mapping profiles');
         }
 
         $profileId = (string) $request->route('profileId', '');
@@ -350,12 +350,12 @@ final class TableImportProfileController
         }
 
         if (! PolicyResolver::authorizeManageImportProfiles($importConfig, $table, $config, $request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage import mapping profiles');
         }
 
         if ($existing->visibility === ImportProfileVisibility::Team
             && ! PolicyResolver::authorizeShareImportProfiles($importConfig, $table, $config, $request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage import mapping profiles');
         }
 
         $manager = $this->resolveManager();
@@ -454,7 +454,7 @@ final class TableImportProfileController
 
         if ($visibility === ImportProfileVisibility::Team
             && ! PolicyResolver::authorizeShareImportProfiles($importConfig, $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage import mapping profiles');
         }
 
         $isDefault = array_key_exists('is_default', $validated)
