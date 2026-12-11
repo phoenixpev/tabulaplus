@@ -332,7 +332,7 @@ final class TableSetController
         try {
             $decodedId = $this->decodeRowKey($table, $config, $request, $rowKey);
         } catch (InvalidRowKeyException) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'access this row');
         }
 
         $model = $this->loadScopedModel($table, $config, $decodedId, $request, $builder);
@@ -341,9 +341,11 @@ final class TableSetController
             return $this->notFoundResponse();
         }
 
+        $interactionAction = self::interactionActionLabel($interaction);
+
         // Step 5: Interaction authorization MUST precede _version check -> 403
         if (! PolicyResolver::authorizeInteraction($interaction, $table, $config, $request, $model, $column)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, $interactionAction);
         }
 
         $lockResponse = $this->checkRowLockResponse($table, $config, $decodedId, $model, $request);
@@ -394,8 +396,8 @@ final class TableSetController
                 $request,
                 static fn (): ComponentInteractionResult => $interaction->isTransactional() ? DB::transaction($execute) : $execute(),
             );
-        } catch (AuthorizationException) {
-            return $this->unauthorizedResponse();
+        } catch (AuthorizationException $e) {
+            return $this->unauthorizedResponse($request, $interactionAction, $e);
         }
 
         TableQueryEngine::markFreshWriteSession($request, $table, $config);
@@ -507,7 +509,7 @@ final class TableSetController
     private function handleBatchComponentInteraction(AbstractTable $table, TableConfig $config, TableBuilder $builder, Request $request): Response
     {
         if ($config->hasExplicitBatchCellEditing() && ! $config->allowsBatchCellEditing()) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'edit this field');
         }
 
         $changes = $request->input('changes');
@@ -563,7 +565,7 @@ final class TableSetController
             try {
                 $decodedId = $this->decodeRowKey($table, $config, $request, $rowKey);
             } catch (InvalidRowKeyException) {
-                return $this->unauthorizedResponse();
+                return $this->unauthorizedResponse($request, 'access this row');
             }
 
             $decodedIds[] = $decodedId;
@@ -595,7 +597,10 @@ final class TableSetController
             $model = $modelsById[(string) $item['decoded_id']];
 
             if (! PolicyResolver::authorizeInteraction($item['interaction'], $table, $config, $request, $model, $item['column'])) {
-                return $this->unauthorizedResponse();
+                return $this->unauthorizedResponse(
+                    $request,
+                    self::interactionActionLabel($item['interaction']),
+                );
             }
         }
 
@@ -723,11 +728,13 @@ final class TableSetController
         $request->attributes->set('tabula.config', $config);
         $historyPrep = $this->prepareBatchHistorySnapshots($table, $config, $builder, $modelsById, $request);
         $touchedIds = [];
+        $batchInteractionAction = 'edit this field';
 
         try {
-            ChangeHistoryContext::suppressingObserver($request, static function () use (&$resolvedItems, &$modelsById, $request, &$touchedIds): void {
-                DB::transaction(static function () use (&$resolvedItems, &$modelsById, $request, &$touchedIds): void {
+            ChangeHistoryContext::suppressingObserver($request, static function () use (&$resolvedItems, &$modelsById, $request, &$touchedIds, &$batchInteractionAction): void {
+                DB::transaction(static function () use (&$resolvedItems, &$modelsById, $request, &$touchedIds, &$batchInteractionAction): void {
                     foreach ($resolvedItems as $item) {
+                        $batchInteractionAction = self::interactionActionLabel($item['interaction']);
                         $idKey = (string) $item['decoded_id'];
                         $model = $modelsById[$idKey];
                         $res = $item['interaction']->execute($model, $item['validated'], $request, $item['column']);
@@ -740,8 +747,8 @@ final class TableSetController
                     }
                 });
             });
-        } catch (AuthorizationException) {
-            return $this->unauthorizedResponse();
+        } catch (AuthorizationException $e) {
+            return $this->unauthorizedResponse($request, $batchInteractionAction, $e);
         }
 
         TableQueryEngine::markFreshWriteSession($request, $table, $config);
@@ -932,8 +939,12 @@ final class TableSetController
                         }
                     });
                 });
-            } catch (AuthorizationException) {
-                return $this->unauthorizedResponse();
+            } catch (AuthorizationException $e) {
+                return $this->unauthorizedResponse(
+                    $request,
+                    self::interactionActionLabel($item['interaction']),
+                    $e,
+                );
             }
 
             $touchedIds[$idKey] = $item['decoded_id'];
@@ -1107,7 +1118,7 @@ final class TableSetController
                 try {
                     $excludedIds[] = $this->decodeRowKey($table, $config, $request, $token);
                 } catch (InvalidRowKeyException) {
-                    return $this->unauthorizedResponse();
+                    return $this->unauthorizedResponse($request, 'access this row');
                 }
             }
         }
@@ -1125,7 +1136,7 @@ final class TableSetController
                 try {
                     $rawIds[] = $this->decodeRowKey($table, $config, $request, $token);
                 } catch (InvalidRowKeyException) {
-                    return $this->unauthorizedResponse();
+                    return $this->unauthorizedResponse($request, 'access this row');
                 }
             }
         }
@@ -1206,7 +1217,7 @@ final class TableSetController
         }
 
         if (! PolicyResolver::authorizeQuickCreate($quickCreate, $table, $config, $request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'create records');
         }
 
         $values = $request->input('values', []);
@@ -1467,8 +1478,19 @@ final class TableSetController
             return $this->notFoundResponse();
         }
 
+        $viewModeAction = match (true) {
+            $targetMode instanceof KanbanView => 'move Kanban cards',
+            $targetMode instanceof CalendarView => 'reschedule calendar events',
+            $targetMode instanceof GanttView => match ($normalizedAction) {
+                'resize' => 'resize timeline items',
+                'reassign' => 'reassign timeline resources',
+                default => 'reschedule timeline items',
+            },
+            default => 'edit this field',
+        };
+
         if (! $targetMode->isAuthorized($request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, $viewModeAction);
         }
 
         $isSupported = ($targetMode instanceof KanbanView && $normalizedAction === 'move' && $targetMode->hasMoveHandler())
@@ -1486,7 +1508,7 @@ final class TableSetController
         try {
             $decodedId = $this->decodeRowKey($table, $config, $request, $rowKey);
         } catch (InvalidRowKeyException) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'access this row');
         }
 
         $model = $this->loadScopedModel($table, $config, $decodedId, $request, $builder, $targetMode);
@@ -1504,17 +1526,17 @@ final class TableSetController
         $ganttReassignHasDates = false;
 
         if ($targetMode instanceof KanbanView && ! PolicyResolver::authorizeKanbanMove($targetMode, $table, $config, $request, $model)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'move Kanban cards');
         }
 
         if ($targetMode instanceof CalendarView && ! PolicyResolver::authorizeCalendarReschedule($targetMode, $table, $config, $request, $model)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'reschedule calendar events');
         }
 
         if ($targetMode instanceof GanttView) {
             if ($normalizedAction === 'reschedule') {
                 if (! PolicyResolver::authorizeGanttReschedule($targetMode, $table, $config, $request, $model)) {
-                    return $this->unauthorizedResponse();
+                    return $this->unauthorizedResponse($request, 'reschedule timeline items');
                 }
 
                 if (array_key_exists('resource', $rawPayload)) {
@@ -1534,17 +1556,17 @@ final class TableSetController
                         }
 
                         if (! PolicyResolver::authorizeGanttReassign($targetMode, $table, $config, $request, $model)) {
-                            return $this->unauthorizedResponse();
+                            return $this->unauthorizedResponse($request, 'reassign timeline resources');
                         }
                     }
                 }
             } elseif ($normalizedAction === 'resize') {
                 if (! PolicyResolver::authorizeGanttResize($targetMode, $table, $config, $request, $model)) {
-                    return $this->unauthorizedResponse();
+                    return $this->unauthorizedResponse($request, 'resize timeline items');
                 }
             } elseif ($normalizedAction === 'reassign') {
                 if (! PolicyResolver::authorizeGanttReassign($targetMode, $table, $config, $request, $model)) {
-                    return $this->unauthorizedResponse();
+                    return $this->unauthorizedResponse($request, 'reassign timeline resources');
                 }
 
                 $hasStartInput = array_key_exists('start_date', $rawPayload) || array_key_exists('start', $rawPayload);
@@ -1553,7 +1575,7 @@ final class TableSetController
                     || ($hasEndInput && ($rawPayload['end_date'] ?? $rawPayload['end'] ?? null) !== null);
 
                 if ($ganttReassignHasDates && ! PolicyResolver::authorizeGanttReschedule($targetMode, $table, $config, $request, $model)) {
-                    return $this->unauthorizedResponse();
+                    return $this->unauthorizedResponse($request, 'reschedule timeline items');
                 }
             }
         }
@@ -1677,8 +1699,8 @@ final class TableSetController
                     return $result;
                 }
             }
-        } catch (AuthorizationException) {
-            return $this->unauthorizedResponse();
+        } catch (AuthorizationException $e) {
+            return $this->unauthorizedResponse($request, $viewModeAction, $e);
         }
 
         TableQueryEngine::markFreshWriteSession($request, $table, $config);
@@ -2051,7 +2073,7 @@ final class TableSetController
         Request $request,
     ): Response {
         if ($config->getPreferenceDriver() === 'database' && $request->user() === null) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'save table preferences');
         }
 
         $densities = array_map(static fn (TableDensity $d): string => $d->value, TableDensity::cases());
@@ -2098,7 +2120,7 @@ final class TableSetController
 
         if ($hasFormattingRules) {
             if (! $config->allowsConditionalFormatting() || ! $config->canManageConditionalFormatting($request)) {
-                return $this->unauthorizedResponse();
+                return $this->unauthorizedResponse($request, 'edit conditional formatting rules');
             }
 
             $validated['formatting_rules'] = ConditionalFormattingSanitizer::validateOrFail(
@@ -2153,7 +2175,7 @@ final class TableSetController
         Request $request,
     ): Response {
         if ($config->getPreferenceDriver() === 'database' && $request->user() === null) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'save table preferences');
         }
 
         $store = $this->resolvePreferenceManager()->resolveForTable($config);
@@ -2191,18 +2213,18 @@ final class TableSetController
         Request $request,
     ): Response {
         if (! $config->allowsSavedViews()) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'save or manage views');
         }
 
         if ($config->getPreferenceDriver() === 'database' && $request->user() === null) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'save or manage views');
         }
 
         $preferenceManager = $this->resolvePreferenceManager();
         $store = $preferenceManager->resolveForTable($config);
 
         if (! $store->isServerBacked()) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'save or manage views');
         }
 
         $validated = $this->validateRequestData($request->all(), [
@@ -2238,18 +2260,18 @@ final class TableSetController
         $isLocked = (bool) ($validated['is_locked'] ?? false);
 
         if ($isShared && ! $config->allowsSharedViews()) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'save or manage views');
         }
 
         if ($isLocked && ! $config->canManageLockedViews($request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'save or manage views');
         }
 
         $visibleColumns = $this->visibleColumns($builder, $request);
 
         if (array_key_exists('formatting_rules', $validated['state'])) {
             if (! $config->allowsConditionalFormatting() || ! $config->canManageConditionalFormatting($request)) {
-                return $this->unauthorizedResponse();
+                return $this->unauthorizedResponse($request, 'edit conditional formatting rules');
             }
 
             $validated['state']['formatting_rules'] = ConditionalFormattingSanitizer::validateOrFail(
@@ -2315,18 +2337,18 @@ final class TableSetController
         Request $request,
     ): Response {
         if (! $config->allowsSavedViews()) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'save or manage views');
         }
 
         if ($config->getPreferenceDriver() === 'database' && $request->user() === null) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'save or manage views');
         }
 
         $preferenceManager = $this->resolvePreferenceManager();
         $store = $preferenceManager->resolveForTable($config);
 
         if (! $store->isServerBacked()) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'save or manage views');
         }
 
         $validated = $this->validateRequestData($request->all(), [
@@ -2363,7 +2385,7 @@ final class TableSetController
         $viewId = (string) $validated['view_id'];
 
         if ($this->isPresetViewId($viewId, $builder)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'save or manage views');
         }
 
         $existing = $this->findSavedView($store->listViews($request, $table->name()), $viewId);
@@ -2373,18 +2395,18 @@ final class TableSetController
         }
 
         if (! $preferenceManager->canEditView($existing, $request, $config)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'save or manage views');
         }
 
         $isShared = array_key_exists('is_shared', $validated) ? (bool) $validated['is_shared'] : $existing->isShared;
         $isLocked = array_key_exists('is_locked', $validated) ? (bool) $validated['is_locked'] : $existing->isLocked;
 
         if ($isShared && ! $existing->isShared && ! $config->allowsSharedViews()) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'save or manage views');
         }
 
         if ($isLocked && ! $existing->isLocked && ! $config->canManageLockedViews($request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'save or manage views');
         }
 
         $visibleColumns = $this->visibleColumns($builder, $request);
@@ -2397,11 +2419,11 @@ final class TableSetController
 
             if (! $config->allowsConditionalFormatting()) {
                 if ($submittedRules !== []) {
-                    return $this->unauthorizedResponse();
+                    return $this->unauthorizedResponse($request, 'edit conditional formatting rules');
                 }
             } elseif (! $config->canManageConditionalFormatting($request)) {
                 if ($submittedRules !== $existingRules) {
-                    return $this->unauthorizedResponse();
+                    return $this->unauthorizedResponse($request, 'edit conditional formatting rules');
                 }
             } else {
                 $validated['state']['formatting_rules'] = ConditionalFormattingSanitizer::validateOrFail(
@@ -2475,18 +2497,18 @@ final class TableSetController
         Request $request,
     ): Response {
         if (! $config->allowsSavedViews()) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'save or manage views');
         }
 
         if ($config->getPreferenceDriver() === 'database' && $request->user() === null) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'save or manage views');
         }
 
         $preferenceManager = $this->resolvePreferenceManager();
         $store = $preferenceManager->resolveForTable($config);
 
         if (! $store->isServerBacked()) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'save or manage views');
         }
 
         $validated = $this->validateRequestData($request->all(), [
@@ -2498,7 +2520,7 @@ final class TableSetController
         $viewId = (string) $validated['view_id'];
 
         if ($this->isPresetViewId($viewId, $builder)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'save or manage views');
         }
 
         $existing = $this->findSavedView($store->listViews($request, $table->name()), $viewId);
@@ -2508,7 +2530,7 @@ final class TableSetController
         }
 
         if (! $preferenceManager->canEditView($existing, $request, $config)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'save or manage views');
         }
 
         $store->deleteView($request, $table->name(), $viewId);
@@ -2533,18 +2555,18 @@ final class TableSetController
         Request $request,
     ): Response {
         if (! $config->allowsSavedViews()) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'save or manage views');
         }
 
         if ($config->getPreferenceDriver() === 'database' && $request->user() === null) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'save or manage views');
         }
 
         $preferenceManager = $this->resolvePreferenceManager();
         $store = $preferenceManager->resolveForTable($config);
 
         if (! $store->isServerBacked()) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'save or manage views');
         }
 
         $validated = $this->validateRequestData($request->all(), [
@@ -2714,7 +2736,7 @@ final class TableSetController
         Request $request,
     ): Response {
         if (! PolicyResolver::authorizeShareableSnapshot($table, $config, $request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'create shareable snapshots');
         }
 
         $validated = $this->validateRequestData($request->all(), [
@@ -2814,7 +2836,7 @@ final class TableSetController
         }
 
         if (! PolicyResolver::authorizeAi($aiConfig, 'summarize', $table, $config, $request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'record AI brief copy audit events');
         }
 
         $validated = $this->validateRequestData($request->all(), [
@@ -3120,7 +3142,7 @@ final class TableSetController
         }
 
         if ($request->user() === null) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'lock or unlock rows');
         }
 
         $rowKey = $request->input('row_key');
@@ -3134,7 +3156,7 @@ final class TableSetController
         try {
             $decodedId = $this->decodeRowKey($table, $config, $request, $rowKey);
         } catch (InvalidRowKeyException) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'access this row');
         }
 
         if (! $loadModel) {
@@ -3148,7 +3170,7 @@ final class TableSetController
         }
 
         if ($config->usesPolicy() && ! PolicyResolver::allows($request, $config, $table, 'update', $model)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'lock or unlock rows');
         }
 
         return ['id' => $decodedId, 'model' => $model];
@@ -3256,7 +3278,7 @@ final class TableSetController
         }
 
         if (! PolicyResolver::authorizeReorder($table, $config, $request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'reorder rows');
         }
 
         $reorderCol = (string) $config->getReorderColumn();
@@ -3286,7 +3308,7 @@ final class TableSetController
             try {
                 $decoded = $this->decodeRowKey($table, $config, $request, (string) $token);
             } catch (InvalidRowKeyException) {
-                return $this->unauthorizedResponse();
+                return $this->unauthorizedResponse($request, 'access this row');
             }
 
             $orderedIds[] = $decoded;
@@ -3300,7 +3322,7 @@ final class TableSetController
                 $afterId = $this->decodeRowKey($table, $config, $request, $validated['after_key']);
                 $allIds[] = $afterId;
             } catch (InvalidRowKeyException) {
-                return $this->unauthorizedResponse();
+                return $this->unauthorizedResponse($request, 'access this row');
             }
         }
 
@@ -3311,7 +3333,7 @@ final class TableSetController
                 $beforeId = $this->decodeRowKey($table, $config, $request, $validated['before_key']);
                 $allIds[] = $beforeId;
             } catch (InvalidRowKeyException) {
-                return $this->unauthorizedResponse();
+                return $this->unauthorizedResponse($request, 'access this row');
             }
         }
 
@@ -3329,7 +3351,7 @@ final class TableSetController
                 $targetModel = $modelsById[(string) $id] ?? null;
 
                 if ($targetModel === null || ! PolicyResolver::allows($request, $config, $table, 'update', $targetModel)) {
-                    return $this->unauthorizedResponse();
+                    return $this->unauthorizedResponse($request, 'reorder rows');
                 }
             }
         }
@@ -3490,7 +3512,7 @@ final class TableSetController
         $ctx = $this->requireScheduleContext($table, $config, $request);
 
         if ($ctx === null) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage scheduled reports');
         }
 
         $store = $ctx['store'];
@@ -3525,7 +3547,7 @@ final class TableSetController
         $ctx = $this->requireScheduleContext($table, $config, $request);
 
         if ($ctx === null) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage scheduled reports');
         }
 
         $this->assertSafeAutomationPayload($request);
@@ -3657,7 +3679,7 @@ final class TableSetController
         $ctx = $this->requireScheduleContext($table, $config, $request);
 
         if ($ctx === null) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage scheduled reports');
         }
 
         $this->assertSafeAutomationPayload($request);
@@ -3796,7 +3818,7 @@ final class TableSetController
         $ctx = $this->requireScheduleContext($table, $config, $request);
 
         if ($ctx === null) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage scheduled reports');
         }
 
         $validated = $this->validateRequestData($request->all(), [
@@ -3840,7 +3862,7 @@ final class TableSetController
         $ctx = $this->requireScheduleContext($table, $config, $request);
 
         if ($ctx === null) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage scheduled reports');
         }
 
         $validated = $this->validateRequestData($request->all(), [
@@ -4000,14 +4022,14 @@ final class TableSetController
         $ctx = $this->requireScheduleContext($table, $config, $request);
 
         if ($ctx === null) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage scheduled reports');
         }
 
         $scheduleConfig = $ctx['schedule_config'];
         $exportConfig = $ctx['export_config'];
 
         if (! $scheduleConfig->allowsRunNow() || ! ContainerConfig::bool('tabula.scheduled_reports.allow_run_now', true)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage scheduled reports');
         }
 
         $validated = $this->validateRequestData($request->all(), [
@@ -4183,7 +4205,7 @@ final class TableSetController
         $ctx = $this->requireAlertContext($table, $config, $request);
 
         if ($ctx === null) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage table alerts');
         }
 
         $store = $ctx['store'];
@@ -4219,7 +4241,7 @@ final class TableSetController
         $ctx = $this->requireAlertContext($table, $config, $request);
 
         if ($ctx === null) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage table alerts');
         }
 
         $this->assertSafeAutomationPayload($request);
@@ -4358,7 +4380,7 @@ final class TableSetController
         $ctx = $this->requireAlertContext($table, $config, $request);
 
         if ($ctx === null) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage table alerts');
         }
 
         $this->assertSafeAutomationPayload($request);
@@ -4502,7 +4524,7 @@ final class TableSetController
         $ctx = $this->requireAlertContext($table, $config, $request);
 
         if ($ctx === null) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage table alerts');
         }
 
         $validated = $this->validateRequestData($request->all(), [
@@ -4546,7 +4568,7 @@ final class TableSetController
         $ctx = $this->requireAlertContext($table, $config, $request);
 
         if ($ctx === null) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage table alerts');
         }
 
         $validated = $this->validateRequestData($request->all(), [
@@ -4702,7 +4724,7 @@ final class TableSetController
         $ctx = $this->requireAlertContext($table, $config, $request);
 
         if ($ctx === null) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage table alerts');
         }
 
         $rateLimitResponse = $this->enforceAutomationRateLimit('test_alert', $table, $request);
@@ -5214,7 +5236,7 @@ final class TableSetController
         $provider = $builder->formulaColumnProvider();
 
         if ($formulaConfig === null || $provider === null || ! $formulaConfig->canManage($request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage formula columns');
         }
 
         $validated = $this->validateRequestData($request->all(), [
@@ -5299,7 +5321,7 @@ final class TableSetController
         $provider = $builder->formulaColumnProvider();
 
         if ($formulaConfig === null || $provider === null || ! $formulaConfig->canManage($request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage formula columns');
         }
 
         $maxExprLen = ContainerConfig::int('tabula.formulas.max_expression_length', 1024, 1);
@@ -5380,7 +5402,7 @@ final class TableSetController
         $provider = $builder->formulaColumnProvider();
 
         if ($formulaConfig === null || $provider === null || ! $formulaConfig->canManage($request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage formula columns');
         }
 
         $maxExprLen = ContainerConfig::int('tabula.formulas.max_expression_length', 1024, 1);
@@ -5408,7 +5430,7 @@ final class TableSetController
         }
 
         if (! $this->canMutateFormulaDefinition($existing, $request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage formula columns');
         }
 
         $refContext = $builder->formulaReferenceContext()
@@ -5461,7 +5483,7 @@ final class TableSetController
         $provider = $builder->formulaColumnProvider();
 
         if ($formulaConfig === null || $provider === null || ! $formulaConfig->canManage($request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage formula columns');
         }
 
         $validated = $this->validateRequestData($request->all(), [
@@ -5478,7 +5500,7 @@ final class TableSetController
         }
 
         if (! $this->canMutateFormulaDefinition($existing, $request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'manage formula columns');
         }
 
         $provider->delete($table, $request, $formulaId);
@@ -6026,7 +6048,7 @@ final class TableSetController
         try {
             $decodedId = $this->decodeRowKey($table, $config, $request, $rowKey);
         } catch (InvalidRowKeyException) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'access this row');
         }
 
         $row = $this->findAuthorizedTableRow($table, $config, $request, $decodedId, 'set');
@@ -6034,6 +6056,12 @@ final class TableSetController
         if ($row === null) {
             return $this->notFoundResponse();
         }
+
+        $commentAction = match ($operation) {
+            'create_comment' => 'post comments',
+            'mark_comments_read' => 'view comments',
+            default => 'manage comments',
+        };
 
         try {
             $result = match ($operation) {
@@ -6044,8 +6072,8 @@ final class TableSetController
                 'reopen_comment' => $service->resolveComment($table, $config, $builder, $row, $rowKey, $request, $input, false),
                 'mark_comments_read' => $service->markRead($table, $config, $builder, $row, $request),
             };
-        } catch (AuthorizationException) {
-            return $this->unauthorizedResponse();
+        } catch (AuthorizationException $e) {
+            return $this->unauthorizedResponse($request, $commentAction, $e);
         } catch (NotFoundHttpException) {
             return $this->notFoundResponse();
         } catch (DomainException $exception) {
@@ -6071,5 +6099,10 @@ final class TableSetController
     private function resolveCommentService(): CommentService
     {
         return $this->commentService ?? CommentService::resolveInstance();
+    }
+
+    private static function interactionActionLabel(ComponentInteraction $interaction): string
+    {
+        return $interaction->getName() === 'reveal' ? 'reveal sensitive values' : 'edit this field';
     }
 }

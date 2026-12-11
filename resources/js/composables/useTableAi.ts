@@ -4,7 +4,7 @@ import type {
     ColumnPinningState,
     ColumnVisibilityState,
 } from '@tanstack/vue-table'
-import { formatDate, translate } from '../formatters'
+import { formatDate, resolveHttpErrorMessage, translate } from '../formatters'
 import { TableHttpError, generateIdempotencyKey, serializeQueryStateKey } from '../transports/types'
 import { buildInitialFieldValues, isActionFieldRequired, isActionFieldVisible } from '../utils/actionFields'
 import {
@@ -166,6 +166,9 @@ const GENERIC_HTTP_STATUS_MESSAGES = new Set([
     'internal server error',
     'unprocessable content',
     'unprocessable entity',
+    'forbidden',
+    'unauthorized',
+    'http 403',
 ])
 
 function isNonHtmlErrorMessage(value: unknown): value is string {
@@ -173,7 +176,12 @@ function isNonHtmlErrorMessage(value: unknown): value is string {
         return false
     }
     const trimmed = value.trim()
-    return trimmed !== '' && !trimmed.startsWith('<') && !/^HTTP \d{3}$/i.test(trimmed)
+    return (
+        trimmed !== '' &&
+        !trimmed.startsWith('<') &&
+        !/^HTTP \d{3}$/i.test(trimmed) &&
+        !GENERIC_HTTP_STATUS_MESSAGES.has(trimmed.toLowerCase())
+    )
 }
 
 function extractServerErrorMessage(err: TableHttpError): string | null {
@@ -188,10 +196,7 @@ function extractServerErrorMessage(err: TableHttpError): string | null {
     }
 
     if (isNonHtmlErrorMessage(err.message)) {
-        const trimmed = err.message.trim()
-        if (!GENERIC_HTTP_STATUS_MESSAGES.has(trimmed.toLowerCase())) {
-            return trimmed
-        }
+        return err.message.trim()
     }
 
     return null
@@ -2025,6 +2030,7 @@ export function useTableAi<
     const previousChartSnapshot = shallowRef<AiChartSnapshot | null>(null)
     const stagedChartFilters = shallowRef<Record<string, FilterValue>>({})
     const chartPreviewStatus = shallowRef<'idle' | 'loading' | 'error'>('idle')
+    const chartPreviewError = shallowRef<string | null>(null)
     const chartPreviewOverride = shallowRef<AiChartResolveResponse | null>(null)
     const lastAppliedExplanation = shallowRef<string | null>(null)
     const lastAppliedPinSummary = shallowRef<{
@@ -3121,6 +3127,9 @@ export function useTableAi<
             if (err.status === 503 || err.code === 'ai_driver_unavailable') {
                 return translate(s, t, 'ai.unavailable')
             }
+            if (err.status === 403) {
+                return translate(s, t, 'errors.unauthorized')
+            }
             if (err.status === 504 || err.code === 'query_timeout') {
                 return translate(
                     s,
@@ -3133,11 +3142,7 @@ export function useTableAi<
             return translate(s, t, 'errors.generic')
         }
 
-        if (err instanceof Error && err.message.trim() !== '') {
-            return err.message
-        }
-
-        return translate(s, t, 'errors.generic')
+        return resolveHttpErrorMessage(err, s, t, 'errors.generic')
     }
 
     function resolveAiFailure(
@@ -3576,6 +3581,7 @@ export function useTableAi<
         proposal.value = null
         chartPreviewOverride.value = null
         chartPreviewStatus.value = 'idle'
+        chartPreviewError.value = null
         stagedChartFilters.value = {}
         excludedChipKeys.value = new Set()
         chosenClarificationOptionIds.value = new Set()
@@ -3594,6 +3600,7 @@ export function useTableAi<
         proposal.value = data
         chartPreviewOverride.value = null
         chartPreviewStatus.value = 'idle'
+        chartPreviewError.value = null
         stagedChartFilters.value = {}
         excludedChipKeys.value = new Set()
         excludedPinRowKeys.value = new Set()
@@ -3641,6 +3648,7 @@ export function useTableAi<
             proposal.value = null
             chartPreviewOverride.value = null
             chartPreviewStatus.value = 'idle'
+            chartPreviewError.value = null
             stagedChartFilters.value = {}
             excludedPinRowKeys.value = new Set()
             excludedCompareRowKeys.value = new Set()
@@ -3865,6 +3873,7 @@ export function useTableAi<
         compareDifferencesOnly.value = false
         chartPreviewOverride.value = null
         chartPreviewStatus.value = 'idle'
+        chartPreviewError.value = null
         stagedChartFilters.value = {}
 
         const body = buildAiQueryRequestBody(trimmed, mergeMode, requestOptions)
@@ -3970,6 +3979,7 @@ export function useTableAi<
         compareDifferencesOnly.value = false
         chartPreviewOverride.value = null
         chartPreviewStatus.value = 'idle'
+        chartPreviewError.value = null
         stagedChartFilters.value = {}
 
         const baseBody = buildAiQueryRequestBody(trimmed, mergeMode, {
@@ -4290,6 +4300,7 @@ export function useTableAi<
         const controller = new AbortController()
         previewController = controller
         chartPreviewStatus.value = 'loading'
+        chartPreviewError.value = null
 
         const mergeMode =
             lastProposalMergeMode ?? options.schema.value.ai?.merge_mode ?? 'merge'
@@ -4322,6 +4333,7 @@ export function useTableAi<
             previewController = null
             chartPreviewOverride.value = response.data
             chartPreviewStatus.value = 'idle'
+            chartPreviewError.value = null
             return response.data
         } catch (err) {
             if (isAbortError(err) || seq !== previewSeq || controller.signal.aborted) {
@@ -4329,6 +4341,7 @@ export function useTableAi<
             }
 
             previewController = null
+            chartPreviewError.value = formatAiError(err)
             chartPreviewStatus.value = 'error'
             const errObj = err instanceof Error ? err : new Error(String(err))
             options.onError?.(errObj)
@@ -4407,6 +4420,7 @@ export function useTableAi<
         proposal.value = null
         chartPreviewOverride.value = null
         chartPreviewStatus.value = 'idle'
+        chartPreviewError.value = null
         stagedChartFilters.value = {}
         excludedChipKeys.value = new Set()
         chosenClarificationOptionIds.value = new Set()
@@ -4815,6 +4829,7 @@ export function useTableAi<
         proposal.value = null
         chartPreviewOverride.value = null
         chartPreviewStatus.value = 'idle'
+        chartPreviewError.value = null
         stagedChartFilters.value = {}
         excludedChipKeys.value = new Set()
         chosenClarificationOptionIds.value = new Set()
@@ -5247,14 +5262,12 @@ export function useTableAi<
                     return null
                 }
                 briefSnapshotStatus.value = 'error'
-                briefSnapshotError.value =
-                    err instanceof Error && err.message.trim() !== ''
-                        ? err.message
-                        : translate(
-                              options.schema.value,
-                              options.pluginTranslator,
-                              'ai.brief_snapshot_error',
-                          )
+                briefSnapshotError.value = resolveHttpErrorMessage(
+                    err,
+                    options.schema.value,
+                    options.pluginTranslator,
+                    'ai.brief_snapshot_error',
+                )
                 return null
             } finally {
                 if (seq === briefSnapshotSeq && inflightSnapshotStateKey === stateKey) {
@@ -5706,9 +5719,11 @@ export function useTableAi<
                     : await (options.saveView?.(input as SaveViewInput) ?? Promise.resolve(null))
 
             if (!saved) {
+                const rawViewError = options.getViewError?.()
                 savedViewError.value =
-                    options.getViewError?.() ??
-                    translate(options.schema.value, options.pluginTranslator, 'errors.generic')
+                    rawViewError && rawViewError.trim() !== ''
+                        ? rawViewError
+                        : translate(options.schema.value, options.pluginTranslator, 'errors.generic')
                 savedViewStatus.value = 'proposal'
                 return null
             }
@@ -7172,6 +7187,7 @@ export function useTableAi<
         compareDifferencesOnly.value = false
         chartPreviewOverride.value = null
         chartPreviewStatus.value = 'idle'
+        chartPreviewError.value = null
         stagedChartFilters.value = {}
 
         const { validatePromptParams } = await import('../utils/aiPromptTemplates')
@@ -7418,6 +7434,7 @@ export function useTableAi<
 
         if (chartPreviewStatus.value === 'loading') {
             chartPreviewStatus.value = 'idle'
+            chartPreviewError.value = null
         }
         if (queryStatus.value === 'loading') {
             queryStatus.value =
@@ -8338,6 +8355,7 @@ export function useTableAi<
         previousChartSnapshot: previousChartSnapshot as Readonly<Ref<AiChartSnapshot | null>>,
         stagedChartFilters: stagedChartFilters as Readonly<Ref<Record<string, FilterValue>>>,
         chartPreviewStatus: chartPreviewStatus as Readonly<Ref<'idle' | 'loading' | 'error'>>,
+        chartPreviewError: chartPreviewError as Readonly<Ref<string | null>>,
         chartPreviewOverride: chartPreviewOverride as Readonly<Ref<AiChartResolveResponse | null>>,
         lastAppliedExplanation: lastAppliedExplanation as Readonly<Ref<string | null>>,
         lastAppliedPinSummary: lastAppliedPinSummary as Readonly<

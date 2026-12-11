@@ -20,6 +20,8 @@ import DemoFeatureChecklist, {
 import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
 import ActionsPage from '@/Pages/Demo/Actions.vue'
 import AiAssistantPage from '@/Pages/Demo/AiAssistant.vue'
+import AnalyticsAndIngestionPage from '@/Pages/Demo/AnalyticsAndIngestion.vue'
+import AuditAndCollaborationPage from '@/Pages/Demo/AuditAndCollaboration.vue'
 import AutomationAndSchemaPage from '@/Pages/Demo/AutomationAndSchema.vue'
 import ComponentsPage from '@/Pages/Demo/Components.vue'
 import DetailsAndQueryingPage from '@/Pages/Demo/DetailsAndQuerying.vue'
@@ -55,6 +57,8 @@ import {
 import type {
     ActionsShowcaseTableCells,
     AiAssistantShowcaseTableCells,
+    AnalyticsAndIngestionOrdersTableCells,
+    AuditAndCollaborationOrdersTableCells,
     AutoColumnsOrdersTableCells,
     AutomationAndSchemaOrdersTableCells,
     ComponentsCatalogTableCells,
@@ -170,6 +174,8 @@ const ALL_DEMO_PAGE_KEYS: readonly DemoPageKey[] = [
     'governance',
     'automationAndSchema',
     'planning',
+    'auditAndCollaboration',
+    'analyticsAndIngestion',
 ]
 
 function createTestQueryClient(): QueryClient {
@@ -354,7 +360,7 @@ describe('DemoFeatureChecklist.vue', () => {
 })
 
 describe('DEMO_PAGE_FEATURES catalog and Headless isolation', () => {
-    it('defines non-empty verified feature groups for all 22 demo pages', () => {
+    it('defines non-empty verified feature groups for all 24 demo pages', () => {
         expect(Object.keys(DEMO_PAGE_FEATURES).sort()).toEqual([...ALL_DEMO_PAGE_KEYS].sort())
 
         for (const key of ALL_DEMO_PAGE_KEYS) {
@@ -397,7 +403,7 @@ describe('DEMO_PAGE_FEATURES catalog and Headless isolation', () => {
     })
 })
 
-describe('All 22 Demo pages render DemoFeatureChecklist', () => {
+describe('All 24 Demo pages render DemoFeatureChecklist', () => {
     beforeEach(() => {
         window.history.replaceState({}, '', '/demo/orders')
         resetPaginatedPagesShowcaseState()
@@ -955,6 +961,40 @@ describe('All 22 Demo pages render DemoFeatureChecklist', () => {
             wrapper,
             'planning',
             '[data-tabula-table="planning_wbs"]',
+        )
+    })
+
+    it('renders retracted checklist on AuditAndCollaboration.vue', async () => {
+        type Cells = TabulaCellRecord<AuditAndCollaborationOrdersTableCells>
+        const wrapper = mountWithPlugins(AuditAndCollaborationPage, {
+            auditCollaborationTable: makeSmokePayload<Cells>(
+                'audit_collab_orders',
+                'auditCollaborationTable',
+                '/demo/audit-and-collaboration',
+            ),
+            transport: createMockTransport<TableRow<Cells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            wrapper,
+            'auditAndCollaboration',
+            '[data-tabula-table="audit_collab_orders"]',
+        )
+    })
+
+    it('renders retracted checklist on AnalyticsAndIngestion.vue', async () => {
+        type Cells = TabulaCellRecord<AnalyticsAndIngestionOrdersTableCells>
+        const wrapper = mountWithPlugins(AnalyticsAndIngestionPage, {
+            analyticsIngestionTable: makeSmokePayload<Cells>(
+                'analytics_ingestion_orders',
+                'analyticsIngestionTable',
+                '/demo/analytics-and-ingestion',
+            ),
+            transport: createMockTransport<TableRow<Cells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            wrapper,
+            'analyticsAndIngestion',
+            '[data-tabula-table="analytics_ingestion_orders"]',
         )
     })
 })

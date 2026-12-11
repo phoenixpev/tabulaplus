@@ -3,6 +3,8 @@
 declare(strict_types=1);
 
 use App\Http\Controllers\DemoAiAssistantController;
+use App\Http\Controllers\DemoAnalyticsAndIngestionController;
+use App\Http\Controllers\DemoAuditAndCollaborationController;
 use App\Http\Controllers\DemoAutomationAndSchemaController;
 use App\Http\Controllers\DemoEnterpriseController;
 use App\Http\Controllers\DemoExtensionsController;
@@ -19,6 +21,8 @@ use App\Models\Team;
 use App\Policies\OrderPolicy;
 use App\Tables\ActionsShowcaseTable;
 use App\Tables\AiAssistantShowcaseTable;
+use App\Tables\AnalyticsAndIngestionOrdersTable;
+use App\Tables\AuditAndCollaborationOrdersTable;
 use App\Tables\AutomationAndSchemaOrdersTable;
 use App\Tables\ComponentsCatalogTable;
 use App\Tables\CustomersDashboardTable;
@@ -371,3 +375,12 @@ Route::table('/demo/automation-and-schema', AutomationAndSchemaOrdersTable::clas
 Route::table('/demo/planning', PlanningWbsTable::class)
     ->name('demo.planning')
     ->withPage('Demo/Planning');
+
+Route::table('/demo/audit-and-collaboration', AuditAndCollaborationOrdersTable::class)
+    ->name('demo.audit_and_collaboration')
+    ->withPage('Demo/AuditAndCollaboration', static fn (Request $request): array => app(DemoAuditAndCollaborationController::class)->extraProps($request));
+
+Route::table('/demo/analytics-and-ingestion', AnalyticsAndIngestionOrdersTable::class)
+    ->name('demo.analytics_and_ingestion')
+    ->withAttachments(upload: true, delete: true)
+    ->withPage('Demo/AnalyticsAndIngestion', static fn (Request $request): array => app(DemoAnalyticsAndIngestionController::class)->extraProps($request));

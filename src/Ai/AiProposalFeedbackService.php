@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tabula\Ai;
 
 use Carbon\CarbonImmutable;
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Http\Request;
@@ -17,6 +16,7 @@ use Tabula\Events\TableAiProposalRejected;
 use Tabula\Events\TableAiProposalUndone;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Support\ContainerConfig;
 use Tabula\TabulaManager;
 
@@ -173,7 +173,7 @@ final class AiProposalFeedbackService
         };
 
         if (! $authorized) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'use the AI assistant');
         }
 
         $now = CarbonImmutable::now('UTC');

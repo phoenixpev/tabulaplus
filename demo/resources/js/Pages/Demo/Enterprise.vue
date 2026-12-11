@@ -1362,7 +1362,7 @@ function getSwitchButtonClass(active: boolean): string {
             </section>
         </div>
 
-        <!-- 15 Artisan CLI Commands -->
+        <!-- 17 Artisan CLI Commands -->
         <section
             data-testid="cli-commands-panel"
             aria-label="Tabula Artisan CLI commands reference"

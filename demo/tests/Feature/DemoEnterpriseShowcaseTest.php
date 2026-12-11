@@ -60,7 +60,7 @@ class DemoEnterpriseShowcaseTest extends TestCase
             ->assertOk()
             ->assertInertia(function (Assert $page) use ($shouldExist, &$props): void {
                 $page->component('Demo/Enterprise', shouldExist: $shouldExist)
-                    ->has('demoNav', 21)
+                    ->has('demoNav', 23)
                     ->where('demoNav.12', [
                         'key' => 'enterprise',
                         'label' => 'Enterprise & Policy',
@@ -88,7 +88,7 @@ class DemoEnterpriseShowcaseTest extends TestCase
                         'throttle' => '120,1',
                     ])
                     ->has('policyMatrix', 4)
-                    ->has('cliCommands', 15)
+                    ->has('cliCommands', 17)
                     ->has('generatorExamples', 2)
                     ->where('policyTable.schema.name', 'policy_orders')
                     ->where('policyTable.schema.url_param_prefix', 'ent_policy')
@@ -154,13 +154,15 @@ class DemoEnterpriseShowcaseTest extends TestCase
         $this->assertContains('auto_columns_orders', $eventTables);
 
         $commandNames = array_column($props['cliCommands'], 'command');
-        $this->assertCount(15, $commandNames);
+        $this->assertCount(17, $commandNames);
         $this->assertContains('tabula:doctor', $commandNames);
         $this->assertContains('tabula:types', $commandNames);
         $this->assertContains('tabula:run-scheduled-exports', $commandNames);
         $this->assertContains('tabula:generate', $commandNames);
         $this->assertContains('tabula:run-alerts', $commandNames);
         $this->assertContains('tabula:approvals:check-sla', $commandNames);
+        $this->assertContains('tabula:run-import-ingestion', $commandNames);
+        $this->assertContains('tabula:ai-eval', $commandNames);
     }
 
     public function test_order_policy_enforces_exact_role_permissions_across_guest_viewer_manager_and_admin(): void
@@ -220,17 +222,26 @@ class DemoEnterpriseShowcaseTest extends TestCase
         $guestRowKey = (string) $guestData->json('data.0._key');
         $this->getJson('/demo/enterprise/row/'.urlencode($guestRowKey).'/details')->assertOk();
 
-        $this->postJson('/demo/enterprise/export', ['format' => 'csv', 'scope' => 'filtered'])->assertForbidden();
-        $this->getJson('/demo/enterprise/import/template')->assertForbidden();
-        $this->postJson('/demo/enterprise/action', ['scope' => 'table', 'action' => 'create', 'input' => []])->assertForbidden();
-        $this->postJson('/demo/enterprise/action', ['scope' => 'row', 'action' => 'edit', 'row_key' => $guestRowKey, 'input' => []])->assertForbidden();
+        $this->postJson('/demo/enterprise/export', ['format' => 'csv', 'scope' => 'filtered'])
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Sign in required: guests do not have permission to export data.');
+        $this->getJson('/demo/enterprise/import/template')
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Sign in required: guests do not have permission to download import templates.');
+        $this->postJson('/demo/enterprise/action', ['scope' => 'table', 'action' => 'create', 'input' => []])
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Sign in required: guests do not have permission to execute this action.');
+        $this->postJson('/demo/enterprise/action', ['scope' => 'row', 'action' => 'edit', 'row_key' => $guestRowKey, 'input' => []])
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Sign in required: guests do not have permission to execute this action.');
         $this->postJson('/demo/enterprise/set', [
             'operation' => 'component_interaction',
             'row_key' => $guestRowKey,
             'column' => 'is_priority',
             'interaction' => 'toggle',
             'payload' => ['value' => true],
-        ])->assertForbidden();
+        ])->assertForbidden()
+            ->assertJsonPath('message', 'Sign in required: guests do not have permission to edit this field.');
 
         // 2. Viewer: can export, cannot import or mutate
         $this->actingAs($viewer);
@@ -242,15 +253,20 @@ class DemoEnterpriseShowcaseTest extends TestCase
         $this->assertArrayNotHasKey('is_priority', $viewerData->json('data.0._interactions') ?? []);
 
         $this->post('/demo/enterprise/export', ['format' => 'csv', 'scope' => 'filtered'])->assertOk();
-        $this->getJson('/demo/enterprise/import/template')->assertForbidden();
-        $this->postJson('/demo/enterprise/action', ['scope' => 'table', 'action' => 'create', 'input' => []])->assertForbidden();
+        $this->getJson('/demo/enterprise/import/template')
+            ->assertForbidden()
+            ->assertJsonPath('message', 'You do not have permission to download import templates.');
+        $this->postJson('/demo/enterprise/action', ['scope' => 'table', 'action' => 'create', 'input' => []])
+            ->assertForbidden()
+            ->assertJsonPath('message', 'You do not have permission to execute this action.');
         $this->postJson('/demo/enterprise/set', [
             'operation' => 'component_interaction',
             'row_key' => (string) $viewerData->json('data.0._key'),
             'column' => 'is_priority',
             'interaction' => 'toggle',
             'payload' => ['value' => true],
-        ])->assertForbidden();
+        ])->assertForbidden()
+            ->assertJsonPath('message', 'You do not have permission to edit this field.');
 
         // 3. Manager: can create, update, ToggleCell, delete, restore, export, import; CANNOT forceDelete
         $this->actingAs($manager);
@@ -311,7 +327,10 @@ class DemoEnterpriseShowcaseTest extends TestCase
         $this->table(PolicyOrdersTable::class)->rowAction('delete', $createdOrder)->assertActionSucceeded();
         $this->assertTrue($createdOrder->fresh()?->trashed() ?? false);
 
-        $this->table(PolicyOrdersTable::class)->rowAction('force_delete', $createdOrder)->assertForbidden();
+        $this->table(PolicyOrdersTable::class)
+            ->rowAction('force_delete', $createdOrder)
+            ->assertForbidden()
+            ->assertJsonPath('message', 'You do not have permission to execute this action.');
 
         $this->table(PolicyOrdersTable::class)->rowAction('restore', $createdOrder)->assertActionSucceeded();
         $this->assertFalse($createdOrder->fresh()?->trashed() ?? true);
@@ -719,7 +738,7 @@ class DemoEnterpriseShowcaseTest extends TestCase
         $this->assertSame('[REDACTED]', $actionEvent['details']['nested']['deep']['api_token']);
     }
 
-    public function test_feat10_artisan_schema_scaffolding_commands_run_cleanly_in_dry_run_and_expose_15_cli_commands(): void
+    public function test_feat10_artisan_schema_scaffolding_commands_run_cleanly_in_dry_run_and_expose_17_cli_commands(): void
     {
         $this->seed(DemoShowcaseSeeder::class);
 
@@ -727,17 +746,19 @@ class DemoEnterpriseShowcaseTest extends TestCase
         $this->get('/demo/enterprise')
             ->assertOk()
             ->assertInertia(function (Assert $page) use (&$props): void {
-                $page->has('cliCommands', 15)
+                $page->has('cliCommands', 17)
                     ->has('generatorExamples', 2);
                 $props = $page->toArray()['props'];
             });
 
         $commandNames = array_column($props['cliCommands'], 'command');
-        $this->assertCount(15, array_unique($commandNames));
+        $this->assertCount(17, array_unique($commandNames));
         $this->assertContains('tabula:generate', $commandNames);
         $this->assertContains('make:table', $commandNames);
         $this->assertContains('tabula:run-alerts', $commandNames);
         $this->assertContains('tabula:approvals:check-sla', $commandNames);
+        $this->assertContains('tabula:run-import-ingestion', $commandNames);
+        $this->assertContains('tabula:ai-eval', $commandNames);
 
         $makeTableRef = collect($props['cliCommands'])->firstWhere('command', 'make:table');
         $this->assertIsArray($makeTableRef);

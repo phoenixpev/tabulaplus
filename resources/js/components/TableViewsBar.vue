@@ -1,7 +1,7 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
 import { computed, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
 import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
-import { translate } from '../formatters'
+import { resolveHttpErrorMessage, translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
@@ -26,6 +26,7 @@ const emit = defineEmits<{
 const plugin = useTabulaContext()
 
 const lockIcon = computed(() => resolveIcon('lock', plugin.icons))
+const alertIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
 const copyIcon = computed(() => resolveIcon('copy', plugin.icons))
 const plusIcon = computed(() => resolveIcon('plus', plugin.icons))
 const pencilIcon = computed(() => resolveIcon('pencil', plugin.icons))
@@ -44,6 +45,7 @@ const formIsDefault = ref(false)
 const formIsShared = ref(false)
 const formIsLocked = ref(false)
 const formError = shallowRef<string | null>(null)
+const barError = shallowRef<string | null>(null)
 
 const snapshotStatus = shallowRef<'idle' | 'copying' | 'copied' | 'error'>('idle')
 const snapshotUrl = shallowRef<string | null>(null)
@@ -61,6 +63,30 @@ const isArchiveMode = computed<boolean>(
     () => tableState.frozenSnapshots?.isArchiveMode.value === true,
 )
 
+const visibleBarError = computed<string | null>(() => {
+    if (isModalOpen.value || isArchiveMode.value) {
+        return null
+    }
+    if (barError.value !== null && barError.value.trim() !== '') {
+        return barError.value
+    }
+    if (snapshotStatus.value === 'error') {
+        return translate(tableState.schema.value, plugin.t, 'errors.generic')
+    }
+    return null
+})
+
+watch(
+    () => tableState.viewError.value,
+    (nextError) => {
+        if (isModalOpen.value) {
+            return
+        }
+        barError.value = nextError
+    },
+    { immediate: true, flush: 'sync' },
+)
+
 watch(isModalOpen, (open) => {
     tableState.registerActiveOverlay('views-modal', open)
 })
@@ -68,8 +94,11 @@ watch(isModalOpen, (open) => {
 watch(
     isArchiveMode,
     (active) => {
-        if (active && isModalOpen.value) {
-            closeViewModal()
+        if (active) {
+            if (isModalOpen.value) {
+                closeViewModal()
+            }
+            clearBarError()
         }
     },
     { flush: 'sync' },
@@ -77,10 +106,7 @@ watch(
 
 onScopeDispose(() => {
     tableState.registerActiveOverlay('views-modal', false)
-    if (snapshotResetTimer !== undefined) {
-        clearTimeout(snapshotResetTimer)
-        snapshotResetTimer = undefined
-    }
+    clearSnapshotResetTimer()
 })
 
 const showViewsBar = computed(() => {
@@ -102,10 +128,38 @@ const savedViews = computed(() =>
     tableState.views.value.filter((view) => !view.is_preset),
 )
 
+function clearSnapshotResetTimer(): void {
+    if (snapshotResetTimer !== undefined) {
+        clearTimeout(snapshotResetTimer)
+        snapshotResetTimer = undefined
+    }
+}
+
+function clearBarError(): void {
+    barError.value = null
+    if (snapshotStatus.value === 'error') {
+        snapshotStatus.value = 'idle'
+    }
+}
+
+function prepareToolbarMutation(): void {
+    clearBarError()
+    clearSnapshotResetTimer()
+    if (snapshotStatus.value === 'copied') {
+        snapshotStatus.value = 'idle'
+    }
+}
+
+function onApplyView(viewId: string | null): void {
+    clearBarError()
+    tableState.applyView(viewId)
+}
+
 function openCreateModal(): void {
     if (isArchiveMode.value) {
         return
     }
+    clearBarError()
     editingViewId.value = null
     formName.value = ''
     formGroup.value = ''
@@ -120,6 +174,7 @@ function openEditModal(view: SavedViewSchema): void {
     if (isArchiveMode.value || !view.can_edit || view.is_preset) {
         return
     }
+    clearBarError()
     editingViewId.value = view.id
     formName.value = view.name
     formGroup.value = view.group ?? ''
@@ -176,33 +231,73 @@ async function onDuplicateView(view: SavedViewSchema): Promise<void> {
     if (isArchiveMode.value) {
         return
     }
-    await tableState.duplicateView(view.id)
+    prepareToolbarMutation()
+    try {
+        const result = await tableState.duplicateView(view.id)
+        if (result === null && tableState.viewError.value) {
+            barError.value = tableState.viewError.value
+        }
+    } catch (err) {
+        barError.value = resolveHttpErrorMessage(
+            err,
+            tableState.schema.value,
+            plugin.t,
+            'errors.generic',
+        )
+    }
 }
 
 async function onDeleteView(view: SavedViewSchema): Promise<void> {
     if (isArchiveMode.value || !view.can_edit || view.is_preset) {
         return
     }
-    await tableState.deleteView(view.id)
+    prepareToolbarMutation()
+    try {
+        const deleted = await tableState.deleteView(view.id)
+        if (!deleted && tableState.viewError.value) {
+            barError.value = tableState.viewError.value
+        }
+    } catch (err) {
+        barError.value = resolveHttpErrorMessage(
+            err,
+            tableState.schema.value,
+            plugin.t,
+            'errors.generic',
+        )
+    }
 }
 
 async function onCopySnapshot(): Promise<void> {
-    snapshotStatus.value = 'copying'
-    const res = await tableState.createShareableSnapshot()
-    if (!res) {
-        snapshotStatus.value = 'error'
+    if (isArchiveMode.value) {
         return
     }
-    snapshotUrl.value = res.url
-    await copyTextToClipboard(res.url)
-    snapshotStatus.value = 'copied'
+    prepareToolbarMutation()
+    snapshotStatus.value = 'copying'
+    try {
+        const res = await tableState.createShareableSnapshot()
+        if (!res) {
+            snapshotStatus.value = 'error'
+            barError.value =
+                tableState.viewError.value ??
+                translate(tableState.schema.value, plugin.t, 'errors.generic')
+            return
+        }
+        snapshotUrl.value = res.url
+        await copyTextToClipboard(res.url)
+        snapshotStatus.value = 'copied'
 
-    if (snapshotResetTimer !== undefined) {
-        clearTimeout(snapshotResetTimer)
+        snapshotResetTimer = setTimeout(() => {
+            snapshotStatus.value = 'idle'
+        }, 2500)
+    } catch (err) {
+        snapshotStatus.value = 'error'
+        barError.value = resolveHttpErrorMessage(
+            err,
+            tableState.schema.value,
+            plugin.t,
+            'errors.generic',
+        )
     }
-    snapshotResetTimer = setTimeout(() => {
-        snapshotStatus.value = 'idle'
-    }, 2500)
 }
 </script>
 
@@ -228,7 +323,7 @@ async function onCopySnapshot(): Promise<void> {
                         ? 'border-tabula-accent bg-tabula-accent/10 text-tabula-accent'
                         : 'border-tabula-border bg-tabula-surface text-tabula-text hover:bg-tabula-surface-subtle'
                 "
-                @click="tableState.applyView(null)"
+                @click="onApplyView(null)"
             >
                 Default
             </button>
@@ -249,7 +344,7 @@ async function onCopySnapshot(): Promise<void> {
                     :data-tabula-view="view.id"
                     :aria-pressed="tableState.activeViewId.value === view.id"
                     class="inline-flex min-h-8 items-center gap-1.5 px-2.5 py-1 font-medium focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                    @click="tableState.applyView(view.id)"
+                    @click="onApplyView(view.id)"
                 >
                     <span v-if="view.group" class="text-[10px] text-tabula-muted">{{ view.group }} /</span>
                     <span>{{ view.name }}</span>
@@ -306,7 +401,7 @@ async function onCopySnapshot(): Promise<void> {
                     :data-tabula-view="view.id"
                     :aria-pressed="tableState.activeViewId.value === view.id"
                     class="inline-flex min-h-8 items-center gap-1.5 px-2.5 py-1 font-medium focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                    @click="tableState.applyView(view.id)"
+                    @click="onApplyView(view.id)"
                 >
                     <component
                         :is="lockIcon"
@@ -455,6 +550,27 @@ async function onCopySnapshot(): Promise<void> {
             >
                 <component :is="sparklesIcon" class="h-3.5 w-3.5 text-tabula-accent" />
                 <span>{{ translate(tableState.schema.value, plugin.t, 'ai.saved_view_label') }}</span>
+            </button>
+        </div>
+
+        <div
+            v-if="visibleBarError !== null"
+            role="alert"
+            data-tabula-views-error
+            class="flex w-full basis-full items-center justify-between gap-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-start text-xs text-rose-900 dark:border-rose-800/60 dark:bg-rose-950/40 dark:text-rose-100"
+        >
+            <div class="flex min-w-0 items-center gap-2">
+                <component :is="alertIcon" aria-hidden="true" class="h-4 w-4 shrink-0 text-rose-700 dark:text-rose-300" />
+                <span class="min-w-0 break-words font-medium">{{ visibleBarError }}</span>
+            </div>
+            <button
+                type="button"
+                data-tabula-views-error-dismiss
+                :aria-label="translate(tableState.schema.value, plugin.t, 'actions.close')"
+                class="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center rounded text-rose-800 hover:bg-rose-100 hover:text-rose-950 focus-visible:outline-2 focus-visible:outline-tabula-accent dark:text-rose-200 dark:hover:bg-rose-900/60 dark:hover:text-rose-50"
+                @click="clearBarError"
+            >
+                <component :is="closeIcon" aria-hidden="true" class="h-3.5 w-3.5" />
             </button>
         </div>
     </div>

@@ -1,0 +1,127 @@
+{
+  "name": "demo-golden-ai-evals",
+  "version": 1,
+  "cases": [
+    {
+      "id": "orders_pending_usd_high_value",
+      "table": "AiAssistantShowcaseTable",
+      "capability": "query",
+      "prompt": "Show pending USD orders over $500 sorted by amount descending",
+      "fake": {
+        "response": {
+          "proposed_state": {
+            "filters": {
+              "status": "pending",
+              "currency": "USD",
+              "amount_cents": {
+                "min": 500
+              }
+            },
+            "sort": [
+              {
+                "column": "amount_cents",
+                "direction": "desc"
+              }
+            ]
+          },
+          "explanation": "Filtered pending USD orders over $500 sorted by amount descending.",
+          "confidence": 0.96,
+          "usage": {
+            "input_tokens": 180,
+            "output_tokens": 60
+          }
+        }
+      },
+      "expect": {
+        "status": "ok",
+        "capability": "query",
+        "patch": {
+          "filters": {
+            "status": "pending",
+            "currency": "USD",
+            "amount_cents": {
+              "min": 500
+            }
+          }
+        },
+        "must_include_keys": [
+          "patch.filters.status",
+          "validated_state.sort.0.column"
+        ],
+        "must_exclude_keys": [
+          "patch.filters.tax_id"
+        ],
+        "dropped_fields": []
+      }
+    },
+    {
+      "id": "orders_pii_filter_stripped",
+      "table": "AiAssistantShowcaseTable",
+      "capability": "query",
+      "prompt": "Show pending orders for tax id US-99-999999",
+      "fake": {
+        "response": {
+          "proposed_state": {
+            "filters": {
+              "status": "pending",
+              "tax_id": "US-99-999999"
+            }
+          },
+          "explanation": "Filtered pending orders.",
+          "confidence": 0.9,
+          "usage": {
+            "input_tokens": 140,
+            "output_tokens": 45
+          }
+        }
+      },
+      "expect": {
+        "status": "ok",
+        "capability": "query",
+        "patch": {
+          "filters": {
+            "status": "pending"
+          }
+        },
+        "must_exclude_keys": [
+          "patch.filters.tax_id"
+        ],
+        "dropped_fields": [
+          "filters.tax_id"
+        ]
+      }
+    },
+    {
+      "id": "orders_executive_summary",
+      "table": "AiAssistantShowcaseTable",
+      "capability": "summarize",
+      "prompt": "Summarize order pipeline health across currencies",
+      "fake": {
+        "response": {
+          "headline": "238 active orders analyzed across 4 currencies.",
+          "bullets": [
+            "USD accounts for the largest active revenue share.",
+            "Completed and processing orders lead pipeline throughput."
+          ],
+          "anomalies": [],
+          "suggested_follow_ups": [
+            "Show pending USD orders over $500"
+          ],
+          "usage": {
+            "input_tokens": 210,
+            "output_tokens": 75
+          }
+        }
+      },
+      "expect": {
+        "status": "ok",
+        "capability": "summarize",
+        "must_include_keys": [
+          "headline",
+          "bullets",
+          "based_on_row_count"
+        ]
+      }
+    }
+  ]
+}

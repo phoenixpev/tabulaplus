@@ -17,6 +17,7 @@ use Tabula\DataSources\EloquentDataSource;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Throwable;
@@ -91,10 +92,13 @@ trait InteractsWithTableRequests
         ], 404);
     }
 
-    protected function unauthorizedResponse(): JsonResponse
-    {
+    protected function unauthorizedResponse(
+        ?Request $request = null,
+        ?string $action = null,
+        ?Throwable $exception = null,
+    ): JsonResponse {
         return response()->json([
-            'message' => trans('tabula::tabula.errors.unauthorized'),
+            'message' => UnauthorizedMessageResolver::resolve($request, $action, $exception),
         ], 403);
     }
 

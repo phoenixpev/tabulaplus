@@ -204,7 +204,7 @@ final class DemoEnterpriseController extends Controller
     }
 
     /**
-     * Return the full reference catalog of all 12 Tabula Artisan CLI commands.
+     * Return the full reference catalog of all 17 Tabula Artisan CLI commands.
      *
      * @return list<array{
      *     command: string,
@@ -305,6 +305,18 @@ final class DemoEnterpriseController extends Controller
                 'signature' => 'php artisan tabula:approvals:check-sla {--chain=} {--table=*} {--path=*}',
                 'category' => 'Governance',
                 'description' => 'Detect overdue multi-stage approval stages and trigger SLA escalation hooks',
+            ],
+            [
+                'command' => 'tabula:run-import-ingestion',
+                'signature' => 'php artisan tabula:run-import-ingestion {--table=} {--pipeline=} {--tenant=} {--max-files=50} {--dry-run} {--sync} {--recover-stale}',
+                'category' => 'Imports',
+                'description' => 'Scan configured automated import ingestion sources and dispatch drop-in file ingestion jobs',
+            ],
+            [
+                'command' => 'tabula:ai-eval',
+                'signature' => 'php artisan tabula:ai-eval {--dataset=} {--table=*} {--capability=*} {--driver=} {--live} {--format=table} {--baseline=} {--update-baseline} {--fail-on-regression} {--dry-run}',
+                'category' => 'AI',
+                'description' => 'Run golden prompt datasets against the Tabula AI pipeline and report accuracy, fallback rate, latency, and token cost',
             ],
         ];
     }

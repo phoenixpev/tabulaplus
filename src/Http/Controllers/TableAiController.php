@@ -92,7 +92,7 @@ final class TableAiController
                 ?? ($aiConfig->hasExplicitAuthorize() ? $aiConfig->isAuthorized($request) : true);
 
             if (! $authorized) {
-                return $this->aiUnauthorizedResponse();
+                return $this->aiUnauthorizedResponse($request, 'use the AI assistant');
             }
 
             $maxRowKeys = $aiConfig->getDiagnosticsMaxRowKeys();
@@ -152,7 +152,7 @@ final class TableAiController
             }
 
             return response()->json($payload);
-        });
+        }, 'use the AI assistant');
     }
 
     public function query(Request $request): Response|Responsable
@@ -327,7 +327,7 @@ final class TableAiController
             }
 
             return response()->json($payload);
-        });
+        }, 'use the AI assistant');
     }
 
     /**
@@ -347,7 +347,7 @@ final class TableAiController
 
             return PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request)
                 ? null
-                : $this->aiUnauthorizedResponse();
+                : $this->aiUnauthorizedResponse($request, 'use the AI assistant');
         }
 
         if ($intent === 'export') {
@@ -357,7 +357,7 @@ final class TableAiController
 
             return PolicyResolver::authorizeAi($aiConfig, 'export_prefill', $table, $config, $request)
                 ? null
-                : $this->aiUnauthorizedResponse();
+                : $this->aiUnauthorizedResponse($request, 'use the AI assistant');
         }
 
         if ($intent === 'schedule') {
@@ -376,7 +376,7 @@ final class TableAiController
             if ($request->user() === null
                 || ! PolicyResolver::authorizeAi($aiConfig, 'schedule_prefill', $table, $config, $request)
             ) {
-                return $this->aiUnauthorizedResponse();
+                return $this->aiUnauthorizedResponse($request, 'use the AI assistant');
             }
 
             return null;
@@ -395,7 +395,7 @@ final class TableAiController
             if ($request->user() === null
                 || ! PolicyResolver::authorizeAi($aiConfig, 'alert_prefill', $table, $config, $request)
             ) {
-                return $this->aiUnauthorizedResponse();
+                return $this->aiUnauthorizedResponse($request, 'use the AI assistant');
             }
 
             return null;
@@ -405,15 +405,18 @@ final class TableAiController
             return $this->aiNotFoundResponse();
         }
 
-        $anyAuthorized = ($aiConfig->allowsQuery() && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request))
-            || ($config->allowsRowPinning() && $aiConfig->allowsPinRows() && PolicyResolver::authorizeAi($aiConfig, 'pin_rows', $table, $config, $request))
-            || ($aiConfig->allowsCompareRows() && PolicyResolver::authorizeAi($aiConfig, 'compare_rows', $table, $config, $request))
-            || ($aiConfig->allowsExportPrefill() && PolicyResolver::authorizeAi($aiConfig, 'export_prefill', $table, $config, $request))
-            || ($aiConfig->allowsSchedulePrefill() && PolicyResolver::authorizeAi($aiConfig, 'schedule_prefill', $table, $config, $request))
-            || ($aiConfig->allowsAlertPrefill() && PolicyResolver::authorizeAi($aiConfig, 'alert_prefill', $table, $config, $request))
-            || ($aiConfig->allowsRowDrillDown() && PolicyResolver::authorizeAi($aiConfig, 'row_drill_down', $table, $config, $request));
+        $anyAuthorized = PolicyResolver::withinCombinedDenialScope(
+            $request,
+            static fn (): bool => ($aiConfig->allowsQuery() && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request))
+                || ($config->allowsRowPinning() && $aiConfig->allowsPinRows() && PolicyResolver::authorizeAi($aiConfig, 'pin_rows', $table, $config, $request))
+                || ($aiConfig->allowsCompareRows() && PolicyResolver::authorizeAi($aiConfig, 'compare_rows', $table, $config, $request))
+                || ($aiConfig->allowsExportPrefill() && PolicyResolver::authorizeAi($aiConfig, 'export_prefill', $table, $config, $request))
+                || ($aiConfig->allowsSchedulePrefill() && PolicyResolver::authorizeAi($aiConfig, 'schedule_prefill', $table, $config, $request))
+                || ($aiConfig->allowsAlertPrefill() && PolicyResolver::authorizeAi($aiConfig, 'alert_prefill', $table, $config, $request))
+                || ($aiConfig->allowsRowDrillDown() && PolicyResolver::authorizeAi($aiConfig, 'row_drill_down', $table, $config, $request)),
+        );
 
-        return $anyAuthorized ? null : $this->aiUnauthorizedResponse();
+        return $anyAuthorized ? null : $this->aiUnauthorizedResponse($request, 'use the AI assistant');
     }
 
     /**
@@ -523,7 +526,7 @@ final class TableAiController
             if (! $aiConfig instanceof AiConfig
                 || ! PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request)
                 || ! PolicyResolver::authorizeAi($aiConfig, 'chart_composer', $table, $config, $request)) {
-                return $this->aiUnauthorizedResponse();
+                return $this->aiUnauthorizedResponse($request, 'use the AI assistant');
             }
 
             $validator = Validator::make($request->all(), [
@@ -562,7 +565,7 @@ final class TableAiController
             );
 
             return response()->json($resolved);
-        });
+        }, 'use the AI assistant');
     }
 
     public function summarize(Request $request): Response|Responsable
@@ -588,7 +591,7 @@ final class TableAiController
             }
 
             if (! PolicyResolver::authorizeAi($aiConfig, 'summarize', $table, $config, $request)) {
-                return $this->aiUnauthorizedResponse();
+                return $this->aiUnauthorizedResponse($request, 'use the AI assistant');
             }
 
             $validator = Validator::make($request->all(), [
@@ -648,7 +651,7 @@ final class TableAiController
             );
 
             return response()->json($summary);
-        });
+        }, 'use the AI assistant');
     }
 
     public function importAssist(Request $request): Response|Responsable
@@ -678,7 +681,7 @@ final class TableAiController
             }
 
             if (! PolicyResolver::authorizeAi($aiConfig, 'import_assist', $table, $config, $request)) {
-                return $this->aiUnauthorizedResponse();
+                return $this->aiUnauthorizedResponse($request, 'use the AI assistant');
             }
 
             $validator = Validator::make($request->all(), [
@@ -701,7 +704,7 @@ final class TableAiController
             );
 
             return response()->json($assist);
-        });
+        }, 'use the AI assistant');
     }
 
     public function proposeAction(Request $request): Response|Responsable
@@ -730,13 +733,14 @@ final class TableAiController
                 return $this->aiNotFoundResponse();
             }
 
-            $canRow = $aiConfig->allowsActions()
-                && PolicyResolver::authorizeAi($aiConfig, 'actions', $table, $config, $request);
-            $canBulk = $aiConfig->allowsBulkActions()
-                && PolicyResolver::authorizeAi($aiConfig, 'bulk_actions', $table, $config, $request);
+            $canAct = PolicyResolver::withinCombinedDenialScope(
+                $request,
+                static fn (): bool => ($aiConfig->allowsActions() && PolicyResolver::authorizeAi($aiConfig, 'actions', $table, $config, $request))
+                    || ($aiConfig->allowsBulkActions() && PolicyResolver::authorizeAi($aiConfig, 'bulk_actions', $table, $config, $request)),
+            );
 
-            if (! $canRow && ! $canBulk) {
-                return $this->aiUnauthorizedResponse();
+            if (! $canAct) {
+                return $this->aiUnauthorizedResponse($request, 'use the AI assistant');
             }
 
             $maxPerPage = ContainerConfig::int('tabula.ai.actions.max_per_page', 100, min: 1);
@@ -787,7 +791,7 @@ final class TableAiController
             );
 
             return response()->json($proposal->toArray());
-        });
+        }, 'use the AI assistant');
     }
 
     public function approvalTriage(Request $request): Response|Responsable
@@ -817,11 +821,11 @@ final class TableAiController
             }
 
             if ($request->user() === null) {
-                return $this->aiUnauthorizedResponse();
+                return $this->aiUnauthorizedResponse($request, 'use the AI assistant');
             }
 
             if (! PolicyResolver::authorizeAi($aiConfig, 'approval_triage', $table, $config, $request)) {
-                return $this->aiUnauthorizedResponse();
+                return $this->aiUnauthorizedResponse($request, 'use the AI assistant');
             }
 
             $validator = Validator::make($request->all(), [
@@ -852,7 +856,7 @@ final class TableAiController
             );
 
             return response()->json($result->toArray());
-        });
+        }, 'use the AI assistant');
     }
 
     public function actionItems(Request $request): Response|Responsable
@@ -881,13 +885,14 @@ final class TableAiController
                 return $this->aiNotFoundResponse();
             }
 
-            $canRow = $aiConfig->allowsActions()
-                && PolicyResolver::authorizeAi($aiConfig, 'actions', $table, $config, $request);
-            $canBulk = $aiConfig->allowsBulkActions()
-                && PolicyResolver::authorizeAi($aiConfig, 'bulk_actions', $table, $config, $request);
+            $canAct = PolicyResolver::withinCombinedDenialScope(
+                $request,
+                static fn (): bool => ($aiConfig->allowsActions() && PolicyResolver::authorizeAi($aiConfig, 'actions', $table, $config, $request))
+                    || ($aiConfig->allowsBulkActions() && PolicyResolver::authorizeAi($aiConfig, 'bulk_actions', $table, $config, $request)),
+            );
 
-            if (! $canRow && ! $canBulk) {
-                return $this->aiUnauthorizedResponse();
+            if (! $canAct) {
+                return $this->aiUnauthorizedResponse($request, 'use the AI assistant');
             }
 
             $maxPerPage = ContainerConfig::int('tabula.ai.actions.max_per_page', 100, min: 1);
@@ -943,7 +948,7 @@ final class TableAiController
             );
 
             return response()->json($itemsPayload);
-        });
+        }, 'use the AI assistant');
     }
 
     public function batchEdits(Request $request): Response|Responsable
@@ -969,7 +974,7 @@ final class TableAiController
             }
 
             if (! PolicyResolver::authorizeAi($aiConfig, 'batch_edits', $table, $config, $request)) {
-                return $this->aiUnauthorizedResponse();
+                return $this->aiUnauthorizedResponse($request, 'use the AI assistant');
             }
 
             $validator = Validator::make($request->all(), [
@@ -1003,7 +1008,7 @@ final class TableAiController
             );
 
             return response()->json($result->toArray());
-        });
+        }, 'use the AI assistant');
     }
 
     public function savedViews(Request $request): Response|Responsable
@@ -1032,11 +1037,11 @@ final class TableAiController
             }
 
             if ($config->getPreferenceDriver() === 'database' && $request->user() === null) {
-                return $this->aiUnauthorizedResponse();
+                return $this->aiUnauthorizedResponse($request, 'use AI saved views');
             }
 
             if (! PolicyResolver::authorizeAi($aiConfig, 'saved_views', $table, $config, $request)) {
-                return $this->aiUnauthorizedResponse();
+                return $this->aiUnauthorizedResponse($request, 'use AI saved views');
             }
 
             $rawInput = $request->all();
@@ -1097,7 +1102,7 @@ final class TableAiController
             );
 
             return response()->json($proposal->toWireArray());
-        });
+        }, 'use AI saved views');
     }
 
     public function quickCreate(Request $request): Response|Responsable
@@ -1131,11 +1136,11 @@ final class TableAiController
             }
 
             if (! PolicyResolver::authorizeQuickCreate($quickCreate, $table, $config, $request)) {
-                return $this->aiUnauthorizedResponse();
+                return $this->aiUnauthorizedResponse($request, 'use AI quick create');
             }
 
             if (! PolicyResolver::authorizeAi($aiConfig, 'quick_create', $table, $config, $request)) {
-                return $this->aiUnauthorizedResponse();
+                return $this->aiUnauthorizedResponse($request, 'use AI quick create');
             }
 
             $validator = Validator::make($request->all(), [
@@ -1179,7 +1184,7 @@ final class TableAiController
             }
 
             return response()->json($payload);
-        });
+        }, 'use AI quick create');
     }
 
     public function investigate(Request $request): Response|Responsable
@@ -1214,7 +1219,7 @@ final class TableAiController
             }
 
             if (! PolicyResolver::authorizeAi($aiConfig, 'diagnostics', $table, $config, $request)) {
-                return $this->aiUnauthorizedResponse();
+                return $this->aiUnauthorizedResponse($request, 'use the AI assistant');
             }
 
             $allInput = $request->all();
@@ -1252,7 +1257,7 @@ final class TableAiController
             );
 
             return response()->json($result->toArray());
-        });
+        }, 'use the AI assistant');
     }
 
     public function listPrompts(Request $request): Response|Responsable
@@ -1279,7 +1284,7 @@ final class TableAiController
             return response()->json(
                 $this->resolvePromptLibraryService()->listResponse($table, $config, $aiConfig, $request),
             );
-        });
+        }, 'view AI prompt templates');
     }
 
     public function storePrompt(Request $request): Response|Responsable
@@ -1297,7 +1302,7 @@ final class TableAiController
     public function handleStorePromptForTable(AbstractTable $table, Request $request): JsonResponse
     {
         return $this->executeAiAction($request, function () use ($table, $request): JsonResponse {
-            [$config, $aiConfig, $error] = $this->resolveAuthorizedPromptLibraryConfig($table, $request);
+            [$config, $aiConfig, $error] = $this->resolveAuthorizedPromptLibraryConfig($table, $request, 'manage AI prompt templates');
 
             if ($error !== null || $aiConfig === null) {
                 return $error ?? $this->aiNotFoundResponse();
@@ -1315,7 +1320,7 @@ final class TableAiController
                 'ok' => true,
                 'prompt' => $created->toWireArray(),
             ], 201);
-        });
+        }, 'manage AI prompt templates');
     }
 
     public function updatePrompt(Request $request): Response|Responsable
@@ -1333,7 +1338,7 @@ final class TableAiController
     public function handleUpdatePromptForTable(AbstractTable $table, Request $request, ?string $promptId = null): JsonResponse
     {
         return $this->executeAiAction($request, function () use ($table, $request, $promptId): JsonResponse {
-            [$config, $aiConfig, $error] = $this->resolveAuthorizedPromptLibraryConfig($table, $request);
+            [$config, $aiConfig, $error] = $this->resolveAuthorizedPromptLibraryConfig($table, $request, 'manage AI prompt templates');
 
             if ($error !== null || $aiConfig === null) {
                 return $error ?? $this->aiNotFoundResponse();
@@ -1358,7 +1363,7 @@ final class TableAiController
                 'ok' => true,
                 'prompt' => $updated->toWireArray(),
             ]);
-        });
+        }, 'manage AI prompt templates');
     }
 
     public function destroyPrompt(Request $request): Response|Responsable
@@ -1376,7 +1381,7 @@ final class TableAiController
     public function handleDestroyPromptForTable(AbstractTable $table, Request $request, ?string $promptId = null): JsonResponse
     {
         return $this->executeAiAction($request, function () use ($table, $request, $promptId): JsonResponse {
-            [$config, $aiConfig, $error] = $this->resolveAuthorizedPromptLibraryConfig($table, $request);
+            [$config, $aiConfig, $error] = $this->resolveAuthorizedPromptLibraryConfig($table, $request, 'manage AI prompt templates');
 
             if ($error !== null || $aiConfig === null) {
                 return $error ?? $this->aiNotFoundResponse();
@@ -1400,7 +1405,7 @@ final class TableAiController
                 'ok' => true,
                 'deleted_id' => $resolvedId,
             ]);
-        });
+        }, 'manage AI prompt templates');
     }
 
     /**
@@ -1435,7 +1440,7 @@ final class TableAiController
             }
 
             if (! PolicyResolver::authorizeAi($aiConfig, 'outlier_investigation', $table, $config, $request)) {
-                return $this->aiUnauthorizedResponse();
+                return $this->aiUnauthorizedResponse($request, 'use the AI assistant');
             }
 
             $validator = Validator::make($request->all(), [
@@ -1464,7 +1469,7 @@ final class TableAiController
             );
 
             return response()->json($result->toArray());
-        });
+        }, 'use the AI assistant');
     }
 
     public function conditionalFormatting(Request $request): Response|Responsable
@@ -1495,7 +1500,7 @@ final class TableAiController
 
             if (! $bridge->canManageConditionalFormatting($config, $request)
                 || ! PolicyResolver::authorizeAi($aiConfig, 'conditional_formatting', $table, $config, $request)) {
-                return $this->aiUnauthorizedResponse();
+                return $this->aiUnauthorizedResponse($request, 'edit conditional formatting rules');
             }
 
             $validator = Validator::make($request->all(), [
@@ -1529,7 +1534,7 @@ final class TableAiController
             );
 
             return response()->json($proposal->toArray());
-        });
+        }, 'edit conditional formatting rules');
     }
 
     public function impactPreview(Request $request): Response|Responsable
@@ -1561,7 +1566,7 @@ final class TableAiController
 
             if (! $bridge->canManageConditionalFormatting($config, $request)
                 || ! PolicyResolver::authorizeAi($aiConfig, 'conditional_formatting', $table, $config, $request)) {
-                return $this->aiUnauthorizedResponse();
+                return $this->aiUnauthorizedResponse($request, 'edit conditional formatting rules');
             }
 
             $validator = Validator::make($request->all(), [
@@ -1611,7 +1616,7 @@ final class TableAiController
             );
 
             return response()->json(['impact_preview' => $preview->toArray()]);
-        });
+        }, 'edit conditional formatting rules');
     }
 
     public function formula(Request $request): Response|Responsable
@@ -1644,7 +1649,7 @@ final class TableAiController
             }
 
             if (! $bridgeConfig->authorizedToManage || ! PolicyResolver::authorizeAi($aiConfig, 'formula_columns', $table, $config, $request)) {
-                return $this->aiUnauthorizedResponse();
+                return $this->aiUnauthorizedResponse($request, 'manage formula columns');
             }
 
             $validator = Validator::make($request->all(), [
@@ -1683,7 +1688,7 @@ final class TableAiController
             );
 
             return response()->json($proposal->toArray());
-        });
+        }, 'manage formula columns');
     }
 
     public function whatIf(Request $request): Response|Responsable
@@ -1709,7 +1714,7 @@ final class TableAiController
             }
 
             if (! PolicyResolver::authorizeAi($aiConfig, 'what_if_simulation', $table, $config, $request)) {
-                return $this->aiUnauthorizedResponse();
+                return $this->aiUnauthorizedResponse($request, 'use the AI assistant');
             }
 
             /** @var array<string, mixed> $rawInput */
@@ -1761,13 +1766,13 @@ final class TableAiController
             );
 
             return response()->json($result->toArray());
-        });
+        }, 'use the AI assistant');
     }
 
     /**
      * @return array{0: TableConfig, 1: AiConfig|null, 2: JsonResponse|null}
      */
-    private function resolveAuthorizedPromptLibraryConfig(AbstractTable $table, Request $request): array
+    private function resolveAuthorizedPromptLibraryConfig(AbstractTable $table, Request $request, ?string $action = null): array
     {
         $config = $table->resolveConfig();
         $aiConfig = $config->getAiConfig();
@@ -1779,7 +1784,7 @@ final class TableAiController
         }
 
         if (! PolicyResolver::authorizeAiPromptLibrary($aiConfig, 'list', $table, $config, $request)) {
-            return [$config, null, $this->aiUnauthorizedResponse()];
+            return [$config, null, $this->aiUnauthorizedResponse($request, $action ?? 'view AI prompt templates')];
         }
 
         return [$config, $aiConfig, null];
@@ -1838,7 +1843,7 @@ final class TableAiController
             }
 
             return response()->json(null, 204);
-        });
+        }, 'use the AI assistant');
     }
 
     private function resolveProposalFeedbackService(): ?AiProposalFeedbackService

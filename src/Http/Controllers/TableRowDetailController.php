@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Http\Controllers;
 
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
@@ -21,6 +20,7 @@ use Tabula\Query\TableQueryEngine;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\TableBuilder;
 
 /**
@@ -63,7 +63,7 @@ final class TableRowDetailController
         try {
             $decodedId = $this->decodeRowKey($table, $config, $request, $encodedRowKey);
         } catch (InvalidRowKeyException) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'access this row');
         }
 
         $query = $table->query();
@@ -77,7 +77,7 @@ final class TableRowDetailController
         }
 
         if (! PolicyResolver::authorizeExpandableRow($rowComponent, $table, $config, $request, $model)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'view row details');
         }
 
         try {

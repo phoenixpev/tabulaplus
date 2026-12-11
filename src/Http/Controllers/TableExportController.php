@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tabula\Http\Controllers;
 
 use Carbon\CarbonImmutable;
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Http\JsonResponse;
@@ -53,6 +52,7 @@ use Tabula\Security\ActorResolver;
 use Tabula\Security\IdempotencyStore;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\TableBuilder;
 use Throwable;
 
@@ -99,7 +99,7 @@ final class TableExportController
         }
 
         if (! PolicyResolver::authorizeExport($exportConfig, $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'export data');
         }
 
         $builder = TableBuilder::resolve($table, $config, $request);
@@ -190,7 +190,7 @@ final class TableExportController
                     try {
                         $rawIds[] = $this->decodeRowKey($table, $config, $request, (string) $token);
                     } catch (InvalidRowKeyException) {
-                        return $this->unauthorizedResponse();
+                        return $this->unauthorizedResponse($request, 'access this row');
                     }
                 }
 
@@ -204,7 +204,7 @@ final class TableExportController
                     try {
                         $excludedIds[] = $this->decodeRowKey($table, $config, $request, (string) $token);
                     } catch (InvalidRowKeyException) {
-                        return $this->unauthorizedResponse();
+                        return $this->unauthorizedResponse($request, 'access this row');
                     }
                 }
 
@@ -698,7 +698,7 @@ final class TableExportController
         }
 
         if (! PolicyResolver::authorizeExport($exportConfig, $table, $config, $request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'export data');
         }
 
         $record = $this->statusManager->get($exportId);
@@ -753,7 +753,7 @@ final class TableExportController
         $isApprover = $approvalConfig !== null && $hasApprovalMeta && $approvalConfig->isApproverAuthorized($request);
 
         if (! $isOwner && ! $isApprover) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'export data');
         }
 
         $payload = [
@@ -804,7 +804,7 @@ final class TableExportController
         $config = $table->resolveConfig();
 
         if (! URL::hasValidSignature($request, absolute: false) && ! URL::hasValidSignature($request, absolute: true)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'export data');
         }
 
         $exportConfig = $table->export();
@@ -814,7 +814,7 @@ final class TableExportController
         }
 
         if (! PolicyResolver::authorizeExport($exportConfig, $table, $config, $request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'export data');
         }
 
         $record = $this->statusManager->get($exportId);
@@ -840,11 +840,11 @@ final class TableExportController
         $actorId = $this->actorResolver->resolve($request);
 
         if (($record['owner_id'] ?? null) !== $actorId) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'export data');
         }
 
         if (($record['status'] ?? null) !== 'completed') {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'export data');
         }
 
         $disk = $record['disk'] ?? null;
@@ -975,7 +975,7 @@ final class TableExportController
 
         if (! $approvalConfig->isApproverAuthorized($request)) {
             throw new ExportGovernanceException(
-                trans('tabula::tabula.errors.unauthorized'),
+                UnauthorizedMessageResolver::resolve($request, 'manage export approvals'),
                 'export_governance_forbidden',
                 403,
             );

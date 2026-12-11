@@ -59,6 +59,7 @@ class DemoShowcaseSeeder extends Seeder
 
         $this->call(DemoRelationshipsSeeder::class);
         $this->call(DemoPlanningAndGovernanceSeeder::class);
+        $this->call(DemoAuditAnalyticsSeeder::class);
     }
 
     /**

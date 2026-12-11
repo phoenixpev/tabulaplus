@@ -44,7 +44,7 @@ final class DemoGovernanceShowcaseTest extends TestCase
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Demo/Governance', shouldExist: $shouldExist)
-                ->has('demoNav', 21)
+                ->has('demoNav', 23)
                 ->where('demoNav.18', [
                     'key' => 'governance',
                     'label' => 'Governance & Approvals',

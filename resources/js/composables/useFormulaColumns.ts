@@ -7,6 +7,7 @@ import {
     toValue,
     type Ref,
 } from 'vue'
+import { resolveHttpErrorMessage } from '../formatters'
 import { generateIdempotencyKey, TableHttpError } from '../transports/types'
 import { getFormulaBridge } from '../utils/formulaBridge'
 import { isAbortError } from '../utils/http'
@@ -16,7 +17,7 @@ import type {
     UseFormulaColumnsReturn,
     UseServerTableReturn,
 } from '../types/components'
-import type { TableFormulasSchema } from '../types/schema'
+import type { TableFormulasSchema, TableSchema } from '../types/schema'
 import type {
     DeleteFormulaColumnResponse,
     FormulaDiagnosticSchema,
@@ -53,14 +54,20 @@ function isDiagnostic(value: unknown): value is FormulaDiagnosticSchema {
     )
 }
 
-function extractFormulaError(err: unknown): {
+function extractFormulaError(
+    err: unknown,
+    schema?: TableSchema | null,
+): {
     message: string
     diagnostic: FormulaDiagnosticSchema | null
 } {
     if (err instanceof TableHttpError && err.status === 422) {
         const exprError = err.errors['expression']?.[0]
         const firstFieldError = Object.values(err.errors)[0]?.[0]
-        const message = exprError ?? firstFieldError ?? err.message
+        const message =
+            exprError ??
+            firstFieldError ??
+            resolveHttpErrorMessage(err, schema, undefined, 'errors.generic')
         const rawDiag = err.payload?.formula_diagnostic
         return {
             message,
@@ -69,7 +76,7 @@ function extractFormulaError(err: unknown): {
     }
 
     return {
-        message: err instanceof Error ? err.message : String(err),
+        message: resolveHttpErrorMessage(err, schema, undefined, 'errors.generic'),
         diagnostic: null,
     }
 }
@@ -238,7 +245,7 @@ export function useFormulaColumns<
             if (isAbortError(err) || controller.signal.aborted || seq !== validationSeq) {
                 return null
             }
-            const parsed = extractFormulaError(err)
+            const parsed = extractFormulaError(err, tableState.schema.value)
             validationError.value = parsed.message
             diagnostic.value = parsed.diagnostic
             previewResult.value = null
@@ -292,7 +299,7 @@ export function useFormulaColumns<
             }
             return response
         } catch (err) {
-            const parsed = extractFormulaError(err)
+            const parsed = extractFormulaError(err, tableState.schema.value)
             validationError.value = parsed.message
             diagnostic.value = parsed.diagnostic
             return null

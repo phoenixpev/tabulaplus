@@ -7,7 +7,6 @@ namespace Tabula\Ai;
 use Carbon\CarbonImmutable;
 use Closure;
 use DateTimeInterface;
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
@@ -51,6 +50,7 @@ use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Security\RowLockManager;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Summaries\Average;
 use Tabula\Summaries\Count;
 use Tabula\Summaries\CustomSummary;
@@ -361,7 +361,7 @@ final class AiActionResolver
                 try {
                     $decodedExcludedByKey[$cleanExKey] = $encoder->decode($cleanExKey, $tableScope, $keyRouteScope, $actorScope);
                 } catch (InvalidRowKeyException) {
-                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                    throw UnauthorizedMessageResolver::exception($request, 'access this row');
                 }
             }
         }
@@ -372,7 +372,7 @@ final class AiActionResolver
             try {
                 $decodedSelectedRowId = $encoder->decode(trim($selectedRowKey), $tableScope, $keyRouteScope, $actorScope);
             } catch (InvalidRowKeyException) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'access this row');
             }
         }
 

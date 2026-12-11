@@ -34,10 +34,12 @@ use Tabula\Query\TableQueryEngine;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Security\RowLockManager;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Support\ContainerConfig;
 use Tabula\Support\SchemaColumnCache;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
+use Throwable;
 
 /**
  * Validates and executes opt-in single-field reverts and point-in-time snapshot restores with locking, validation reuse, and FEAT-03 approvals.
@@ -77,7 +79,7 @@ final class ChangeHistoryRevertService
                     $this->rowKeyEncoders->actorScope($request),
                 );
         } catch (InvalidRowKeyException) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'access this row');
         }
 
         $model = $this->loadScopedModel($table, $config, $builder, $decodedId, $request);
@@ -97,7 +99,7 @@ final class ChangeHistoryRevertService
             $model,
             is_string($rawField) ? $rawField : null,
         )) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'revert changes');
         }
 
         $versionColumn = $config->getVersionColumn();
@@ -118,11 +120,11 @@ final class ChangeHistoryRevertService
         $mode = (string) $validated['mode'];
 
         if ($mode === 'field' && ! $history->allowsFieldRevert()) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'revert changes');
         }
 
         if ($mode === 'snapshot' && ! $history->allowsVersionRestore()) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'revert changes');
         }
 
         // Check soft row lock before _version conflict (returns 423 Locked per FEAT-36 contract)
@@ -305,8 +307,8 @@ final class ChangeHistoryRevertService
                 request: $request,
                 enforceInteractionAuth: true,
             );
-        } catch (AuthorizationException) {
-            return $this->unauthorizedResponse();
+        } catch (AuthorizationException $e) {
+            return $this->unauthorizedResponse($request, 'revert changes', $e);
         } catch (ValidationException $e) {
             return response()->json([
                 'message' => $e->getMessage(),
@@ -362,8 +364,8 @@ final class ChangeHistoryRevertService
                 sourceEntry: $entry,
                 expectedVersion: $serverVersion !== null ? (string) $serverVersion : null,
             );
-        } catch (AuthorizationException) {
-            return $this->unauthorizedResponse();
+        } catch (AuthorizationException $e) {
+            return $this->unauthorizedResponse($request, 'revert changes', $e);
         }
 
         if ($revertOutcome['not_found']) {
@@ -875,7 +877,7 @@ final class ChangeHistoryRevertService
 
             if ($interaction !== null) {
                 if ($enforceInteractionAuth && ! PolicyResolver::authorizeInteraction($interaction, $table, $config, $request, $model, $column)) {
-                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                    throw UnauthorizedMessageResolver::exception($request, 'revert changes');
                 }
 
                 $validated = $interaction->validatePayload(
@@ -943,14 +945,14 @@ final class ChangeHistoryRevertService
         }
 
         if (! PolicyResolver::authorizeChangeHistoryRevert($history, $table, $config, $request, $model, $field)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'revert changes');
         }
 
         if ($history->getRevertWriter() === null) {
             $interaction = $this->serializer->findEditableInteraction($column);
 
             if ($interaction !== null && ! PolicyResolver::authorizeInteraction($interaction, $table, $config, $request, $model, $column)) {
-                return $this->unauthorizedResponse();
+                return $this->unauthorizedResponse($request, 'revert changes');
             }
         }
 
@@ -1007,10 +1009,13 @@ final class ChangeHistoryRevertService
         ], 404);
     }
 
-    private function unauthorizedResponse(): JsonResponse
-    {
+    private function unauthorizedResponse(
+        ?Request $request = null,
+        ?string $action = null,
+        ?Throwable $exception = null,
+    ): JsonResponse {
         return response()->json([
-            'message' => trans('tabula::tabula.errors.unauthorized'),
+            'message' => UnauthorizedMessageResolver::resolve($request, $action, $exception),
         ], 403);
     }
 }

@@ -20,6 +20,7 @@ use Tabula\Events\TableAiBudgetExceeded;
 use Tabula\Events\TableAiTokenBudgetThresholdReached;
 use Tabula\Events\TableAiTokenUsageRecorded;
 use Tabula\Exceptions\AiTokenBudgetExceededException;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Support\ContainerConfig;
 use Tabula\TabulaManager;
 
@@ -80,11 +81,12 @@ final class AiTokenBudgetEnforcer
         string $actorId,
         ?string $tenantId,
         CarbonImmutable $now,
+        ?Request $request = null,
     ): array {
         if ($budgetConfig->hasTenantLimit() && $tenantId === null && $budgetConfig->getMissingTenantBehavior() === 'reject') {
             $this->logMissingTenantWarning($actorId);
 
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'use the AI assistant');
         }
 
         $localNow = $now->setTimezone($budgetConfig->getTimezone());
@@ -167,7 +169,7 @@ final class AiTokenBudgetEnforcer
 
         $tenantId = $this->resolveTenantId($aiConfig, $request);
         $now = CarbonImmutable::now('UTC');
-        $windows = $this->buildWindows($budgetConfig, $actorId, $tenantId, $now);
+        $windows = $this->buildWindows($budgetConfig, $actorId, $tenantId, $now, $request);
 
         if (! $budgetConfig->hasAnyLimit()) {
             return;
@@ -241,7 +243,7 @@ final class AiTokenBudgetEnforcer
 
         $tenantId = $this->resolveTenantId($aiConfig, $request);
         $now = CarbonImmutable::now('UTC');
-        $windows = $this->buildWindows($budgetConfig, $actorId, $tenantId, $now);
+        $windows = $this->buildWindows($budgetConfig, $actorId, $tenantId, $now, $request);
 
         $estimatedTokens = $budgetConfig->shouldReserveEstimatedTokens()
             ? $this->estimator->estimateInputTokens(

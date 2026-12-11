@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tabula\Ai\Prompts\Stores;
 
 use Carbon\CarbonImmutable;
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -13,6 +12,7 @@ use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\Ai\Prompts\AiPromptLibraryManager;
 use Tabula\Ai\Prompts\AiPromptTemplateData;
 use Tabula\Contracts\AiPromptLibraryStore;
+use Tabula\Security\UnauthorizedMessageResolver;
 
 /**
  * In-memory prompt library store enforcing full tenant, table, owner, and team visibility isolation.
@@ -89,11 +89,11 @@ final class ArrayAiPromptLibraryStore implements AiPromptLibraryStore
         $owner = PromptStoreSupport::resolveActorOrSessionOwner($request);
 
         if ($owner === null) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage AI prompt templates');
         }
 
         if ($template->scope === 'team' && $request->user() === null) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage AI prompt templates');
         }
 
         [$ownerType, $ownerId, $ownerName] = $owner;
@@ -140,7 +140,7 @@ final class ArrayAiPromptLibraryStore implements AiPromptLibraryStore
         $owner = PromptStoreSupport::resolveActorOrSessionOwner($request);
 
         if ($owner === null) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage AI prompt templates');
         }
 
         $existing = $this->findTemplate($request, $tableName, $templateId);
@@ -150,7 +150,7 @@ final class ArrayAiPromptLibraryStore implements AiPromptLibraryStore
         }
 
         if ($template->scope === 'team' && $request->user() === null) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage AI prompt templates');
         }
 
         $tenantScope = $this->resolveTenantScope($request);
@@ -195,7 +195,7 @@ final class ArrayAiPromptLibraryStore implements AiPromptLibraryStore
         $owner = PromptStoreSupport::resolveActorOrSessionOwner($request);
 
         if ($owner === null) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage AI prompt templates');
         }
 
         $existing = $this->findTemplate($request, $tableName, $templateId);

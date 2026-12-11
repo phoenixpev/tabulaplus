@@ -1,7 +1,7 @@
 import { router } from '@inertiajs/vue3'
 import { computed, onScopeDispose, ref, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
 import type { RowSelectionState } from '@tanstack/vue-table'
-import { translate } from '../formatters'
+import { resolveHttpErrorMessage, translate } from '../formatters'
 import {
     buildActionModalUrl,
     generateIdempotencyKey,
@@ -1322,7 +1322,12 @@ export function useTableActions<
                 await handleActionResult(response)
             }
         } catch (err) {
-            const msg = err instanceof Error ? err.message : String(err)
+            const msg = resolveHttpErrorMessage(
+                err,
+                options.schema.value,
+                options.pluginTranslator,
+                'errors.generic',
+            )
             undoToasts.value = undoToasts.value.map((item) =>
                 item.token === token ? { ...item, isExecuting: false, error: msg } : item,
             )
@@ -1353,7 +1358,12 @@ export function useTableActions<
                 bulkActionBatch.value = {
                     ...bulkActionBatch.value,
                     status: 'failed',
-                    error: errObj.message,
+                    error: resolveHttpErrorMessage(
+                        errObj,
+                        options.schema.value,
+                        options.pluginTranslator,
+                        'errors.generic',
+                    ),
                 }
             }
             options.onError?.(errObj)
@@ -1796,7 +1806,12 @@ export function useTableActions<
                 managedModal.value = {
                     ...managedModal.value,
                     isLoading: false,
-                    error: err instanceof Error ? err.message : String(err),
+                    error: resolveHttpErrorMessage(
+                        err,
+                        options.schema.value,
+                        options.pluginTranslator,
+                        'errors.generic',
+                    ),
                 }
             }
             return
@@ -2010,7 +2025,12 @@ export function useTableActions<
                 step: currentStep,
                 status: 'error',
                 result: null,
-                error: errorObj.message,
+                error: resolveHttpErrorMessage(
+                    err,
+                    options.schema.value,
+                    options.pluginTranslator,
+                    'errors.generic',
+                ),
             }
             options.onError?.(errorObj)
             return null
@@ -2272,10 +2292,16 @@ export function useTableActions<
                 }
             },
             onUnhandledError: (errorObj) => {
+                const msg = resolveHttpErrorMessage(
+                    errorObj,
+                    options.schema.value,
+                    options.pluginTranslator,
+                    'errors.generic',
+                )
                 if (fromDialog || pendingActionDialog.value !== null) {
-                    actionModalErrors.value = { _form: [errorObj.message] }
+                    actionModalErrors.value = { _form: [msg] }
                 } else {
-                    pushActionToast(errorObj.message, 'error')
+                    pushActionToast(msg, 'error')
                 }
             },
         })
@@ -2784,7 +2810,14 @@ export function useTableActions<
             }
 
             quickCreateErrors.value = {
-                _form: [err instanceof Error ? err.message : String(err)],
+                _form: [
+                    resolveHttpErrorMessage(
+                        err,
+                        options.schema.value,
+                        options.pluginTranslator,
+                        'errors.generic',
+                    ),
+                ],
             }
             return false
         } finally {

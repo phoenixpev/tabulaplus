@@ -28,6 +28,7 @@ use Tabula\Jobs\GenerateTableExportJob;
 use Tabula\Query\TableExecutionContext;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Support\AbstractDriverManager;
 use Tabula\Support\ContainerConfig;
 use Tabula\TableConfig;
@@ -518,7 +519,7 @@ final class ExportApprovalManager extends AbstractDriverManager
 
             if (! $approvalConfig->isApproverAuthorized($approverRequest)) {
                 throw new ExportGovernanceException(
-                    trans('tabula::tabula.errors.unauthorized'),
+                    UnauthorizedMessageResolver::resolve($approverRequest, 'manage export approvals'),
                     'export_governance_forbidden',
                     403,
                 );
@@ -566,7 +567,7 @@ final class ExportApprovalManager extends AbstractDriverManager
 
             if (! $approvalConfig->isApproverAuthorized($approverRequest)) {
                 throw new ExportGovernanceException(
-                    trans('tabula::tabula.errors.unauthorized'),
+                    UnauthorizedMessageResolver::resolve($approverRequest, 'manage export approvals'),
                     'export_governance_forbidden',
                     403,
                 );

@@ -7,7 +7,6 @@ namespace Tabula\Actions\Merge;
 use Carbon\CarbonImmutable;
 use Closure;
 use DateTimeInterface;
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
@@ -58,6 +57,7 @@ use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Security\RowLockManager;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
@@ -108,7 +108,7 @@ final class MergeRecordsExecutor
         Request $request,
     ): JsonResponse {
         if (! PolicyResolver::authorizeAction($action, $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'merge records');
         }
 
         $this->assertExplicitSelectionMode($request);
@@ -695,7 +695,7 @@ final class MergeRecordsExecutor
         Request $request,
     ): Response {
         if (! PolicyResolver::authorizeAction($action, $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'merge records');
         }
 
         $this->assertExplicitSelectionMode($request);
@@ -1740,7 +1740,7 @@ final class MergeRecordsExecutor
             try {
                 $decoded = $this->decodeRowKey($table, $config, $request, $token);
             } catch (InvalidRowKeyException $e) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'), previous: $e);
+                throw UnauthorizedMessageResolver::exception($request, 'access this row', $e);
             }
 
             $idStr = (string) $decoded;
@@ -1791,7 +1791,7 @@ final class MergeRecordsExecutor
         try {
             $decodedMaster = $this->decodeRowKey($table, $config, $request, $masterKey);
         } catch (InvalidRowKeyException $e) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'), previous: $e);
+            throw UnauthorizedMessageResolver::exception($request, 'access this row', $e);
         }
 
         if (isset($rowKeyById[(string) $decodedMaster])) {
@@ -1816,7 +1816,7 @@ final class MergeRecordsExecutor
         try {
             $this->decodeRowKey($table, $config, $request, $masterKey);
         } catch (InvalidRowKeyException $e) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'), previous: $e);
+            throw UnauthorizedMessageResolver::exception($request, 'access this row', $e);
         }
 
         throw ValidationException::withMessages([
@@ -1999,12 +1999,12 @@ final class MergeRecordsExecutor
         EloquentCollection $duplicates,
     ): void {
         if (! $action->isAuthorized($request, $master)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'merge records');
         }
 
         foreach ($duplicates as $duplicate) {
             if (! $action->isAuthorized($request, $duplicate)) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'merge records');
             }
         }
 
@@ -2016,12 +2016,12 @@ final class MergeRecordsExecutor
 
         if ($customAbility !== null) {
             if (! PolicyResolver::allows($request, $config, $table, $customAbility, $master)) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'merge records');
             }
 
             foreach ($duplicates as $duplicate) {
                 if (! PolicyResolver::allows($request, $config, $table, $customAbility, $duplicate)) {
-                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                    throw UnauthorizedMessageResolver::exception($request, 'merge records');
                 }
             }
 
@@ -2029,14 +2029,14 @@ final class MergeRecordsExecutor
         }
 
         if (! PolicyResolver::allows($request, $config, $table, 'update', $master)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'merge records');
         }
 
         $dupAbility = PolicyResolver::mergeDuplicatePolicyAbility($action);
 
         foreach ($duplicates as $duplicate) {
             if (! PolicyResolver::allows($request, $config, $table, $dupAbility, $duplicate)) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'merge records');
             }
         }
     }

@@ -1,4 +1,5 @@
 import { shallowRef, toValue, type MaybeRefOrGetter, type Ref } from 'vue'
+import { resolveHttpErrorMessage } from '../formatters'
 import { generateIdempotencyKey, TableHttpError } from '../transports/types'
 import { cleanFilterMap } from '../utils/queryState'
 import type {
@@ -25,12 +26,15 @@ import type {
     UpdateAlertInput,
     UpdateScheduleInput,
 } from '../types/automations'
-import type { UseServerTableReturn } from '../types/components'
+import type { TabulaTranslator, UseServerTableReturn } from '../types/components'
+import type { TableSchema } from '../types/schema'
 import type { TableTransport, WriteRequestOptions } from '../types/transport'
 import type { SavedViewStateSchema, SetOperationPayload, TableEndpoints } from '../types/wire'
 
 export interface UseTableAutomationsOptions {
     endpoints: MaybeRefOrGetter<TableEndpoints>
+    schema?: MaybeRefOrGetter<TableSchema> | undefined
+    pluginTranslator?: TabulaTranslator | undefined
     mutateSet?:
         | (<TResponse = unknown>(
               payload: SetOperationPayload,
@@ -104,7 +108,12 @@ export function useTableAutomations(
 
     function captureError(err: unknown): Error {
         const errObj = err instanceof Error ? err : new Error(String(err))
-        error.value = errObj.message
+        error.value = resolveHttpErrorMessage(
+            err,
+            options.schema ? toValue(options.schema) : null,
+            options.pluginTranslator,
+            'errors.generic',
+        )
         fieldErrors.value =
             err instanceof TableHttpError && err.status === 422 ? { ...err.errors } : {}
         options.onError?.(errObj)

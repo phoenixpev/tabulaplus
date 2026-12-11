@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Imports\Profiles;
 
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\Request;
 use Illuminate\Validation\ValidationException;
 use Tabula\Enums\ImportMatchMode;
@@ -12,6 +11,7 @@ use Tabula\Exceptions\InvalidImportTransformException;
 use Tabula\Imports\ImportColumn;
 use Tabula\Imports\ImportConfig;
 use Tabula\Imports\Transforms\ImportTransformValidator;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Support\ContainerConfig;
 
 /**
@@ -469,7 +469,7 @@ final class ImportProfileSanitizer
             $val = $input[$scalarKey];
 
             if ($val !== null && (! is_string($val) || trim($val) !== '')) {
-                self::denyOverride();
+                self::denyOverride($request);
             }
         }
 
@@ -479,7 +479,7 @@ final class ImportProfileSanitizer
             }
 
             if (self::isNonEmptyMapInput($input[$mapKey])) {
-                self::denyOverride();
+                self::denyOverride($request);
             }
         }
     }
@@ -497,6 +497,7 @@ final class ImportProfileSanitizer
         ?array $columnDefaults = null,
         ?array $sheetMappings = null,
         ?string $matchMode = null,
+        ?Request $request = null,
     ): void {
         if (
             ($profileId !== null && trim($profileId) !== '')
@@ -505,7 +506,7 @@ final class ImportProfileSanitizer
             || ($columnDefaults !== null && $columnDefaults !== [])
             || ($sheetMappings !== null && $sheetMappings !== [])
         ) {
-            self::denyOverride();
+            self::denyOverride($request);
         }
     }
 
@@ -534,8 +535,8 @@ final class ImportProfileSanitizer
         return true;
     }
 
-    private static function denyOverride(): never
+    private static function denyOverride(?Request $request = null): never
     {
-        throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+        throw UnauthorizedMessageResolver::exception($request, 'manage import mapping profiles');
     }
 }

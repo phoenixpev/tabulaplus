@@ -13,6 +13,7 @@ import DemoFeatureChecklist from '@/components/DemoFeatureChecklist.vue'
 import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
 import DemoLayout from '@/Layouts/DemoLayout.vue'
 import type {
+    DemoAiObservabilitySummary,
     DemoAiTokenUsageSummary,
     DemoPersonaRole,
     DemoSharedPageProps,
@@ -36,15 +37,20 @@ interface AiCapabilityEntry {
     lang?: string
     dir?: 'ltr' | 'rtl'
     requiresAuth?: 'signed_in' | 'mutate'
-    isEnabled: (ai: TableAiSchema | null | undefined, caps: Partial<TableCapabilities> | undefined, tokenSummary: DemoAiTokenUsageSummary | undefined) => boolean
+    isEnabled: (
+        ai: TableAiSchema | null | undefined,
+        caps: Partial<TableCapabilities> | undefined,
+        tokenSummary: DemoAiTokenUsageSummary | undefined,
+        observabilitySummary: DemoAiObservabilitySummary | undefined,
+    ) => boolean
 }
 
 const COPY_FEEDBACK_MS = 1800
 
 const FALLBACK_EXAMPLE_PROMPTS: readonly string[] = [
     'Show pending USD orders over $500 sorted by amount descending',
+    'Highlight pending orders over $3,000 with an amber badge',
     'Completed software orders from last 30 days grouped by currency',
-    'Cancelled orders in EUR sorted by order date newest first',
     'Group all orders by status and sort by amount descending',
 ]
 
@@ -82,7 +88,7 @@ const SAMPLE_MISMATCHED_CSV = [
 ].join('\n')
 
 const CAPABILITY_GROUPS: ReadonlyArray<{ key: AiCapabilityGroupKey; label: string }> = [
-    { key: 'all', label: 'All 24 Extensions' },
+    { key: 'all', label: 'All 29 Extensions' },
     { key: 'layout', label: 'Layout & Drill-Down' },
     { key: 'mutations', label: 'Actions & Edits' },
     { key: 'authoring', label: 'Authoring & Pre-Fill' },
@@ -295,11 +301,65 @@ const AI_CAPABILITIES: readonly AiCapabilityEntry[] = [
         prompt: 'Monitor per-user & per-tenant daily token consumption in tabula_ai_token_usage',
         isEnabled: (_ai, _caps, tokenSummary) => tokenSummary?.enabled === true,
     },
+    {
+        code: 'FEAT-44',
+        group: 'insights',
+        title: 'Intent-Routed Two-Stage Schemas',
+        api: 'intentRouting(true, 2)->twoStageSchemas(true)',
+        prompt: 'Show pending orders over $500 and sort by amount descending',
+        requiresAuth: 'signed_in',
+        isEnabled: (ai, caps) => ai?.intent_routing === true || caps?.ai_intent_routing === true,
+    },
+    {
+        code: 'FEAT-45',
+        group: 'mutations',
+        title: 'Compound Proposals & Highlights',
+        api: 'compoundProposals(true)->transientHighlights(true)',
+        prompt: 'Highlight pending orders over $3,000 with an amber badge',
+        requiresAuth: 'signed_in',
+        isEnabled: (ai, caps) =>
+            ai?.compound_proposals === true ||
+            ai?.transient_highlights === true ||
+            caps?.ai_compound_proposals === true ||
+            caps?.ai_transient_highlights === true,
+    },
+    {
+        code: 'FEAT-46',
+        group: 'insights',
+        title: 'Unit Grounding, Hints & Clarifications',
+        api: 'unitGrounding()->valueHints()->clarificationChips()',
+        prompt: 'Show high priority orders from last month',
+        isEnabled: (ai, caps) =>
+            ai?.unit_grounding === true ||
+            ai?.value_hints === true ||
+            ai?.clarification_chips === true ||
+            caps?.ai_unit_grounding === true ||
+            caps?.ai_value_hints === true ||
+            caps?.ai_clarification_chips === true,
+    },
+    {
+        code: 'FEAT-47',
+        group: 'mutations',
+        title: 'Dry-Run Execution Preview',
+        api: 'dryRunPreview(true, 5000)',
+        prompt: 'Flag pending orders over $1,000 and preview matching rows before applying',
+        isEnabled: (ai, caps) => ai?.dry_run_preview === true || caps?.ai_dry_run_preview === true,
+    },
+    {
+        code: 'FEAT-48',
+        group: 'experience',
+        title: 'Model Tiers, Telemetry & Feedback',
+        api: 'modelTier() / ai_feedback / tabula:ai-eval',
+        prompt: 'Run Ask AI or Summarize and rate the response thumbs up/down',
+        isEnabled: (_ai, caps, _tokenSummary, observabilitySummary) =>
+            caps?.ai_feedback === true || observabilitySummary?.telemetry_enabled === true,
+    },
 ]
 
 const props = defineProps<{
     aiAssistantTable: TableInitialPayload<AiAssistantCells>
     aiTokenUsageSummary?: DemoAiTokenUsageSummary | undefined
+    aiObservabilitySummary?: DemoAiObservabilitySummary | undefined
     transport?: TableTransport<TableRow<AiAssistantCells>> | undefined
 }>()
 
@@ -357,8 +417,13 @@ const activeCapabilitiesCount = computed<number>(
                 props.aiAssistantTable.schema.ai,
                 props.aiAssistantTable.schema.capabilities,
                 props.aiTokenUsageSummary,
+                props.aiObservabilitySummary,
             ),
         ).length,
+)
+
+const modelTierEntries = computed<readonly [string, string][]>(() =>
+    Object.entries(props.aiObservabilitySummary?.model_tiers ?? {}),
 )
 
 const tokenBudgetMetrics = computed(() => {
@@ -493,6 +558,7 @@ function isCapabilityEnabled(entry: AiCapabilityEntry): boolean {
         props.aiAssistantTable.schema.ai,
         props.aiAssistantTable.schema.capabilities,
         props.aiTokenUsageSummary,
+        props.aiObservabilitySummary,
     )
 }
 </script>
@@ -506,7 +572,7 @@ function isCapabilityEnabled(entry: AiCapabilityEntry): boolean {
                 <span
                     class="inline-flex items-center rounded-md bg-indigo-50 px-2 py-0.5 font-mono text-xs font-medium text-indigo-800 ring-1 ring-inset ring-indigo-200/80"
                 >
-                    FEAT-09 · FEAT-12–35 · AI Assistant
+                    FEAT-09 · FEAT-12–48 · AI Assistant
                 </span>
                 <span class="text-xs font-medium text-slate-600">
                     NL Query · Actions &amp; Batch Edits · Formatting &amp; Formulas · What-If &amp; Diagnostics · Prompt Library · RTL &amp; Voice · Token Budgets
@@ -596,16 +662,102 @@ function isCapabilityEnabled(entry: AiCapabilityEntry): boolean {
             </div>
         </section>
 
-        <!-- 24 AI Capabilities Explorer (FEAT-12..35) -->
+        <!-- AI Model Tier Routing, Telemetry, Feedback & Eval Harness (FEAT-48) -->
+        <section
+            v-if="props.aiObservabilitySummary"
+            data-testid="ai-model-tier-panel"
+            aria-label="AI model tier routing, telemetry, and evaluation harness"
+            class="rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5"
+        >
+            <div class="flex flex-wrap items-center justify-between gap-3 pb-3">
+                <div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <span class="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-800">
+                            FEAT-48
+                        </span>
+                        <h2 class="text-sm font-semibold text-slate-900">
+                            AI Model Tier Routing, Telemetry &amp; Evaluation Harness
+                        </h2>
+                    </div>
+                    <p class="mt-0.5 text-xs text-slate-600">
+                        Capability-scoped Gemini model tiers alongside anonymized query telemetry, user feedback, and offline golden evaluation suites.
+                    </p>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2">
+                    <span
+                        data-testid="ai-telemetry-status"
+                        class="rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold ring-1 ring-inset"
+                        :class="
+                            props.aiObservabilitySummary.telemetry_enabled
+                                ? 'bg-emerald-50 text-emerald-800 ring-emerald-200'
+                                : 'bg-slate-100 text-slate-600 ring-slate-200'
+                        "
+                    >
+                        Telemetry: {{ props.aiObservabilitySummary.telemetry_enabled ? 'Enabled' : 'Disabled' }}
+                    </span>
+                    <span
+                        data-testid="ai-feedback-status"
+                        class="rounded-full px-2.5 py-0.5 font-mono text-[11px] font-semibold ring-1 ring-inset"
+                        :class="
+                            props.aiObservabilitySummary.feedback_enabled
+                                ? 'bg-emerald-50 text-emerald-800 ring-emerald-200'
+                                : 'bg-slate-100 text-slate-600 ring-slate-200'
+                        "
+                    >
+                        Feedback: {{ props.aiObservabilitySummary.feedback_enabled ? 'Enabled' : 'Disabled' }}
+                    </span>
+                </div>
+            </div>
+
+            <div class="grid grid-cols-1 gap-3 lg:grid-cols-2">
+                <div class="space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-xs">
+                    <h3 class="font-semibold text-slate-800">Configured Capability &rarr; Model Tiers</h3>
+                    <div v-if="modelTierEntries.length > 0" class="flex flex-wrap gap-1.5">
+                        <span
+                            v-for="[capability, tier] in modelTierEntries"
+                            :key="capability"
+                            data-testid="ai-model-tier-badge"
+                            class="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2 py-0.5 font-mono text-[11px] text-slate-800"
+                        >
+                            <span class="font-semibold text-indigo-800">{{ capability }}</span>
+                            <span class="text-slate-400">&rarr;</span>
+                            <span>{{ tier }}</span>
+                        </span>
+                    </div>
+                    <p v-else class="text-[11px] text-slate-500">Default driver model applied to all capabilities.</p>
+                </div>
+
+                <div class="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3 text-xs">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <h3 class="font-semibold text-slate-800">Offline Evaluation Suite</h3>
+                        <span
+                            data-testid="ai-eval-cases-count"
+                            class="rounded bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-indigo-800"
+                        >
+                            {{ props.aiObservabilitySummary.eval_cases_count }} cases
+                        </span>
+                    </div>
+                    <code class="block overflow-x-auto rounded bg-slate-900 px-2.5 py-1 font-mono text-[11px] text-emerald-300">
+                        {{ props.aiObservabilitySummary.eval_command }}
+                    </code>
+                    <p class="text-[11px] text-slate-600">
+                        Dataset: <code class="font-mono text-slate-800">{{ props.aiObservabilitySummary.eval_dataset_path }}</code>
+                    </p>
+                </div>
+            </div>
+        </section>
+
+        <!-- 29 AI Capabilities Explorer (FEAT-12..48) -->
         <section
             data-testid="ai-capability-matrix"
-            aria-label="24 AI capabilities explorer"
+            aria-label="29 AI capabilities explorer"
             class="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-xs sm:p-5"
         >
             <div class="flex flex-wrap items-center justify-between gap-3">
                 <div>
                     <h2 class="text-sm font-semibold text-slate-900">
-                        24 AI Extensions Explorer (<code class="font-mono text-xs text-indigo-800">FEAT-12–FEAT-35</code>)
+                        29 AI Extensions Explorer (<code class="font-mono text-xs text-indigo-800">FEAT-12–FEAT-48</code>)
                     </h2>
                     <p class="text-xs text-slate-600">
                         {{ activeCapabilitiesCount }} of {{ AI_CAPABILITIES.length }} extensions active for persona <code class="font-mono uppercase text-slate-800">{{ activePersonaRole }}</code>. Copy any capability prompt below into <strong>Ask AI</strong> or <strong>What-If</strong>.

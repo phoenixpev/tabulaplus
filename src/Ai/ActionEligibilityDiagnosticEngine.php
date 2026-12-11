@@ -33,6 +33,7 @@ use Tabula\Query\TableQueryState;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Security\RowLockManager;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
@@ -139,7 +140,7 @@ final class ActionEligibilityDiagnosticEngine
             try {
                 $decoded = $this->decodeRowKey($table, $config, $request, $token);
             } catch (InvalidRowKeyException) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'access this row');
             }
 
             $decodedByToken[$token] = $decoded;

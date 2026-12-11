@@ -186,7 +186,10 @@ return [
     ],
 
     'errors' => [
-        'unauthorized' => 'This action is unauthorized.',
+        'unauthorized' => 'You do not have permission to perform this action.',
+        'action_unauthorized' => 'You do not have permission to :action.',
+        'guest_unauthorized' => 'Sign in required: guests do not have permission to perform this action.',
+        'guest_action_unauthorized' => 'Sign in required: guests do not have permission to :action.',
         'not_found' => 'Record not found.',
         'version_conflict' => 'This record was modified by someone else. Refreshing with the latest data.',
         'contract_mismatch' => 'A newer version of this page is available. Please reload.',

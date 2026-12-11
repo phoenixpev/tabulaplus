@@ -78,7 +78,7 @@ class DemoRelationshipsShowcaseTest extends TestCase
             ->assertOk()
             ->assertInertia(function (Assert $page) use ($shouldExist): void {
                 $page->component('Demo/Relationships', shouldExist: $shouldExist)
-                    ->has('demoNav', 21)
+                    ->has('demoNav', 23)
                     ->where('demoNav.11', [
                         'key' => 'relationships',
                         'label' => 'Relationships',

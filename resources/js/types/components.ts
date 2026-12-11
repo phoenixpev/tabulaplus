@@ -1226,6 +1226,7 @@ export interface UseTableAiReturn<
     previousChartSnapshot: Readonly<Ref<AiChartSnapshot | null>>
     stagedChartFilters: Readonly<Ref<Record<string, FilterValue>>>
     chartPreviewStatus: Readonly<Ref<'idle' | 'loading' | 'error'>>
+    chartPreviewError?: Readonly<Ref<string | null>> | undefined
     chartPreviewOverride: Readonly<Ref<AiChartResolveResponse | null>>
     lastAppliedExplanation: Readonly<Ref<string | null>>
     lastAppliedPinSummary: Readonly<

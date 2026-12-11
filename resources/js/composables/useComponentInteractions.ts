@@ -1,10 +1,12 @@
 import { onScopeDispose, shallowRef, type ComputedRef, type Ref } from 'vue'
+import { resolveHttpErrorMessage } from '../formatters'
 import { generateIdempotencyKey, TableHttpError } from '../transports/types'
 import { mapBatchErrorsToCellIds } from '../utils/batchErrors'
 import type {
     InvokeInteractionOptions,
     InvokeViewModeActionOptions,
     PendingInteractionConfirm,
+    TabulaTranslator,
 } from '../types/components'
 import type {
     ColumnComponentInteractionSchema,
@@ -30,6 +32,7 @@ export interface UseComponentInteractionsOptions<
     transport: TableTransport<TableRow<TCells>>
     connection: TransportConnection<TableRow<TCells>>
     precognitionEnabled: ComputedRef<boolean>
+    pluginTranslator?: TabulaTranslator | undefined
     findExternalRow?: ((rowKey: string) => TableRow<TCells> | undefined) | undefined
     onExternalPatchRows?: ((rows: readonly TableRow<TCells>[]) => void) | undefined
     onUndoToken?: ((undo: UndoTokenPayload) => void) | undefined
@@ -216,6 +219,12 @@ export function useComponentInteractions<
             patchTargetRows([rollbackRow])
         }
 
+        const resolvedMessage = resolveHttpErrorMessage(
+            err,
+            options.schema.value,
+            options.pluginTranslator,
+            'errors.generic',
+        )
         let interactionError: ComponentInteractionError
         if (err instanceof TableHttpError) {
             const freshRow = err.payload?.row as TableRow<TCells> | undefined
@@ -228,7 +237,7 @@ export function useComponentInteractions<
                 interaction,
                 status: err.status,
                 code: err.code,
-                message: err.message,
+                message: resolvedMessage,
                 errors: err.errors,
             }
         } else {
@@ -238,7 +247,7 @@ export function useComponentInteractions<
                 interaction,
                 status: 0,
                 code: null,
-                message: err instanceof Error ? err.message : String(err),
+                message: resolvedMessage,
                 errors: {},
             }
         }

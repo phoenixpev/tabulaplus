@@ -1,4 +1,5 @@
 import { shallowRef, type ComputedRef, type Ref } from 'vue'
+import { resolveHttpErrorMessage } from '../formatters'
 import {
     TableHttpError,
     generateIdempotencyKey,
@@ -8,7 +9,7 @@ import {
 import { toNonPaginatedQueryState } from '../utils/queryState'
 import { sanitizeSafeUrl } from '../utils/url'
 import { useStatusPoller } from './useStatusPoller'
-import type { StartExportOptions, TableExportState } from '../types/components'
+import type { StartExportOptions, TableExportState, TabulaTranslator } from '../types/components'
 import type { ExportReasonSchema, TableSchema } from '../types/schema'
 import type { TableQueryState } from '../types/state'
 import type { TableTransport } from '../types/transport'
@@ -32,6 +33,7 @@ export interface UseTableExportOptions {
     selectedCount: ComputedRef<number>
     visibleColumnKeys: ComputedRef<string[]>
     transport: TableTransport
+    pluginTranslator?: TabulaTranslator | undefined
     onError?: ((error: Error) => void) | undefined
 }
 
@@ -214,7 +216,12 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
             exportState.value = {
                 ...exportState.value,
                 status: 'failed',
-                error: errObj.message,
+                error: resolveHttpErrorMessage(
+                    errObj,
+                    options.schema.value,
+                    options.pluginTranslator,
+                    'exports.failed',
+                ),
             }
             options.onError?.(errObj)
         },
@@ -259,7 +266,12 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
             exportState.value = {
                 ...exportState.value,
                 status: 'failed',
-                error: errObj.message,
+                error: resolveHttpErrorMessage(
+                    err,
+                    options.schema.value,
+                    options.pluginTranslator,
+                    'exports.failed',
+                ),
             }
             options.onError?.(errObj)
         } finally {
@@ -432,12 +444,18 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
                 return
             }
             const errObj = err instanceof Error ? err : new Error(String(err))
+            const resolvedMessage = resolveHttpErrorMessage(
+                err,
+                options.schema.value,
+                options.pluginTranslator,
+                'exports.failed',
+            )
             if (err instanceof TableHttpError) {
                 if (err.status === 422) {
                     exportState.value = {
                         ...exportState.value,
                         status: 'failed',
-                        error: errObj.message,
+                        error: resolvedMessage,
                         fieldErrors: err.errors,
                         quotaExceeded: null,
                     }
@@ -445,11 +463,11 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
                     return
                 }
                 if (err.status === 429 && err.code === 'export_quota_exceeded') {
-                    const quotaExceeded = extractQuotaExceededPayload(err, errObj.message)
+                    const quotaExceeded = extractQuotaExceededPayload(err, resolvedMessage)
                     exportState.value = {
                         ...exportState.value,
                         status: 'failed',
-                        error: quotaExceeded?.message ?? errObj.message,
+                        error: quotaExceeded?.message ?? resolvedMessage,
                         fieldErrors: undefined,
                         quotaExceeded,
                     }
@@ -460,7 +478,7 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
             exportState.value = {
                 ...exportState.value,
                 status: 'failed',
-                error: errObj.message,
+                error: resolvedMessage,
             }
             options.onError?.(errObj)
         }

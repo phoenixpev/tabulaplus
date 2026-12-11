@@ -185,12 +185,24 @@ const formattedImpacts = computed(() => {
     }))
 })
 
+const resolvedErrorMessage = computed(() => {
+    const raw = dryRun.error?.trim() ?? ''
+    if (raw === '') {
+        return translate(schema, plugin.t, 'errors.generic')
+    }
+    const lower = raw.toLowerCase()
+    if (lower === 'forbidden' || lower === 'unauthorized' || lower === 'http 403') {
+        return translate(schema, plugin.t, 'errors.unauthorized')
+    }
+    return raw
+})
+
 const liveAnnouncement = computed(() => {
     if (dryRun.status === 'loading') {
         return translate(schema, plugin.t, 'dry_run.loading')
     }
     if (dryRun.status === 'error') {
-        return dryRun.error ?? translate(schema, plugin.t, 'errors.generic')
+        return resolvedErrorMessage.value
     }
     if (dryRun.status === 'ready' && dryRun.result) {
         const parts = [eligibleLabel.value]
@@ -239,7 +251,7 @@ const liveAnnouncement = computed(() => {
         >
             <div class="flex items-start gap-2">
                 <component :is="alertIcon" class="mt-0.5 h-4 w-4 shrink-0" />
-                <p>{{ dryRun.error ?? translate(schema, plugin.t, 'errors.generic') }}</p>
+                <p>{{ resolvedErrorMessage }}</p>
             </div>
             <button
                 type="button"

@@ -68,7 +68,7 @@ final class AiAssistantDemoTest extends TestCase
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Demo/AiAssistant', shouldExist: $shouldExist)
-                ->has('demoNav', 21)
+                ->has('demoNav', 23)
                 ->where('demoNav.17', [
                     'key' => 'ai-assistant',
                     'label' => 'AI Assistant',
@@ -132,7 +132,8 @@ final class AiAssistantDemoTest extends TestCase
             'column' => 'tax_id',
             'interaction' => 'reveal',
             'payload' => [],
-        ])->assertForbidden();
+        ])->assertForbidden()
+            ->assertJsonPath('message', 'Sign in required: guests do not have permission to reveal sensitive values.');
 
         $admin = User::query()->where('email', 'admin@tabula.test')->firstOrFail();
         $this->actingAs($admin)
@@ -897,13 +898,27 @@ final class AiAssistantDemoTest extends TestCase
 
         // Guest is forbidden from mutating & signed-in AI endpoints
         auth()->logout();
-        $this->postJson('/demo/ai-assistant/ai/action/propose', ['prompt' => 'Flag pending', 'state' => []])->assertForbidden();
-        $this->postJson('/demo/ai-assistant/ai/batch-edits', ['prompt' => 'Set notes', 'selected_row_keys' => [$firstRowKey]])->assertForbidden();
-        $this->postJson('/demo/ai-assistant/ai/conditional-formatting', ['prompt' => 'Highlight pending'])->assertForbidden();
-        $this->postJson('/demo/ai-assistant/ai/saved-views', ['prompt' => 'Save view', 'state' => []])->assertForbidden();
-        $this->postJson('/demo/ai-assistant/ai/formula', ['prompt' => 'Add tax formula', 'state' => []])->assertForbidden();
-        $this->postJson('/demo/ai-assistant/ai/quick-create', ['snippet' => 'New order ORD-1'])->assertForbidden();
-        $this->postJson('/demo/ai-assistant/ai/approval-triage', ['prompt' => 'Triage approvals', 'state' => []])->assertForbidden();
+        $this->postJson('/demo/ai-assistant/ai/action/propose', ['prompt' => 'Flag pending', 'state' => []])
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Sign in required: guests do not have permission to use the AI assistant.');
+        $this->postJson('/demo/ai-assistant/ai/batch-edits', ['prompt' => 'Set notes', 'selected_row_keys' => [$firstRowKey]])
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Sign in required: guests do not have permission to use the AI assistant.');
+        $this->postJson('/demo/ai-assistant/ai/conditional-formatting', ['prompt' => 'Highlight pending'])
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Sign in required: guests do not have permission to edit conditional formatting rules.');
+        $this->postJson('/demo/ai-assistant/ai/saved-views', ['prompt' => 'Save view', 'state' => []])
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Sign in required: guests do not have permission to use AI saved views.');
+        $this->postJson('/demo/ai-assistant/ai/formula', ['prompt' => 'Add tax formula', 'state' => []])
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Sign in required: guests do not have permission to manage formula columns.');
+        $this->postJson('/demo/ai-assistant/ai/quick-create', ['snippet' => 'New order ORD-1'])
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Sign in required: guests do not have permission to use AI quick create.');
+        $this->postJson('/demo/ai-assistant/ai/approval-triage', ['prompt' => 'Triage approvals', 'state' => []])
+            ->assertForbidden()
+            ->assertJsonPath('message', 'Sign in required: guests do not have permission to use the AI assistant.');
 
         // Guest can list public code prompts read-only, with save/share disabled and zero private prompts exposed
         $guestPromptsRes = $this->getJson('/demo/ai-assistant/ai/prompts')
@@ -920,24 +935,35 @@ final class AiAssistantDemoTest extends TestCase
             'template' => 'Show pending orders',
             'parameters' => [],
             'scope' => 'personal',
-        ])->assertForbidden();
+        ])->assertForbidden()
+            ->assertJsonPath('message', 'Sign in required: guests do not have permission to manage AI prompt templates.');
         $this->postJson('/demo/ai-assistant/ai/query', [
             'prompt' => 'Schedule daily export',
             'intent' => 'schedule',
             'state' => [],
-        ])->assertForbidden();
+        ])->assertForbidden()
+            ->assertJsonPath('message', 'Sign in required: guests do not have permission to use the AI assistant.');
         $this->postJson('/demo/ai-assistant/ai/query', [
             'prompt' => 'Alert when pending >= 10',
             'intent' => 'alert',
             'state' => [],
-        ])->assertForbidden();
+        ])->assertForbidden()
+            ->assertJsonPath('message', 'Sign in required: guests do not have permission to use the AI assistant.');
 
         // Viewer is forbidden from mutating AI endpoints and sharing team prompts, while personal prompts & read-only AI triage work
         $this->actingAs($viewer);
-        $this->postJson('/demo/ai-assistant/ai/action/propose', ['prompt' => 'Flag pending', 'state' => []])->assertForbidden();
-        $this->postJson('/demo/ai-assistant/ai/batch-edits', ['prompt' => 'Set notes', 'selected_row_keys' => [$firstRowKey]])->assertForbidden();
-        $this->postJson('/demo/ai-assistant/ai/formula', ['prompt' => 'Add tax formula', 'state' => []])->assertForbidden();
-        $this->postJson('/demo/ai-assistant/ai/quick-create', ['snippet' => 'New order ORD-1'])->assertForbidden();
+        $this->postJson('/demo/ai-assistant/ai/action/propose', ['prompt' => 'Flag pending', 'state' => []])
+            ->assertForbidden()
+            ->assertJsonPath('message', 'You do not have permission to use the AI assistant.');
+        $this->postJson('/demo/ai-assistant/ai/batch-edits', ['prompt' => 'Set notes', 'selected_row_keys' => [$firstRowKey]])
+            ->assertForbidden()
+            ->assertJsonPath('message', 'You do not have permission to use the AI assistant.');
+        $this->postJson('/demo/ai-assistant/ai/formula', ['prompt' => 'Add tax formula', 'state' => []])
+            ->assertForbidden()
+            ->assertJsonPath('message', 'You do not have permission to manage formula columns.');
+        $this->postJson('/demo/ai-assistant/ai/quick-create', ['snippet' => 'New order ORD-1'])
+            ->assertForbidden()
+            ->assertJsonPath('message', 'You do not have permission to use AI quick create.');
 
         // Viewer cannot share a prompt to team scope (requires $canMutate)
         $this->postJson('/demo/ai-assistant/ai/prompts', [
@@ -946,7 +972,8 @@ final class AiAssistantDemoTest extends TestCase
             'template' => 'Show pending orders',
             'parameters' => [],
             'scope' => 'team',
-        ])->assertForbidden();
+        ])->assertForbidden()
+            ->assertJsonPath('message', 'You do not have permission to manage AI prompt templates.');
 
         // Viewer cannot mutate/delete Admin's seeded team prompt
         $this->patchJson('/demo/ai-assistant/ai/prompts/01J0000000A1PRMPT000000001', [
@@ -954,10 +981,12 @@ final class AiAssistantDemoTest extends TestCase
             'target' => 'query',
             'template' => 'Show pending orders',
             'parameters' => [],
-        ])->assertForbidden();
+        ])->assertForbidden()
+            ->assertJsonPath('message', 'You do not have permission to manage AI prompt templates.');
 
         $this->deleteJson('/demo/ai-assistant/ai/prompts/01J0000000A1PRMPT000000001')
-            ->assertForbidden();
+            ->assertForbidden()
+            ->assertJsonPath('message', 'You do not have permission to manage AI prompt templates.');
 
         // Viewer can create personal prompt and run approval triage
         $fake->respondWithApprovalTriage([
@@ -1134,5 +1163,114 @@ final class AiAssistantDemoTest extends TestCase
             'template_params' => ['__proto__' => 'bad'],
             'state' => [],
         ])->assertStatus(422);
+    }
+
+    public function test_feat45_through_feat48_compound_grounding_impact_preview_model_tiers_feedback_and_eval(): void
+    {
+        $this->seed(DemoShowcaseSeeder::class);
+        Model::preventLazyLoading(true);
+
+        $admin = User::query()->where('email', 'admin@tabula.test')->firstOrFail();
+        $fake = Tabula::fakeAi();
+        Tabula::extendAiDriver('gemini', static fn (): TableAiDriver => $fake);
+
+        // Guest: observability summary & grounding schema exposed; compound proposals gated to signed-in users
+        $this->get('/demo/ai-assistant')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('aiObservabilitySummary.telemetry_enabled', true)
+                ->where('aiObservabilitySummary.feedback_enabled', true)
+                ->where('aiObservabilitySummary.eval_command', 'php artisan tabula:ai-eval')
+                ->where('aiObservabilitySummary.eval_dataset_path', 'tabula/ai-evals/golden.json')
+                ->where('aiObservabilitySummary.eval_cases_count', 3)
+                ->where('aiObservabilitySummary.model_tiers', [
+                    'query' => 'routing',
+                    'summarize' => 'fast',
+                    'what_if_simulation' => 'reasoning',
+                    'outlier_investigation' => 'reasoning',
+                ])
+                ->where('aiAssistantTable.schema.ai.unit_grounding', true)
+                ->where('aiAssistantTable.schema.ai.value_hints', true)
+                ->where('aiAssistantTable.schema.ai.clarification_chips', true)
+                ->where('aiAssistantTable.schema.ai.dry_run_preview', true)
+                ->where('aiAssistantTable.schema.ai.dry_run_preview_max_scan_rows', 5000)
+                ->where('aiAssistantTable.schema.ai.compound_proposals', false)
+                ->where('aiAssistantTable.schema.ai.transient_highlights', false)
+                ->where('aiAssistantTable.endpoints.ai_impact_preview', null)
+                ->where('aiAssistantTable.endpoints.ai_feedback', '/demo/ai-assistant/ai/feedback'),
+            );
+
+        $this->postJson('/demo/ai-assistant/ai/compound', [
+            'prompt' => 'Show pending orders and highlight high value rows',
+        ])->assertForbidden()
+            ->assertJsonPath('message', 'Sign in required: guests do not have permission to use the AI assistant.');
+
+        // Signed-in Admin: compound proposals + transient highlights + dry-run impact preview + feedback
+        $this->actingAs($admin)
+            ->get('/demo/ai-assistant')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->where('aiAssistantTable.schema.ai.compound_proposals', true)
+                ->where('aiAssistantTable.schema.ai.transient_highlights', true)
+                ->where('aiAssistantTable.endpoints.ai_compound', '/demo/ai-assistant/ai/compound')
+                ->where('aiAssistantTable.endpoints.ai_impact_preview', '/demo/ai-assistant/ai/impact-preview'),
+            );
+
+        // FEAT-47: Dry-run impact preview for conditional formatting
+        $impactRes = $this->actingAs($admin)
+            ->postJson('/demo/ai-assistant/ai/impact-preview', [
+                'kind' => 'conditional_formatting',
+                'state' => [],
+                'rules' => [
+                    [
+                        'id' => 'pending_preview_rule',
+                        'name' => 'Pending Orders',
+                        'enabled' => true,
+                        'priority' => 1,
+                        'scope' => 'row',
+                        'target_column' => null,
+                        'condition' => [
+                            'combinator' => 'and',
+                            'rules' => [
+                                ['field' => 'status', 'operator' => 'equals', 'value_type' => 'literal', 'value' => 'pending'],
+                            ],
+                        ],
+                        'style' => ['tone' => 'warning'],
+                    ],
+                ],
+            ])
+            ->assertOk()
+            ->assertJsonStructure([
+                'impact_preview' => ['kind', 'status', 'matched_count', 'total_count', 'delta_vs_current', 'per_rule_counts'],
+            ]);
+        $this->assertGreaterThan(0, (int) $impactRes->json('impact_preview.matched_count'));
+
+        // FEAT-48: Query emits proposal_id and feedback endpoint records outcome (204)
+        $fake->respondWithQuery([
+            'proposed_state' => ['filters' => ['status' => 'pending']],
+            'explanation' => 'Filtered pending orders.',
+            'confidence' => 0.95,
+        ]);
+
+        $queryRes = $this->actingAs($admin)
+            ->postJson('/demo/ai-assistant/ai/query', [
+                'prompt' => 'Show pending orders',
+                'state' => [],
+            ])
+            ->assertOk();
+
+        $proposalId = (string) ($queryRes->json('proposal_id') ?? '');
+        $this->assertNotSame('', $proposalId);
+
+        $this->actingAs($admin)
+            ->postJson('/demo/ai-assistant/ai/feedback', [
+                'proposal_id' => $proposalId,
+                'outcome' => 'applied',
+            ])
+            ->assertNoContent();
+
+        // FEAT-48: Golden dataset dry-run and deterministic eval execute cleanly
+        $this->artisan('tabula:ai-eval', ['--dry-run' => true])->assertSuccessful();
+        $this->artisan('tabula:ai-eval', ['--format' => 'json'])->assertSuccessful();
     }
 }

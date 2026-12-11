@@ -36,6 +36,7 @@ use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
 use Tabula\Security\PolicyResolver;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Support\ContainerConfig;
 use Tabula\Support\JsonPathSql;
 use Tabula\Support\ScalarNormalizer;
@@ -79,7 +80,7 @@ final class AiApprovalTriageAggregator
         $actor = $request->user();
 
         if ($actor === null) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'use the AI assistant');
         }
 
         $actorType = $actor instanceof Model ? $actor->getMorphClass() : $actor::class;
@@ -87,7 +88,7 @@ final class AiApprovalTriageAggregator
         $actorId = is_scalar($rawActorId) ? (string) $rawActorId : '';
 
         if ($actorId === '') {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'use the AI assistant');
         }
 
         $rawTenantScope = $this->resolveTenantScope($request, $context->chain);

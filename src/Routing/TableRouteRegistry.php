@@ -36,6 +36,7 @@ use Tabula\Imports\ImportConfig;
 use Tabula\Query\TablePrefill;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Support\ContainerConfig;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
@@ -1468,8 +1469,16 @@ final class TableRouteRegistry
             ->withContext($context)
             ->forRoutePrefix($definition->routeNamePrefix);
 
-        if ($authorize && ! PolicyResolver::authorizeTable($table, $table->resolveConfig(), $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+        if ($authorize) {
+            $inspection = PolicyResolver::inspectTable($table, $table->resolveConfig(), $request);
+
+            if (! $inspection['allowed']) {
+                throw UnauthorizedMessageResolver::exception(
+                    $request,
+                    'view this table',
+                    $inspection['message'] !== null ? new AuthorizationException($inspection['message']) : null,
+                );
+            }
         }
 
         return [$definition, $table];

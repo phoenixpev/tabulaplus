@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tabula\Ai;
 
 use Carbon\CarbonImmutable;
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
@@ -43,6 +42,7 @@ use Tabula\Query\TableRequestValidator;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Security\RowLockManager;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Support\Iso4217;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
@@ -529,8 +529,8 @@ final class AiBatchEditStager
         foreach ($selectedRowKeys as $rowKey) {
             try {
                 $decodedIds[] = $encoder->decode($rowKey, $tableScope, $routeScope, $actorScope);
-            } catch (InvalidRowKeyException) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            } catch (InvalidRowKeyException $e) {
+                throw UnauthorizedMessageResolver::exception($request, 'access this row', $e);
             }
         }
 

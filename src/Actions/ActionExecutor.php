@@ -59,6 +59,7 @@ use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Security\RowLockManager;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\Tree\TreeReparentService;
@@ -181,7 +182,7 @@ final class ActionExecutor
         }
 
         if (! PolicyResolver::authorizeAction($action, $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'execute this action');
         }
 
         $rawInput = $this->extractInputArray($request);
@@ -239,7 +240,7 @@ final class ActionExecutor
         try {
             $decodedId = $this->decodeRowKey($table, $config, $request, $rowKey);
         } catch (InvalidRowKeyException) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'access this row');
         }
 
         $action = $this->findAction($table, $actionKey, $scope, $request);
@@ -275,7 +276,7 @@ final class ActionExecutor
             }
 
             if (! PolicyResolver::authorizeExpandableRow($rowComponent, $table, $config, $request, $model)) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'view row details');
             }
 
             if ($action === null) {
@@ -296,7 +297,10 @@ final class ActionExecutor
             return $this->notFoundResponse();
         }
 
-        if (! PolicyResolver::authorizeAction($action, $table, $config, $request, $model)) {
+        $authCheck = PolicyResolver::inspectActionAuthorization($action, $table, $config, $request, $model);
+
+        if (! $authCheck['allowed']) {
+            $denialMessage = PolicyResolver::consumeLastDenialMessage($request) ?? $authCheck['message'];
             $failure = $action->resolveRowFailureReason($model, $request);
 
             if ($failure['code'] === 'maker_checker_violation') {
@@ -342,7 +346,15 @@ final class ActionExecutor
                 ], 422);
             }
 
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            $postFailureDenial = PolicyResolver::consumeLastDenialMessage($request);
+            $effectiveDenial = ($denialMessage !== null && trim($denialMessage) !== '')
+                ? $denialMessage
+                : $postFailureDenial;
+            $denialException = ($effectiveDenial !== null && trim($effectiveDenial) !== '')
+                ? new AuthorizationException($effectiveDenial)
+                : null;
+
+            throw UnauthorizedMessageResolver::exception($request, 'execute this action', $denialException);
         }
 
         $rawInput = $this->extractInputArray($request);
@@ -454,7 +466,7 @@ final class ActionExecutor
         }
 
         if (! PolicyResolver::authorizeAction($action, $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'execute this action');
         }
 
         if ($action instanceof MergeRecordsAction) {
@@ -542,7 +554,7 @@ final class ActionExecutor
                 $decodedIds[] = $decodedId;
                 $tokenById[(string) $decodedId] ??= $token;
             } catch (InvalidRowKeyException) {
-                return $this->unauthorizedResponse();
+                return $this->unauthorizedResponse($request, 'access this row');
             }
         }
 
@@ -680,7 +692,7 @@ final class ActionExecutor
 
             if ($eligibleModels === []) {
                 if ($unauthorizedCount === $models->count()) {
-                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                    throw UnauthorizedMessageResolver::exception($request, 'execute this action');
                 }
 
                 $noEligibleMsg = trans('tabula::tabula.dry_run.errors.no_eligible_rows');
@@ -717,7 +729,7 @@ final class ActionExecutor
                     }
 
                     if (! PolicyResolver::authorizeAction($action, $table, $config, $request, $model)) {
-                        throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                        throw UnauthorizedMessageResolver::exception($request, 'execute this action');
                     }
                 }
             }
@@ -955,7 +967,7 @@ final class ActionExecutor
                 try {
                     $excludedIds[] = $this->decodeRowKey($table, $config, $request, $token);
                 } catch (InvalidRowKeyException) {
-                    return $this->unauthorizedResponse();
+                    return $this->unauthorizedResponse($request, 'access this row');
                 }
             }
         }
@@ -1709,9 +1721,27 @@ final class ActionExecutor
             $encodedKey = $context->encodeRowKey($model);
             $label = $this->resolveRowDisplayLabel($model);
 
-            if (! $action->isRowEligible($model, $request) || ! PolicyResolver::authorizeAction($action, $table, $config, $request, $model)) {
+            if (! $action->isRowEligible($model, $request)) {
                 $reason = $action->resolveRowFailureReason($model, $request);
                 $pushFailure($encodedKey, $label, $reason['code'], $reason['message']);
+
+                continue;
+            }
+
+            $authCheck = PolicyResolver::inspectActionAuthorization($action, $table, $config, $request, $model);
+
+            if (! $authCheck['allowed']) {
+                $denialMessage = PolicyResolver::consumeLastDenialMessage($request) ?? $authCheck['message'];
+                $reason = $action->resolveRowFailureReason($model, $request);
+                $hasDenialMessage = $denialMessage !== null && trim($denialMessage) !== '';
+                $message = ($reason['code'] === 'unauthorized' || $hasDenialMessage)
+                    ? UnauthorizedMessageResolver::resolve(
+                        $request,
+                        'execute this action',
+                        $hasDenialMessage ? new AuthorizationException($denialMessage) : null,
+                    )
+                    : $reason['message'];
+                $pushFailure($encodedKey, $label, $hasDenialMessage ? 'unauthorized' : $reason['code'], $message);
 
                 continue;
             }
@@ -1750,8 +1780,12 @@ final class ActionExecutor
             } catch (ApprovalSubmissionException $e) {
                 $pushFailure($encodedKey, $label, $e->errorCode, $e->getMessage());
             } catch (AuthorizationException $e) {
+                $resolvedMessage = UnauthorizedMessageResolver::resolve($request, 'execute this action', $e);
                 $reason = $action->resolveRowFailureReason($model, $request);
-                $pushFailure($encodedKey, $label, $reason['code'], $e->getMessage() !== '' ? $e->getMessage() : $reason['message']);
+                $message = $reason['code'] === 'unauthorized'
+                    ? $resolvedMessage
+                    : ($e->getMessage() !== '' ? $e->getMessage() : $reason['message']);
+                $pushFailure($encodedKey, $label, $reason['code'], $message);
             } catch (ValidationException $e) {
                 $pushFailure($encodedKey, $label, 'ineligible', $e->getMessage());
             } catch (MergeConflictException $e) {
@@ -2500,7 +2534,7 @@ final class ActionExecutor
 
         foreach ($models as $model) {
             if (! PolicyResolver::authorizeAction($action, $table, $config, $request, $model)) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'execute this action');
             }
         }
     }
@@ -2562,7 +2596,7 @@ final class ActionExecutor
         }
 
         if (! PolicyResolver::authorizeAi($aiConfig, 'actions', $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'use the AI assistant');
         }
 
         $action = $this->findAction($table, $actionKey, 'row', $request);
@@ -2599,7 +2633,7 @@ final class ActionExecutor
         try {
             $decodedId = $this->decodeRowKey($table, $config, $request, $rowKey);
         } catch (InvalidRowKeyException) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'access this row');
         }
 
         $candidates = is_array($tokenPayload['row_candidates'] ?? null) ? $tokenPayload['row_candidates'] : [];
@@ -2638,7 +2672,7 @@ final class ActionExecutor
         $table->authorizeMany($singleCollection, $request);
 
         if (! PolicyResolver::authorizeAction($action, $table, $config, $request, $model)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'execute this action');
         }
 
         if (! $action->isRowEligible($model, $request)) {
@@ -2732,7 +2766,7 @@ final class ActionExecutor
         }
 
         if (! PolicyResolver::authorizeAi($aiConfig, 'bulk_actions', $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'use the AI assistant');
         }
 
         $action = $this->findAction($table, $actionKey, 'bulk', $request);
@@ -2781,7 +2815,7 @@ final class ActionExecutor
                 try {
                     $userExcludedIds[] = $this->decodeRowKey($table, $config, $request, $token);
                 } catch (InvalidRowKeyException) {
-                    return $this->unauthorizedResponse();
+                    return $this->unauthorizedResponse($request, 'access this row');
                 }
             }
         }
@@ -2821,7 +2855,7 @@ final class ActionExecutor
                     try {
                         $decodedSubmittedKeys[] = $this->decodeRowKey($table, $config, $request, $rawKeyToken);
                     } catch (InvalidRowKeyException) {
-                        return $this->unauthorizedResponse();
+                        return $this->unauthorizedResponse($request, 'access this row');
                     }
                 }
 

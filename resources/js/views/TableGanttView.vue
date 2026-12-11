@@ -13,6 +13,7 @@ import {
     computeDateWindowRange,
     formatUtcIsoDate,
     isMinimalTheme,
+    resolveHttpErrorMessage,
     shiftDateWindowRange,
     toIsoDateString,
     translate,
@@ -876,7 +877,7 @@ async function commitGanttMutation(
             })
         }
     } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err)
+        const msg = resolveHttpErrorMessage(err, props.schema, plugin.t, 'errors.generic')
         actionError.value = msg
         liveAnnouncement.value = msg
     }

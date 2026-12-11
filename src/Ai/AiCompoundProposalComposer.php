@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Ai;
 
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
@@ -22,6 +21,7 @@ use Tabula\Exceptions\AiDriverUnavailableException;
 use Tabula\Exceptions\AiProposalException;
 use Tabula\Exceptions\TableQueryTimeoutException;
 use Tabula\Security\PolicyResolver;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\TableConfig;
 
 /**
@@ -77,7 +77,7 @@ final class AiCompoundProposalComposer
         }
 
         if (! PolicyResolver::authorizeAi($aiConfig, 'compound_proposals', $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'use the AI assistant');
         }
 
         if (AiQueryProposalValidator::hasPrototypePollutionKeys($rawCurrentState)
@@ -171,7 +171,7 @@ final class AiCompoundProposalComposer
             }
 
             if ($hasUnauthorized) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'use the AI assistant');
             }
 
             throw new NotFoundHttpException(trans('tabula::tabula.errors.not_found'));

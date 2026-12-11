@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Routing;
 
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
@@ -17,6 +16,7 @@ use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Exceptions\InvalidScopeTokenException;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\TableBuilder;
 
 /**
@@ -65,7 +65,7 @@ final class ScopedTableResolver
             );
 
             if (! PolicyResolver::authorizeTable($currentTable, $currentTable->resolveConfig(), $request)) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'view nested table data');
             }
         }
 
@@ -139,7 +139,7 @@ final class ScopedTableResolver
         $parentModel = $this->loadScopedParentRow($currentTable, $encodedParentKey, $request);
 
         if (! PolicyResolver::authorizeExpandableRow($rowComponent, $currentTable, $currentConfig, $request, $parentModel)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'view nested table data');
         }
 
         $detail = $rowComponent->buildDetail($parentModel, $request);
@@ -193,7 +193,7 @@ final class ScopedTableResolver
         $currentConfig = $currentTable->resolveConfig();
 
         if (! PolicyResolver::authorizeAction($action, $currentTable, $currentConfig, $request, $parentModel)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'execute this action');
         }
 
         $childContext = $currentTable->context()->withScope(

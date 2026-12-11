@@ -1,4 +1,5 @@
 import { shallowRef, watch, type ComputedRef, type Ref } from 'vue'
+import { resolveHttpErrorMessage } from '../formatters'
 import {
     TableHttpError,
     generateIdempotencyKey,
@@ -7,7 +8,7 @@ import {
 } from '../transports/types'
 import { sanitizeSafeUrl } from '../utils/url'
 import { useStatusPoller } from './useStatusPoller'
-import type { TableImportState } from '../types/components'
+import type { TableImportState, TabulaTranslator } from '../types/components'
 import type {
     ImportMappingProfile,
     ImportMatchMode,
@@ -34,6 +35,7 @@ export interface UseTableImportOptions {
     endpoints: ComputedRef<TableEndpoints>
     transport: TableTransport
     httpClient: TableHttpClient
+    pluginTranslator?: TabulaTranslator | undefined
     onCompleted?: (() => Promise<void>) | undefined
     onError?: ((error: Error) => void) | undefined
 }
@@ -341,7 +343,12 @@ export function useTableImport(options: UseTableImportOptions): UseTableImportRe
                 ...importState.value,
                 step: 'failed',
                 status: 'failed',
-                error: errObj.message,
+                error: resolveHttpErrorMessage(
+                    errObj,
+                    options.schema.value,
+                    options.pluginTranslator,
+                    'imports.failed',
+                ),
             }
             options.onError?.(errObj)
         },
@@ -411,7 +418,12 @@ export function useTableImport(options: UseTableImportOptions): UseTableImportRe
             const errObj = err instanceof Error ? err : new Error(String(err))
             importState.value = {
                 ...importState.value,
-                error: errObj.message,
+                error: resolveHttpErrorMessage(
+                    err,
+                    options.schema.value,
+                    options.pluginTranslator,
+                    'imports.failed',
+                ),
             }
             options.onError?.(errObj)
         }
@@ -483,7 +495,12 @@ export function useTableImport(options: UseTableImportOptions): UseTableImportRe
                             ? importState.value.profiles
                             : fallbackPresets,
                     loadingProfiles: false,
-                    profileError: errObj.message,
+                    profileError: resolveHttpErrorMessage(
+                        err,
+                        options.schema.value,
+                        options.pluginTranslator,
+                        'errors.generic',
+                    ),
                 }
                 options.onError?.(errObj)
                 return importState.value.profiles
@@ -691,7 +708,12 @@ export function useTableImport(options: UseTableImportOptions): UseTableImportRe
             importState.value = {
                 ...importState.value,
                 status: 'failed',
-                error: errObj.message,
+                error: resolveHttpErrorMessage(
+                    err,
+                    options.schema.value,
+                    options.pluginTranslator,
+                    'imports.failed',
+                ),
                 validationErrors,
             }
             options.onError?.(errObj)
@@ -733,7 +755,12 @@ export function useTableImport(options: UseTableImportOptions): UseTableImportRe
             importState.value = {
                 ...importState.value,
                 repreviewing: false,
-                profileError: errObj.message,
+                profileError: resolveHttpErrorMessage(
+                    err,
+                    options.schema.value,
+                    options.pluginTranslator,
+                    'imports.failed',
+                ),
                 validationErrors,
             }
             options.onError?.(errObj)
@@ -1063,7 +1090,12 @@ export function useTableImport(options: UseTableImportOptions): UseTableImportRe
             const errObj = err instanceof Error ? err : new Error(String(err))
             importState.value = {
                 ...importState.value,
-                profileError: errObj.message,
+                profileError: resolveHttpErrorMessage(
+                    err,
+                    options.schema.value,
+                    options.pluginTranslator,
+                    'errors.generic',
+                ),
                 validationErrors,
             }
             options.onError?.(errObj)
@@ -1135,7 +1167,12 @@ export function useTableImport(options: UseTableImportOptions): UseTableImportRe
             const errObj = err instanceof Error ? err : new Error(String(err))
             importState.value = {
                 ...importState.value,
-                profileError: errObj.message,
+                profileError: resolveHttpErrorMessage(
+                    err,
+                    options.schema.value,
+                    options.pluginTranslator,
+                    'errors.generic',
+                ),
                 validationErrors,
             }
             options.onError?.(errObj)
@@ -1188,7 +1225,12 @@ export function useTableImport(options: UseTableImportOptions): UseTableImportRe
             const errObj = err instanceof Error ? err : new Error(String(err))
             importState.value = {
                 ...importState.value,
-                profileError: errObj.message,
+                profileError: resolveHttpErrorMessage(
+                    err,
+                    options.schema.value,
+                    options.pluginTranslator,
+                    'errors.generic',
+                ),
             }
             options.onError?.(errObj)
             return false
@@ -1320,7 +1362,12 @@ export function useTableImport(options: UseTableImportOptions): UseTableImportRe
                 ...importState.value,
                 step: 'failed',
                 status: 'failed',
-                error: errObj.message,
+                error: resolveHttpErrorMessage(
+                    err,
+                    options.schema.value,
+                    options.pluginTranslator,
+                    'imports.failed',
+                ),
                 validationErrors,
             }
             options.onError?.(errObj)

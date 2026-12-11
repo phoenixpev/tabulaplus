@@ -55,7 +55,7 @@ final class AutoColumnsOrdersTable extends AbstractTable
     public function columns(): array
     {
         return AutoColumns::from(Order::class)
-            ->except(['id', 'team_id', 'customer_id', 'metadata', 'notes', 'deleted_at', 'updated_at'])
+            ->except(['id', 'team_id', 'customer_id', 'metadata', 'notes', 'documents', 'deleted_at', 'updated_at'])
             ->sortable(['order_number', 'amount_cents', 'ordered_at'])
             ->searchable(['order_number', 'customer_name'])
             ->toArray();

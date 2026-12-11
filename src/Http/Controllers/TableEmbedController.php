@@ -19,6 +19,7 @@ use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableRequestValidator;
 use Tabula\Routing\TableRouteRegistry;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\TableBuilder;
 use Tabula\TableContext;
 
@@ -73,7 +74,7 @@ final class TableEmbedController
 
         if (! URL::hasValidSignature($request, absolute: false) && ! URL::hasValidSignature($request, absolute: true)) {
             return response()->json([
-                'message' => trans('tabula::tabula.errors.unauthorized'),
+                'message' => UnauthorizedMessageResolver::resolve($request, 'view embedded table data'),
             ], 403);
         }
 
@@ -83,7 +84,7 @@ final class TableEmbedController
 
         if ($authorizeSnapshot !== null && ! (bool) $authorizeSnapshot($request, $snapshotId)) {
             return response()->json([
-                'message' => trans('tabula::tabula.errors.unauthorized'),
+                'message' => UnauthorizedMessageResolver::resolve($request, 'view embedded table data'),
             ], 403);
         }
 
@@ -187,7 +188,7 @@ final class TableEmbedController
             $payload = $this->serializer->stripPayloadForEmbed($payload, $table, $config, $request, $request->fullUrl());
         } catch (InvalidRowKeyException) {
             return response()->json([
-                'message' => trans('tabula::tabula.errors.unauthorized'),
+                'message' => UnauthorizedMessageResolver::resolve($request, 'access this row'),
             ], 403);
         }
 

@@ -199,14 +199,14 @@ final class TableRoutingAndHttpTest extends TestCase
         Route::table('/broken-key-orders', InvalidRowKeyTable::class)->name('broken_key.orders');
         $this->getJson('/broken-key-orders')
             ->assertStatus(403)
-            ->assertJsonPath('message', trans('tabula::tabula.errors.unauthorized'));
+            ->assertJsonPath('message', 'Sign in required: guests do not have permission to view this table.');
 
         Route::table('/broken-key-orders-page', InvalidRowKeyTable::class)
             ->name('broken_key.orders_page')
             ->withPage('Orders/Index');
         $this->get('/broken-key-orders-page', ['X-Inertia' => 'true'])
             ->assertStatus(403)
-            ->assertJsonPath('message', trans('tabula::tabula.errors.unauthorized'));
+            ->assertJsonPath('message', 'Sign in required: guests do not have permission to view this table.');
     }
 }
 

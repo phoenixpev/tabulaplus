@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Security;
 
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Database\Eloquent\Model;
@@ -52,7 +51,7 @@ trait ResolvesTableRowKeys
         $config = $table->resolveConfig();
 
         if (! PolicyResolver::authorizeTable($table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'view this table');
         }
 
         $tokens = is_string($keysOrInputField)

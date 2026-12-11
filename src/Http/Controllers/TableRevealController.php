@@ -44,6 +44,7 @@ use Tabula\Security\BreakGlass\StepUpAuthEvaluator;
 use Tabula\Security\HmacSivCipher;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Support\ContainerConfig;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
@@ -91,8 +92,8 @@ final class TableRevealController
                 $request,
                 fn (AbstractTable $table): Response => $this->handleRevealForTable($table, $request),
             );
-        } catch (AuthorizationException) {
-            return self::applyNoStoreHeaders($this->unauthorizedCodeResponse());
+        } catch (AuthorizationException $e) {
+            return self::applyNoStoreHeaders($this->unauthorizedCodeResponse($request, 'reveal sensitive values', $e));
         }
 
         if (! $response instanceof Response) {
@@ -109,8 +110,8 @@ final class TableRevealController
                 $request,
                 fn (AbstractTable $table): Response => $this->handleCopyForTable($table, $request),
             );
-        } catch (AuthorizationException) {
-            return self::applyNoStoreHeaders($this->unauthorizedCodeResponse());
+        } catch (AuthorizationException $e) {
+            return self::applyNoStoreHeaders($this->unauthorizedCodeResponse($request, 'copy sensitive values', $e));
         }
 
         if (! $response instanceof Response) {
@@ -147,7 +148,7 @@ final class TableRevealController
                 request: $request,
             );
 
-            return self::applyNoStoreHeaders($this->unauthorizedCodeResponse());
+            return self::applyNoStoreHeaders($this->unauthorizedCodeResponse($request, 'access this row'));
         }
 
         $builder = TableBuilder::resolve($table, $config, $request);
@@ -189,7 +190,9 @@ final class TableRevealController
             return self::applyNoStoreHeaders($this->notFoundCodeResponse());
         }
 
-        if (! $this->authorizeRowAndColumn($table, $config, $breakGlass, $request, $row, $column)) {
+        $denialException = null;
+
+        if (! $this->authorizeRowAndColumn($table, $config, $breakGlass, $request, $row, $column, $denialException)) {
             $this->recordDeniedBestEffort(
                 eventType: 'reveal_denied',
                 outcome: 'denied',
@@ -204,7 +207,7 @@ final class TableRevealController
             return self::applyNoStoreHeaders(
                 $breakGlass->shouldMaskDeniedAsNotFound()
                     ? $this->notFoundCodeResponse()
-                    : $this->unauthorizedCodeResponse(),
+                    : $this->unauthorizedCodeResponse($request, 'reveal sensitive values', $denialException),
             );
         }
 
@@ -418,7 +421,7 @@ final class TableRevealController
         try {
             $decodedId = $this->decodeRowKey($table, $config, $request, $rowKey);
         } catch (InvalidRowKeyException) {
-            return self::applyNoStoreHeaders($this->unauthorizedCodeResponse());
+            return self::applyNoStoreHeaders($this->unauthorizedCodeResponse($request, 'access this row'));
         }
 
         $builder = TableBuilder::resolve($table, $config, $request);
@@ -443,11 +446,13 @@ final class TableRevealController
             return self::applyNoStoreHeaders($this->notFoundCodeResponse());
         }
 
-        if (! $this->authorizeRowAndColumn($table, $config, $breakGlass, $request, $row, $column)) {
+        $denialException = null;
+
+        if (! $this->authorizeRowAndColumn($table, $config, $breakGlass, $request, $row, $column, $denialException)) {
             return self::applyNoStoreHeaders(
                 $breakGlass->shouldMaskDeniedAsNotFound()
                     ? $this->notFoundCodeResponse()
-                    : $this->unauthorizedCodeResponse(),
+                    : $this->unauthorizedCodeResponse($request, 'copy sensitive values', $denialException),
             );
         }
 
@@ -474,7 +479,7 @@ final class TableRevealController
         $rowKeyHash = $this->computeRowKeyHash($table->name(), $decodedId);
 
         if (! $this->verifyCopyAuditTokenMatches($auditId, $actorId, $tenantId, $table->name(), $columnKey, $rowKeyHash)) {
-            return self::applyNoStoreHeaders($this->unauthorizedCodeResponse());
+            return self::applyNoStoreHeaders($this->unauthorizedCodeResponse($request, 'copy sensitive values'));
         }
 
         [$actorType, $actorIdentifier] = $this->resolveActorDetails($request);
@@ -680,10 +685,13 @@ final class TableRevealController
         Request $request,
         mixed $row,
         Column $column,
+        ?Throwable &$denialException = null,
     ): bool {
         try {
             $table->authorizeMany(new Collection([$row]), $request);
-        } catch (AuthorizationException) {
+        } catch (AuthorizationException $e) {
+            $denialException = $e;
+
             return false;
         }
 
@@ -1046,10 +1054,13 @@ final class TableRevealController
             : new TabulaManager($container);
     }
 
-    private function unauthorizedCodeResponse(): JsonResponse
-    {
+    private function unauthorizedCodeResponse(
+        ?Request $request = null,
+        ?string $action = null,
+        ?Throwable $exception = null,
+    ): JsonResponse {
         return response()->json([
-            'message' => trans('tabula::tabula.errors.unauthorized'),
+            'message' => UnauthorizedMessageResolver::resolve($request, $action, $exception),
             'code' => 'unauthorized',
         ], 403);
     }

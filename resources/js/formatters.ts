@@ -98,6 +98,7 @@ const DEFAULT_I18N: Record<string, string> = {
     'empty.filtered_description': 'Try adjusting or clearing your search and filters.',
     'empty.clear_filters': 'Clear filters',
     'errors.generic': 'Something went wrong. Please try again.',
+    'errors.unauthorized': 'You do not have permission to perform this action.',
     'errors.version_conflict': 'This record was modified by someone else. Refreshing with the latest data.',
     'errors.selection_drift': 'The matching rows changed before confirmation. Please review and try again.',
     'errors.export_quota_exceeded': 'Export quota exceeded. Please try again later.',
@@ -2020,6 +2021,65 @@ export function translateWithFallback(
         return resolved
     }
     return interpolateParams(fallback, params)
+}
+
+const HTTP_403_PLACEHOLDER_MESSAGES = new Set([
+    'forbidden',
+    'unauthorized',
+    'http 403',
+])
+
+function isMeaningfulHttpErrorMessage(value: unknown, status: number | null): value is string {
+    if (typeof value !== 'string') {
+        return false
+    }
+    const trimmed = value.trim()
+    if (trimmed === '' || trimmed.startsWith('<')) {
+        return false
+    }
+    if (status === 403 && HTTP_403_PLACEHOLDER_MESSAGES.has(trimmed.toLowerCase())) {
+        return false
+    }
+    return true
+}
+
+/**
+ * Resolves a user-facing HTTP or runtime error message without falling back to
+ * generic errors or raw status placeholders (such as "Forbidden") on HTTP 403.
+ */
+export function resolveHttpErrorMessage(
+    err: unknown,
+    schema?: Partial<TableSchema> | null,
+    pluginTranslator?: TabulaTranslator,
+    fallbackKey = 'errors.generic',
+): string {
+    const errRecord =
+        typeof err === 'object' && err !== null ? (err as Record<string, unknown>) : null
+    const status = typeof errRecord?.['status'] === 'number' ? errRecord['status'] : null
+
+    const rawPayload =
+        (typeof errRecord?.['payload'] === 'object' && errRecord['payload'] !== null
+            ? (errRecord['payload'] as Record<string, unknown>)
+            : null) ??
+        (typeof errRecord?.['data'] === 'object' && errRecord['data'] !== null
+            ? (errRecord['data'] as Record<string, unknown>)
+            : null)
+
+    const candidates: unknown[] = [
+        rawPayload?.['message'],
+        rawPayload?.['error'],
+        errRecord?.['message'],
+        typeof err === 'string' ? err : null,
+    ]
+
+    for (const candidate of candidates) {
+        if (isMeaningfulHttpErrorMessage(candidate, status)) {
+            return candidate.trim()
+        }
+    }
+
+    const key = status === 403 ? 'errors.unauthorized' : fallbackKey
+    return translate((schema ?? null) as TableSchema | null, pluginTranslator, key)
 }
 
 export function formatSummaryItem(

@@ -1,6 +1,6 @@
 import { router } from '@inertiajs/vue3'
 import { computed, onScopeDispose, shallowRef, watch, type ComputedRef, type Ref } from 'vue'
-import { translate } from '../formatters'
+import { resolveHttpErrorMessage, translate } from '../formatters'
 import { TableHttpError } from '../transports/types'
 import { parseBatchChangeErrorKey } from '../utils/batchErrors'
 import type {
@@ -414,7 +414,12 @@ export function useBatchCellEditing<
         } catch (err) {
             if (err instanceof TableHttpError) {
                 isOffline.value = false
-                batchCommitError.value = err.message
+                batchCommitError.value = resolveHttpErrorMessage(
+                    err,
+                    options.schema.value,
+                    options.pluginTranslator,
+                    'errors.generic',
+                )
                 if (err.isVersionConflict) {
                     const nextMap = new Map(dirtyCells.value)
                     const conflicts = err.payload?.conflicts ?? []

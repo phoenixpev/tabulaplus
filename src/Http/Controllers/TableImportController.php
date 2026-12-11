@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Http\Controllers;
 
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Http\JsonResponse;
@@ -33,6 +32,7 @@ use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\IdempotencyStore;
 use Tabula\Security\PolicyResolver;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\TableBuilder;
 
 /**
@@ -74,7 +74,7 @@ final class TableImportController
         }
 
         if (! PolicyResolver::authorizeImport($importConfig, $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'download import templates');
         }
 
         $rawFormat = $request->query('format', 'csv');
@@ -356,7 +356,7 @@ final class TableImportController
         }
 
         if (! PolicyResolver::authorizeImport($importConfig, $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'import data');
         }
 
         $hasMappingProfiles = $importConfig->hasMappingProfiles();
@@ -491,7 +491,7 @@ final class TableImportController
         }
 
         if (! PolicyResolver::authorizeImport($importConfig, $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'import data');
         }
 
         $hasMappingProfiles = $importConfig->hasMappingProfiles();
@@ -581,7 +581,7 @@ final class TableImportController
         }
 
         if (! PolicyResolver::authorizeImport($importConfig, $table, $config, $request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'import data');
         }
 
         $record = $this->previewService->readMetadata($importId);
@@ -593,7 +593,7 @@ final class TableImportController
         $actorId = $this->actorResolver->resolve($request);
 
         if (($record['owner_id'] ?? null) !== $actorId) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'import data');
         }
 
         return response()->json([
@@ -627,7 +627,7 @@ final class TableImportController
         $config = $table->resolveConfig();
 
         if (! URL::hasValidSignature($request, absolute: false) && ! URL::hasValidSignature($request, absolute: true)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'import data');
         }
 
         $importConfig = TableBuilder::resolve($table, $config, $request)->resolveImportConfig();
@@ -637,7 +637,7 @@ final class TableImportController
         }
 
         if (! PolicyResolver::authorizeImport($importConfig, $table, $config, $request)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'import data');
         }
 
         $record = $this->previewService->readMetadata($importId);
@@ -649,7 +649,7 @@ final class TableImportController
         $actorId = $this->actorResolver->resolve($request);
 
         if (($record['owner_id'] ?? null) !== $actorId) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'import data');
         }
 
         $disk = $this->previewService->disk();

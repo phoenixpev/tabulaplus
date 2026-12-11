@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Http\Controllers;
 
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Database\Eloquent\Model;
@@ -27,6 +26,7 @@ use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\IdempotencyStore;
 use Tabula\Security\PolicyResolver;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\TableBuilder;
 
 /**
@@ -136,7 +136,7 @@ final class TableActionController
             try {
                 $decodedId = $this->executor->decodeRowKey($table, $config, $request, $rowKey);
             } catch (InvalidRowKeyException) {
-                return $this->unauthorizedResponse();
+                return $this->unauthorizedResponse($request, 'access this row');
             }
 
             $query = $table->query();
@@ -180,7 +180,7 @@ final class TableActionController
         }
 
         if (! PolicyResolver::authorizeAction($actionObj, $table, $config, $request, $model)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'execute this action');
         }
 
         try {
@@ -217,7 +217,7 @@ final class TableActionController
         $actorId = $this->actorResolver->resolve($request);
 
         if (($record['owner_id'] ?? null) !== $actorId) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'execute this action');
         }
 
         return response()->json([

@@ -6,7 +6,6 @@ namespace Tabula\Comments;
 
 use Carbon\CarbonImmutable;
 use Closure;
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Database\Eloquent\Builder;
@@ -33,6 +32,7 @@ use Tabula\Events\TableCommentDeleted;
 use Tabula\Events\TableCommentMentioned;
 use Tabula\Events\TableCommentResolved;
 use Tabula\Security\PolicyResolver;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
@@ -391,7 +391,7 @@ final class CommentService
         $commentsConfig = $this->requireViewAuthorization($table, $config, $request, $row);
 
         if (! $this->resolvePolicy()->authorizeCreateComment($commentsConfig, $table, $config, $request, $row)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'post comments');
         }
 
         if (! $this->isMentionsEnabled($commentsConfig)) {
@@ -439,13 +439,13 @@ final class CommentService
         $commentsConfig = $this->requireViewAuthorization($table, $config, $request, $row);
 
         if (! $this->resolvePolicy()->authorizeCreateComment($commentsConfig, $table, $config, $request, $row)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'post comments');
         }
 
         $actorProfile = $this->extractActorProfile($request, $commentsConfig);
 
         if ($actorProfile === null) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'post comments');
         }
 
         $store = $this->resolveStore($commentsConfig);
@@ -625,7 +625,7 @@ final class CommentService
         $viewerActorId = $this->viewerActorId($request);
 
         if ($viewerActorId === null) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage comments');
         }
 
         $commentId = is_string($payload['comment_id'] ?? null) ? $payload['comment_id'] : '';
@@ -658,7 +658,7 @@ final class CommentService
         $canModEdit = $isModerator && $commentsConfig->allowsModeratorEdit();
 
         if (! $isOwner && ! $canModEdit) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage comments');
         }
 
         $now = CarbonImmutable::now('UTC');
@@ -756,7 +756,7 @@ final class CommentService
         $viewerActorId = $this->viewerActorId($request);
 
         if ($viewerActorId === null) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage comments');
         }
 
         $commentId = is_string($payload['comment_id'] ?? null) ? $payload['comment_id'] : '';
@@ -788,7 +788,7 @@ final class CommentService
         $isModerator = $this->resolvePolicy()->authorizeModerateComment($commentsConfig, $table, $config, $request, $row);
 
         if (! $isModerator && (! $isOwner || ! $commentsConfig->allowsAuthorDelete())) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage comments');
         }
 
         $deletedCount = $store->delete(
@@ -850,7 +850,7 @@ final class CommentService
         $viewerProfile = $this->extractActorProfile($request, $commentsConfig);
 
         if ($viewerProfile === null) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage comments');
         }
 
         $commentId = is_string($payload['comment_id'] ?? null) ? $payload['comment_id'] : '';
@@ -885,7 +885,7 @@ final class CommentService
         }
 
         if (! $this->resolvePolicy()->authorizeResolveComment($commentsConfig, $table, $config, $request, $row, $existing)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage comments');
         }
 
         $updated = $store->setResolved(
@@ -941,7 +941,7 @@ final class CommentService
         $viewerActorId = $this->viewerActorId($request);
 
         if ($viewerActorId === null) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'view comments');
         }
 
         if ($commentsConfig->tracksUnread()) {
@@ -1061,7 +1061,7 @@ final class CommentService
         }
 
         if (! $this->resolvePolicy()->authorizeViewComments($commentsConfig, $table, $config, $request, $row)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'view comments');
         }
 
         return $commentsConfig;

@@ -116,6 +116,7 @@ use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Security\RowLockManager;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Sorting\SortClause;
 use Tabula\Support\Bcp47Locale;
 use Tabula\Support\ContainerConfig;
@@ -305,7 +306,7 @@ final class TableAiService
 
         foreach ($accepted as $index => $token) {
             if (! isset($liveCapabilities[$token])) {
-                $ex = new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                $ex = UnauthorizedMessageResolver::exception($request, $this->routedCapabilityActionLabel($token));
 
                 if ($index === 0) {
                     $primaryException ??= $ex;
@@ -315,7 +316,7 @@ final class TableAiService
                     'capability' => $token,
                     'status' => 403,
                     'code' => 'unauthorized',
-                    'message' => trans('tabula::tabula.errors.unauthorized'),
+                    'message' => $ex->getMessage(),
                 ];
 
                 continue;
@@ -452,7 +453,7 @@ final class TableAiService
                     'capability' => $token,
                     'status' => $e->httpStatus,
                     'code' => $e->errorCode,
-                    'message' => $this->translatedPartialFailureMessage($e->errorCode),
+                    'message' => $this->translatedPartialFailureMessage($e->errorCode, $request, $token),
                 ];
             } catch (ValidationException $e) {
                 if ($index === 0) {
@@ -485,7 +486,7 @@ final class TableAiService
                     'capability' => $token,
                     'status' => 403,
                     'code' => 'unauthorized',
-                    'message' => trans('tabula::tabula.errors.unauthorized'),
+                    'message' => UnauthorizedMessageResolver::resolve($request, $this->routedCapabilityActionLabel($token), $e),
                 ];
             } catch (Throwable $e) {
                 throw $this->wrapDriverFailure($e, $driverName);
@@ -912,7 +913,7 @@ final class TableAiService
 
         if (($config->getPreferenceDriver() === 'database' && $request->user() === null)
             || ! PolicyResolver::authorizeAi($aiConfig, 'saved_views', $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'use AI saved views');
         }
 
         $start = hrtime(true);
@@ -1685,7 +1686,7 @@ final class TableAiService
         }
 
         if (! PolicyResolver::authorizeImport($importConfig, $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'import data');
         }
 
         $metadata = $this->importPreviewService->readMetadata($importToken);
@@ -1697,7 +1698,7 @@ final class TableAiService
         $actorId = $this->actorResolver->resolve($request);
 
         if (($metadata['owner_id'] ?? null) !== $actorId) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'import data');
         }
 
         $importRequest = $this->sanitizer->buildImportAssistRequest($table->name(), $importConfig, $aiConfig, $metadata, $request);
@@ -2385,7 +2386,7 @@ final class TableAiService
         }
 
         if (! PolicyResolver::authorizeQuickCreate($quickCreate, $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'use AI quick create');
         }
 
         $schema = $this->sanitizer->buildQuickCreateSchema($table, $config, $quickCreate, $aiConfig, $request);
@@ -2617,7 +2618,7 @@ final class TableAiService
             try {
                 $contextRowId = $encoder->decode(trim($contextRowKey), $tableScope, $routeScope, $actorScope);
             } catch (InvalidRowKeyException) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'access this row');
             }
         }
 
@@ -2635,7 +2636,7 @@ final class TableAiService
                 try {
                     $baseIds[] = $encoder->decode($keyToken, $tableScope, $routeScope, $actorScope);
                 } catch (InvalidRowKeyException) {
-                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                    throw UnauthorizedMessageResolver::exception($request, 'access this row');
                 }
             }
 
@@ -2651,7 +2652,7 @@ final class TableAiService
                 try {
                     $baseExcludedIds[] = $encoder->decode($exToken, $tableScope, $routeScope, $actorScope);
                 } catch (InvalidRowKeyException) {
-                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                    throw UnauthorizedMessageResolver::exception($request, 'access this row');
                 }
             }
 
@@ -3157,7 +3158,7 @@ final class TableAiService
                 try {
                     $decodedSelectedIds[] = $encoder->decode($rowKey, $tableScope, $routeScope, $actorScope);
                 } catch (InvalidRowKeyException) {
-                    throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                    throw UnauthorizedMessageResolver::exception($request, 'access this row');
                 }
             }
         }
@@ -3287,7 +3288,7 @@ final class TableAiService
         }
 
         if (! $bridgeConfig->authorizedToManage || ! PolicyResolver::authorizeAi($aiConfig, 'formula_columns', $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'manage formula columns');
         }
 
         $builder = TableBuilder::resolve($table, $config, $request);
@@ -3544,7 +3545,7 @@ final class TableAiService
         $start = hrtime(true);
 
         if ($request->user() === null) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'use the AI assistant');
         }
 
         if (! $aiConfig->allowsApprovalTriage()) {
@@ -3999,7 +4000,7 @@ final class TableAiService
         $this->guardNotEmbedRequest($request);
 
         if ($request->user() === null) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'use the AI assistant');
         }
 
         if (! $aiConfig->allowsApprovalTriage()) {
@@ -4016,7 +4017,7 @@ final class TableAiService
             || $context->handoffMode !== 'feat14_confirm_modal'
             || $context->reviewBulkActionKey === null
         ) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'use the AI assistant');
         }
 
         $actorId = $this->actorResolver->resolve($request);
@@ -6527,7 +6528,18 @@ final class TableAiService
         return $payload;
     }
 
-    private function translatedPartialFailureMessage(string $errorCode): string
+    private function routedCapabilityActionLabel(string $capability): string
+    {
+        return match ($capability) {
+            'conditional_formatting' => 'edit conditional formatting rules',
+            'formula' => 'manage formula columns',
+            'saved_view' => 'use AI saved views',
+            'quick_create' => 'use AI quick create',
+            default => 'use the AI assistant',
+        };
+    }
+
+    private function translatedPartialFailureMessage(string $errorCode, ?Request $request = null, ?string $capability = null): string
     {
         return match ($errorCode) {
             'ai_proposal_empty' => trans('tabula::tabula.ai.proposal_empty'),
@@ -6537,7 +6549,10 @@ final class TableAiService
             'ai_formula_invalid' => trans('tabula::tabula.ai.formula_invalid'),
             'no_referenceable_columns' => trans('tabula::tabula.ai.no_referenceable_columns'),
             'validation_failed' => trans('tabula::tabula.errors.validation_failed'),
-            'unauthorized' => trans('tabula::tabula.errors.unauthorized'),
+            'unauthorized' => UnauthorizedMessageResolver::resolve(
+                $request,
+                $capability !== null ? $this->routedCapabilityActionLabel($capability) : null,
+            ),
             'not_found' => trans('tabula::tabula.errors.not_found'),
             default => trans('tabula::tabula.ai.route.partial_failure'),
         };

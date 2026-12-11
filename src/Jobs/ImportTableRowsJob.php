@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Tabula\Jobs;
 
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Bus\Queueable;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Queue\ShouldQueue;
@@ -18,6 +17,7 @@ use Tabula\Imports\ImportPreviewService;
 use Tabula\Query\TableExecutionContext;
 use Tabula\Query\TableResponseCache;
 use Tabula\Security\PolicyResolver;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\TableBuilder;
 use Throwable;
 
@@ -64,13 +64,13 @@ final class ImportTableRowsJob implements ShouldQueue
             ['table' => $table, 'request' => $request, 'config' => $config] = $this->executionContext->rehydrate();
 
             if (! PolicyResolver::authorizeTable($table, $config, $request)) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'view this table');
             }
 
             $importConfig = TableBuilder::resolve($table, $config, $request)->resolveImportConfig();
 
             if (! $importConfig instanceof ImportConfig || ! PolicyResolver::authorizeImport($importConfig, $table, $config, $request)) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'import data');
             }
 
             $rowsFromFile = $previewService->readRowsPayload($this->importId);

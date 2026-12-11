@@ -4,6 +4,8 @@ import type { CountStrategy, TransportMode } from '@tabula/headless'
 import type { OrderCategory, OrderStatus } from '@/types/orders'
 import type {
     AiAssistantShowcaseTableCells,
+    AnalyticsAndIngestionOrdersTableCells,
+    AuditAndCollaborationOrdersTableCells,
     AutoColumnsOrdersTableCells,
     AutomationAndSchemaOrdersTableCells,
     GovernanceApprovalsTableCells,
@@ -154,6 +156,8 @@ export type DemoPageKey =
     | 'governance'
     | 'automationAndSchema'
     | 'planning'
+    | 'auditAndCollaboration'
+    | 'analyticsAndIngestion'
 
 export type UnpaginatedTabKey = 'orders' | 'stress'
 export type UnpaginatedSliceSize = 500 | 1000 | 2500 | 5000
@@ -578,6 +582,117 @@ export interface DemoAiTokenUsageSummary {
     warning_threshold_percent: number | null
 }
 
+export interface DemoAiObservabilitySummary {
+    telemetry_enabled: boolean
+    feedback_enabled: boolean
+    model_tiers: Record<string, string>
+    eval_command: string
+    eval_dataset_path: string
+    eval_cases_count: number
+}
+
+export interface DemoChangeHistoryFieldDiff {
+    field: string
+    column_label: string | null
+    redacted: boolean
+    redacted_label: string | null
+    old_value: unknown
+    new_value: unknown
+}
+
+export interface DemoChangeHistorySummaryItem {
+    id: string
+    subject_id: string
+    event: string
+    actor_label: string
+    changed_fields: string[]
+    changes: DemoChangeHistoryFieldDiff[]
+    reason: string | null
+    occurred_at: string | null
+}
+
+export interface DemoFrozenSnapshotSignOffItem {
+    id: string
+    signer_name: string
+    sign_off_role: string | null
+    attestation_note: string | null
+    signed_at: string | null
+}
+
+export interface DemoFrozenSnapshotSummaryItem {
+    id: string
+    period_label: string
+    description: string | null
+    status: string
+    frozen_at: string | null
+    row_count: number
+    blob_size_bytes: number
+    compression: string
+    masked_mode: string
+    signing_key_id: string | null
+    signature_fingerprint: string | null
+    created_by_name: string | null
+    required_sign_offs: number
+    sign_offs: DemoFrozenSnapshotSignOffItem[]
+    signed_off_at: string | null
+    is_permanently_locked: boolean
+}
+
+export interface DemoPiiRevealAuditItem {
+    id: string
+    event_type: string
+    outcome: string
+    column_key: string
+    column_label: string | null
+    actor_id: string
+    actor_identifier: string | null
+    reason_code: string | null
+    reason_note: string | null
+    ttl_seconds: number
+    granted_at: string | null
+    expires_at: string | null
+    created_at: string | null
+}
+
+export interface DemoAuditCollaborationTelemetry {
+    change_history_count: number
+    recent_change_history: DemoChangeHistorySummaryItem[]
+    frozen_snapshots: DemoFrozenSnapshotSummaryItem[]
+    pii_reveal_audits: DemoPiiRevealAuditItem[]
+    comments_total: number
+    comments_unresolved: number
+    comment_mentions_count: number
+}
+
+export interface DemoImportProfileSummaryItem {
+    id: string
+    name: string
+    description: string | null
+    visibility: string
+    match_mode: string
+    is_default: boolean
+    created_at: string | null
+}
+
+export interface DemoIngestionPipelineInfo {
+    pipeline_key: string
+    driver: string
+    disk: string
+    inbox: string
+    processed: string
+    failed: string
+    patterns: string[]
+    profile_id: string | null
+    command: string
+}
+
+export interface DemoAnalyticsAndIngestionSummary {
+    seeded_documents_orders_count: number
+    seeded_documents_files_count: number
+    mapping_profiles: DemoImportProfileSummaryItem[]
+    ingestion_pipeline: DemoIngestionPipelineInfo
+}
+
 export interface GovernancePageProps {
     governanceOrdersTable: TableInitialPayload<TabulaCellRecord<GovernanceOrdersTableCells>>
     governanceApprovalsTable: TableInitialPayload<TabulaCellRecord<GovernanceApprovalsTableCells>>
@@ -595,6 +710,18 @@ export interface AutomationAndSchemaPageProps {
 export interface PlanningPageProps {
     planningWbsTable: TableInitialPayload<TabulaCellRecord<PlanningWbsTableCells>>
     transport?: TableTransport<TableRow<TabulaCellRecord<PlanningWbsTableCells>>> | undefined
+}
+
+export interface AuditAndCollaborationPageProps {
+    auditCollaborationTable: TableInitialPayload<TabulaCellRecord<AuditAndCollaborationOrdersTableCells>>
+    auditCollaborationTelemetry: DemoAuditCollaborationTelemetry
+    transport?: TableTransport<TableRow<TabulaCellRecord<AuditAndCollaborationOrdersTableCells>>> | undefined
+}
+
+export interface AnalyticsAndIngestionPageProps {
+    analyticsIngestionTable: TableInitialPayload<TabulaCellRecord<AnalyticsAndIngestionOrdersTableCells>>
+    analyticsSummary: DemoAnalyticsAndIngestionSummary
+    transport?: TableTransport<TableRow<TabulaCellRecord<AnalyticsAndIngestionOrdersTableCells>>> | undefined
 }
 
 export interface DemoEnterprisePageProps {
@@ -626,6 +753,7 @@ export interface DemoRelationshipsPageProps {
 export interface DemoAiAssistantPageProps {
     aiAssistantTable: TableInitialPayload<TabulaCellRecord<AiAssistantShowcaseTableCells>>
     aiTokenUsageSummary?: DemoAiTokenUsageSummary | undefined
+    aiObservabilitySummary?: DemoAiObservabilitySummary | undefined
     transport?: TableTransport<TableRow<TabulaCellRecord<AiAssistantShowcaseTableCells>>> | undefined
 }
 
@@ -855,6 +983,24 @@ export const DEFAULT_DEMO_NAV: DemoNavItem[] = [
         href: '/demo/planning',
         milestone: 'PLAN',
         description: 'Hierarchical TreeGrid Rollups & Interactive Resource Gantt Planning',
+        status: 'live',
+        active: false,
+    },
+    {
+        key: 'audit-and-collaboration',
+        label: 'Audit & Collaboration',
+        href: '/demo/audit-and-collaboration',
+        milestone: 'AUDIT',
+        description: 'Change History, Frozen Snapshots, Break-Glass PII, Comments & Record Merge',
+        status: 'live',
+        active: false,
+    },
+    {
+        key: 'analytics-and-ingestion',
+        label: 'Analytics & Ingestion',
+        href: '/demo/analytics-and-ingestion',
+        milestone: 'DATA',
+        description: 'Inline Attachments, Period Comparison Overlay & Saved Import Pipelines',
         status: 'live',
         active: false,
     },

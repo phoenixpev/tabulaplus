@@ -29,6 +29,7 @@ use Tabula\Imports\Transforms\ImportTransformValidator;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Support\ContainerConfig;
 use Tabula\TableConfig;
 use Throwable;
@@ -371,7 +372,7 @@ final class ImportPreviewService
         $actorId = $this->actorResolver->resolve($request);
 
         if (($metadata['owner_id'] ?? null) !== $actorId) {
-            throw new AccessDeniedHttpException(trans('tabula::tabula.errors.unauthorized'));
+            throw new AccessDeniedHttpException(UnauthorizedMessageResolver::resolve($request, 'import data'));
         }
 
         $currentStatus = $metadata['status'] ?? null;
@@ -2104,6 +2105,7 @@ final class ImportPreviewService
                 columnDefaults: $requestedColumnDefaults,
                 sheetMappings: $requestedSheetMappings,
                 matchMode: $requestedMatchMode,
+                request: $request,
             );
         }
 

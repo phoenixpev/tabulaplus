@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Tabula\Http\Controllers;
 
 use Carbon\CarbonImmutable;
-use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Database\Eloquent\Model;
@@ -38,6 +37,7 @@ use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
+use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Support\ContainerConfig;
 use Tabula\TableConfig;
 use Throwable;
@@ -132,7 +132,7 @@ final class TableFrozenSnapshotController
         [$config, $frozenConfig] = $this->resolveEnabledConfig($table);
 
         if (! PolicyResolver::authorizeViewFrozenSnapshot($frozenConfig, $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'view frozen snapshots');
         }
 
         $validated = $request->validate([
@@ -195,7 +195,7 @@ final class TableFrozenSnapshotController
         [$config, $frozenConfig] = $this->resolveEnabledConfig($table);
 
         if (! PolicyResolver::authorizeCreateFrozenSnapshot($frozenConfig, $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'create frozen snapshots');
         }
 
         $validated = $request->validate([
@@ -250,13 +250,13 @@ final class TableFrozenSnapshotController
         [$config, $frozenConfig] = $this->resolveEnabledConfig($table);
 
         if (! PolicyResolver::authorizeViewFrozenSnapshot($frozenConfig, $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'view frozen snapshots');
         }
 
         $record = $this->findScopedSnapshot($table, $frozenConfig, $request);
 
         if (! PolicyResolver::authorizeViewFrozenSnapshot($frozenConfig, $table, $config, $request, $record)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'view frozen snapshots');
         }
 
         $validated = $request->validate([
@@ -310,13 +310,13 @@ final class TableFrozenSnapshotController
         [$config, $frozenConfig] = $this->resolveEnabledConfig($table);
 
         if (! PolicyResolver::authorizeViewFrozenSnapshot($frozenConfig, $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'view frozen snapshots');
         }
 
         $record = $this->findScopedSnapshot($table, $frozenConfig, $request);
 
         if (! PolicyResolver::authorizeViewFrozenSnapshot($frozenConfig, $table, $config, $request, $record)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'view frozen snapshots');
         }
 
         $summary = null;
@@ -355,13 +355,13 @@ final class TableFrozenSnapshotController
         [$config, $frozenConfig] = $this->resolveEnabledConfig($table);
 
         if (! PolicyResolver::authorizeSignOffFrozenSnapshot($frozenConfig, $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'sign off frozen snapshots');
         }
 
         $record = $this->findScopedSnapshot($table, $frozenConfig, $request);
 
         if (! PolicyResolver::authorizeSignOffFrozenSnapshot($frozenConfig, $table, $config, $request, $record)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'sign off frozen snapshots');
         }
 
         if (! $record->status->isSignable()) {
@@ -434,7 +434,7 @@ final class TableFrozenSnapshotController
             }
 
             if (! PolicyResolver::authorizeSignOffFrozenSnapshot($frozenConfig, $table, $config, $request, $lockedRecord)) {
-                throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+                throw UnauthorizedMessageResolver::exception($request, 'sign off frozen snapshots');
             }
 
             if (! $lockedRecord->status->isSignable()) {
@@ -567,13 +567,13 @@ final class TableFrozenSnapshotController
         }
 
         if (! PolicyResolver::authorizeViewFrozenSnapshot($frozenConfig, $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'view frozen snapshots');
         }
 
         $record = $this->findScopedSnapshot($table, $frozenConfig, $request);
 
         if (! PolicyResolver::authorizeViewFrozenSnapshot($frozenConfig, $table, $config, $request, $record)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'view frozen snapshots');
         }
 
         $validated = $request->validate([
@@ -602,13 +602,13 @@ final class TableFrozenSnapshotController
         }
 
         if (! PolicyResolver::authorizeViewFrozenSnapshot($frozenConfig, $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'view frozen snapshots');
         }
 
         $record = $this->findScopedSnapshot($table, $frozenConfig, $request);
 
         if (! PolicyResolver::authorizeViewFrozenSnapshot($frozenConfig, $table, $config, $request, $record)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'view frozen snapshots');
         }
 
         $validated = $request->validate([
@@ -630,13 +630,13 @@ final class TableFrozenSnapshotController
         [$config, $frozenConfig] = $this->resolveEnabledConfig($table);
 
         if (! PolicyResolver::authorizeDeleteFrozenSnapshot($frozenConfig, $table, $config, $request)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'delete frozen snapshots');
         }
 
         $record = $this->findScopedSnapshot($table, $frozenConfig, $request);
 
         if (! PolicyResolver::authorizeDeleteFrozenSnapshot($frozenConfig, $table, $config, $request, $record)) {
-            throw new AuthorizationException(trans('tabula::tabula.errors.unauthorized'));
+            throw UnauthorizedMessageResolver::exception($request, 'delete frozen snapshots');
         }
 
         $store = $this->manager->store($frozenConfig->getStoreDriver());

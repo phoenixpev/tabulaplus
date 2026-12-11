@@ -94,7 +94,7 @@ final class TableChangeHistoryController
         try {
             $decodedId = $this->decodeRowKey($table, $config, $request, $encodedRowKey);
         } catch (InvalidRowKeyException) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'access this row');
         }
 
         $model = $this->loadScopedRowModel($table, $config, $builder, $decodedId, $request);
@@ -104,7 +104,7 @@ final class TableChangeHistoryController
         }
 
         if (! PolicyResolver::authorizeChangeHistoryView($history, $table, $config, $request, $model)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'view change history');
         }
 
         $validated = Validator::make($request->query(), [
@@ -218,7 +218,7 @@ final class TableChangeHistoryController
         try {
             $decodedId = $this->decodeRowKey($table, $config, $request, $encodedRowKey);
         } catch (InvalidRowKeyException) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'access this row');
         }
 
         $model = $this->loadScopedRowModel($table, $config, $builder, $decodedId, $request);
@@ -228,7 +228,7 @@ final class TableChangeHistoryController
         }
 
         if (! PolicyResolver::authorizeChangeHistoryView($history, $table, $config, $request, $model)) {
-            return $this->unauthorizedResponse();
+            return $this->unauthorizedResponse($request, 'view change history');
         }
 
         $validated = Validator::make($request->query(), [

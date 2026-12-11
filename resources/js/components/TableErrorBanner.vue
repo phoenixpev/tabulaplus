@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { translate } from '../formatters'
+import { resolveHttpErrorMessage, translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type { DataTableUiClasses } from '../types/components'
@@ -25,6 +25,9 @@ const plugin = useTabulaContext()
 const alertIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
 const refreshIcon = computed(() => resolveIcon('refresh', plugin.icons))
 const retryLabel = computed(() => translate(schema, plugin.t, 'actions.refresh'))
+const errorMessage = computed(() =>
+    resolveHttpErrorMessage(error, schema, plugin.t, 'errors.generic'),
+)
 </script>
 
 <template>
@@ -35,7 +38,7 @@ const retryLabel = computed(() => translate(schema, plugin.t, 'actions.refresh')
     >
         <div class="flex items-center gap-2.5">
             <component :is="alertIcon" class="h-4 w-4 shrink-0 text-tabula-danger" />
-            <span class="font-medium">{{ error.message }}</span>
+            <span class="font-medium">{{ errorMessage }}</span>
         </div>
 
         <button

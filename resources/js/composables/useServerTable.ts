@@ -43,6 +43,7 @@ import {
 import {
     computeDateWindowRange,
     formatUtcIsoDate,
+    resolveHttpErrorMessage,
     shiftDateWindowRange,
     toIsoDateString,
     translate,
@@ -516,9 +517,9 @@ export function useServerTable<
             if (firstFieldError) {
                 return firstFieldError
             }
-            return err.message
+            return resolveHttpErrorMessage(err, liveSchema.value, pluginContext.t, 'errors.generic')
         }
-        return err instanceof Error ? err.message : String(err)
+        return resolveHttpErrorMessage(err, liveSchema.value, pluginContext.t, 'errors.generic')
     }
 
     async function preloadFormattingEvaluator(): Promise<void> {
@@ -690,6 +691,7 @@ export function useServerTable<
         endpoints: liveEndpointsRef,
         liveQueryState,
         httpClient,
+        pluginTranslator: pluginContext.t,
         onError: options.onError,
     })
     const isFrozenArchiveMode = frozenSnapshots.isArchiveMode
@@ -1927,7 +1929,12 @@ export function useServerTable<
             if (!silent) {
                 detailErrors.value = {
                     ...detailErrors.value,
-                    [rowKey]: err instanceof Error ? err.message : String(err),
+                    [rowKey]: resolveHttpErrorMessage(
+                        err,
+                        liveSchema.value,
+                        pluginContext.t,
+                        'errors.generic',
+                    ),
                 }
             }
         } finally {
@@ -1998,6 +2005,7 @@ export function useServerTable<
         transport: resolvedTransport,
         connection,
         precognitionEnabled,
+        pluginTranslator: pluginContext.t,
         findExternalRow,
         onExternalPatchRows: notifyExternalRowSources,
         onUndoToken: tableActions.registerUndoToast,
@@ -2076,6 +2084,7 @@ export function useServerTable<
         selectedCount: tableActions.selectedCount,
         visibleColumnKeys: visibleExportColumnKeys,
         transport: resolvedTransport,
+        pluginTranslator: pluginContext.t,
         onError: options.onError,
     })
 
@@ -2084,6 +2093,7 @@ export function useServerTable<
         endpoints,
         transport: resolvedTransport,
         httpClient,
+        pluginTranslator: pluginContext.t,
         onCompleted: async () => {
             await connection.refresh({ forceWriteConnection: true })
         },
@@ -3970,8 +3980,14 @@ export function useServerTable<
             return null
         } catch (err) {
             lastViewMutationError = err
-            viewError.value = err instanceof Error ? err.message : String(err)
-            options.onError?.(err instanceof Error ? err : new Error(viewError.value))
+            const resolvedMessage = resolveHttpErrorMessage(
+                err,
+                liveSchema.value,
+                pluginContext.t,
+                'errors.generic',
+            )
+            viewError.value = resolvedMessage
+            options.onError?.(err instanceof Error ? err : new Error(resolvedMessage))
             return null
         } finally {
             isSavingView.value = false
@@ -4055,8 +4071,14 @@ export function useServerTable<
             return null
         } catch (err) {
             lastViewMutationError = err
-            viewError.value = err instanceof Error ? err.message : String(err)
-            options.onError?.(err instanceof Error ? err : new Error(viewError.value))
+            const resolvedMessage = resolveHttpErrorMessage(
+                err,
+                liveSchema.value,
+                pluginContext.t,
+                'errors.generic',
+            )
+            viewError.value = resolvedMessage
+            options.onError?.(err instanceof Error ? err : new Error(resolvedMessage))
             return null
         } finally {
             isSavingView.value = false
@@ -4110,8 +4132,14 @@ export function useServerTable<
             return true
         } catch (err) {
             lastViewMutationError = err
-            viewError.value = err instanceof Error ? err.message : String(err)
-            options.onError?.(err instanceof Error ? err : new Error(viewError.value))
+            const resolvedMessage = resolveHttpErrorMessage(
+                err,
+                liveSchema.value,
+                pluginContext.t,
+                'errors.generic',
+            )
+            viewError.value = resolvedMessage
+            options.onError?.(err instanceof Error ? err : new Error(resolvedMessage))
             return false
         } finally {
             isSavingView.value = false
@@ -4185,8 +4213,14 @@ export function useServerTable<
             return null
         } catch (err) {
             lastViewMutationError = err
-            viewError.value = err instanceof Error ? err.message : String(err)
-            options.onError?.(err instanceof Error ? err : new Error(viewError.value))
+            const resolvedMessage = resolveHttpErrorMessage(
+                err,
+                liveSchema.value,
+                pluginContext.t,
+                'errors.generic',
+            )
+            viewError.value = resolvedMessage
+            options.onError?.(err instanceof Error ? err : new Error(resolvedMessage))
             return null
         } finally {
             isSavingView.value = false
@@ -4270,7 +4304,12 @@ export function useServerTable<
             const errorObj = err instanceof Error ? err : new Error(String(err))
             lastViewMutationError = err
             if (!isAiBriefSource) {
-                viewError.value = errorObj.message
+                viewError.value = resolveHttpErrorMessage(
+                    err,
+                    liveSchema.value,
+                    pluginContext.t,
+                    'errors.generic',
+                )
             }
             options.onError?.(errorObj)
             return null
@@ -4761,7 +4800,12 @@ export function useServerTable<
             if (!isAbortError(err) && filterOptionControllers.get(filterKey) === controller) {
                 filterOptionsError.value = {
                     ...filterOptionsError.value,
-                    [filterKey]: err instanceof Error ? err.message : String(err),
+                    [filterKey]: resolveHttpErrorMessage(
+                        err,
+                        liveSchema.value,
+                        pluginContext.t,
+                        'errors.generic',
+                    ),
                 }
             }
             return { options: filterOptionsCache.value[filterKey] ? [...filterOptionsCache.value[filterKey]] : [], has_more: false }
@@ -6026,6 +6070,7 @@ export function useServerTable<
             findRowAcrossSources(rowKey) ?? pinnedRowCache.value[rowKey],
         patchRow: (rowKey, nextRow) => connection.patchRow(rowKey, nextRow),
         registerActiveOverlay,
+        pluginTranslator: pluginContext.t,
         onError: options.onError,
     })
 
