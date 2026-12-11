@@ -9,7 +9,7 @@ use App\Models\Order;
 use App\Models\Team;
 use App\Policies\OrderPolicy;
 use App\Tables\ExtensionsShowcaseTable;
-use App\Tables\ViewsAndIoOrdersTable;
+use App\Tables\ImportExportOrdersTable;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Route;
@@ -44,7 +44,7 @@ class AppServiceProvider extends ServiceProvider
 
         $registerScheduledExports = static function (TabulaManager $manager): void {
             $manager->scheduleExport(
-                ScheduledExport::make('daily-orders-ops', ViewsAndIoOrdersTable::class)
+                ScheduledExport::make('daily-orders-ops', ImportExportOrdersTable::class)
                     ->dailyAt('06:00')
                     ->timezone('UTC')
                     ->format('csv')

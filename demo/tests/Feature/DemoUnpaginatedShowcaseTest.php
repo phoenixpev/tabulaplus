@@ -63,21 +63,19 @@ class DemoUnpaginatedShowcaseTest extends TestCase
         try {
             $this->get('/demo/unpaginated')
                 ->assertOk()
-                ->assertInertia(function (Assert $page) use ($shouldExist, &$schema, &$stressSchema): void {
+                ->assertInertia(function (Assert $page) use ($shouldExist, &$schema): void {
                     $page->component('Demo/Unpaginated', shouldExist: $shouldExist)
-                        ->has('demoNav', 23)
-                        ->where('demoNav.16', [
+                        ->has('demoNav', 43)
+                        ->where('demoNav.3', [
                             'key' => 'unpaginated',
-                            'label' => 'All Rows (No Pagination)',
+                            'group' => 'core',
+                            'label' => 'Unpaginated (All Rows)',
                             'href' => '/demo/unpaginated',
-                            'milestone' => 'M12',
-                            'description' => 'PaginationMode::None, Zero LIMIT/OFFSET & Slice Scaling',
-                            'status' => 'live',
+                            'description' => 'PaginationMode::None, zero LIMIT/OFFSET',
                             'active' => true,
                         ])
-                        ->where('demoNav.17.key', 'ai-assistant')
-                        ->where('demoNav.17.active', false)
-                        ->where('activeSlice', 500)
+                        ->where('demoNav.37.key', 'ai-assistant')
+                        ->where('demoNav.37.active', false)
                         ->where('totalOrdersCount', 238)
                         ->where('unpaginatedTable.schema.name', 'unpaginated_orders')
                         ->where('unpaginatedTable.schema.inertia_prop', 'unpaginatedTable')
@@ -129,7 +127,21 @@ class DemoUnpaginatedShowcaseTest extends TestCase
                         ->has('unpaginatedTable.schema.filters', 3)
                         ->has('unpaginatedTable.schema.row_actions', 2)
                         ->has('unpaginatedTable.debug.duration_ms')
-                        ->has('unpaginatedTable.debug.query_count')
+                        ->has('unpaginatedTable.debug.query_count');
+
+                    $schema = $page->toArray()['props']['unpaginatedTable']['schema'];
+                });
+
+            $virtualizedShouldExist = is_file(resource_path('js/Pages/Demo/Scale/Virtualized.vue'));
+            config(['inertia.testing.ensure_pages_exist' => $virtualizedShouldExist]);
+
+            $this->get('/demo/scale/virtualized')
+                ->assertOk()
+                ->assertInertia(function (Assert $page) use ($virtualizedShouldExist, &$stressSchema): void {
+                    $page->component('Demo/Scale/Virtualized', shouldExist: $virtualizedShouldExist)
+                        ->where('demoNav.42.key', 'scale-virtualized')
+                        ->where('demoNav.42.active', true)
+                        ->where('activeSlice', 500)
                         ->missing('unpaginatedStressTable')
                         ->loadDeferredProps(function (Assert $reload) use (&$stressSchema): void {
                             $reload->where('unpaginatedStressTable.schema.name', 'unpaginated_stress_slice')
@@ -170,8 +182,6 @@ class DemoUnpaginatedShowcaseTest extends TestCase
 
                             $stressSchema = $reload->toArray()['props']['unpaginatedStressTable']['schema'];
                         });
-
-                    $schema = $page->toArray()['props']['unpaginatedTable']['schema'];
                 });
         } finally {
             config(['inertia.testing.ensure_pages_exist' => $ensurePagesExist]);
@@ -527,13 +537,14 @@ class DemoUnpaginatedShowcaseTest extends TestCase
         Model::preventLazyLoading(true);
 
         $ensurePagesExist = (bool) config('inertia.testing.ensure_pages_exist', true);
-        $shouldExist = is_file(resource_path('js/Pages/Demo/Unpaginated.vue'));
+        $shouldExist = is_file(resource_path('js/Pages/Demo/Scale/Virtualized.vue'));
         config(['inertia.testing.ensure_pages_exist' => $shouldExist]);
 
         try {
-            $this->get('/demo/unpaginated?slice=2500')
+            $this->get('/demo/scale/virtualized?slice=2500')
                 ->assertOk()
                 ->assertInertia(fn (Assert $page) => $page
+                    ->component('Demo/Scale/Virtualized', shouldExist: $shouldExist)
                     ->where('activeSlice', 2500)
                     ->loadDeferredProps(fn (Assert $reload) => $reload
                         ->where('unpaginatedStressTable.meta.mode', 'none')
@@ -542,9 +553,10 @@ class DemoUnpaginatedShowcaseTest extends TestCase
                     )
                 );
 
-            $this->get('/demo/unpaginated?slice=9999')
+            $this->get('/demo/scale/virtualized?slice=9999')
                 ->assertOk()
                 ->assertInertia(fn (Assert $page) => $page
+                    ->component('Demo/Scale/Virtualized', shouldExist: $shouldExist)
                     ->where('activeSlice', 500)
                     ->loadDeferredProps(fn (Assert $reload) => $reload
                         ->where('unpaginatedStressTable.meta.mode', 'none')

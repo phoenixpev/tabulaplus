@@ -53,33 +53,30 @@ class DemoEnterpriseShowcaseTest extends TestCase
         Cache::forget(PolicyOrdersTable::HOOK_TELEMETRY_CACHE_KEY);
         Model::preventLazyLoading(true);
 
-        $shouldExist = is_file(resource_path('js/Pages/Demo/Enterprise.vue'));
-        $props = [];
+        $securityShouldExist = is_file(resource_path('js/Pages/Demo/Security.vue'));
+        $securityProps = [];
 
-        $this->get('/demo/enterprise')
+        $this->get('/demo/security')
             ->assertOk()
-            ->assertInertia(function (Assert $page) use ($shouldExist, &$props): void {
-                $page->component('Demo/Enterprise', shouldExist: $shouldExist)
-                    ->has('demoNav', 23)
-                    ->where('demoNav.12', [
-                        'key' => 'enterprise',
-                        'label' => 'Enterprise & Policy',
-                        'href' => '/demo/enterprise',
-                        'milestone' => 'M9',
-                        'description' => 'Policies, Guardrails, AutoColumns, Observability & CLI',
-                        'status' => 'live',
+            ->assertInertia(function (Assert $page) use ($securityShouldExist, &$securityProps): void {
+                $page->component('Demo/Security', shouldExist: $securityShouldExist)
+                    ->has('demoNav', 43)
+                    ->where('demoNav.24', [
+                        'key' => 'security',
+                        'group' => 'enterprise-gov',
+                        'label' => 'Policies, Guardrails & Security',
+                        'href' => '/demo/security',
+                        'description' => 'OrderPolicy RBAC, signed row keys, guardrails & idempotency',
                         'active' => true,
                     ])
-                    ->where('demoNav.13.key', 'theming')
-                    ->where('demoNav.13.active', false)
-                    ->where('demoNav.14.key', 'stress-test')
-                    ->where('demoNav.14.active', false)
-                    ->where('demoNav.15.key', 'infinite-scroll')
-                    ->where('demoNav.15.active', false)
-                    ->where('demoNav.16.key', 'unpaginated')
-                    ->where('demoNav.16.active', false)
-                    ->where('demoNav.17.key', 'ai-assistant')
-                    ->where('demoNav.17.active', false)
+                    ->where('demoNav.25.key', 'realtime-and-hooks')
+                    ->where('demoNav.25.active', false)
+                    ->where('demoNav.29.key', 'cli-reference')
+                    ->where('demoNav.29.active', false)
+                    ->where('demoNav.20.key', 'theming')
+                    ->where('demoNav.20.active', false)
+                    ->where('demoNav.39.key', 'stress-test')
+                    ->where('demoNav.39.active', false)
                     ->where('encoderMode', 'encrypted')
                     ->where('guardrailsConfig', [
                         'max_execution_ms' => 5000,
@@ -87,9 +84,11 @@ class DemoEnterpriseShowcaseTest extends TestCase
                         'max_search_terms' => 6,
                         'throttle' => '120,1',
                     ])
-                    ->has('policyMatrix', 4)
-                    ->has('cliCommands', 17)
-                    ->has('generatorExamples', 2)
+                    ->missing('policyMatrix')
+                    ->missing('cliCommands')
+                    ->missing('generatorExamples')
+                    ->missing('autoColumnsTable')
+                    ->missing('recentEvents')
                     ->where('policyTable.schema.name', 'policy_orders')
                     ->where('policyTable.schema.url_param_prefix', 'ent_policy')
                     ->where('policyTable.schema.inertia_prop', 'policyTable')
@@ -98,6 +97,38 @@ class DemoEnterpriseShowcaseTest extends TestCase
                     ->where('policyTable.schema.capabilities.row_selection', true)
                     ->where('policyTable.schema.capabilities.multi_sort', true)
                     ->where('policyTable.schema.capabilities.row_expanding', true)
+                    ->where('hookTelemetry.hooks_executed', [
+                        'beforeQuery',
+                        'afterPaginate',
+                        'authorizeMany',
+                        'transformRow',
+                    ])
+                    ->where('hookTelemetry.last_endpoint', 'inertia')
+                    ->where('hookTelemetry.page_row_count', 10)
+                    ->where('hookTelemetry.updatable_rows_in_page', 0)
+                    ->has('hookTelemetry.request_hooks', 4);
+
+                $securityProps = $page->toArray()['props'];
+            });
+
+        $firstRowMeta = $securityProps['policyTable']['data'][0]['meta']['lifecycle_hooks'] ?? null;
+        $this->assertIsArray($firstRowMeta);
+        $this->assertTrue($firstRowMeta['beforeQuery'] ?? false);
+        $this->assertTrue($firstRowMeta['afterPaginate'] ?? false);
+        $this->assertTrue($firstRowMeta['authorizeMany'] ?? false);
+        $this->assertTrue($firstRowMeta['transformRow'] ?? false);
+        $this->assertSame('encrypted', $firstRowMeta['encoder_mode'] ?? null);
+
+        $realtimeShouldExist = is_file(resource_path('js/Pages/Demo/RealtimeAndHooks.vue'));
+        $realtimeProps = [];
+
+        $this->get('/demo/realtime-and-hooks')
+            ->assertOk()
+            ->assertInertia(function (Assert $page) use ($realtimeShouldExist, &$realtimeProps): void {
+                $page->component('Demo/RealtimeAndHooks', shouldExist: $realtimeShouldExist)
+                    ->has('demoNav', 43)
+                    ->where('demoNav.25.key', 'realtime-and-hooks')
+                    ->where('demoNav.25.active', true)
                     ->where('autoColumnsTable.schema.name', 'auto_columns_orders')
                     ->where('autoColumnsTable.schema.url_param_prefix', 'ent_auto')
                     ->where('autoColumnsTable.schema.inertia_prop', 'autoColumnsTable')
@@ -110,21 +141,12 @@ class DemoEnterpriseShowcaseTest extends TestCase
                     ->where('autoColumnsTable.endpoints.export', null)
                     ->where('autoColumnsTable.endpoints.import', null)
                     ->where('autoColumnsTable.endpoints.import_template', null)
-                    ->where('hookTelemetry.hooks_executed', [
-                        'beforeQuery',
-                        'afterPaginate',
-                        'authorizeMany',
-                        'transformRow',
-                    ])
-                    ->where('hookTelemetry.last_endpoint', 'inertia')
-                    ->where('hookTelemetry.page_row_count', 10)
-                    ->where('hookTelemetry.updatable_rows_in_page', 0)
                     ->has('hookTelemetry.request_hooks', 4);
 
-                $props = $page->toArray()['props'];
+                $realtimeProps = $page->toArray()['props'];
             });
 
-        $autoCols = array_column($props['autoColumnsTable']['schema']['columns'], 'key');
+        $autoCols = array_column($realtimeProps['autoColumnsTable']['schema']['columns'], 'key');
         $this->assertCount(12, $autoCols);
         $this->assertEqualsCanonicalizing([
             'order_number',
@@ -141,19 +163,27 @@ class DemoEnterpriseShowcaseTest extends TestCase
             'created_at',
         ], $autoCols);
 
-        $firstRowMeta = $props['policyTable']['data'][0]['meta']['lifecycle_hooks'] ?? null;
-        $this->assertIsArray($firstRowMeta);
-        $this->assertTrue($firstRowMeta['beforeQuery'] ?? false);
-        $this->assertTrue($firstRowMeta['afterPaginate'] ?? false);
-        $this->assertTrue($firstRowMeta['authorizeMany'] ?? false);
-        $this->assertTrue($firstRowMeta['transformRow'] ?? false);
-        $this->assertSame('encrypted', $firstRowMeta['encoder_mode'] ?? null);
-
-        $eventTables = array_column($props['recentEvents'], 'table_name');
+        $eventTables = array_column($realtimeProps['recentEvents'], 'table_name');
         $this->assertContains('policy_orders', $eventTables);
         $this->assertContains('auto_columns_orders', $eventTables);
 
-        $commandNames = array_column($props['cliCommands'], 'command');
+        $cliShouldExist = is_file(resource_path('js/Pages/Demo/CliReference.vue'));
+        $cliProps = [];
+
+        $this->get('/demo/cli-reference')
+            ->assertOk()
+            ->assertInertia(function (Assert $page) use ($cliShouldExist, &$cliProps): void {
+                $page->component('Demo/CliReference', shouldExist: $cliShouldExist)
+                    ->has('demoNav', 43)
+                    ->where('demoNav.29.key', 'cli-reference')
+                    ->where('demoNav.29.active', true)
+                    ->has('cliCommands', 17)
+                    ->has('generatorExamples', 2);
+
+                $cliProps = $page->toArray()['props'];
+            });
+
+        $commandNames = array_column($cliProps['cliCommands'], 'command');
         $this->assertCount(17, $commandNames);
         $this->assertContains('tabula:doctor', $commandNames);
         $this->assertContains('tabula:types', $commandNames);
@@ -211,7 +241,7 @@ class DemoEnterpriseShowcaseTest extends TestCase
         $this->table(OrdersTable::class)->get()->assertOk();
 
         // 1. Guest: read-only + row details allowed; exports, imports, actions, and ToggleCell forbidden
-        $guestData = $this->getJson('/demo/enterprise/data')->assertOk();
+        $guestData = $this->getJson('/demo/security/data')->assertOk();
         $this->assertSame([], $guestData->json('schema.header_actions'));
         $this->assertSame([], $guestData->json('schema.row_actions'));
         $this->assertSame([], $guestData->json('schema.bulk_actions'));
@@ -220,21 +250,21 @@ class DemoEnterpriseShowcaseTest extends TestCase
         $this->assertArrayNotHasKey('is_priority', $guestData->json('data.0._interactions') ?? []);
 
         $guestRowKey = (string) $guestData->json('data.0._key');
-        $this->getJson('/demo/enterprise/row/'.urlencode($guestRowKey).'/details')->assertOk();
+        $this->getJson('/demo/security/row/'.urlencode($guestRowKey).'/details')->assertOk();
 
-        $this->postJson('/demo/enterprise/export', ['format' => 'csv', 'scope' => 'filtered'])
+        $this->postJson('/demo/security/export', ['format' => 'csv', 'scope' => 'filtered'])
             ->assertForbidden()
             ->assertJsonPath('message', 'Sign in required: guests do not have permission to export data.');
-        $this->getJson('/demo/enterprise/import/template')
+        $this->getJson('/demo/security/import/template')
             ->assertForbidden()
             ->assertJsonPath('message', 'Sign in required: guests do not have permission to download import templates.');
-        $this->postJson('/demo/enterprise/action', ['scope' => 'table', 'action' => 'create', 'input' => []])
+        $this->postJson('/demo/security/action', ['scope' => 'table', 'action' => 'create', 'input' => []])
             ->assertForbidden()
             ->assertJsonPath('message', 'Sign in required: guests do not have permission to execute this action.');
-        $this->postJson('/demo/enterprise/action', ['scope' => 'row', 'action' => 'edit', 'row_key' => $guestRowKey, 'input' => []])
+        $this->postJson('/demo/security/action', ['scope' => 'row', 'action' => 'edit', 'row_key' => $guestRowKey, 'input' => []])
             ->assertForbidden()
             ->assertJsonPath('message', 'Sign in required: guests do not have permission to execute this action.');
-        $this->postJson('/demo/enterprise/set', [
+        $this->postJson('/demo/security/set', [
             'operation' => 'component_interaction',
             'row_key' => $guestRowKey,
             'column' => 'is_priority',
@@ -245,21 +275,21 @@ class DemoEnterpriseShowcaseTest extends TestCase
 
         // 2. Viewer: can export, cannot import or mutate
         $this->actingAs($viewer);
-        $viewerData = $this->getJson('/demo/enterprise/data')->assertOk();
+        $viewerData = $this->getJson('/demo/security/data')->assertOk();
         $this->assertTrue($viewerData->json('schema.capabilities.exports'));
         $this->assertFalse($viewerData->json('schema.capabilities.imports'));
         $this->assertSame([], $viewerData->json('schema.header_actions'));
         $this->assertSame([], $viewerData->json('schema.row_actions'));
         $this->assertArrayNotHasKey('is_priority', $viewerData->json('data.0._interactions') ?? []);
 
-        $this->post('/demo/enterprise/export', ['format' => 'csv', 'scope' => 'filtered'])->assertOk();
-        $this->getJson('/demo/enterprise/import/template')
+        $this->post('/demo/security/export', ['format' => 'csv', 'scope' => 'filtered'])->assertOk();
+        $this->getJson('/demo/security/import/template')
             ->assertForbidden()
             ->assertJsonPath('message', 'You do not have permission to download import templates.');
-        $this->postJson('/demo/enterprise/action', ['scope' => 'table', 'action' => 'create', 'input' => []])
+        $this->postJson('/demo/security/action', ['scope' => 'table', 'action' => 'create', 'input' => []])
             ->assertForbidden()
             ->assertJsonPath('message', 'You do not have permission to execute this action.');
-        $this->postJson('/demo/enterprise/set', [
+        $this->postJson('/demo/security/set', [
             'operation' => 'component_interaction',
             'row_key' => (string) $viewerData->json('data.0._key'),
             'column' => 'is_priority',
@@ -270,7 +300,7 @@ class DemoEnterpriseShowcaseTest extends TestCase
 
         // 3. Manager: can create, update, ToggleCell, delete, restore, export, import; CANNOT forceDelete
         $this->actingAs($manager);
-        $managerData = $this->getJson('/demo/enterprise/data')->assertOk();
+        $managerData = $this->getJson('/demo/security/data')->assertOk();
         $this->assertTrue($managerData->json('schema.capabilities.exports'));
         $this->assertTrue($managerData->json('schema.capabilities.imports'));
 
@@ -287,7 +317,7 @@ class DemoEnterpriseShowcaseTest extends TestCase
         $firstOrder = Order::query()->where('order_number', $firstOrderNumber)->firstOrFail();
         $targetVip = ($firstOrder->metadata['priority_tier'] ?? 'standard') !== 'vip';
 
-        $this->postJson('/demo/enterprise/set', [
+        $this->postJson('/demo/security/set', [
             'operation' => 'component_interaction',
             'row_key' => (string) $managerData->json('data.0._key'),
             'column' => 'is_priority',
@@ -296,7 +326,7 @@ class DemoEnterpriseShowcaseTest extends TestCase
         ])->assertOk();
         $this->assertSame($targetVip ? 'vip' : 'standard', $firstOrder->fresh()?->metadata['priority_tier'] ?? null);
 
-        $this->postJson('/demo/enterprise/action', [
+        $this->postJson('/demo/security/action', [
             'scope' => 'table',
             'action' => 'create',
             'input' => [
@@ -336,13 +366,13 @@ class DemoEnterpriseShowcaseTest extends TestCase
         $this->assertFalse($createdOrder->fresh()?->trashed() ?? true);
 
         // Manager import commit works via OrderPolicy::import
-        $this->get('/demo/enterprise/import/template')->assertOk();
+        $this->get('/demo/security/import/template')->assertOk();
         $csvUpload = UploadedFile::fake()->createWithContent('policy-import.csv', implode("\n", [
             'order_number,customer_name,customer_email,category,status,items_count,amount_cents,currency',
             'ORD-ENT-IMP-1,Policy Import Co,import@tabula.test,software,pending,3,64000,USD',
         ]));
-        $preview = $this->postJson('/demo/enterprise/import/preview', ['file' => $csvUpload])->assertOk();
-        $this->postJson('/demo/enterprise/import', [
+        $preview = $this->postJson('/demo/security/import/preview', ['file' => $csvUpload])->assertOk();
+        $this->postJson('/demo/security/import', [
             'import_token' => (string) $preview->json('import_token'),
             'mapping' => (array) $preview->json('detected_mapping'),
             'skip_invalid_rows' => false,
@@ -350,7 +380,7 @@ class DemoEnterpriseShowcaseTest extends TestCase
 
         // 4. Admin: has force_delete + full updatable count in hook telemetry
         $this->actingAs($admin);
-        $adminData = $this->getJson('/demo/enterprise/data')->assertOk();
+        $adminData = $this->getJson('/demo/security/data')->assertOk();
         $adminRowActions = array_column($adminData->json('schema.row_actions'), 'key');
         $this->assertContains('force_delete', $adminRowActions);
         $this->assertSame(10, PolicyOrdersTable::hookTelemetry()['updatable_rows_in_page']);
@@ -364,18 +394,19 @@ class DemoEnterpriseShowcaseTest extends TestCase
     {
         $this->seed(DemoShowcaseSeeder::class);
 
-        $encryptedRes = $this->getJson('/demo/enterprise/data')->assertOk();
+        $encryptedRes = $this->getJson('/demo/security/data')->assertOk();
         $encryptedKey = (string) $encryptedRes->json('data.0._key');
         $this->assertStringStartsWith('tb1_', $encryptedKey);
         $this->assertSame('encrypted', $encryptedRes->json('data.0.meta.lifecycle_hooks.encoder_mode'));
 
-        $this->get('/demo/enterprise?encoder=plain')
+        $this->get('/demo/security?encoder=plain')
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Security', shouldExist: is_file(resource_path('js/Pages/Demo/Security.vue')))
                 ->where('encoderMode', 'plain')
             );
 
-        $plainRes = $this->getJson('/demo/enterprise/data?encoder=plain')->assertOk();
+        $plainRes = $this->getJson('/demo/security/data?encoder=plain')->assertOk();
         $plainKey = (string) $plainRes->json('data.0._key');
         $orderNumber = (string) $plainRes->json('data.0.cells.order_number');
         $order = Order::query()->where('order_number', $orderNumber)->firstOrFail();
@@ -388,7 +419,7 @@ class DemoEnterpriseShowcaseTest extends TestCase
         $manager = User::query()->where('role', UserRole::Manager)->firstOrFail();
         $this->actingAs($manager);
 
-        $this->postJson('/demo/enterprise/action?encoder=plain', [
+        $this->postJson('/demo/security/action?encoder=plain', [
             'scope' => 'row',
             'action' => 'edit',
             'row_key' => $plainKey,
@@ -403,7 +434,7 @@ class DemoEnterpriseShowcaseTest extends TestCase
         $this->assertSame('Plain Encoder Updated', $order->fresh()?->customer_name);
 
         // Next request without ?encoder=plain defaults back to encrypted (no session stickiness)
-        $afterRes = $this->getJson('/demo/enterprise/data')->assertOk();
+        $afterRes = $this->getJson('/demo/security/data')->assertOk();
         $this->assertStringStartsWith('tb1_', (string) $afterRes->json('data.0._key'));
     }
 
@@ -411,11 +442,11 @@ class DemoEnterpriseShowcaseTest extends TestCase
     {
         $this->seed(DemoShowcaseSeeder::class);
 
-        $this->getJson('/demo/enterprise/data?'.http_build_query([
+        $this->getJson('/demo/security/data?'.http_build_query([
             'ent_policy' => ['search' => 'one two three four five six'],
         ]))->assertOk();
 
-        $this->getJson('/demo/enterprise/data?'.http_build_query([
+        $this->getJson('/demo/security/data?'.http_build_query([
             'ent_policy' => ['search' => 'one two three four five six seven'],
         ]))
             ->assertUnprocessable()
@@ -426,7 +457,7 @@ class DemoEnterpriseShowcaseTest extends TestCase
             $tooManyFilters["extra_{$i}"] = 'val';
         }
 
-        $this->getJson('/demo/enterprise/data?'.http_build_query([
+        $this->getJson('/demo/security/data?'.http_build_query([
             'ent_policy' => ['filters' => $tooManyFilters],
         ]))
             ->assertUnprocessable()
@@ -506,7 +537,7 @@ class DemoEnterpriseShowcaseTest extends TestCase
 
         $first = $this->withCredentials()
             ->withCookie($sessionCookieName, $sessionId)
-            ->postJson('/demo/enterprise/idempotency-test', $payload, [
+            ->postJson('/demo/security/idempotency-test', $payload, [
                 'Idempotency-Key' => 'ent-test-key-1',
             ])
             ->assertOk();
@@ -518,7 +549,7 @@ class DemoEnterpriseShowcaseTest extends TestCase
 
         $second = $this->withCredentials()
             ->withCookie($sessionCookieName, $sessionId)
-            ->postJson('/demo/enterprise/idempotency-test', $payload, [
+            ->postJson('/demo/security/idempotency-test', $payload, [
                 'Idempotency-Key' => 'ent-test-key-1',
             ])
             ->assertOk();
@@ -527,9 +558,27 @@ class DemoEnterpriseShowcaseTest extends TestCase
         $this->assertSame($first->json('execution_id'), $second->json('execution_id'));
         $this->assertSame($first->json('payload_digest'), $second->json('payload_digest'));
 
+        // Legacy helper route alias also persists & replays identically
+        $legacyFirst = $this->withCredentials()
+            ->withCookie($sessionCookieName, $sessionId)
+            ->postJson('/demo/enterprise/idempotency-test', $payload, [
+                'Idempotency-Key' => 'ent-test-key-legacy',
+            ])
+            ->assertOk();
+        $this->assertNull($legacyFirst->headers->get('Idempotent-Replayed'));
+
+        $legacyReplay = $this->withCredentials()
+            ->withCookie($sessionCookieName, $sessionId)
+            ->postJson('/demo/enterprise/idempotency-test', $payload, [
+                'Idempotency-Key' => 'ent-test-key-legacy',
+            ])
+            ->assertOk();
+        $this->assertSame('true', $legacyReplay->headers->get('Idempotent-Replayed'));
+        $this->assertSame($legacyFirst->json('execution_id'), $legacyReplay->json('execution_id'));
+
         $this->withCredentials()
             ->withCookie($sessionCookieName, $sessionId)
-            ->postJson('/demo/enterprise/idempotency-test', ['reference' => 'ENT-99', 'note' => 'changed'], [
+            ->postJson('/demo/security/idempotency-test', ['reference' => 'ENT-99', 'note' => 'changed'], [
                 'Idempotency-Key' => 'ent-test-key-1',
             ])
             ->assertUnprocessable()
@@ -540,7 +589,7 @@ class DemoEnterpriseShowcaseTest extends TestCase
         $manager = User::query()->where('email', 'manager@tabula.test')->firstOrFail();
         $this->actingAs($manager);
 
-        $managerFirst = $this->postJson('/demo/enterprise/idempotency-test', $payload, [
+        $managerFirst = $this->postJson('/demo/security/idempotency-test', $payload, [
             'Idempotency-Key' => 'ent-test-key-1',
         ])->assertOk();
 
@@ -548,7 +597,7 @@ class DemoEnterpriseShowcaseTest extends TestCase
         $managerFirst->assertJsonPath('actor_role', 'manager');
         $this->assertNotSame($first->json('execution_id'), $managerFirst->json('execution_id'));
 
-        $managerReplay = $this->postJson('/demo/enterprise/idempotency-test', $payload, [
+        $managerReplay = $this->postJson('/demo/security/idempotency-test', $payload, [
             'Idempotency-Key' => 'ent-test-key-1',
         ])->assertOk();
 
@@ -564,12 +613,12 @@ class DemoEnterpriseShowcaseTest extends TestCase
         $manager = User::query()->where('email', 'manager@tabula.test')->firstOrFail();
         $this->actingAs($manager);
 
-        $dataRes = $this->getJson('/demo/enterprise/data')->assertOk();
+        $dataRes = $this->getJson('/demo/security/data')->assertOk();
         $rowKey = (string) $dataRes->json('data.0._key');
         $orderNumber = (string) $dataRes->json('data.0.cells.order_number');
         $order = Order::query()->where('order_number', $orderNumber)->firstOrFail();
 
-        $this->postJson('/demo/enterprise/set', [
+        $this->postJson('/demo/security/set', [
             'operation' => 'component_interaction',
             'row_key' => $rowKey,
             'column' => 'is_priority',
@@ -586,7 +635,7 @@ class DemoEnterpriseShowcaseTest extends TestCase
             ])
             ->assertActionSucceeded();
 
-        $feed = $this->getJson('/demo/enterprise/observability')->assertOk();
+        $feed = $this->getJson('/demo/realtime-and-hooks/observability')->assertOk();
         $events = $feed->json('events');
         $this->assertIsArray($events);
 
@@ -595,13 +644,14 @@ class DemoEnterpriseShowcaseTest extends TestCase
         $this->assertContains('TableComponentInteracted', $eventTypes);
         $this->assertContains('TableActionExecuted', $eventTypes);
 
-        // Verify bounded cap at 15 most recent events
+        // Verify bounded cap at 15 most recent events (and legacy alias parity)
         for ($i = 0; $i < 18; $i++) {
-            $this->getJson('/demo/enterprise/data')->assertOk();
+            $this->getJson('/demo/security/data')->assertOk();
         }
 
-        $capped = $this->getJson('/demo/enterprise/observability')->assertOk();
+        $capped = $this->getJson('/demo/realtime-and-hooks/observability')->assertOk();
         $this->assertCount(15, $capped->json('events'));
+        $this->getJson('/demo/enterprise/observability')->assertOk()->assertJsonCount(15, 'events');
     }
 
     public function test_observability_feed_redacts_revealed_value_and_sensitive_metadata(): void
@@ -677,16 +727,17 @@ class DemoEnterpriseShowcaseTest extends TestCase
             ],
         ]);
 
-        $enterpriseResponse = $this->get('/demo/enterprise')->assertOk();
-        $enterpriseBody = $enterpriseResponse->getContent();
-        $this->assertIsString($enterpriseBody);
+        $realtimeResponse = $this->get('/demo/realtime-and-hooks')->assertOk();
+        $realtimeBody = $realtimeResponse->getContent();
+        $this->assertIsString($realtimeBody);
 
         foreach ($syntheticSecrets as $secret) {
-            $this->assertStringNotContainsString($secret, $enterpriseBody);
+            $this->assertStringNotContainsString($secret, $realtimeBody);
         }
 
         $recentEvents = [];
-        $enterpriseResponse->assertInertia(function (Assert $page) use (&$recentEvents): void {
+        $realtimeResponse->assertInertia(function (Assert $page) use (&$recentEvents): void {
+            $page->component('Demo/RealtimeAndHooks', shouldExist: is_file(resource_path('js/Pages/Demo/RealtimeAndHooks.vue')));
             $recentEvents = $page->toArray()['props']['recentEvents'];
         });
 
@@ -710,7 +761,7 @@ class DemoEnterpriseShowcaseTest extends TestCase
         $this->assertArrayNotHasKey('revealed_value', $toggleEvent['details']['meta']);
         $this->assertSame('[REDACTED]', $toggleEvent['details']['meta']['client_secret']);
 
-        $feedResponse = $this->getJson('/demo/enterprise/observability')->assertOk();
+        $feedResponse = $this->getJson('/demo/realtime-and-hooks/observability')->assertOk();
         $feedContent = $feedResponse->getContent();
         $this->assertIsString($feedContent);
 
@@ -743,10 +794,12 @@ class DemoEnterpriseShowcaseTest extends TestCase
         $this->seed(DemoShowcaseSeeder::class);
 
         $props = [];
-        $this->get('/demo/enterprise')
+        $cliShouldExist = is_file(resource_path('js/Pages/Demo/CliReference.vue'));
+        $this->get('/demo/cli-reference')
             ->assertOk()
-            ->assertInertia(function (Assert $page) use (&$props): void {
-                $page->has('cliCommands', 17)
+            ->assertInertia(function (Assert $page) use ($cliShouldExist, &$props): void {
+                $page->component('Demo/CliReference', shouldExist: $cliShouldExist)
+                    ->has('cliCommands', 17)
                     ->has('generatorExamples', 2);
                 $props = $page->toArray()['props'];
             });

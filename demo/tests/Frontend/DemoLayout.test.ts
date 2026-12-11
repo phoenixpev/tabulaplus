@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, nextTick } from 'vue'
 import type { PropType } from 'vue'
 import DemoLayout from '@/Layouts/DemoLayout.vue'
-import { DEFAULT_DEMO_NAV } from '@/types/demo'
+import { DEFAULT_DEMO_NAV, DEMO_NAV_GROUPS } from '@/types/demo'
 import type { DemoNavItem, DemoPersonaRole, DemoSharedPageProps } from '@/types/demo'
 
 interface PersonaPostOptions {
@@ -86,55 +86,92 @@ describe('DemoLayout.vue', () => {
         document.body.innerHTML = ''
     })
 
-    it('renders all 23 showcase routes as live links with Live badges and Orders Directory back link', () => {
-        const wrapper = mountDemoLayout()
+    it('renders all 7 collapsible topical groups with 43 compact 1-line showcase links, brand link /demo/orders, and Orders Directory link /orders', async () => {
+        const wrapper = mountDemoLayout({ attachTo: document.body })
 
         try {
             const nav = wrapper.get('nav[aria-label="Showcase navigation"]')
+            for (const group of DEMO_NAV_GROUPS) {
+                const toggle = nav.get(`[data-testid="demo-nav-group-toggle-${group.key}"]`)
+                expect(toggle.text()).toContain(group.label)
+                expect(nav.find(`[data-testid="demo-nav-group-${group.key}"]`).exists()).toBe(true)
+            }
+
             const items = nav.findAll('li')
-            expect(items).toHaveLength(23)
+            expect(items).toHaveLength(43)
 
             for (const expected of DEFAULT_DEMO_NAV) {
-                expect(expected.status).toBe('live')
                 expect(nav.text()).toContain(expected.label)
-                expect(nav.text()).toContain(expected.milestone)
-                expect(nav.text()).toContain(expected.description)
             }
 
             const liveLinks = nav.findAll('a')
-            expect(liveLinks).toHaveLength(23)
+            expect(liveLinks).toHaveLength(43)
             const hrefs = liveLinks.map((link) => link.attributes('href'))
             expect(hrefs).toEqual(DEFAULT_DEMO_NAV.map((item) => item.href))
             expect(hrefs).toContain('/demo/paginated-pages')
             expect(hrefs).toContain('/demo/extending')
             expect(hrefs).toContain('/demo/relationships')
-            expect(hrefs).toContain('/demo/enterprise')
+            expect(hrefs).toContain('/demo/security')
+            expect(hrefs).toContain('/demo/saved-views')
+            expect(hrefs).toContain('/demo/details')
+            expect(hrefs).toContain('/demo/querying')
+            expect(hrefs).toContain('/demo/inline-editing')
+            expect(hrefs).toContain('/demo/bulk-workflows')
+            expect(hrefs).toContain('/demo/batch-editing')
+            expect(hrefs).toContain('/demo/import-export')
             expect(hrefs).toContain('/demo/theming')
-            expect(hrefs).toContain('/demo/stress-test')
-            expect(hrefs).toContain('/demo/infinite-scroll')
-            expect(hrefs).toContain('/demo/unpaginated')
-            expect(hrefs).toContain('/demo/ai-assistant')
+            expect(hrefs).toContain('/demo/plugin-customization')
+            expect(hrefs).toContain('/demo/ejecting')
+            expect(hrefs).toContain('/demo/realtime-and-hooks')
+            expect(hrefs).toContain('/demo/extensions')
+            expect(hrefs).toContain('/demo/public-embed')
+            expect(hrefs).toContain('/demo/scheduled-exports')
+            expect(hrefs).toContain('/demo/cli-reference')
             expect(hrefs).toContain('/demo/governance')
-            expect(hrefs).toContain('/demo/automation-and-schema')
-            expect(hrefs).toContain('/demo/planning')
-            expect(hrefs).toContain('/demo/audit-and-collaboration')
-            expect(hrefs).toContain('/demo/analytics-and-ingestion')
+            expect(hrefs).toContain('/demo/approvals')
+            expect(hrefs).toContain('/demo/audit')
+            expect(hrefs).toContain('/demo/collaboration')
+            expect(hrefs).toContain('/demo/automation')
+            expect(hrefs).toContain('/demo/dynamic-schema')
+            expect(hrefs).toContain('/demo/analytics')
+            expect(hrefs).toContain('/demo/ai-assistant')
+            expect(hrefs).toContain('/demo/ai-observability')
+            expect(hrefs).toContain('/demo/stress-test')
+            expect(hrefs).toContain('/demo/scale/wide-matrix')
+            expect(hrefs).toContain('/demo/scale/chaos-lab')
+            expect(hrefs).toContain('/demo/scale/virtualized')
+
             for (const link of liveLinks) {
-                expect(link.text()).toContain('Live')
+                expect(link.text()).not.toContain('Live')
                 expect(link.text()).not.toContain('Upcoming')
             }
 
+            // Clicking a group toggle expands and collapses its <ul v-show> list
+            const scaleToggle = nav.get('[data-testid="demo-nav-group-toggle-scale"]')
+            const scaleList = nav.get('[data-testid="demo-nav-group-scale"]')
+            expect(scaleToggle.attributes('aria-expanded')).toBe('false')
+            expect(scaleList.isVisible()).toBe(false)
+            await scaleToggle.trigger('click')
+            expect(scaleToggle.attributes('aria-expanded')).toBe('true')
+            expect(scaleList.isVisible()).toBe(true)
+
             expect(nav.findAll('[aria-disabled="true"]')).toHaveLength(0)
 
-            const backLink = wrapper.findAll('a[href="/"]').find((el) => el.text().includes('Orders Directory'))
+            const brandLink = wrapper.find('a[href="/demo/orders"]')
+            expect(brandLink.exists()).toBe(true)
+
+            const backLink = wrapper
+                .findAll('a[href="/orders"]')
+                .find((el) => el.text().includes('Orders Directory'))
             expect(backLink).toBeDefined()
+            expect(backLink?.text()).toContain('/orders')
             expect(wrapper.get('#demo-main-content').text()).toContain('Showcase content')
         } finally {
             wrapper.unmount()
         }
     })
 
-    it('highlights active route via item.active or page.url with aria-current="page"', () => {
+    it('highlights active route via item.active or page.url with aria-current="page" and auto-expands active group', () => {
         inertiaMocks.page.url = '/'
         inertiaMocks.page.props = {
             appName: 'Tabula Showcase',
@@ -148,11 +185,16 @@ describe('DemoLayout.vue', () => {
             const currentEls = activeByPropWrapper.findAll('[aria-current="page"]')
             expect(currentEls).toHaveLength(1)
             expect(currentEls[0].text()).toContain('Core Orders')
+            expect(
+                activeByPropWrapper
+                    .get('[data-testid="demo-nav-group-toggle-core"]')
+                    .attributes('aria-expanded'),
+            ).toBe('true')
         } finally {
             activeByPropWrapper.unmount()
         }
 
-        inertiaMocks.page.url = '/demo/views-and-io?snapshot=01JTEST123'
+        inertiaMocks.page.url = '/demo/saved-views?snapshot=01JTEST123'
         inertiaMocks.page.props = {
             appName: 'Tabula Showcase',
             demoNav: cloneNav(),
@@ -162,7 +204,12 @@ describe('DemoLayout.vue', () => {
         try {
             const currentEls = activeByUrlWrapper.findAll('[aria-current="page"]')
             expect(currentEls).toHaveLength(1)
-            expect(currentEls[0].text()).toContain('Views & I/O')
+            expect(currentEls[0].text()).toContain('Saved Views & Snapshots')
+            expect(
+                activeByUrlWrapper
+                    .get('[data-testid="demo-nav-group-toggle-cells-views"]')
+                    .attributes('aria-expanded'),
+            ).toBe('true')
         } finally {
             activeByUrlWrapper.unmount()
         }
@@ -171,7 +218,7 @@ describe('DemoLayout.vue', () => {
         inertiaMocks.page.props = {
             appName: 'Tabula Showcase',
             demoNav: cloneNav({
-                orders: { status: 'live' },
+                orders: { label: 'Core Orders & Pagination' },
             }),
         }
 
@@ -194,7 +241,12 @@ describe('DemoLayout.vue', () => {
         try {
             const currentEls = teamScopedRouteWrapper.findAll('[aria-current="page"]')
             expect(currentEls).toHaveLength(1)
-            expect(currentEls[0].attributes('href')).toBe('/demo/details-and-querying')
+            expect(currentEls[0].attributes('href')).toBe('/demo/details')
+            expect(
+                teamScopedRouteWrapper
+                    .get('[data-testid="demo-nav-group-toggle-core"]')
+                    .attributes('aria-expanded'),
+            ).toBe('true')
         } finally {
             teamScopedRouteWrapper.unmount()
         }
@@ -211,6 +263,11 @@ describe('DemoLayout.vue', () => {
             expect(currentEls).toHaveLength(1)
             expect(currentEls[0].attributes('href')).toBe('/demo/ai-assistant')
             expect(currentEls[0].text()).toContain('AI Assistant')
+            expect(
+                aiRouteWrapper
+                    .get('[data-testid="demo-nav-group-toggle-automation-ai"]')
+                    .attributes('aria-expanded'),
+            ).toBe('true')
         } finally {
             aiRouteWrapper.unmount()
         }
@@ -226,19 +283,24 @@ describe('DemoLayout.vue', () => {
             const currentEls = governanceRouteWrapper.findAll('[aria-current="page"]')
             expect(currentEls).toHaveLength(1)
             expect(currentEls[0].attributes('href')).toBe('/demo/governance')
-            expect(currentEls[0].text()).toContain('Governance & Approvals')
+            expect(currentEls[0].text()).toContain('Export Governance & Dry-Run')
+            expect(
+                governanceRouteWrapper
+                    .get('[data-testid="demo-nav-group-toggle-enterprise-gov"]')
+                    .attributes('aria-expanded'),
+            ).toBe('true')
         } finally {
             governanceRouteWrapper.unmount()
         }
     })
 
-    it('renders Inertia Link for all 23 showcase routes even if legacy upcoming status is passed', () => {
+    it('renders Inertia Link for all 43 showcase routes and normalizes items missing explicit group metadata', () => {
         inertiaMocks.page.url = '/demo/orders'
         inertiaMocks.page.props = {
             appName: 'Tabula Showcase',
             demoNav: cloneNav({
-                orders: { status: 'live', active: true },
-                components: { status: 'upcoming', active: false },
+                orders: { active: true },
+                components: { active: false },
             }),
         }
 
@@ -251,16 +313,10 @@ describe('DemoLayout.vue', () => {
 
             expect(ordersLink.exists()).toBe(true)
             expect(ordersLink.attributes('aria-current')).toBe('page')
-            expect(ordersLink.text()).toContain('Live')
-            expect(ordersLink.text()).not.toContain('Upcoming')
-
             expect(componentsLink.exists()).toBe(true)
             expect(componentsLink.attributes('aria-current')).toBeUndefined()
-            expect(componentsLink.text()).toContain('Live')
-            expect(componentsLink.text()).not.toContain('Upcoming')
-
+            expect(nav.findAll('a')).toHaveLength(43)
             expect(nav.findAll('[aria-disabled="true"]')).toHaveLength(0)
-            expect(nav.text()).not.toContain('Upcoming')
         } finally {
             wrapper.unmount()
         }

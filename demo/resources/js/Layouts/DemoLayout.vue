@@ -6,10 +6,12 @@ import {
     onMounted,
     shallowRef,
     useTemplateRef,
+    watch,
 } from 'vue'
 import InstallPackageModal from '@/components/InstallPackageModal.vue'
-import { DEFAULT_DEMO_NAV, DEMO_PERSONA_OPTIONS } from '@/types/demo'
+import { DEFAULT_DEMO_NAV, DEMO_NAV_GROUPS, DEMO_PERSONA_OPTIONS } from '@/types/demo'
 import type {
+    DemoNavGroupKey,
     DemoNavItem,
     DemoPersona,
     DemoPersonaRole,
@@ -98,6 +100,8 @@ const activePersonaRoleLabel = computed(
 
 const activePersonaBadgeStyle = computed(() => PERSONA_BADGE_CLASSES[activePersona.value.role])
 
+const VALID_NAV_GROUPS = new Set<DemoNavGroupKey>(DEMO_NAV_GROUPS.map((group) => group.key))
+
 const navItems = computed<DemoNavItem[]>(() => {
     const rawNav = page.props?.demoNav
     if (!Array.isArray(rawNav) || rawNav.length === 0) {
@@ -111,6 +115,40 @@ const navItems = computed<DemoNavItem[]>(() => {
     return normalized.length > 0 ? normalized : DEFAULT_DEMO_NAV
 })
 
+const groupedNav = computed(() =>
+    DEMO_NAV_GROUPS.map((group) => ({
+        ...group,
+        items: navItems.value.filter((item) => item.group === group.key),
+    })),
+)
+
+const activeGroupKey = computed<DemoNavGroupKey>(() => {
+    const activeItem = navItems.value.find((item) => isNavItemActive(item))
+    return activeItem?.group ?? 'core'
+})
+
+const expandedGroupKeys = shallowRef<Set<DemoNavGroupKey>>(new Set([activeGroupKey.value]))
+
+watch(activeGroupKey, (nextKey) => {
+    if (!expandedGroupKeys.value.has(nextKey)) {
+        expandedGroupKeys.value = new Set([...expandedGroupKeys.value, nextKey])
+    }
+})
+
+function isGroupExpanded(key: DemoNavGroupKey): boolean {
+    return expandedGroupKeys.value.has(key)
+}
+
+function toggleGroup(key: DemoNavGroupKey): void {
+    const next = new Set(expandedGroupKeys.value)
+    if (next.has(key)) {
+        next.delete(key)
+    } else {
+        next.add(key)
+    }
+    expandedGroupKeys.value = next
+}
+
 const sidebarClasses = computed(() => [
     'fixed inset-y-0 left-0 z-40 flex w-72 max-w-[85vw] flex-col border-r border-slate-200 bg-white transition-transform duration-200 ease-out lg:sticky lg:top-0 lg:z-auto lg:h-screen lg:w-72 lg:shrink-0 lg:translate-x-0',
     mobileMenuOpen.value
@@ -120,6 +158,10 @@ const sidebarClasses = computed(() => [
 
 function isDemoPersonaRole(value: unknown): value is DemoPersonaRole {
     return typeof value === 'string' && VALID_PERSONA_ROLES.has(value as DemoPersonaRole)
+}
+
+function isDemoNavGroupKey(value: unknown): value is DemoNavGroupKey {
+    return typeof value === 'string' && VALID_NAV_GROUPS.has(value as DemoNavGroupKey)
 }
 
 function normalizeNavItem(raw: unknown): DemoNavItem | null {
@@ -136,13 +178,15 @@ function normalizeNavItem(raw: unknown): DemoNavItem | null {
         return null
     }
 
+    const fallbackGroup =
+        DEFAULT_DEMO_NAV.find((entry) => entry.key === candidate.key)?.group ?? 'core'
+
     return {
         key: candidate.key,
+        group: isDemoNavGroupKey(candidate.group) ? candidate.group : fallbackGroup,
         label: candidate.label,
         href: candidate.href,
-        milestone: typeof candidate.milestone === 'string' ? candidate.milestone : 'M1',
         description: typeof candidate.description === 'string' ? candidate.description : '',
-        status: 'live',
         active: candidate.active === true,
     }
 }
@@ -152,7 +196,7 @@ function isNavItemActive(item: DemoNavItem): boolean {
         return true
     }
 
-    if (item.key === 'details-and-querying' && currentPath.value.startsWith('/demo/teams/')) {
+    if (item.key === 'details' && currentPath.value.startsWith('/demo/teams/')) {
         return true
     }
 
@@ -163,14 +207,19 @@ function isNavItemActive(item: DemoNavItem): boolean {
     )
 }
 
+function formatGroupPageCount(count: number): string {
+    return `${count} ${count === 1 ? 'page' : 'pages'}`
+}
+
 function getNavItemClasses(active: boolean): string {
-    const base = 'group block rounded-lg border px-3 py-2.5 transition-colors'
+    const base =
+        'group flex min-h-8 items-center gap-2 rounded-md border px-2.5 py-1.5 text-[13px] transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-indigo-600'
 
     if (active) {
-        return `${base} border-indigo-200 bg-indigo-50/90 text-indigo-950 shadow-2xs ring-1 ring-indigo-200/70`
+        return `${base} border-indigo-200 bg-indigo-50/90 font-semibold text-indigo-950 shadow-2xs ring-1 ring-indigo-200/70`
     }
 
-    return `${base} border-transparent bg-transparent text-slate-800 hover:border-slate-200 hover:bg-slate-50 hover:text-slate-950`
+    return `${base} border-transparent bg-transparent font-medium text-slate-700 hover:border-slate-200 hover:bg-slate-50 hover:text-slate-950`
 }
 
 function getPersonaButtonClasses(role: DemoPersonaRole): string {
@@ -284,7 +333,7 @@ onBeforeUnmount(() => {
         >
             <div class="flex items-center justify-between gap-3 border-b border-slate-200 px-4 py-4">
                 <Link
-                    href="/"
+                    href="/demo/orders"
                     class="inline-flex min-w-0 items-center gap-2.5 rounded-md text-sm font-semibold text-slate-900 transition-colors hover:text-indigo-700"
                     @click="closeMobileMenu()"
                 >
@@ -335,56 +384,79 @@ onBeforeUnmount(() => {
                 </button>
             </div>
 
-            <nav aria-label="Showcase navigation" class="flex-1 overflow-y-auto px-3 py-4">
-                <p class="px-3 pb-2 text-xs font-medium text-slate-600">
-                    Showcase modules
-                </p>
-                <ul class="space-y-1.5">
-                    <li v-for="item in navItems" :key="item.key">
-                        <Link
-                            :href="item.href"
-                            :aria-current="isNavItemActive(item) ? 'page' : undefined"
-                            :class="getNavItemClasses(isNavItemActive(item))"
-                            @click="closeMobileMenu()"
-                        >
-                            <div class="flex items-center justify-between gap-2">
-                                <span class="flex min-w-0 items-center gap-2 text-sm font-medium">
-                                    <span
-                                        v-if="isNavItemActive(item)"
-                                        class="size-1.5 shrink-0 rounded-full bg-indigo-600"
-                                        aria-hidden="true"
-                                    />
-                                    <span class="truncate">{{ item.label }}</span>
-                                </span>
-                                <div class="flex shrink-0 items-center gap-1">
-                                    <span
-                                        class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-medium text-slate-700"
-                                    >
-                                        {{ item.milestone }}
-                                    </span>
-                                    <span
-                                        class="rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800 ring-1 ring-inset ring-emerald-200/80"
-                                    >
-                                        Live
-                                    </span>
-                                </div>
-                            </div>
-                            <p
-                                class="mt-0.5 text-xs leading-snug"
-                                :class="
-                                    isNavItemActive(item) ? 'text-indigo-800' : 'text-slate-600'
-                                "
+            <nav aria-label="Showcase navigation" class="flex-1 space-y-3 overflow-y-auto px-3 py-3">
+                <div
+                    v-for="group in groupedNav"
+                    :key="group.key"
+                    class="border-b border-slate-100 pb-2.5 last:border-b-0 last:pb-0"
+                >
+                    <button
+                        :id="`demo-nav-group-toggle-${group.key}`"
+                        type="button"
+                        :aria-expanded="isGroupExpanded(group.key)"
+                        :aria-controls="`demo-nav-group-${group.key}`"
+                        :data-testid="`demo-nav-group-toggle-${group.key}`"
+                        class="flex min-h-8 w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-[11px] font-semibold uppercase tracking-wider text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-indigo-600"
+                        @click="toggleGroup(group.key)"
+                    >
+                        <span class="truncate">{{ group.label }}</span>
+                        <span class="flex shrink-0 items-center gap-1.5">
+                            <span
+                                :data-testid="`demo-nav-group-count-${group.key}`"
+                                class="font-mono text-[10px] font-normal text-slate-600"
+                                aria-hidden="true"
                             >
-                                {{ item.description }}
-                            </p>
-                        </Link>
-                    </li>
-                </ul>
+                                {{ group.items.length }}
+                            </span>
+                            <span class="sr-only">
+                                ({{ formatGroupPageCount(group.items.length) }})
+                            </span>
+                            <svg
+                                viewBox="0 0 20 20"
+                                fill="currentColor"
+                                class="size-3.5 text-slate-500 transition-transform duration-150"
+                                :class="{ 'rotate-180': isGroupExpanded(group.key) }"
+                                aria-hidden="true"
+                            >
+                                <path
+                                    fill-rule="evenodd"
+                                    d="M5.22 8.22a.75.75 0 0 1 1.06 0L10 11.94l3.72-3.72a.75.75 0 1 1 1.06 1.06l-4.25 4.25a.75.75 0 0 1-1.06 0L5.22 9.28a.75.75 0 0 1 0-1.06Z"
+                                    clip-rule="evenodd"
+                                />
+                            </svg>
+                        </span>
+                    </button>
+
+                    <ul
+                        v-show="isGroupExpanded(group.key)"
+                        :id="`demo-nav-group-${group.key}`"
+                        :data-testid="`demo-nav-group-${group.key}`"
+                        :aria-labelledby="`demo-nav-group-toggle-${group.key}`"
+                        class="mt-1 space-y-0.5"
+                    >
+                        <li v-for="item in group.items" :key="item.key">
+                            <Link
+                                :href="item.href"
+                                :title="item.description || item.label"
+                                :aria-current="isNavItemActive(item) ? 'page' : undefined"
+                                :class="getNavItemClasses(isNavItemActive(item))"
+                                @click="closeMobileMenu()"
+                            >
+                                <span
+                                    v-if="isNavItemActive(item)"
+                                    class="size-1.5 shrink-0 rounded-full bg-indigo-600"
+                                    aria-hidden="true"
+                                />
+                                <span class="truncate">{{ item.label }}</span>
+                            </Link>
+                        </li>
+                    </ul>
+                </div>
             </nav>
 
             <div class="border-t border-slate-200 px-3 py-3">
                 <Link
-                    href="/"
+                    href="/orders"
                     class="flex min-h-9 items-center justify-between rounded-lg px-3 py-2 text-sm font-medium text-slate-700 transition-colors hover:bg-slate-100 hover:text-slate-900"
                     @click="closeMobileMenu()"
                 >
@@ -403,7 +475,7 @@ onBeforeUnmount(() => {
                         </svg>
                         <span>Orders Directory</span>
                     </span>
-                    <span class="font-mono text-xs text-slate-500">/</span>
+                    <span class="font-mono text-xs text-slate-500">/orders</span>
                 </Link>
             </div>
         </aside>

@@ -56,7 +56,7 @@ final class AdversarialUnauthorizedMessagesTest extends TestCase
         $manager = $this->userWithRole(UserRole::Manager);
 
         $this->actingAs($manager);
-        $rowKey = (string) $this->getJson('/demo/enterprise/data')
+        $rowKey = (string) $this->getJson('/demo/security/data')
             ->assertOk()
             ->json('data.0._key');
         $this->assertNotSame('', $rowKey);
@@ -64,24 +64,24 @@ final class AdversarialUnauthorizedMessagesTest extends TestCase
         // Switch back to guest persona cleanly via demo persona controller
         $this->switchToGuest();
 
-        $this->postJson('/demo/enterprise/lock/release', ['row_key' => $rowKey])
+        $this->postJson('/demo/security/lock/release', ['row_key' => $rowKey])
             ->assertForbidden()
             ->assertJsonPath('message', 'Sign in required: guests do not have permission to lock or unlock rows.');
 
-        $collabRowKey = (string) $this->actingAs($manager)
-            ->getJson('/demo/audit-and-collaboration/data')
+        $auditRowKey = (string) $this->actingAs($manager)
+            ->getJson('/demo/audit/data')
             ->assertOk()
             ->json('data.0._key');
-        $this->assertNotSame('', $collabRowKey);
+        $this->assertNotSame('', $auditRowKey);
 
         $this->switchToGuest();
 
-        $this->postJson('/demo/audit-and-collaboration/reveal', ['row_key' => $collabRowKey, 'column' => 'tax_id'])
+        $this->postJson('/demo/audit/reveal', ['row_key' => $auditRowKey, 'column' => 'tax_id'])
             ->assertForbidden()
             ->assertJsonPath('message', 'Sign in required: guests do not have permission to reveal sensitive values.');
 
-        $this->postJson('/demo/audit-and-collaboration/reveal/copy', [
-            'row_key' => $collabRowKey,
+        $this->postJson('/demo/audit/reveal/copy', [
+            'row_key' => $auditRowKey,
             'column' => 'tax_id',
             'audit_id' => '00000000-0000-0000-0000-000000000001',
         ])
@@ -89,18 +89,18 @@ final class AdversarialUnauthorizedMessagesTest extends TestCase
             ->assertJsonPath('message', 'Sign in required: guests do not have permission to copy sensitive values.');
 
         $this->actingAs($viewer)
-            ->postJson('/demo/audit-and-collaboration/reveal', ['row_key' => $collabRowKey, 'column' => 'tax_id'])
+            ->postJson('/demo/audit/reveal', ['row_key' => $auditRowKey, 'column' => 'tax_id'])
             ->assertForbidden()
             ->assertJsonPath('message', 'You do not have permission to reveal sensitive values.');
 
         $this->actingAs($viewer)
-            ->getJson('/demo/enterprise/row/tampered-key-does-not-exist/details')
+            ->getJson('/demo/security/row/tampered-key-does-not-exist/details')
             ->assertForbidden()
             ->assertJsonPath('message', 'You do not have permission to access this row.');
 
         $this->switchToGuest();
 
-        $this->getJson('/demo/analytics-and-ingestion/import/profiles')
+        $this->getJson('/demo/import-export/import/profiles')
             ->assertForbidden()
             ->assertJsonPath('message', 'Sign in required: guests do not have permission to view import mapping profiles.');
     }
@@ -114,13 +114,13 @@ final class AdversarialUnauthorizedMessagesTest extends TestCase
         $admin = $this->userWithRole(UserRole::Admin);
 
         $this->actingAs($manager);
-        $collabRowKey = (string) $this->getJson('/demo/audit-and-collaboration/data')
+        $collabRowKey = (string) $this->getJson('/demo/collaboration/data')
             ->assertOk()
             ->json('data.0._key');
         $this->assertNotSame('', $collabRowKey);
 
         $commentId = (string) $this->actingAs($manager)
-            ->postJson('/demo/audit-and-collaboration/set', [
+            ->postJson('/demo/collaboration/set', [
                 'operation' => 'create_comment',
                 'row_key' => $collabRowKey,
                 'body' => 'Manager comment for ownership test',
@@ -130,7 +130,7 @@ final class AdversarialUnauthorizedMessagesTest extends TestCase
         $this->assertNotSame('', $commentId);
 
         $snapshotId = (string) $this->actingAs($admin)
-            ->postJson('/demo/audit-and-collaboration/frozen-snapshots', [
+            ->postJson('/demo/audit/frozen-snapshots', [
                 'period_label' => '2026-Q4',
                 'title' => 'Q4 Close Check',
                 'sync' => true,
@@ -141,7 +141,7 @@ final class AdversarialUnauthorizedMessagesTest extends TestCase
 
         $this->switchToGuest();
 
-        $this->postJson('/demo/audit-and-collaboration/set', [
+        $this->postJson('/demo/collaboration/set', [
             'operation' => 'create_comment',
             'row_key' => $collabRowKey,
             'body' => 'Guest attempted comment',
@@ -149,7 +149,7 @@ final class AdversarialUnauthorizedMessagesTest extends TestCase
             ->assertForbidden()
             ->assertJsonPath('message', 'Sign in required: guests do not have permission to post comments.');
 
-        $this->postJson('/demo/audit-and-collaboration/set', [
+        $this->postJson('/demo/collaboration/set', [
             'operation' => 'mark_comments_read',
             'row_key' => $collabRowKey,
         ])
@@ -157,7 +157,7 @@ final class AdversarialUnauthorizedMessagesTest extends TestCase
             ->assertJsonPath('message', 'Sign in required: guests do not have permission to view comments.');
 
         $this->actingAs($viewer)
-            ->postJson('/demo/audit-and-collaboration/set', [
+            ->postJson('/demo/collaboration/set', [
                 'operation' => 'delete_comment',
                 'row_key' => $collabRowKey,
                 'comment_id' => $commentId,
@@ -167,14 +167,14 @@ final class AdversarialUnauthorizedMessagesTest extends TestCase
 
         $this->switchToGuest();
 
-        $this->postJson('/demo/audit-and-collaboration/frozen-snapshots/'.$snapshotId.'/sign-off', [
+        $this->postJson('/demo/audit/frozen-snapshots/'.$snapshotId.'/sign-off', [
             'note' => 'Guest sign-off attempt',
         ])
             ->assertForbidden()
             ->assertJsonPath('message', 'Sign in required: guests do not have permission to sign off frozen snapshots.');
 
         $this->actingAs($viewer)
-            ->postJson('/demo/audit-and-collaboration/frozen-snapshots/'.$snapshotId.'/sign-off', [
+            ->postJson('/demo/audit/frozen-snapshots/'.$snapshotId.'/sign-off', [
                 'note' => 'Viewer sign-off attempt',
             ])
             ->assertForbidden()
@@ -182,7 +182,7 @@ final class AdversarialUnauthorizedMessagesTest extends TestCase
 
         $this->switchToGuest();
 
-        $this->postJson('/demo/analytics-and-ingestion/import/profiles', [
+        $this->postJson('/demo/import-export/import/profiles', [
             'name' => 'Guest Mapping',
             'mapping' => ['order_number' => 'order_number'],
         ])
@@ -190,7 +190,7 @@ final class AdversarialUnauthorizedMessagesTest extends TestCase
             ->assertJsonPath('message', 'Sign in required: guests do not have permission to manage import mapping profiles.');
 
         $this->actingAs($viewer)
-            ->postJson('/demo/analytics-and-ingestion/import/profiles', [
+            ->postJson('/demo/import-export/import/profiles', [
                 'name' => 'Viewer Mapping',
                 'mapping' => ['order_number' => 'order_number'],
             ])

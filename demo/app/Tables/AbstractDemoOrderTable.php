@@ -4,18 +4,24 @@ declare(strict_types=1);
 
 namespace App\Tables;
 
+use App\Enums\OrderCategory;
 use App\Enums\OrderStatus;
 use App\Models\Order;
+use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Tabula\AbstractTable;
 use Tabula\Columns\BadgeColumn;
 use Tabula\Columns\Column;
+use Tabula\Columns\DateColumn;
+use Tabula\Columns\MoneyColumn;
 use Tabula\Columns\TextColumn;
 use Tabula\Components\Cells\CodeCell;
 use Tabula\Components\Cells\EnumCell;
 use Tabula\Enums\PaginationMode;
 use Tabula\Enums\TransportMode;
+use Tabula\Filters\Filter;
+use Tabula\Filters\SelectFilter;
 use Tabula\Search\SearchConfig;
 use Tabula\Security\TableGuardrails;
 use Tabula\TableConfig;
@@ -108,5 +114,64 @@ abstract class AbstractDemoOrderTable extends AbstractTable
                         ]),
                 ),
         ];
+    }
+
+    /**
+     * @return TextColumn<Order>
+     */
+    protected function orderCategoryColumn(): TextColumn
+    {
+        return TextColumn::make('category', 'Category')
+            ->sortable()
+            ->component(EnumCell::make()->enum(OrderCategory::class));
+    }
+
+    /**
+     * @return MoneyColumn<Order>
+     */
+    protected function orderAmountColumn(): MoneyColumn
+    {
+        return MoneyColumn::make('amount_cents', 'Amount')
+            ->sortable()
+            ->alignRight()
+            ->currencyColumn('currency')
+            ->inCents(true);
+    }
+
+    /**
+     * @return DateColumn<Order>
+     */
+    protected function orderOrderedAtColumn(): DateColumn
+    {
+        return DateColumn::make('ordered_at', 'Ordered')
+            ->sortable()
+            ->format('date');
+    }
+
+    /**
+     * @return list<Filter<Order>>
+     */
+    protected function orderStatusCategoryFilters(): array
+    {
+        return [
+            SelectFilter::make('status', 'Status')
+                ->options(OrderStatus::options()),
+
+            SelectFilter::make('category', 'Category')
+                ->options(OrderCategory::options()),
+        ];
+    }
+
+    protected function resolveCurrentRequest(): ?Request
+    {
+        $container = Container::getInstance();
+
+        if (! $container->bound('request')) {
+            return null;
+        }
+
+        $request = $container->make('request');
+
+        return $request instanceof Request ? $request : null;
     }
 }

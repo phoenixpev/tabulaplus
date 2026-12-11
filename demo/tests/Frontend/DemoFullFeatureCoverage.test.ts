@@ -20,11 +20,15 @@ import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
 import { DEFAULT_DEMO_NAV } from '@/types/demo'
 import ChannelPillCell from '@/components/tabula/ChannelPillCell.vue'
 import ActionsPage from '@/Pages/Demo/Actions.vue'
-import ComponentsPage from '@/Pages/Demo/Components.vue'
-import DetailsAndQueryingPage from '@/Pages/Demo/DetailsAndQuerying.vue'
+import BatchEditingPage from '@/Pages/Demo/BatchEditing.vue'
+import BulkWorkflowsPage from '@/Pages/Demo/BulkWorkflows.vue'
+import DetailsPage from '@/Pages/Demo/Details.vue'
+import ImportExportPage from '@/Pages/Demo/ImportExport.vue'
+import InlineEditingPage from '@/Pages/Demo/InlineEditing.vue'
 import OrdersPage from '@/Pages/Demo/Orders.vue'
+import QueryingPage from '@/Pages/Demo/Querying.vue'
+import SavedViewsPage from '@/Pages/Demo/SavedViews.vue'
 import ViewModesPage from '@/Pages/Demo/ViewModes.vue'
-import ViewsAndIoPage from '@/Pages/Demo/ViewsAndIo.vue'
 import {
     DEMO_THEME_PRESETS,
     type DemoOrderCells,
@@ -33,12 +37,13 @@ import {
 } from '@/types/demo'
 import type {
     ActionsShowcaseTableCells,
-    ComponentsCatalogTableCells,
-    CustomersDashboardTableCells,
+    BatchEditingOrdersTableCells,
+    BulkWorkflowsShowcaseTableCells,
     DetailsAndQueryingTableCells,
-    InvoicesDashboardTableCells,
-    ProductsCollectionTableCells,
-    ProductsQueryBuilderTableCells,
+    ImportExportOrdersTableCells,
+    InlineEditingCatalogTableCells,
+    QueryingShowcaseTableCells,
+    RelationshipsXlsxModesTableCells,
     ViewModesShowcaseTableCells,
     ViewsAndIoOrdersTableCells,
 } from '@/types/tabula'
@@ -74,6 +79,17 @@ vi.mock('@inertiajs/vue3', () => ({
         },
         setup(props, { slots }) {
             return () => h('a', { href: props.href }, slots.default?.())
+        },
+    }),
+    usePage: () => ({
+        url: '/demo/orders',
+        props: {
+            appName: 'Tabula Showcase',
+            demoPersona: {
+                role: 'manager',
+                name: 'Manager User',
+                email: 'manager@tabula.test',
+            },
         },
     }),
     router: {
@@ -173,8 +189,7 @@ describe('Demo full feature coverage (frontend)', () => {
                     sortable: true,
                     default_pin: 'left',
                     meta: {
-                        theme: 'minimal',
-                        auto_load_on_scroll: true,
+                        search_mode: 'starts_with',
                         multi_default_sort: true,
                     },
                 }),
@@ -224,7 +239,6 @@ describe('Demo full feature coverage (frontend)', () => {
                     pagination_mode: 'load_more',
                     count_strategy: 'exact',
                     transport_mode: 'tanstack-query',
-                    url_history_mode: 'replace',
                 },
                 transport: createMockTransport<TableRow<DemoOrderCells>>(),
             },
@@ -247,31 +261,15 @@ describe('Demo full feature coverage (frontend)', () => {
             ).toBe('true')
             expect(
                 wrapper
-                    .get('button[data-showcase-group="density"][data-showcase-value="spacious"]')
-                    .attributes('aria-pressed'),
-            ).toBe('true')
-            expect(
-                wrapper
-                    .get('button[data-showcase-group="theme"][data-showcase-value="minimal"]')
-                    .attributes('aria-pressed'),
-            ).toBe('true')
-            expect(
-                wrapper
-                    .get('button[data-showcase-group="auto_load_on_scroll"][data-showcase-value="true"]')
-                    .attributes('aria-pressed'),
-            ).toBe('true')
-            expect(
-                wrapper
                     .get('button[data-showcase-group="multi_default_sort"][data-showcase-value="true"]')
                     .attributes('aria-pressed'),
             ).toBe('true')
-
-            expect(wrapper.get('[data-tabula-table="orders"]').attributes('data-tabula-theme')).toBe(
-                'minimal',
-            )
-            const loadMoreButton = wrapper.get('[data-tabula-load-more="true"]')
-            expect(observeSpy).toHaveBeenCalledTimes(1)
-            expect(observeSpy).toHaveBeenCalledWith(loadMoreButton.element)
+            expect(wrapper.find('button[data-showcase-group="density"]').exists()).toBe(false)
+            expect(wrapper.find('button[data-showcase-group="theme"]').exists()).toBe(false)
+            expect(wrapper.find('button[data-showcase-group="auto_load_on_scroll"]').exists()).toBe(false)
+            const loadMoreButton = wrapper.find('[data-tabula-load-more="true"]')
+            expect(loadMoreButton.exists()).toBe(true)
+            expect(observeSpy).not.toHaveBeenCalled()
 
             // Display switchers post ONLY the changed display key
             await wrapper
@@ -287,24 +285,15 @@ describe('Demo full feature coverage (frontend)', () => {
             )
 
             await wrapper
-                .get('button[data-showcase-group="density"][data-showcase-value="compact"]')
+                .get('button[data-showcase-group="multi_default_sort"][data-showcase-value="false"]')
                 .trigger('click')
             expect(inertiaMocks.post).toHaveBeenLastCalledWith(
                 '/demo/orders/showcase',
-                { density: 'compact' },
+                { multi_default_sort: false },
                 expect.objectContaining({ preserveScroll: true }),
             )
 
-            await wrapper
-                .get('button[data-showcase-group="auto_load_on_scroll"][data-showcase-value="false"]')
-                .trigger('click')
-            expect(inertiaMocks.post).toHaveBeenLastCalledWith(
-                '/demo/orders/showcase',
-                { auto_load_on_scroll: false },
-                expect.objectContaining({ preserveScroll: true }),
-            )
-
-            // Core pagination switcher still posts ONLY the 4 core keys
+            // Core pagination switcher posts ONLY core pagination/count/transport keys
             await wrapper
                 .get('button[data-showcase-group="pagination_mode"][data-showcase-value="offset"]')
                 .trigger('click')
@@ -314,7 +303,6 @@ describe('Demo full feature coverage (frontend)', () => {
                     pagination_mode: 'offset',
                     count_strategy: 'exact',
                     transport_mode: 'tanstack-query',
-                    url_history_mode: 'replace',
                 },
                 expect.objectContaining({ preserveScroll: true }),
             )
@@ -322,7 +310,7 @@ describe('Demo full feature coverage (frontend)', () => {
             wrapper.unmount()
         }
 
-        expect(disconnectSpy).toHaveBeenCalledTimes(1)
+        expect(disconnectSpy).not.toHaveBeenCalled()
     })
 
     it('renders ChannelPillCell as an interactive cycler when cycle_channel is allowed and read-only otherwise', async () => {
@@ -402,13 +390,13 @@ describe('Demo full feature coverage (frontend)', () => {
         }
     })
 
-    it('surfaces confirm/undo, step(5), and channel cycling highlights on Components.vue', async () => {
-        type ComponentsCells = TabulaCellRecord<ComponentsCatalogTableCells>
+    it('surfaces confirm/undo, step(5), and channel cycling highlights on InlineEditing.vue', async () => {
+        type InlineCells = TabulaCellRecord<InlineEditingCatalogTableCells>
         const queryClient = createTestQueryClient()
-        const payload = createTablePayload<ComponentsCells>({
+        const payload = createTablePayload<InlineCells>({
             schema: {
-                name: 'components_catalog',
-                inertia_prop: 'componentsCatalogTable',
+                name: 'inline_editing_catalog',
+                inertia_prop: 'inlineEditingTable',
                 transport: 'fetch',
                 pagination_mode: 'offset',
                 per_page_options: [10],
@@ -417,18 +405,18 @@ describe('Demo full feature coverage (frontend)', () => {
             columns: [createColumnSchema({ key: 'order_number', label: 'Order #' })],
             data: [],
             endpoints: {
-                page: '/demo/components',
-                get: '/demo/components/data',
+                page: '/demo/inline-editing',
+                get: '/demo/inline-editing/data',
                 set: null,
                 action: null,
             },
         })
 
-        const wrapper = mount(ComponentsPage, {
+        const wrapper = mount(InlineEditingPage, {
             props: {
-                componentsCatalogTable: payload,
+                inlineEditingTable: payload,
                 recentRevealLogs: [],
-                transport: createMockTransport<TableRow<ComponentsCells>>(),
+                transport: createMockTransport<TableRow<InlineCells>>(),
             },
             global: {
                 plugins: [
@@ -449,7 +437,7 @@ describe('Demo full feature coverage (frontend)', () => {
         }
     })
 
-    it('switches quick_create_position, row_actions_menu, and cohort rule on Actions.vue via router.get', async () => {
+    it('switches quick_create_position and row_actions_menu on Actions.vue and cohort rule on BulkWorkflows.vue via router.get', async () => {
         type ActionsCells = TabulaCellRecord<ActionsShowcaseTableCells>
         window.history.replaceState({}, '', '/demo/actions')
         const queryClient = createTestQueryClient()
@@ -471,14 +459,6 @@ describe('Demo full feature coverage (frontend)', () => {
                     enabled: true,
                     label: 'Row Actions',
                     trigger_style: 'button',
-                },
-                selection: {
-                    enabled: true,
-                    select_all_matching: true,
-                    summaries: ['amount_cents'],
-                    match_columns: [],
-                    match_reason: 'Closure cohort',
-                    pin_selected_rows: true,
                 },
             },
             columns: [createColumnSchema({ key: 'order_number', label: 'Order #' })],
@@ -506,9 +486,6 @@ describe('Demo full feature coverage (frontend)', () => {
         await flushPromises()
 
         try {
-            expect(wrapper.text()).toContain('Workflow ActionGroup')
-            expect(wrapper.text()).toContain('Queued Bulk Audit')
-
             expect(
                 wrapper
                     .get('button[data-action-control="quick_create_position"][data-action-value="top"]')
@@ -517,11 +494,6 @@ describe('Demo full feature coverage (frontend)', () => {
             expect(
                 wrapper
                     .get('button[data-action-control="row_actions_menu"][data-action-value="1"]')
-                    .attributes('aria-pressed'),
-            ).toBe('true')
-            expect(
-                wrapper
-                    .get('button[data-action-control="cohort"][data-action-value="closure"]')
                     .attributes('aria-pressed'),
             ).toBe('true')
 
@@ -534,20 +506,82 @@ describe('Demo full feature coverage (frontend)', () => {
                 {
                     quick_create_position: 'bottom',
                     row_actions_menu: '1',
-                    cohort: 'closure',
                 },
                 expect.objectContaining({ preserveScroll: true }),
             )
         } finally {
             wrapper.unmount()
         }
+
+        // Verify BulkWorkflows.vue cohort switcher and Queued Bulk Audit / Workflow ActionGroup
+        type BulkCells = TabulaCellRecord<BulkWorkflowsShowcaseTableCells>
+        window.history.replaceState({}, '', '/demo/bulk-workflows')
+        const bulkPayload = createTablePayload<BulkCells>({
+            schema: {
+                name: 'bulk_workflows_showcase',
+                inertia_prop: 'bulkWorkflowsTable',
+                transport: 'tanstack-query',
+                pagination_mode: 'offset',
+                per_page_options: [10],
+                default_per_page: 10,
+                selection: {
+                    enabled: true,
+                    select_all_matching: true,
+                    summaries: ['amount_cents'],
+                    match_columns: [],
+                    match_reason: 'Closure cohort',
+                    pin_selected_rows: true,
+                },
+            },
+            columns: [createColumnSchema({ key: 'order_number', label: 'Order #' })],
+            data: [],
+            endpoints: {
+                page: '/demo/bulk-workflows',
+                get: '/demo/bulk-workflows/data',
+                set: '/demo/bulk-workflows/set',
+                action: '/demo/bulk-workflows/action',
+            },
+        })
+
+        const bulkWrapper = mount(BulkWorkflowsPage, {
+            props: {
+                bulkWorkflowsTable: bulkPayload,
+                transport: createMockTransport<TableRow<BulkCells>>(),
+            },
+            global: {
+                plugins: [
+                    [VueQueryPlugin, { queryClient }],
+                    [TabulaPlugin, { themes: DEMO_THEME_PRESETS }],
+                ],
+            },
+        })
+        await flushPromises()
+
+        try {
+            expect(bulkWrapper.text()).toContain('workflow ActionGroup')
+            expect(bulkWrapper.text()).toContain('Queued Bulk, BulkEdit & Workflow Presets')
+            expect(
+                bulkWrapper
+                    .get('button[data-action-control="cohort"][data-action-value="closure"]')
+                    .attributes('aria-pressed'),
+            ).toBe('true')
+
+            await bulkWrapper
+                .get('button[data-action-control="cohort"][data-action-value="columns"]')
+                .trigger('click')
+            expect(inertiaMocks.get).toHaveBeenLastCalledWith(
+                '/demo/bulk-workflows',
+                { cohort: 'columns' },
+                expect.objectContaining({ preserveScroll: true }),
+            )
+        } finally {
+            bulkWrapper.unmount()
+        }
     })
 
-    it('switches preference_driver, state_driver, export_mode, and default_view on ViewsAndIo.vue', async () => {
+    it('switches preference_driver, state_driver, and default_view on SavedViews.vue and export_mode on ImportExport.vue', async () => {
         type OrdersCells = TabulaCellRecord<ViewsAndIoOrdersTableCells>
-        type CustomersCells = TabulaCellRecord<CustomersDashboardTableCells>
-        type InvoicesCells = TabulaCellRecord<InvoicesDashboardTableCells>
-        window.history.replaceState({}, '', '/demo/views-and-io?export_mode=queued')
+        window.history.replaceState({}, '', '/demo/saved-views')
         const queryClient = createTestQueryClient()
 
         const viewsOrdersTable = createTablePayload<OrdersCells>({
@@ -568,43 +602,16 @@ describe('Demo full feature coverage (frontend)', () => {
                 view: 'preset:high_value_usd',
             },
             endpoints: {
-                page: '/demo/views-and-io',
-                get: '/demo/views-and-io/data',
+                page: '/demo/saved-views',
+                get: '/demo/saved-views/data',
                 set: null,
                 action: null,
             },
         })
 
-        const customersTable = createTablePayload<CustomersCells>({
-            schema: { name: 'customers', inertia_prop: 'customersTable', transport: 'fetch' },
-            columns: [createColumnSchema({ key: 'name', label: 'Name' })],
-            data: [],
-            endpoints: {
-                page: '/demo/views-and-io',
-                get: '/demo/views-and-io/customers',
-                set: null,
-                action: null,
-            },
-        })
-
-        const invoicesTable = createTablePayload<InvoicesCells>({
-            schema: { name: 'invoices', inertia_prop: 'invoicesTable', transport: 'fetch' },
-            columns: [createColumnSchema({ key: 'invoice_number', label: 'Invoice #' })],
-            data: [],
-            endpoints: {
-                page: '/demo/views-and-io',
-                get: '/demo/views-and-io/invoices',
-                set: null,
-                action: null,
-            },
-        })
-
-        const wrapper = mount(ViewsAndIoPage, {
+        const wrapper = mount(SavedViewsPage, {
             props: {
                 viewsOrdersTable,
-                customersTable,
-                invoicesTable,
-                filterLayout: 'toolbar',
                 transport: createMockTransport<TableRow<OrdersCells>>(),
             },
             global: {
@@ -624,20 +631,15 @@ describe('Demo full feature coverage (frontend)', () => {
                 wrapper.get('button[data-state-driver="database"]').attributes('aria-pressed'),
             ).toBe('true')
             expect(
-                wrapper.get('button[data-export-mode="queued"]').attributes('aria-pressed'),
-            ).toBe('true')
-            expect(
                 wrapper.get('button[data-default-view="high_value_usd"]').attributes('aria-pressed'),
             ).toBe('true')
 
             await wrapper.get('button[data-preference-driver="client"]').trigger('click')
             expect(inertiaMocks.get).toHaveBeenCalledWith(
-                '/demo/views-and-io',
+                '/demo/saved-views',
                 {
-                    filter_layout: 'toolbar',
                     preference_driver: 'client',
                     state_driver: 'database',
-                    export_mode: 'queued',
                     default_view: 'high_value_usd',
                 },
                 expect.objectContaining({ preserveScroll: true }),
@@ -645,59 +647,58 @@ describe('Demo full feature coverage (frontend)', () => {
         } finally {
             wrapper.unmount()
         }
-    })
 
-    it('switches expand_mode and grouped on DetailsAndQuerying.vue and applies structured search chips', async () => {
-        type DetailsCells = TabulaCellRecord<DetailsAndQueryingTableCells>
-        vi.useFakeTimers()
-        window.history.replaceState({}, '', '/demo/details-and-querying')
-        const queryClient = createTestQueryClient()
-        const transport = createMockTransport<TableRow<DetailsCells>>()
-
-        const payload = createTablePayload<DetailsCells>({
+        // Verify ImportExport.vue owns export_mode
+        type ImportExportCells = TabulaCellRecord<ImportExportOrdersTableCells>
+        type XlsxModesCells = TabulaCellRecord<RelationshipsXlsxModesTableCells>
+        window.history.replaceState({}, '', '/demo/import-export?export_mode=queued')
+        const importExportTable = createTablePayload<ImportExportCells>({
             schema: {
-                name: 'details_and_querying',
-                inertia_prop: 'detailsTable',
-                transport: 'fetch',
-                pagination_mode: 'offset',
-                per_page_options: [10],
-                default_per_page: 10,
-                search: {
-                    placeholder: 'Structured search...',
-                    debounce_ms: 50,
-                    min_length: 1,
-                    max_length: 100,
-                    structured: true,
-                },
-                row_component: {
-                    name: 'tabula:expandable-row',
-                    props: { mode: 'eager', presentation: 'inline' },
-                    interactions: [],
-                },
+                name: 'import_export_orders',
+                inertia_prop: 'importExportTable',
+                url_param_prefix: 'import_export',
+                transport: 'tanstack-query',
             },
             columns: [createColumnSchema({ key: 'order_number', label: 'Order #' })],
             data: [],
-            state: {
-                group_by: 'status',
-            },
             endpoints: {
-                page: '/demo/details-and-querying',
-                get: '/demo/details-and-querying/data',
+                page: '/demo/import-export',
+                get: '/demo/import-export/data',
                 set: null,
                 action: null,
             },
         })
-
-        const teams: DemoTeamSummary[] = [
-            { id: 1, name: 'North America Ops', slug: 'north-america', region: 'NA' },
-        ]
-
-        const wrapper = mount(DetailsAndQueryingPage, {
+        const xlsxModesTable = createTablePayload<XlsxModesCells>({
+            schema: { name: 'relationships_xlsx_modes', inertia_prop: 'relationshipsXlsxModesTable', transport: 'fetch' },
+            columns: [createColumnSchema({ key: 'name', label: 'Product' })],
+            data: [],
+            endpoints: {
+                page: '/demo/import-export',
+                get: '/demo/relationships/xlsx-modes',
+                set: null,
+                action: null,
+            },
+        })
+        const importWrapper = mount(ImportExportPage, {
             props: {
-                detailsTable: payload,
-                presentation: 'inline',
-                teams,
-                transport,
+                importExportTable,
+                relationshipsXlsxModesTable: xlsxModesTable,
+                importSummary: {
+                    mapping_profiles: [],
+                    ingestion_pipeline: {
+                        pipeline_key: 'analytics_orders_erp_dropin',
+                        driver: 'local',
+                        disk: 'local',
+                        inbox: 'imports/inbox',
+                        processed: 'imports/processed',
+                        failed: 'imports/failed',
+                        patterns: ['*.csv'],
+                        profile_id: null,
+                        command: 'php artisan tabula:ingest',
+                    },
+                },
+                transport: createMockTransport<TableRow<ImportExportCells>>(),
+                xlsxModesTransport: createMockTransport<TableRow<XlsxModesCells>>(),
             },
             global: {
                 plugins: [
@@ -710,54 +711,182 @@ describe('Demo full feature coverage (frontend)', () => {
 
         try {
             expect(
-                wrapper.get('button[data-expand-mode="eager"]').attributes('aria-pressed'),
+                importWrapper.get('button[data-export-mode="queued"]').attributes('aria-pressed'),
             ).toBe('true')
+            await importWrapper.get('button[data-export-mode="auto"]').trigger('click')
+            expect(inertiaMocks.get).toHaveBeenLastCalledWith(
+                '/demo/import-export',
+                { export_mode: 'auto' },
+                expect.objectContaining({ preserveScroll: true }),
+            )
+        } finally {
+            importWrapper.unmount()
+        }
+    })
+
+    it('switches presentation and expand_mode on Details.vue, and switches grouped + applies structured search chips on Querying.vue', async () => {
+        type DetailsCells = TabulaCellRecord<DetailsAndQueryingTableCells>
+        type QueryingCells = TabulaCellRecord<QueryingShowcaseTableCells>
+        vi.useFakeTimers()
+        window.history.replaceState({}, '', '/demo/details')
+        const queryClient = createTestQueryClient()
+        const detailsTransport = createMockTransport<TableRow<DetailsCells>>()
+
+        const detailsPayload = createTablePayload<DetailsCells>({
+            schema: {
+                name: 'details_and_querying',
+                inertia_prop: 'detailsTable',
+                transport: 'fetch',
+                pagination_mode: 'offset',
+                per_page_options: [10],
+                default_per_page: 10,
+                row_component: {
+                    name: 'tabula:expandable-row',
+                    props: { mode: 'eager', presentation: 'inline' },
+                    interactions: [],
+                },
+            },
+            columns: [createColumnSchema({ key: 'order_number', label: 'Order #' })],
+            data: [],
+            endpoints: {
+                page: '/demo/details',
+                get: '/demo/details/data',
+                set: null,
+                action: null,
+            },
+        })
+
+        const teams: DemoTeamSummary[] = [
+            { id: 1, name: 'North America Ops', slug: 'north-america', region: 'NA' },
+        ]
+
+        const detailsWrapper = mount(DetailsPage, {
+            props: {
+                detailsTable: detailsPayload,
+                presentation: 'inline',
+                expandMode: 'eager',
+                teams,
+                transport: detailsTransport,
+            },
+            global: {
+                plugins: [
+                    [VueQueryPlugin, { queryClient }],
+                    [TabulaPlugin, { themes: DEMO_THEME_PRESETS }],
+                ],
+            },
+        })
+        await flushPromises()
+
+        try {
             expect(
-                wrapper.get('button[data-grouped-toggle="1"]').attributes('aria-pressed'),
+                detailsWrapper.get('button[data-expand-mode="eager"]').attributes('aria-pressed'),
+            ).toBe('true')
+            await detailsWrapper.get('button[data-presentation="slide_over"]').trigger('click')
+            expect(inertiaMocks.get).toHaveBeenCalledWith(
+                '/demo/details',
+                {
+                    presentation: 'slide_over',
+                    expand_mode: 'eager',
+                },
+                expect.objectContaining({ preserveScroll: true }),
+            )
+        } finally {
+            detailsWrapper.unmount()
+        }
+
+        window.history.replaceState({}, '', '/demo/querying')
+        const queryingTransport = createMockTransport<TableRow<QueryingCells>>()
+        const queryingPayload = createTablePayload<QueryingCells>({
+            schema: {
+                name: 'querying_showcase',
+                inertia_prop: 'queryingTable',
+                transport: 'fetch',
+                pagination_mode: 'offset',
+                per_page_options: [10],
+                default_per_page: 10,
+                search: {
+                    placeholder: 'Structured search...',
+                    debounce_ms: 50,
+                    min_length: 1,
+                    max_length: 100,
+                    structured: true,
+                },
+            },
+            columns: [createColumnSchema({ key: 'order_number', label: 'Order #' })],
+            data: [],
+            state: {
+                group_by: 'status',
+            },
+            endpoints: {
+                page: '/demo/querying',
+                get: '/demo/querying/data',
+                set: null,
+                action: null,
+            },
+        })
+
+        const queryingWrapper = mount(QueryingPage, {
+            props: {
+                queryingTable: queryingPayload,
+                groupedDefault: true,
+                transport: queryingTransport,
+            },
+            global: {
+                plugins: [
+                    [VueQueryPlugin, { queryClient }],
+                    [TabulaPlugin, { themes: DEMO_THEME_PRESETS }],
+                ],
+            },
+        })
+        await flushPromises()
+
+        try {
+            expect(
+                queryingWrapper.get('button[data-grouped-toggle="1"]').attributes('aria-pressed'),
             ).toBe('true')
 
             for (const chip of ['status:completed', '-status:cancelled', 'amount_cents:>=50000']) {
-                await wrapper.get(`button[data-structured-search-chip="${chip}"]`).trigger('click')
-                const input = wrapper.get('input[type="search"]').element as HTMLInputElement
+                await queryingWrapper
+                    .get(`button[data-structured-search-chip="${chip}"]`)
+                    .trigger('click')
+                const input = queryingWrapper.get('input[type="search"]').element as HTMLInputElement
                 expect(input.value).toBe(chip)
                 vi.advanceTimersByTime(60)
                 await flushPromises()
             }
 
-            expect(transport.getCalls.map((call) => call.state.search)).toEqual([
+            expect(queryingTransport.getCalls.map((call) => call.state.search)).toEqual([
                 'status:completed',
                 '-status:cancelled',
                 'amount_cents:>=50000',
             ])
 
-            await wrapper.get('button[data-structured-search-clear]').trigger('click')
-            expect((wrapper.get('input[type="search"]').element as HTMLInputElement).value).toBe('')
+            await queryingWrapper.get('button[data-structured-search-clear]').trigger('click')
+            expect(
+                (queryingWrapper.get('input[type="search"]').element as HTMLInputElement).value,
+            ).toBe('')
 
-            await wrapper.get('button[data-grouped-toggle="0"]').trigger('click')
-            expect(inertiaMocks.get).toHaveBeenCalledWith(
-                '/demo/details-and-querying',
-                {
-                    presentation: 'inline',
-                    expand_mode: 'eager',
-                    grouped: '0',
-                },
+            await queryingWrapper.get('button[data-grouped-toggle="0"]').trigger('click')
+            expect(inertiaMocks.get).toHaveBeenLastCalledWith(
+                '/demo/querying',
+                { grouped: '0' },
                 expect.objectContaining({ preserveScroll: true }),
             )
         } finally {
-            wrapper.unmount()
+            queryingWrapper.unmount()
         }
     })
 
-    it('renders #filter-min_line_items callback filter slot on DetailsAndQuerying.vue and updates or clears state.filters', async () => {
-        type DetailsCells = TabulaCellRecord<DetailsAndQueryingTableCells>
-        window.history.replaceState({}, '', '/demo/details-and-querying')
+    it('renders #filter-min_line_items callback filter slot on Querying.vue and updates or clears state.filters', async () => {
+        type QueryingCells = TabulaCellRecord<QueryingShowcaseTableCells>
+        window.history.replaceState({}, '', '/demo/querying')
         const queryClient = createTestQueryClient()
-        const transport = createMockTransport<TableRow<DetailsCells>>()
+        const transport = createMockTransport<TableRow<QueryingCells>>()
 
-        const payload = createTablePayload<DetailsCells>({
+        const payload = createTablePayload<QueryingCells>({
             schema: {
-                name: 'details_and_querying',
-                inertia_prop: 'detailsTable',
+                name: 'querying_showcase',
+                inertia_prop: 'queryingTable',
                 transport: 'fetch',
                 pagination_mode: 'offset',
                 per_page_options: [10],
@@ -777,18 +906,17 @@ describe('Demo full feature coverage (frontend)', () => {
                 filters: { min_line_items: 2 },
             },
             endpoints: {
-                page: '/demo/details-and-querying',
-                get: '/demo/details-and-querying/data',
+                page: '/demo/querying',
+                get: '/demo/querying/data',
                 set: null,
                 action: null,
             },
         })
 
-        const wrapper = mount(DetailsAndQueryingPage, {
+        const wrapper = mount(QueryingPage, {
             props: {
-                detailsTable: payload,
-                presentation: 'inline',
-                teams: [],
+                queryingTable: payload,
+                groupedDefault: false,
                 transport,
             },
             global: {
@@ -807,8 +935,8 @@ describe('Demo full feature coverage (frontend)', () => {
             const input = filterContainer.get('input[type="number"]')
 
             expect(label.text()).toBe('Min Line Items')
-            expect(label.attributes('for')).toBe('tabula-filter-details_and_querying-min_line_items')
-            expect(input.attributes('id')).toBe('tabula-filter-details_and_querying-min_line_items')
+            expect(label.attributes('for')).toBe('tabula-filter-querying_showcase-min_line_items')
+            expect(input.attributes('id')).toBe('tabula-filter-querying_showcase-min_line_items')
             expect(input.attributes('min')).toBe('0')
             expect(input.attributes('max')).toBe('50')
             expect(input.attributes('step')).toBe('1')
@@ -831,14 +959,13 @@ describe('Demo full feature coverage (frontend)', () => {
         }
     })
 
-    it('reads active schema controls and switches grid_cols, timeline_orientation, mobile_cards, and hard_lock on ViewModes.vue', async () => {
+    it('switches grid_cols, timeline_orientation, and mobile_cards on ViewModes.vue and hard_lock on BatchEditing.vue', async () => {
         type MainCells = TabulaCellRecord<ViewModesShowcaseTableCells>
-        type ColCells = TabulaCellRecord<ProductsCollectionTableCells>
-        type QbCells = TabulaCellRecord<ProductsQueryBuilderTableCells>
+        type BatchCells = TabulaCellRecord<BatchEditingOrdersTableCells>
         window.history.replaceState({}, '', '/demo/view-modes?mode=grid')
         const queryClient = createTestQueryClient()
 
-        const baseViewModesTable = createTablePayload<MainCells>({
+        const viewModesTable = createTablePayload<MainCells>({
             schema: {
                 name: 'view_modes',
                 inertia_prop: 'viewModesTable',
@@ -879,11 +1006,6 @@ describe('Demo full feature coverage (frontend)', () => {
                         },
                     },
                 ],
-                lock_config: {
-                    ttl_seconds: 60,
-                    heartbeat_seconds: 20,
-                    block_other_editors: true,
-                },
             },
             columns: [createColumnSchema({ key: 'order_number', label: 'Order #' })],
             data: [],
@@ -895,58 +1017,9 @@ describe('Demo full feature coverage (frontend)', () => {
             },
         })
 
-        // Also mirror backend TablePayloadSerializer `schema.locking` key alongside `lock_config`
-        const viewModesTable = {
-            ...baseViewModesTable,
-            schema: {
-                ...baseViewModesTable.schema,
-                lock_config: undefined,
-                locking: {
-                    enabled: true,
-                    ttl_seconds: 60,
-                    heartbeat_seconds: 20,
-                    block_other_editors: true,
-                },
-            },
-        } as unknown as TableInitialPayload<MainCells>
-
-        const collectionProductsTable = createTablePayload<ColCells>({
-            schema: {
-                name: 'products_collection',
-                inertia_prop: 'collectionProductsTable',
-                transport: 'fetch',
-            },
-            columns: [createColumnSchema({ key: 'sku', label: 'SKU' })],
-            data: [],
-            endpoints: {
-                page: '/demo/view-modes',
-                get: '/demo/view-modes/products-collection',
-                set: null,
-                action: null,
-            },
-        })
-
-        const queryBuilderProductsTable = createTablePayload<QbCells>({
-            schema: {
-                name: 'products_query_builder',
-                inertia_prop: 'queryBuilderProductsTable',
-                transport: 'fetch',
-            },
-            columns: [createColumnSchema({ key: 'sku', label: 'SKU' })],
-            data: [],
-            endpoints: {
-                page: '/demo/view-modes',
-                get: '/demo/view-modes/products-query-builder',
-                set: null,
-                action: null,
-            },
-        })
-
         const wrapper = mount(ViewModesPage, {
             props: {
                 viewModesTable,
-                collectionProductsTable,
-                queryBuilderProductsTable,
                 transport: createMockTransport<TableRow<MainCells>>(),
             },
             global: {
@@ -970,28 +1043,7 @@ describe('Demo full feature coverage (frontend)', () => {
             expect(wrapper.get('button[data-mobile-cards="1"]').attributes('aria-pressed')).toBe(
                 'true',
             )
-            expect(wrapper.get('button[data-hard-lock="1"]').attributes('aria-pressed')).toBe(
-                'true',
-            )
-
-            const mainDataTable = wrapper
-                .findAllComponents<
-                    ComponentPublicInstance<{
-                        initial?: TableInitialPayload<MainCells> | undefined
-                    }>
-                >(DataTable)
-                .find((component) => component.props('initial')?.schema.name === 'view_modes')
-            expect(mainDataTable?.props('initial')).toMatchObject({
-                schema_hash: viewModesTable.schema_hash,
-                schema: {
-                    name: 'view_modes',
-                    lock_config: {
-                        ttl_seconds: 60,
-                        heartbeat_seconds: 20,
-                        block_other_editors: true,
-                    },
-                },
-            })
+            expect(wrapper.find('button[data-hard-lock]').exists()).toBe(false)
 
             await wrapper.get('button[data-grid-cols="5"]').trigger('click')
             expect(inertiaMocks.get).toHaveBeenCalledWith(
@@ -1000,7 +1052,6 @@ describe('Demo full feature coverage (frontend)', () => {
                     grid_cols: 5,
                     timeline_orientation: 'vertical',
                     mobile_cards: '1',
-                    hard_lock: '1',
                     mode: 'grid',
                 },
                 expect.objectContaining({ preserveScroll: true }),
@@ -1008,20 +1059,124 @@ describe('Demo full feature coverage (frontend)', () => {
         } finally {
             wrapper.unmount()
         }
+
+        // BatchEditing.vue mirrors schema.locking -> lock_config and owns hard_lock
+        window.history.replaceState({}, '', '/demo/batch-editing')
+        const baseBatchTable = createTablePayload<BatchCells>({
+            schema: {
+                name: 'batch_editing_orders',
+                inertia_prop: 'batchEditingTable',
+                transport: 'fetch',
+                pagination_mode: 'offset',
+                per_page_options: [10],
+                default_per_page: 10,
+                lock_config: {
+                    ttl_seconds: 60,
+                    heartbeat_seconds: 20,
+                    block_other_editors: true,
+                },
+            },
+            columns: [createColumnSchema({ key: 'order_number', label: 'Order #' })],
+            data: [],
+            endpoints: {
+                page: '/demo/batch-editing',
+                get: '/demo/batch-editing/data',
+                set: null,
+                action: null,
+            },
+        })
+        const batchEditingTable = {
+            ...baseBatchTable,
+            schema: {
+                ...baseBatchTable.schema,
+                lock_config: undefined,
+                locking: {
+                    enabled: true,
+                    ttl_seconds: 60,
+                    heartbeat_seconds: 20,
+                    block_other_editors: true,
+                },
+            },
+        } as unknown as TableInitialPayload<BatchCells>
+
+        const batchWrapper = mount(BatchEditingPage, {
+            props: {
+                batchEditingTable,
+                transport: createMockTransport<TableRow<BatchCells>>(),
+            },
+            global: {
+                plugins: [
+                    [VueQueryPlugin, { queryClient }],
+                    [TabulaPlugin, { themes: DEMO_THEME_PRESETS }],
+                ],
+            },
+        })
+        await flushPromises()
+
+        try {
+            expect(
+                batchWrapper.get('button[data-hard-lock="1"]').attributes('aria-pressed'),
+            ).toBe('true')
+            const mainDataTable = batchWrapper
+                .findAllComponents<
+                    ComponentPublicInstance<{
+                        initial?: TableInitialPayload<BatchCells> | undefined
+                    }>
+                >(DataTable)
+                .find(
+                    (component) =>
+                        component.props('initial')?.schema.name === 'batch_editing_orders',
+                )
+            expect(mainDataTable?.props('initial')).toMatchObject({
+                schema_hash: batchEditingTable.schema_hash,
+                schema: {
+                    name: 'batch_editing_orders',
+                    lock_config: {
+                        ttl_seconds: 60,
+                        heartbeat_seconds: 20,
+                        block_other_editors: true,
+                    },
+                },
+            })
+
+            await batchWrapper.get('button[data-hard-lock="0"]').trigger('click')
+            expect(inertiaMocks.get).toHaveBeenLastCalledWith(
+                '/demo/batch-editing',
+                { hard_lock: '0' },
+                expect.objectContaining({ preserveScroll: true }),
+            )
+        } finally {
+            batchWrapper.unmount()
+        }
     })
 
-    it('exposes all 23 showcase routes and FEAT-01..FEAT-48 checklist entries across demo navigation and feature catalog', () => {
-        expect(DEFAULT_DEMO_NAV).toHaveLength(23)
+    it('exposes all 43 showcase routes and FEAT-01..FEAT-48 checklist entries across demo navigation and feature catalog', () => {
+        expect(DEFAULT_DEMO_NAV).toHaveLength(43)
         expect(DEFAULT_DEMO_NAV.map((item) => item.href)).toEqual(
             expect.arrayContaining([
                 '/demo/governance',
-                '/demo/automation-and-schema',
+                '/demo/approvals',
+                '/demo/automation',
+                '/demo/dynamic-schema',
                 '/demo/planning',
-                '/demo/enterprise',
+                '/demo/security',
+                '/demo/realtime-and-hooks',
                 '/demo/relationships',
+                '/demo/import-export',
                 '/demo/ai-assistant',
-                '/demo/audit-and-collaboration',
-                '/demo/analytics-and-ingestion',
+                '/demo/ai-observability',
+                '/demo/audit',
+                '/demo/collaboration',
+                '/demo/analytics',
+                '/demo/saved-views',
+                '/demo/details',
+                '/demo/querying',
+                '/demo/inline-editing',
+                '/demo/bulk-workflows',
+                '/demo/batch-editing',
+                '/demo/scale/wide-matrix',
+                '/demo/scale/chaos-lab',
+                '/demo/scale/virtualized',
             ]),
         )
 

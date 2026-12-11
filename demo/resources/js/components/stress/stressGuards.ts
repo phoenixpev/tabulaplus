@@ -393,7 +393,9 @@ export function isValidExplainResponse(value: unknown): value is DemoStressExpla
 
     return (
         value.ok === true &&
-        (value.table === 'shipments' || value.table === 'wide') &&
+        (value.table === 'shipments' ||
+            value.table === 'wide' ||
+            value.table === 'virtualized') &&
         isValidExplainTelemetry(value.telemetry) &&
         isRecord(value.meta) &&
         isFiniteNumber(value.row_count)

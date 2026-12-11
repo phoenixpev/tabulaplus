@@ -10,26 +10,52 @@ use Carbon\CarbonImmutable;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Inertia\Inertia;
+use Inertia\Response;
 use Tabula\Ai\AiTokenBudgetConfig;
 use Tabula\Ai\TokenBudgets\AiTokenBudgetEnforcer;
 use Tabula\Ai\TokenBudgets\AiTokenBudgetScope;
 
 /**
- * Supplies live AI token budget usage and observability summary props for /demo/ai-assistant.
+ * Supplies live AI token budget usage, capability schema, and observability props.
  */
 final class DemoAiAssistantController extends Controller
 {
     /**
      * @return array{
      *     aiTokenUsageSummary: array<string, mixed>,
-     *     aiObservabilitySummary: array<string, mixed>,
      * }
      */
-    public function extraProps(Request $request): array
+    public function assistantProps(Request $request): array
     {
         return [
             'aiTokenUsageSummary' => $this->tokenUsageSummary($request),
+        ];
+    }
+
+    public function observability(Request $request): Response
+    {
+        return Inertia::render('Demo/AiObservability', [
+            'aiTokenUsageSummary' => $this->tokenUsageSummary($request),
             'aiObservabilitySummary' => $this->observabilitySummary(),
+            'aiCapabilityConfig' => $this->aiCapabilityConfig($request),
+        ]);
+    }
+
+    /**
+     * @return array{
+     *     ai: array<string, mixed>|null,
+     *     capabilities: array<string, mixed>,
+     * }
+     */
+    public function aiCapabilityConfig(Request $request): array
+    {
+        $payload = app(AiAssistantShowcaseTable::class)->toInertiaProp($request);
+        $schema = is_array($payload['schema'] ?? null) ? $payload['schema'] : [];
+
+        return [
+            'ai' => is_array($schema['ai'] ?? null) ? $schema['ai'] : null,
+            'capabilities' => is_array($schema['capabilities'] ?? null) ? $schema['capabilities'] : [],
         ];
     }
 

@@ -40,13 +40,12 @@ class DemoPaginatedPagesTest extends TestCase
                     'transport' => 'inertia',
                 ])
                 ->where('pageNumber', 1)
-                ->where('demoNav.9', [
+                ->where('demoNav.2', [
                     'key' => 'paginated-pages',
-                    'label' => 'Paginated Pages',
+                    'group' => 'core',
+                    'label' => 'Paginated Pages & History',
                     'href' => '/demo/paginated-pages',
-                    'milestone' => 'M1',
-                    'description' => 'Separate Pages per Pagination & History',
-                    'status' => 'live',
+                    'description' => 'Offset/Cursor/Simple/Keyset & URL history modes',
                     'active' => true,
                 ])
                 ->where('paginatedPagesTable.contract_version', 1)

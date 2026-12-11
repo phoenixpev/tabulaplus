@@ -440,14 +440,14 @@ describe('Demo/InfiniteScroll.vue', () => {
             expect(primarySection.find('[data-tabula-top-scrollbar-row]').exists()).toBe(true)
             expect(primarySection.find('[data-tabula-top-scrollbar]').exists()).toBe(true)
 
-            // Switch maxHeight to 360px, 600px, and Unbounded (null)
+            // Switch maxHeight to 360px, 460px, and Unbounded (null)
             await wrapper.get('[data-max-height-option="360px"]').trigger('click')
             expect(scrollContainer.attributes('data-tabula-max-height')).toBe('360px')
             expect(scrollContainer.attributes('style')).toContain('max-height: 360px')
 
-            await wrapper.get('[data-max-height-option="600px"]').trigger('click')
-            expect(scrollContainer.attributes('data-tabula-max-height')).toBe('600px')
-            expect(scrollContainer.attributes('style')).toContain('max-height: 600px')
+            await wrapper.get('[data-max-height-option="460px"]').trigger('click')
+            expect(scrollContainer.attributes('data-tabula-max-height')).toBe('460px')
+            expect(scrollContainer.attributes('style')).toContain('max-height: 460px')
 
             const unboundedBtn = wrapper.get('[data-max-height-option="null"]')
             await unboundedBtn.trigger('click')
@@ -567,14 +567,14 @@ describe('Demo/InfiniteScroll.vue', () => {
             expect(primarySection.findAll('tr[data-tabula-load-more-skeleton="true"]')).toHaveLength(0)
             expect(primarySection.text()).toContain('ORD-2026-0003')
 
-            // Select 1200 ms latency and change status filter
-            await wrapper.get('[data-delay-ms="1200"]').trigger('click')
+            // Select 800 ms latency and change status filter
+            await wrapper.get('[data-delay-ms="800"]').trigger('click')
             const statusSelect = primarySection.get('[data-tabula-filter="status"] select')
             await statusSelect.setValue('completed')
             await flushPromises()
 
             expect(fetchSpy).toHaveBeenCalledTimes(2)
-            expect(String(fetchSpy.mock.calls[1]?.[0])).toContain('delay_ms=1200')
+            expect(String(fetchSpy.mock.calls[1]?.[0])).toContain('delay_ms=800')
 
             // Reset latency to 0 ms and sort by Order # -> omits delay_ms
             await wrapper.get('[data-delay-ms="0"]').trigger('click')
@@ -643,6 +643,7 @@ describe('Demo/InfiniteScroll.vue', () => {
     it('renders deferred Section 2 <TableSkeleton> when undefined and hydrates into isolated <DataTable> when resolved', async () => {
         const queryClient = createTestQueryClient()
         const wrapper = mount(InfiniteScrollPage, {
+            attachTo: document.body,
             props: {
                 infiniteTable: makeInfinitePayload({
                     rows: [makeOrderRow(1, { order_number: 'ORD-2026-PRIMARY' })],
@@ -657,7 +658,47 @@ describe('Demo/InfiniteScroll.vue', () => {
         await flushPromises()
 
         try {
+            const primaryTab = wrapper.get('[data-testid="infinite-tab-primary"]')
+            const deferredTab = wrapper.get('[data-testid="infinite-tab-deferred"]')
+            expect(primaryTab.attributes('id')).toBe('infinite-tab-primary')
+            expect(primaryTab.attributes('aria-controls')).toBe('infinite-panel-primary')
+            expect(primaryTab.attributes('tabindex')).toBe('0')
+            expect(deferredTab.attributes('id')).toBe('infinite-tab-deferred')
+            expect(deferredTab.attributes('aria-controls')).toBe('infinite-panel-deferred')
+            expect(deferredTab.attributes('tabindex')).toBe('-1')
+            expect(
+                wrapper.get('[data-testid="infinite-scroll-primary-section"]').attributes('role'),
+            ).toBe('tabpanel')
+            expect(
+                wrapper
+                    .get('[data-testid="infinite-scroll-primary-section"]')
+                    .attributes('aria-labelledby'),
+            ).toBe('infinite-tab-primary')
+
+            await primaryTab.trigger('keydown', { key: 'ArrowRight' })
+            await flushPromises()
+            expect(deferredTab.attributes('aria-selected')).toBe('true')
+            expect(deferredTab.attributes('tabindex')).toBe('0')
+            expect(document.activeElement).toBe(deferredTab.element)
+
+            await deferredTab.trigger('keydown', { key: 'Home' })
+            await flushPromises()
+            expect(primaryTab.attributes('aria-selected')).toBe('true')
+            expect(document.activeElement).toBe(primaryTab.element)
+
+            const autoLoadToggle = wrapper.get('[data-testid="auto-load-on-scroll-toggle"]')
+            expect(autoLoadToggle.text()).toContain('On')
+            await autoLoadToggle.trigger('click')
+            await flushPromises()
+            expect(autoLoadToggle.text()).toContain('Off')
+
+            await deferredTab.trigger('click')
+            await flushPromises()
+
             const deferredSection = wrapper.get('[data-testid="infinite-scroll-deferred-section"]')
+            expect(deferredSection.attributes('role')).toBe('tabpanel')
+            expect(deferredSection.attributes('aria-labelledby')).toBe('infinite-tab-deferred')
+            expect(deferredSection.attributes('id')).toBe('infinite-panel-deferred')
             const statusBadge = wrapper.get('[data-testid="deferred-skeleton-status"]')
             expect(statusBadge.text()).toContain('Streaming Deferred Prop')
 

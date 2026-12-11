@@ -73,33 +73,33 @@ class DemoRelationshipsShowcaseTest extends TestCase
         Model::preventLazyLoading(true);
 
         $shouldExist = is_file(resource_path('js/Pages/Demo/Relationships.vue'));
+        $importExportShouldExist = is_file(resource_path('js/Pages/Demo/ImportExport.vue'));
 
         $this->get('/demo/relationships')
             ->assertOk()
             ->assertInertia(function (Assert $page) use ($shouldExist): void {
                 $page->component('Demo/Relationships', shouldExist: $shouldExist)
-                    ->has('demoNav', 23)
-                    ->where('demoNav.11', [
+                    ->has('demoNav', 43)
+                    ->where('demoNav.18', [
                         'key' => 'relationships',
-                        'label' => 'Relationships',
+                        'group' => 'relationships-io',
+                        'label' => 'Eloquent Relationships',
                         'href' => '/demo/relationships',
-                        'milestone' => 'M8',
-                        'description' => 'All 12 Eloquent Relationships, XLSX Lookups & Import',
-                        'status' => 'live',
+                        'description' => 'All 12 Eloquent relationships, nested dot-notation & labels',
                         'active' => true,
                     ])
-                    ->where('demoNav.12.key', 'enterprise')
-                    ->where('demoNav.12.active', false)
-                    ->where('demoNav.13.key', 'theming')
-                    ->where('demoNav.13.active', false)
-                    ->where('demoNav.14.key', 'stress-test')
-                    ->where('demoNav.14.active', false)
-                    ->where('demoNav.15.key', 'infinite-scroll')
-                    ->where('demoNav.15.active', false)
-                    ->where('demoNav.16.key', 'unpaginated')
-                    ->where('demoNav.16.active', false)
-                    ->where('demoNav.17.key', 'ai-assistant')
-                    ->where('demoNav.17.active', false)
+                    ->where('demoNav.24.key', 'security')
+                    ->where('demoNav.24.active', false)
+                    ->where('demoNav.20.key', 'theming')
+                    ->where('demoNav.20.active', false)
+                    ->where('demoNav.39.key', 'stress-test')
+                    ->where('demoNav.39.active', false)
+                    ->where('demoNav.1.key', 'infinite-scroll')
+                    ->where('demoNav.1.active', false)
+                    ->where('demoNav.3.key', 'unpaginated')
+                    ->where('demoNav.3.active', false)
+                    ->where('demoNav.37.key', 'ai-assistant')
+                    ->where('demoNav.37.active', false)
                     ->where('relationshipsOrdersTable.schema.inertia_prop', 'relationshipsOrdersTable')
                     ->where('relationshipsOrdersTable.schema.url_param_prefix', 'rel_orders')
                     ->has('relationshipsOrdersTable.schema.columns', 28)
@@ -111,7 +111,18 @@ class DemoRelationshipsShowcaseTest extends TestCase
                     ->has('labelsTable.schema.columns', 6)
                     ->where('nestedProductsTable.schema.inertia_prop', 'relationshipsNestedProductsTable')
                     ->where('nestedProductsTable.schema.url_param_prefix', 'rel_products')
-                    ->has('nestedProductsTable.schema.columns', 5)
+                    ->has('nestedProductsTable.schema.columns', 5);
+            });
+
+        $this->get('/demo/import-export')
+            ->assertOk()
+            ->assertInertia(function (Assert $page) use ($importExportShouldExist): void {
+                $page->component('Demo/ImportExport', shouldExist: $importExportShouldExist)
+                    ->where('demoNav.19.key', 'import-export')
+                    ->where('demoNav.19.active', true)
+                    ->where('importExportTable.schema.name', 'import_export_orders')
+                    ->where('importExportTable.schema.inertia_prop', 'importExportTable')
+                    ->where('importExportTable.schema.url_param_prefix', 'import_export')
                     ->where('relationshipsXlsxModesTable.schema.name', 'relationships_xlsx_modes')
                     ->where('relationshipsXlsxModesTable.schema.inertia_prop', 'relationshipsXlsxModesTable')
                     ->where('relationshipsXlsxModesTable.schema.url_param_prefix', 'rel_xlsx')

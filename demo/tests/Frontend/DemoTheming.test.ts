@@ -5,6 +5,7 @@ import { defineComponent, h, nextTick } from 'vue'
 import {
     TabulaPlugin,
     useTabulaContext,
+    type FilterLayout,
     type TableHttpClient,
     type TableHttpRequest,
     type TableHttpResponse,
@@ -21,6 +22,8 @@ import {
 import BrandedOrderCell from '@/components/tabula/BrandedOrderCell.vue'
 import ComposedTableShell from '@/components/tabula/ComposedTableShell.vue'
 import ScopedPluginThemeProvider from '@/components/tabula/ScopedPluginThemeProvider.vue'
+import DemoEjectingPage from '@/Pages/Demo/Ejecting.vue'
+import DemoPluginCustomizationPage from '@/Pages/Demo/PluginCustomization.vue'
 import DemoThemingPage from '@/Pages/Demo/Theming.vue'
 import {
     DEMO_THEME_PRESETS,
@@ -32,6 +35,7 @@ import type { ThemingShowcaseTableCells } from '@/types/tabula'
 type ThemingCells = TabulaCellRecord<ThemingShowcaseTableCells>
 
 const inertiaMocks = vi.hoisted(() => ({
+    get: vi.fn(),
     replace: vi.fn(),
 }))
 
@@ -62,7 +66,7 @@ vi.mock('@inertiajs/vue3', () => ({
     }),
     usePage: () => ({ url: '/demo/theming', props: {} }),
     router: {
-        get: vi.fn(),
+        get: inertiaMocks.get,
         post: vi.fn(),
         replace: inertiaMocks.replace,
         push: vi.fn(),
@@ -725,26 +729,24 @@ describe('ComposedTableShell.vue', () => {
     })
 })
 
-describe('Demo/Theming.vue', () => {
+describe('Demo/Theming.vue, PluginCustomization.vue & Ejecting.vue', () => {
     beforeEach(() => {
         window.history.replaceState({}, '', '/demo/theming')
+        inertiaMocks.get.mockReset()
     })
 
     afterEach(() => {
         vi.restoreAllMocks()
     })
 
-    function mountThemingPage() {
+    function mountThemingPage(filterLayout: FilterLayout = 'toolbar') {
         const primaryTransport = createMockTransport<TableRow<ThemingCells>>()
-        const composedTransport = createMockTransport<TableRow<ThemingCells>>()
 
         const wrapper = mount(DemoThemingPage, {
             props: {
                 themingTable: makeThemingPayload({ inertiaProp: 'themingTable', urlPrefix: 'theming' }),
-                composedTable: makeThemingPayload({ inertiaProp: 'composedTable', urlPrefix: 'composed' }),
-                ejectionReference: SAMPLE_EJECTION_REF,
+                filterLayout,
                 transport: primaryTransport,
-                composedTransport,
             },
             global: {
                 plugins: [
@@ -754,10 +756,10 @@ describe('Demo/Theming.vue', () => {
             },
         })
 
-        return { wrapper, primaryTransport, composedTransport }
+        return { wrapper, primaryTransport }
     }
 
-    it('updates all 8 CSS tokens, presets, dark mode, DEMO_THEME_PRESETS, :ui overrides, scoped slots, and BrandedOrderCell live', async () => {
+    it('updates all 8 CSS tokens, presets, dark mode, FilterLayout, DEMO_THEME_PRESETS, :ui overrides, scoped slots, and BrandedOrderCell live', async () => {
         const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
         const writeText = vi.fn().mockResolvedValue(undefined)
         Object.defineProperty(navigator, 'clipboard', {
@@ -774,7 +776,7 @@ describe('Demo/Theming.vue', () => {
             expect(preview.attributes('style')).toContain('--color-tabula-surface: #ffffff')
             expect(preview.attributes('style')).toContain('--radius-tabula: 0.5rem')
 
-            // Scoped slots in Section 1
+            // Scoped slots
             expect(wrapper.get('[data-testid="theming-slot-toolbar-actions"]').text()).toContain('#toolbar-actions')
             expect(wrapper.get('[data-testid="theming-slot-header-amount"]').text()).toContain('#header')
             const cellSlot = wrapper.get('[data-testid="theming-slot-cell-order-number"]')
@@ -789,12 +791,22 @@ describe('Demo/Theming.vue', () => {
             await flushPromises()
             const brandedCells = wrapper.findAll('[data-testid="branded-order-cell"]')
             expect(brandedCells.length).toBeGreaterThanOrEqual(2)
-            expect(brandedCells[0]!.text()).toContain('Electronics')
+            expect(brandedCells[0]!.text()).toContain('ORD-1001')
+            expect(brandedCells[0]!.text()).toContain('VIP')
             expect(brandedCells[0]!.text()).toContain('Processing')
             expect(brandedCells[0]!.text()).toContain('$1,250.00')
+            expect(wrapper.text()).toContain('Electronics')
 
-            // Apply Emerald Fintech preset
-            await wrapper.get('[data-token-preset="emerald-fintech"]').trigger('click')
+            // FilterLayout switcher calls router.get('/demo/theming', { filter_layout: ... })
+            await wrapper.get('[data-filter-layout="sidebar"]').trigger('click')
+            expect(inertiaMocks.get).toHaveBeenCalledWith(
+                '/demo/theming',
+                { filter_layout: 'sidebar' },
+                expect.objectContaining({ preserveScroll: true }),
+            )
+
+            // Apply Emerald preset
+            await wrapper.get('[data-token-preset="emerald"]').trigger('click')
             expect(preview.attributes('style')).toContain('--color-tabula-accent: #059669')
             expect(preview.attributes('style')).toContain('--radius-tabula: 0.75rem')
             expect(wrapper.get('[data-testid="theme-css-snippet"]').text()).toContain('--color-tabula-accent: #059669;')
@@ -841,63 +853,97 @@ describe('Demo/Theming.vue', () => {
         }
     })
 
-    it('demonstrates scoped TabulaPlugin overrides, composed primitives, and component ejection reference', async () => {
-        const { wrapper } = mountThemingPage()
+    it('demonstrates scoped TabulaPlugin overrides on PluginCustomization.vue without mutating Theming.vue', async () => {
+        const pluginWrapper = mount(DemoPluginCustomizationPage, {
+            props: {
+                themingTable: makeThemingPayload({ inertiaProp: 'themingTable', urlPrefix: 'plugin' }),
+                transport: createMockTransport<TableRow<ThemingCells>>(),
+            },
+            global: {
+                plugins: [
+                    [VueQueryPlugin, { queryClient: createTestQueryClient() }],
+                    [TabulaPlugin, { themes: DEMO_THEME_PRESETS }],
+                ],
+            },
+        })
+        const { wrapper: themingWrapper } = mountThemingPage()
         await vi.dynamicImportSettled()
         await flushPromises()
 
-        const pluginSection = wrapper.get('[data-testid="plugin-preview-container"]')
-        const themeLabSection = wrapper.get('[data-testid="theme-lab-preview"]')
+        const pluginSection = pluginWrapper.get('[data-testid="plugin-preview-container"]')
+        const themeLabSection = themingWrapper.get('[data-testid="theme-lab-preview"]')
 
-        // Enable custom icons, ISO suffix money formatter, and Operations Console i18n pack in Section 2
-        await wrapper.get('[data-plugin-icons="custom"]').trigger('click')
-        await wrapper.get('[data-plugin-money="iso-suffix"]').trigger('click')
-        await wrapper.get('[data-plugin-i18n="ops"]').trigger('click')
-        await nextTick()
-        await flushPromises()
+        try {
+            // Enable custom icons, ISO suffix money formatter, and Operations Console i18n pack
+            await pluginWrapper.get('[data-plugin-icons="custom"]').trigger('click')
+            await pluginWrapper.get('[data-plugin-money="iso-suffix"]').trigger('click')
+            await pluginWrapper.get('[data-plugin-i18n="ops"]').trigger('click')
+            await nextTick()
+            await flushPromises()
 
-        expect(pluginSection.find('[data-tabula-custom-icon="search"]').exists()).toBe(true)
-        expect(themeLabSection.find('[data-tabula-custom-icon="search"]').exists()).toBe(false)
+            expect(pluginSection.find('[data-tabula-custom-icon="search"]').exists()).toBe(true)
+            expect(themeLabSection.find('[data-tabula-custom-icon="search"]').exists()).toBe(false)
 
-        expect(pluginSection.text()).toContain('1,250.00 USD')
-        expect(pluginSection.text()).toContain('Showing 1–2 of 12 records')
-        expect(pluginSection.get('input[type="search"]').attributes('placeholder')).toBe(
-            'Find orders by #, customer, or category...',
-        )
+            expect(pluginSection.text()).toContain('1,250.00 USD')
+            expect(pluginSection.text()).toContain('Showing 1–2 of 12 records')
+            expect(pluginSection.get('input[type="search"]').attributes('placeholder')).toBe(
+                'Find orders by #, customer, or category...',
+            )
 
-        // Section 1 remains unaffected (non-mutating global plugin)
-        expect(themeLabSection.text()).toContain('$1,250.00')
-        expect(themeLabSection.text()).toContain('Showing 1 to 2 of 12 results')
+            // Theming.vue remains unaffected (non-mutating global plugin)
+            expect(themeLabSection.text()).toContain('$1,250.00')
+            expect(themeLabSection.text()).toContain('Showing 1 to 2 of 12 results')
 
-        // Switch to French-inspired i18n pack
-        await wrapper.get('[data-plugin-i18n="fr"]').trigger('click')
-        await nextTick()
-        await flushPromises()
-        expect(pluginSection.text()).toContain('Affichage 1–2 sur 12 résultats')
-
-        // Section 3: Composed primitives + export catalog + unique filter DOM IDs
-        expect(wrapper.find('[data-testid="composed-table-shell"]').exists()).toBe(true)
-        expect(wrapper.findAll('#tabula-filter-theming_showcase-status')).toHaveLength(1)
-        expect(wrapper.findAll('#tabula-filter-theming_plugin_preview-status')).toHaveLength(1)
-        expect(wrapper.findAll('#tabula-filter-theming_composed-status')).toHaveLength(1)
-
-        const exportCatalog = wrapper.get('[data-testid="tabula-exports-catalog"]')
-        for (const groupKey of [
-            'core-layout',
-            'overlays-modals',
-            'built-in-cells',
-            'lazy-views',
-            'headless-composables',
-        ]) {
-            expect(exportCatalog.find(`[data-export-group="${groupKey}"]`).exists()).toBe(true)
+            // Switch to French-inspired i18n pack
+            await pluginWrapper.get('[data-plugin-i18n="fr"]').trigger('click')
+            await nextTick()
+            await flushPromises()
+            expect(pluginSection.text()).toContain('Affichage 1–2 sur 12 résultats')
+            expect(pluginWrapper.findAll('#tabula-filter-theming_plugin_preview-status')).toHaveLength(1)
+        } finally {
+            pluginWrapper.unmount()
+            themingWrapper.unmount()
         }
+    })
 
-        // Section 4: Ejection & diffing commands
-        const ejectionPanel = wrapper.get('[data-testid="ejection-reference-panel"]')
-        expect(ejectionPanel.text()).toContain('php artisan vendor:publish --tag=tabula-components')
-        expect(ejectionPanel.text()).toContain('php artisan tabula:diff-components --stat')
-        expect(ejectionPanel.text()).toContain("ejectedDir: 'resources/js/vendor/tabula/components'")
+    it('renders composed primitives, @tabula exports catalog, and ejection reference on Ejecting.vue', async () => {
+        const wrapper = mount(DemoEjectingPage, {
+            props: {
+                composedTable: makeThemingPayload({ inertiaProp: 'composedTable', urlPrefix: 'composed' }),
+                ejectionReference: SAMPLE_EJECTION_REF,
+                composedTransport: createMockTransport<TableRow<ThemingCells>>(),
+            },
+            global: {
+                plugins: [
+                    [VueQueryPlugin, { queryClient: createTestQueryClient() }],
+                    [TabulaPlugin, { themes: DEMO_THEME_PRESETS }],
+                ],
+            },
+        })
+        await vi.dynamicImportSettled()
+        await flushPromises()
 
-        wrapper.unmount()
+        try {
+            expect(wrapper.find('[data-testid="composed-table-shell"]').exists()).toBe(true)
+            expect(wrapper.findAll('#tabula-filter-theming_composed-status')).toHaveLength(1)
+
+            const exportCatalog = wrapper.get('[data-testid="tabula-exports-catalog"]')
+            for (const groupKey of [
+                'core-layout',
+                'overlays-modals',
+                'cells',
+                'lazy-views',
+                'headless-composables',
+            ]) {
+                expect(exportCatalog.find(`[data-export-group="${groupKey}"]`).exists()).toBe(true)
+            }
+
+            const ejectionPanel = wrapper.get('[data-testid="ejection-reference-panel"]')
+            expect(ejectionPanel.text()).toContain('php artisan vendor:publish --tag=tabula-components')
+            expect(ejectionPanel.text()).toContain('php artisan tabula:diff-components --stat')
+            expect(ejectionPanel.text()).toContain("ejectedDir: 'resources/js/vendor/tabula/components'")
+        } finally {
+            wrapper.unmount()
+        }
     })
 })

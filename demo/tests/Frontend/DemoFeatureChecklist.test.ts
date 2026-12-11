@@ -20,30 +20,50 @@ import DemoFeatureChecklist, {
 import { DEMO_PAGE_FEATURES } from '@/data/demoFeatures'
 import ActionsPage from '@/Pages/Demo/Actions.vue'
 import AiAssistantPage from '@/Pages/Demo/AiAssistant.vue'
-import AnalyticsAndIngestionPage from '@/Pages/Demo/AnalyticsAndIngestion.vue'
-import AuditAndCollaborationPage from '@/Pages/Demo/AuditAndCollaboration.vue'
-import AutomationAndSchemaPage from '@/Pages/Demo/AutomationAndSchema.vue'
+import AiObservabilityPage from '@/Pages/Demo/AiObservability.vue'
+import AnalyticsPage from '@/Pages/Demo/Analytics.vue'
+import ApprovalsPage from '@/Pages/Demo/Approvals.vue'
+import AuditPage from '@/Pages/Demo/Audit.vue'
+import AutomationPage from '@/Pages/Demo/Automation.vue'
+import BatchEditingPage from '@/Pages/Demo/BatchEditing.vue'
+import BulkWorkflowsPage from '@/Pages/Demo/BulkWorkflows.vue'
+import CliReferencePage from '@/Pages/Demo/CliReference.vue'
+import CollaborationPage from '@/Pages/Demo/Collaboration.vue'
 import ComponentsPage from '@/Pages/Demo/Components.vue'
-import DetailsAndQueryingPage from '@/Pages/Demo/DetailsAndQuerying.vue'
-import EnterprisePage from '@/Pages/Demo/Enterprise.vue'
+import DataSourcesPage from '@/Pages/Demo/DataSources.vue'
+import DetailsPage from '@/Pages/Demo/Details.vue'
+import DynamicSchemaPage from '@/Pages/Demo/DynamicSchema.vue'
+import EjectingPage from '@/Pages/Demo/Ejecting.vue'
 import ExtendingPage from '@/Pages/Demo/Extending.vue'
 import ExtensionsPage from '@/Pages/Demo/Extensions.vue'
 import GovernancePage from '@/Pages/Demo/Governance.vue'
 import HeadlessPage from '@/Pages/Demo/Headless.vue'
+import ImportExportPage from '@/Pages/Demo/ImportExport.vue'
 import InfiniteScrollPage from '@/Pages/Demo/InfiniteScroll.vue'
+import InlineEditingPage from '@/Pages/Demo/InlineEditing.vue'
+import LinkedTablesPage from '@/Pages/Demo/LinkedTables.vue'
 import OrdersPage from '@/Pages/Demo/Orders.vue'
 import PaginatedPagesPage, {
     resetPaginatedPagesShowcaseState,
 } from '@/Pages/Demo/PaginatedPages.vue'
 import PlanningPage from '@/Pages/Demo/Planning.vue'
+import PluginCustomizationPage from '@/Pages/Demo/PluginCustomization.vue'
 import PrefillPage from '@/Pages/Demo/Prefill.vue'
+import PublicEmbedPage from '@/Pages/Demo/PublicEmbed.vue'
+import QueryingPage from '@/Pages/Demo/Querying.vue'
+import RealtimeAndHooksPage from '@/Pages/Demo/RealtimeAndHooks.vue'
 import RelationshipsPage from '@/Pages/Demo/Relationships.vue'
+import SavedViewsPage from '@/Pages/Demo/SavedViews.vue'
+import ScaleChaosLabPage from '@/Pages/Demo/Scale/ChaosLab.vue'
+import ScaleVirtualizedPage from '@/Pages/Demo/Scale/Virtualized.vue'
+import ScaleWideMatrixPage from '@/Pages/Demo/Scale/WideMatrix.vue'
+import ScheduledExportsPage from '@/Pages/Demo/ScheduledExports.vue'
+import SecurityPage from '@/Pages/Demo/Security.vue'
 import StressTestPage from '@/Pages/Demo/StressTest.vue'
 import TeamOrdersPage from '@/Pages/Demo/TeamOrders.vue'
 import ThemingPage from '@/Pages/Demo/Theming.vue'
 import UnpaginatedPage from '@/Pages/Demo/Unpaginated.vue'
 import ViewModesPage from '@/Pages/Demo/ViewModes.vue'
-import ViewsAndIoPage from '@/Pages/Demo/ViewsAndIo.vue'
 import {
     DEMO_THEME_PRESETS,
     type DemoOrderCells,
@@ -60,15 +80,21 @@ import type {
     AnalyticsAndIngestionOrdersTableCells,
     AuditAndCollaborationOrdersTableCells,
     AutoColumnsOrdersTableCells,
-    AutomationAndSchemaOrdersTableCells,
+    AutomationOrdersTableCells,
+    BatchEditingOrdersTableCells,
+    BulkWorkflowsShowcaseTableCells,
+    CollaborationOrdersTableCells,
     ComponentsCatalogTableCells,
     CustomersDashboardTableCells,
     DetailsAndQueryingTableCells,
+    DynamicSchemaOrdersTableCells,
     ExtendingShowcaseTableCells,
     ExtensionsShowcaseTableCells,
     GovernanceApprovalsTableCells,
     GovernanceOrdersTableCells,
+    ImportExportOrdersTableCells,
     InfiniteScrollOrdersTableCells,
+    InlineEditingCatalogTableCells,
     InvoicesDashboardTableCells,
     PaginatedPagesOrdersTableCells,
     PlanningWbsTableCells,
@@ -76,11 +102,15 @@ import type {
     PrefillShowcaseTableCells,
     ProductsCollectionTableCells,
     ProductsQueryBuilderTableCells,
+    QueryingShowcaseTableCells,
     RelationshipsLabelsTableCells,
     RelationshipsNestedProductsTableCells,
     RelationshipsNotesTableCells,
     RelationshipsOrdersTableCells,
+    RelationshipsXlsxModesTableCells,
     StressShipmentsTableCells,
+    StressVirtualizedShipmentsTableCells,
+    StressWideMatrixTableCells,
     TeamScopedOrdersTableCells,
     ThemingShowcaseTableCells,
     UnpaginatedOrdersTableCells,
@@ -153,30 +183,70 @@ const SAMPLE_GROUPS: readonly DemoFeatureGroup[] = [
 
 const ALL_DEMO_PAGE_KEYS: readonly DemoPageKey[] = [
     'orders',
-    'components',
-    'actions',
-    'viewsAndIo',
-    'detailsAndQuerying',
-    'viewModes',
-    'extensions',
-    'headless',
-    'prefill',
-    'extending',
-    'paginatedPages',
-    'teamOrders',
-    'relationships',
-    'enterprise',
-    'theming',
-    'stressTest',
     'infiniteScroll',
+    'paginatedPages',
     'unpaginated',
-    'aiAssistant',
-    'governance',
-    'automationAndSchema',
+    'details',
+    'teamOrders',
+    'querying',
+    'dataSources',
+    'prefill',
+    'headless',
+    'components',
+    'inlineEditing',
+    'actions',
+    'bulkWorkflows',
+    'viewModes',
+    'batchEditing',
+    'savedViews',
+    'linkedTables',
     'planning',
-    'auditAndCollaboration',
-    'analyticsAndIngestion',
+    'relationships',
+    'importExport',
+    'theming',
+    'pluginCustomization',
+    'ejecting',
+    'extending',
+    'security',
+    'realtimeAndHooks',
+    'extensions',
+    'publicEmbed',
+    'scheduledExports',
+    'cliReference',
+    'governance',
+    'approvals',
+    'audit',
+    'collaboration',
+    'automation',
+    'dynamicSchema',
+    'analytics',
+    'aiAssistant',
+    'aiObservability',
+    'stressTest',
+    'scaleWideMatrix',
+    'scaleChaosLab',
+    'scaleVirtualized',
 ]
+
+const SAMPLE_STRESS_STATS: DemoStressDatasetStats = {
+    ready: true,
+    seeded: true,
+    connection: 'stress',
+    total_rows: 1018,
+    shipments_total: 120,
+    shipments_active: 118,
+    shipments_trashed: 2,
+    legs: 240,
+    tag_assignments: 180,
+    customs_declarations: 42,
+    audit_notes: 30,
+    organizations: 250,
+    warehouses: 80,
+    carriers: 40,
+    regions: 12,
+    tag_definitions: 24,
+    db_size_bytes: null,
+}
 
 function createTestQueryClient(): QueryClient {
     return new QueryClient({
@@ -360,12 +430,12 @@ describe('DemoFeatureChecklist.vue', () => {
 })
 
 describe('DEMO_PAGE_FEATURES catalog and Headless isolation', () => {
-    it('defines non-empty verified feature groups for all 24 demo pages', () => {
+    it('defines non-empty verified feature groups for all 44 demo pages', () => {
         expect(Object.keys(DEMO_PAGE_FEATURES).sort()).toEqual([...ALL_DEMO_PAGE_KEYS].sort())
 
         for (const key of ALL_DEMO_PAGE_KEYS) {
             const groups = DEMO_PAGE_FEATURES[key]
-            expect(groups.length, `${key} should have at least 2 groups`).toBeGreaterThanOrEqual(2)
+            expect(groups.length, `${key} should have at least 1 group`).toBeGreaterThanOrEqual(1)
 
             for (const group of groups) {
                 expect(group.category.trim().length).toBeGreaterThan(0)
@@ -403,7 +473,7 @@ describe('DEMO_PAGE_FEATURES catalog and Headless isolation', () => {
     })
 })
 
-describe('All 24 Demo pages render DemoFeatureChecklist', () => {
+describe('All 44 Demo pages render DemoFeatureChecklist', () => {
     beforeEach(() => {
         window.history.replaceState({}, '', '/demo/orders')
         resetPaginatedPagesShowcaseState()
@@ -480,13 +550,30 @@ describe('All 24 Demo pages render DemoFeatureChecklist', () => {
                 'componentsCatalogTable',
                 '/demo/components',
             ),
-            recentRevealLogs: [],
             transport: createMockTransport<TableRow<Cells>>(),
         })
         await assertChecklistMountedAndExpandable(
             wrapper,
             'components',
             '[data-tabula-table="components_catalog"]',
+        )
+    })
+
+    it('renders retracted checklist on InlineEditing.vue', async () => {
+        type Cells = TabulaCellRecord<InlineEditingCatalogTableCells>
+        const wrapper = mountWithPlugins(InlineEditingPage, {
+            inlineEditingTable: makeSmokePayload<Cells>(
+                'inline_editing_catalog',
+                'inlineEditingTable',
+                '/demo/inline-editing',
+            ),
+            recentRevealLogs: [],
+            transport: createMockTransport<TableRow<Cells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            wrapper,
+            'inlineEditing',
+            '[data-tabula-table="inline_editing_catalog"]',
         )
     })
 
@@ -507,16 +594,44 @@ describe('All 24 Demo pages render DemoFeatureChecklist', () => {
         )
     })
 
-    it('renders retracted checklist on ViewsAndIo.vue', async () => {
+    it('renders retracted checklist on BulkWorkflows.vue', async () => {
+        type Cells = TabulaCellRecord<BulkWorkflowsShowcaseTableCells>
+        const wrapper = mountWithPlugins(BulkWorkflowsPage, {
+            bulkWorkflowsTable: makeSmokePayload<Cells>(
+                'bulk_workflows_showcase',
+                'bulkWorkflowsTable',
+                '/demo/bulk-workflows',
+            ),
+            transport: createMockTransport<TableRow<Cells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            wrapper,
+            'bulkWorkflows',
+            '[data-tabula-table="bulk_workflows_showcase"]',
+        )
+    })
+
+    it('renders retracted checklist on SavedViews.vue', async () => {
         type OrdersCells = TabulaCellRecord<ViewsAndIoOrdersTableCells>
-        type CustomersCells = TabulaCellRecord<CustomersDashboardTableCells>
-        type InvoicesCells = TabulaCellRecord<InvoicesDashboardTableCells>
-        const wrapper = mountWithPlugins(ViewsAndIoPage, {
+        const wrapper = mountWithPlugins(SavedViewsPage, {
             viewsOrdersTable: makeSmokePayload<OrdersCells>(
                 'views_and_io_orders',
                 'viewsOrdersTable',
-                '/demo/views-and-io',
+                '/demo/saved-views',
             ),
+            transport: createMockTransport<TableRow<OrdersCells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            wrapper,
+            'savedViews',
+            '[data-tabula-table="views_and_io_orders"]',
+        )
+    })
+
+    it('renders retracted checklist on LinkedTables.vue', async () => {
+        type CustomersCells = TabulaCellRecord<CustomersDashboardTableCells>
+        type InvoicesCells = TabulaCellRecord<InvoicesDashboardTableCells>
+        const wrapper = mountWithPlugins(LinkedTablesPage, {
             customersTable: makeSmokePayload<CustomersCells>(
                 'customers',
                 'customersTable',
@@ -527,48 +642,61 @@ describe('All 24 Demo pages render DemoFeatureChecklist', () => {
                 'invoicesTable',
                 '/demo/views-and-io/invoices',
             ),
-            filterLayout: 'toolbar',
-            transport: createMockTransport<TableRow<OrdersCells>>(),
+            customersTransport: createMockTransport<TableRow<CustomersCells>>(),
+            invoicesTransport: createMockTransport<TableRow<InvoicesCells>>(),
         })
         await assertChecklistMountedAndExpandable(
             wrapper,
-            'viewsAndIo',
-            '[data-tabula-table="views_and_io_orders"]',
+            'linkedTables',
+            '[data-tabula-table="customers"]',
         )
     })
 
-    it('renders retracted checklist on DetailsAndQuerying.vue', async () => {
+    it('renders retracted checklist on Details.vue', async () => {
         type Cells = TabulaCellRecord<DetailsAndQueryingTableCells>
         const teams: DemoTeamSummary[] = [
             { id: 1, name: 'Core Platform', slug: 'core-platform', region: 'NA' },
         ]
-        const wrapper = mountWithPlugins(DetailsAndQueryingPage, {
+        const wrapper = mountWithPlugins(DetailsPage, {
             detailsTable: makeSmokePayload<Cells>(
                 'details_and_querying',
                 'detailsTable',
-                '/demo/details-and-querying',
+                '/demo/details',
             ),
             presentation: 'inline',
+            expandMode: 'lazy',
             teams,
             transport: createMockTransport<TableRow<Cells>>(),
         })
         await assertChecklistMountedAndExpandable(
             wrapper,
-            'detailsAndQuerying',
+            'details',
             '[data-tabula-table="details_and_querying"]',
         )
     })
 
-    it('renders retracted checklist on ViewModes.vue', async () => {
-        type MainCells = TabulaCellRecord<ViewModesShowcaseTableCells>
+    it('renders retracted checklist on Querying.vue', async () => {
+        type Cells = TabulaCellRecord<QueryingShowcaseTableCells>
+        const wrapper = mountWithPlugins(QueryingPage, {
+            queryingTable: makeSmokePayload<Cells>(
+                'querying_showcase',
+                'queryingTable',
+                '/demo/querying',
+            ),
+            groupedDefault: false,
+            transport: createMockTransport<TableRow<Cells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            wrapper,
+            'querying',
+            '[data-tabula-table="querying_showcase"]',
+        )
+    })
+
+    it('renders retracted checklist on DataSources.vue', async () => {
         type ColCells = TabulaCellRecord<ProductsCollectionTableCells>
         type QbCells = TabulaCellRecord<ProductsQueryBuilderTableCells>
-        const wrapper = mountWithPlugins(ViewModesPage, {
-            viewModesTable: makeSmokePayload<MainCells>(
-                'view_modes',
-                'viewModesTable',
-                '/demo/view-modes',
-            ),
+        const wrapper = mountWithPlugins(DataSourcesPage, {
             collectionProductsTable: makeSmokePayload<ColCells>(
                 'products_collection',
                 'collectionProductsTable',
@@ -579,12 +707,47 @@ describe('All 24 Demo pages render DemoFeatureChecklist', () => {
                 'queryBuilderProductsTable',
                 '/demo/view-modes/products-query-builder',
             ),
+            transport: createMockTransport<TableRow<ColCells>>(),
+            queryBuilderTransport: createMockTransport<TableRow<QbCells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            wrapper,
+            'dataSources',
+            '[data-tabula-table="products_collection"]',
+        )
+    })
+
+    it('renders retracted checklist on ViewModes.vue', async () => {
+        type MainCells = TabulaCellRecord<ViewModesShowcaseTableCells>
+        const wrapper = mountWithPlugins(ViewModesPage, {
+            viewModesTable: makeSmokePayload<MainCells>(
+                'view_modes',
+                'viewModesTable',
+                '/demo/view-modes',
+            ),
             transport: createMockTransport<TableRow<MainCells>>(),
         })
         await assertChecklistMountedAndExpandable(
             wrapper,
             'viewModes',
             '[data-tabula-table="view_modes"]',
+        )
+    })
+
+    it('renders retracted checklist on BatchEditing.vue', async () => {
+        type Cells = TabulaCellRecord<BatchEditingOrdersTableCells>
+        const wrapper = mountWithPlugins(BatchEditingPage, {
+            batchEditingTable: makeSmokePayload<Cells>(
+                'batch_editing_orders',
+                'batchEditingTable',
+                '/demo/batch-editing',
+            ),
+            transport: createMockTransport<TableRow<Cells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            wrapper,
+            'batchEditing',
+            '[data-tabula-table="batch_editing_orders"]',
         )
     })
 
@@ -596,8 +759,6 @@ describe('All 24 Demo pages render DemoFeatureChecklist', () => {
                 'extensionsTable',
                 '/demo/extensions',
             ),
-            embedUrl: 'https://example.test/embed/demo-token',
-            scheduledExportsPreview: [],
             transport: createMockTransport<TableRow<Cells>>(),
         })
         await assertChecklistMountedAndExpandable(
@@ -605,6 +766,18 @@ describe('All 24 Demo pages render DemoFeatureChecklist', () => {
             'extensions',
             '[data-tabula-table="extensions"]',
         )
+    })
+
+    it('renders retracted checklist on PublicEmbed.vue and ScheduledExports.vue', async () => {
+        const embedWrapper = mountWithPlugins(PublicEmbedPage, {
+            embedUrl: 'https://example.test/embed/demo-token',
+        })
+        await assertChecklistMountedAndExpandable(embedWrapper, 'publicEmbed', 'iframe')
+
+        const scheduleWrapper = mountWithPlugins(ScheduledExportsPage, {
+            scheduledExportsPreview: [],
+        })
+        await assertChecklistMountedAndExpandable(scheduleWrapper, 'scheduledExports', 'table')
     })
 
     it('renders retracted checklist on Headless.vue', async () => {
@@ -739,38 +912,119 @@ describe('All 24 Demo pages render DemoFeatureChecklist', () => {
         )
     })
 
-    it('renders retracted checklist on Enterprise.vue', async () => {
+    it('renders retracted checklist on ImportExport.vue', async () => {
+        type OrdersCells = TabulaCellRecord<ImportExportOrdersTableCells>
+        type XlsxCells = TabulaCellRecord<RelationshipsXlsxModesTableCells>
+        const wrapper = mountWithPlugins(ImportExportPage, {
+            importExportTable: makeSmokePayload<OrdersCells>(
+                'import_export_orders',
+                'importExportTable',
+                '/demo/import-export',
+            ),
+            relationshipsXlsxModesTable: makeSmokePayload<XlsxCells>(
+                'relationships_xlsx_modes',
+                'relationshipsXlsxModesTable',
+                '/demo/relationships/xlsx-modes',
+            ),
+            importSummary: {
+                mapping_profiles: [],
+                ingestion_pipeline: {
+                    pipeline_key: 'analytics_orders_erp_dropin',
+                    driver: 'local',
+                    disk: 'local',
+                    inbox: 'imports/inbox',
+                    processed: 'imports/processed',
+                    failed: 'imports/failed',
+                    patterns: ['*.csv'],
+                    profile_id: null,
+                    command: 'php artisan tabula:ingest',
+                },
+            },
+            transport: createMockTransport<TableRow<OrdersCells>>(),
+            xlsxModesTransport: createMockTransport<TableRow<XlsxCells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            wrapper,
+            'importExport',
+            '[data-tabula-table="import_export_orders"]',
+        )
+    })
+
+    it('renders retracted checklist on Security.vue, RealtimeAndHooks.vue, and CliReference.vue', async () => {
         type PolicyCells = TabulaCellRecord<PolicyOrdersTableCells>
-        type AutoCells = TabulaCellRecord<AutoColumnsOrdersTableCells>
-        const wrapper = mountWithPlugins(EnterprisePage, {
+        const securityWrapper = mountWithPlugins(SecurityPage, {
             policyTable: makeSmokePayload<PolicyCells>(
                 'policy_orders',
                 'policyTable',
-                '/demo/enterprise',
+                '/demo/security',
             ),
+            encoderMode: 'encrypted',
+            transport: createMockTransport<TableRow<PolicyCells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            securityWrapper,
+            'security',
+            '[data-tabula-table="policy_orders"]',
+        )
+
+        type AutoCells = TabulaCellRecord<AutoColumnsOrdersTableCells>
+        const realtimeWrapper = mountWithPlugins(RealtimeAndHooksPage, {
             autoColumnsTable: makeSmokePayload<AutoCells>(
                 'auto_columns_orders',
                 'autoColumnsTable',
                 '/demo/enterprise/auto-columns',
             ),
-            transport: createMockTransport<TableRow<PolicyCells>>(),
             autoColumnsTransport: createMockTransport<TableRow<AutoCells>>(),
         })
         await assertChecklistMountedAndExpandable(
-            wrapper,
-            'enterprise',
-            '[data-tabula-table="policy_orders"]',
+            realtimeWrapper,
+            'realtimeAndHooks',
+            '[data-tabula-table="auto_columns_orders"]',
+        )
+
+        const cliWrapper = mountWithPlugins(CliReferencePage, {
+            cliCommands: [],
+            generatorExamples: [],
+        })
+        await assertChecklistMountedAndExpandable(
+            cliWrapper,
+            'cliReference',
+            '[data-testid="cli-commands-panel"]',
         )
     })
 
-    it('renders retracted checklist on Theming.vue', async () => {
+    it('renders retracted checklist on Theming.vue, PluginCustomization.vue, and Ejecting.vue', async () => {
         type Cells = TabulaCellRecord<ThemingShowcaseTableCells>
-        const wrapper = mountWithPlugins(ThemingPage, {
+        const themingWrapper = mountWithPlugins(ThemingPage, {
             themingTable: makeSmokePayload<Cells>(
                 'theming_showcase',
                 'themingTable',
                 '/demo/theming/table',
             ),
+            filterLayout: 'toolbar',
+            transport: createMockTransport<TableRow<Cells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            themingWrapper,
+            'theming',
+            '[data-tabula-table="theming_showcase"]',
+        )
+
+        const pluginWrapper = mountWithPlugins(PluginCustomizationPage, {
+            themingTable: makeSmokePayload<Cells>(
+                'theming_showcase',
+                'themingTable',
+                '/demo/theming/table',
+            ),
+            transport: createMockTransport<TableRow<Cells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            pluginWrapper,
+            'pluginCustomization',
+            '[data-testid="plugin-preview-container"]',
+        )
+
+        const ejectingWrapper = mountWithPlugins(EjectingPage, {
             composedTable: {
                 ...makeSmokePayload<Cells>(
                     'theming_showcase',
@@ -786,37 +1040,26 @@ describe('All 24 Demo pages render DemoFeatureChecklist', () => {
                     url_param_prefix: 'composed',
                 },
             },
-            transport: createMockTransport<TableRow<Cells>>(),
+            ejectionReference: {
+                publishCommand: 'php artisan vendor:publish --tag=tabula-components',
+                diffCommand: 'php artisan tabula:diff-components --stat',
+                diffComponentExample: 'php artisan tabula:diff-components DataTable',
+                defaultEjectedDir: 'resources/js/vendor/tabula/components',
+                packageComponentsAlias: '@tabula/components',
+                viteConfigSnippet: 'tabula()',
+                steps: [],
+            },
             composedTransport: createMockTransport<TableRow<Cells>>(),
         })
         await assertChecklistMountedAndExpandable(
-            wrapper,
-            'theming',
-            '[data-tabula-table="theming_showcase"]',
+            ejectingWrapper,
+            'ejecting',
+            '[data-tabula-table="theming_composed"]',
         )
     })
 
-    it('renders retracted checklist on StressTest.vue', async () => {
+    it('renders retracted checklist on StressTest.vue and Scale/* split pages', async () => {
         type Cells = TabulaCellRecord<StressShipmentsTableCells>
-        const datasetStats: DemoStressDatasetStats = {
-            ready: true,
-            seeded: true,
-            connection: 'stress',
-            total_rows: 1018,
-            shipments_total: 120,
-            shipments_active: 118,
-            shipments_trashed: 2,
-            legs: 240,
-            tag_assignments: 180,
-            customs_declarations: 42,
-            audit_notes: 30,
-            organizations: 250,
-            warehouses: 80,
-            carriers: 40,
-            regions: 12,
-            tag_definitions: 24,
-            db_size_bytes: null,
-        }
         const stressConfig: DemoStressConfigState = {
             pagination_mode: 'cursor',
             count_strategy: 'capped',
@@ -829,7 +1072,7 @@ describe('All 24 Demo pages render DemoFeatureChecklist', () => {
                 'stressTable',
                 '/demo/stress-test/shipments',
             ),
-            datasetStats,
+            datasetStats: SAMPLE_STRESS_STATS,
             stressConfig,
             seedCommand: 'php artisan demo:seed-stress --rows=1050000',
             transport: createMockTransport<TableRow<Cells>>(),
@@ -838,6 +1081,51 @@ describe('All 24 Demo pages render DemoFeatureChecklist', () => {
             wrapper,
             'stressTest',
             '[data-tabula-table="stress_shipments"]',
+        )
+
+        type WideCells = TabulaCellRecord<StressWideMatrixTableCells>
+        const wideWrapper = mountWithPlugins(ScaleWideMatrixPage, {
+            wideMatrixTable: makeSmokePayload<WideCells>(
+                'stress_wide_matrix',
+                'wideMatrixTable',
+                '/demo/stress-test/wide-matrix',
+            ),
+            datasetStats: SAMPLE_STRESS_STATS,
+            seedCommand: 'php artisan demo:seed-stress --rows=1050000',
+            wideTransport: createMockTransport<TableRow<WideCells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            wideWrapper,
+            'scaleWideMatrix',
+            '[data-tabula-table="stress_wide_matrix"]',
+        )
+
+        const chaosWrapper = mountWithPlugins(ScaleChaosLabPage, {
+            datasetStats: SAMPLE_STRESS_STATS,
+            seedCommand: 'php artisan demo:seed-stress --rows=1050000',
+        })
+        await assertChecklistMountedAndExpandable(
+            chaosWrapper,
+            'scaleChaosLab',
+            '[data-testid="stress-chaos-lab"]',
+        )
+
+        type VirtCells = TabulaCellRecord<StressVirtualizedShipmentsTableCells>
+        const virtWrapper = mountWithPlugins(ScaleVirtualizedPage, {
+            virtualizedTable: makeSmokePayload<VirtCells>(
+                'stress_virtualized_shipments',
+                'virtualizedTable',
+                '/demo/stress-test/virtualized',
+            ),
+            datasetStats: SAMPLE_STRESS_STATS,
+            activeSlice: 500,
+            seedCommand: 'php artisan demo:seed-stress --rows=1050000',
+            virtualizedTransport: createMockTransport<TableRow<VirtCells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            virtWrapper,
+            'scaleVirtualized',
+            '[data-tabula-table="stress_virtualized_shipments"]',
         )
     })
 
@@ -866,7 +1154,6 @@ describe('All 24 Demo pages render DemoFeatureChecklist', () => {
                 'unpaginatedTable',
                 '/demo/unpaginated/orders',
             ),
-            activeSlice: 500,
             totalOrdersCount: 0,
             transport: createMockTransport<TableRow<Cells>>(),
         })
@@ -877,9 +1164,9 @@ describe('All 24 Demo pages render DemoFeatureChecklist', () => {
         )
     })
 
-    it('renders retracted checklist on AiAssistant.vue', async () => {
+    it('renders retracted checklist on AiAssistant.vue and AiObservability.vue', async () => {
         type Cells = TabulaCellRecord<AiAssistantShowcaseTableCells>
-        const wrapper = mountWithPlugins(AiAssistantPage, {
+        const assistantWrapper = mountWithPlugins(AiAssistantPage, {
             aiAssistantTable: makeSmokePayload<Cells>(
                 'ai_assistant_showcase',
                 'aiAssistantTable',
@@ -888,62 +1175,120 @@ describe('All 24 Demo pages render DemoFeatureChecklist', () => {
             transport: createMockTransport<TableRow<Cells>>(),
         })
         await assertChecklistMountedAndExpandable(
-            wrapper,
+            assistantWrapper,
             'aiAssistant',
             '[data-tabula-table="ai_assistant_showcase"]',
         )
+
+        const obsWrapper = mountWithPlugins(AiObservabilityPage, {
+            aiTokenUsageSummary: {
+                enabled: true,
+                tenant_scope: 'team:1',
+                user_daily_limit: 50_000,
+                user_daily_used: 1200,
+                tenant_daily_limit: 250_000,
+                tenant_daily_used: 4800,
+                request_count: 14,
+                warning_threshold_percent: 80,
+            },
+            aiObservabilitySummary: {
+                telemetry_enabled: true,
+                feedback_enabled: true,
+                model_tiers: { fast: 'gemini-4-hydrogen-low' },
+                eval_command: 'php artisan tabula:ai-eval',
+                eval_dataset_path: 'tabula/ai-evals/golden.json',
+                eval_cases_count: 18,
+            },
+            aiCapabilityConfig: {
+                ai: null,
+                capabilities: {},
+            },
+        })
+        await assertChecklistMountedAndExpandable(
+            obsWrapper,
+            'aiObservability',
+            '[data-testid="ai-token-budget-panel"]',
+        )
     })
 
-    it('renders retracted checklist on Governance.vue', async () => {
+    it('renders retracted checklist on Governance.vue and Approvals.vue', async () => {
         type OrdersCells = TabulaCellRecord<GovernanceOrdersTableCells>
-        type ApprovalsCells = TabulaCellRecord<GovernanceApprovalsTableCells>
-        const wrapper = mountWithPlugins(GovernancePage, {
+        const govWrapper = mountWithPlugins(GovernancePage, {
             governanceOrdersTable: makeSmokePayload<OrdersCells>(
                 'governance_orders',
                 'governanceOrdersTable',
                 '/demo/governance',
             ),
-            governanceApprovalsTable: makeSmokePayload<ApprovalsCells>(
-                'governance_approvals',
-                'governanceApprovalsTable',
-                '/demo/governance/approvals',
-            ),
-            governanceTelemetry: {
+            exportTelemetry: {
                 export_audits: [],
                 export_approvals: [],
-                approval_requests: [],
                 quota_events_count: 0,
             },
             transport: createMockTransport<TableRow<OrdersCells>>(),
         })
         await assertChecklistMountedAndExpandable(
-            wrapper,
+            govWrapper,
             'governance',
             '[data-tabula-table="governance_orders"]',
         )
+
+        type ApprovalsCells = TabulaCellRecord<GovernanceApprovalsTableCells>
+        const approvalsWrapper = mountWithPlugins(ApprovalsPage, {
+            governanceApprovalsTable: makeSmokePayload<ApprovalsCells>(
+                'governance_approvals',
+                'governanceApprovalsTable',
+                '/demo/governance/approvals',
+            ),
+            approvalTelemetry: {
+                approval_requests: [],
+            },
+            approvalsTransport: createMockTransport<TableRow<ApprovalsCells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            approvalsWrapper,
+            'approvals',
+            '[data-tabula-table="governance_approvals"]',
+        )
     })
 
-    it('renders retracted checklist on AutomationAndSchema.vue', async () => {
-        type Cells = TabulaCellRecord<AutomationAndSchemaOrdersTableCells>
-        const wrapper = mountWithPlugins(AutomationAndSchemaPage, {
-            automationAndSchemaTable: makeSmokePayload<Cells>(
-                'automation_schema_orders',
-                'automationAndSchemaTable',
-                '/demo/automation-and-schema',
+    it('renders retracted checklist on Automation.vue and DynamicSchema.vue', async () => {
+        type AutoCells = TabulaCellRecord<AutomationOrdersTableCells>
+        const automationWrapper = mountWithPlugins(AutomationPage, {
+            automationTable: makeSmokePayload<AutoCells>(
+                'automation_orders',
+                'automationTable',
+                '/demo/automation',
             ),
-            schemaSummary: {
-                custom_fields: [],
-                formula_columns: [],
+            automationSummary: {
                 scheduled_exports_count: 0,
                 alerts_count: 0,
                 recent_alert_runs: [],
             },
-            transport: createMockTransport<TableRow<Cells>>(),
+            transport: createMockTransport<TableRow<AutoCells>>(),
         })
         await assertChecklistMountedAndExpandable(
-            wrapper,
-            'automationAndSchema',
-            '[data-tabula-table="automation_schema_orders"]',
+            automationWrapper,
+            'automation',
+            '[data-tabula-table="automation_orders"]',
+        )
+
+        type DynCells = TabulaCellRecord<DynamicSchemaOrdersTableCells>
+        const dynWrapper = mountWithPlugins(DynamicSchemaPage, {
+            dynamicSchemaTable: makeSmokePayload<DynCells>(
+                'dynamic_schema_orders',
+                'dynamicSchemaTable',
+                '/demo/dynamic-schema',
+            ),
+            dynamicSchemaSummary: {
+                custom_fields: [],
+                formula_columns: [],
+            },
+            transport: createMockTransport<TableRow<DynCells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            dynWrapper,
+            'dynamicSchema',
+            '[data-tabula-table="dynamic_schema_orders"]',
         )
     })
 
@@ -964,37 +1309,67 @@ describe('All 24 Demo pages render DemoFeatureChecklist', () => {
         )
     })
 
-    it('renders retracted checklist on AuditAndCollaboration.vue', async () => {
-        type Cells = TabulaCellRecord<AuditAndCollaborationOrdersTableCells>
-        const wrapper = mountWithPlugins(AuditAndCollaborationPage, {
-            auditCollaborationTable: makeSmokePayload<Cells>(
-                'audit_collab_orders',
-                'auditCollaborationTable',
-                '/demo/audit-and-collaboration',
+    it('renders retracted checklist on Audit.vue and Collaboration.vue', async () => {
+        type AuditCells = TabulaCellRecord<AuditAndCollaborationOrdersTableCells>
+        const auditWrapper = mountWithPlugins(AuditPage, {
+            auditTable: makeSmokePayload<AuditCells>(
+                'audit_orders',
+                'auditTable',
+                '/demo/audit',
             ),
-            transport: createMockTransport<TableRow<Cells>>(),
+            auditTelemetry: {
+                change_history_count: 0,
+                recent_change_history: [],
+                frozen_snapshots: [],
+                pii_reveal_audits: [],
+            },
+            transport: createMockTransport<TableRow<AuditCells>>(),
         })
         await assertChecklistMountedAndExpandable(
-            wrapper,
-            'auditAndCollaboration',
-            '[data-tabula-table="audit_collab_orders"]',
+            auditWrapper,
+            'audit',
+            '[data-tabula-table="audit_orders"]',
+        )
+
+        type CollabCells = TabulaCellRecord<CollaborationOrdersTableCells>
+        const collabWrapper = mountWithPlugins(CollaborationPage, {
+            collaborationTable: makeSmokePayload<CollabCells>(
+                'collaboration_orders',
+                'collaborationTable',
+                '/demo/collaboration',
+            ),
+            collaborationTelemetry: {
+                comments_total: 0,
+                comments_unresolved: 0,
+                comment_mentions_count: 0,
+            },
+            transport: createMockTransport<TableRow<CollabCells>>(),
+        })
+        await assertChecklistMountedAndExpandable(
+            collabWrapper,
+            'collaboration',
+            '[data-tabula-table="collaboration_orders"]',
         )
     })
 
-    it('renders retracted checklist on AnalyticsAndIngestion.vue', async () => {
+    it('renders retracted checklist on Analytics.vue', async () => {
         type Cells = TabulaCellRecord<AnalyticsAndIngestionOrdersTableCells>
-        const wrapper = mountWithPlugins(AnalyticsAndIngestionPage, {
-            analyticsIngestionTable: makeSmokePayload<Cells>(
-                'analytics_ingestion_orders',
-                'analyticsIngestionTable',
-                '/demo/analytics-and-ingestion',
+        const wrapper = mountWithPlugins(AnalyticsPage, {
+            analyticsTable: makeSmokePayload<Cells>(
+                'analytics_orders',
+                'analyticsTable',
+                '/demo/analytics',
             ),
+            analyticsSummary: {
+                seeded_documents_orders_count: 0,
+                seeded_documents_files_count: 0,
+            },
             transport: createMockTransport<TableRow<Cells>>(),
         })
         await assertChecklistMountedAndExpandable(
             wrapper,
-            'analyticsAndIngestion',
-            '[data-tabula-table="analytics_ingestion_orders"]',
+            'analytics',
+            '[data-tabula-table="analytics_orders"]',
         )
     })
 })

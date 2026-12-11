@@ -33,45 +33,63 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
         Model::preventLazyLoading(true);
 
         $admin = User::query()->where('email', 'admin@tabula.test')->firstOrFail();
-        $shouldExist = is_file(resource_path('js/Pages/Demo/AutomationAndSchema.vue'));
+        $automationShouldExist = is_file(resource_path('js/Pages/Demo/Automation.vue'));
+        $dynamicSchemaShouldExist = is_file(resource_path('js/Pages/Demo/DynamicSchema.vue'));
 
         $this->actingAs($admin)
-            ->get('/demo/automation-and-schema')
+            ->get('/demo/automation')
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
-                ->component('Demo/AutomationAndSchema', shouldExist: $shouldExist)
-                ->has('demoNav', 23)
-                ->where('demoNav.19', [
-                    'key' => 'automation-and-schema',
-                    'label' => 'Automation & Schema',
-                    'href' => '/demo/automation-and-schema',
-                    'milestone' => 'AUTO',
-                    'description' => 'Self-Service Schedules, Threshold Alerts, Formatting & Custom Schema',
-                    'status' => 'live',
+                ->component('Demo/Automation', shouldExist: $automationShouldExist)
+                ->has('demoNav', 43)
+                ->where('demoNav.34', [
+                    'key' => 'automation',
+                    'group' => 'automation-ai',
+                    'label' => 'Schedules & Threshold Alerts',
+                    'href' => '/demo/automation',
+                    'description' => 'Self-service recurring reports & threshold/delta alerts',
                     'active' => true,
                 ])
-                ->where('automationAndSchemaTable.schema.name', 'automation_schema_orders')
-                ->where('automationAndSchemaTable.schema.inertia_prop', 'automationAndSchemaTable')
-                ->where('automationAndSchemaTable.schema.conditional_formatting.can_manage', true)
-                ->where('automationAndSchemaTable.schema.conditional_formatting.allow_row_scope', true)
-                ->where('automationAndSchemaTable.schema.capabilities.scheduled_reports', true)
-                ->where('automationAndSchemaTable.schema.capabilities.table_alerts', true)
-                ->where('automationAndSchemaTable.schema.capabilities.formula_columns_manage', true)
-                ->where('automationAndSchemaTable.state.view', 'preset:priority_alerts')
-                ->has('automationAndSchemaTable.dynamic.views', 1)
-                ->where('automationAndSchemaTable.dynamic.views.0.id', 'preset:priority_alerts')
-                ->where('automationAndSchemaTable.dynamic.views.0.name', 'VIP & Exception Watchlist')
-                ->where('automationAndSchemaTable.dynamic.views.0.is_preset', true)
-                ->where('automationAndSchemaTable.dynamic.views.0.is_default', true)
-                ->has('automationAndSchemaTable.dynamic.views.0.state.formatting_rules', 2)
-                ->where('automationAndSchemaTable.dynamic.views.0.state.formatting_rules.0.id', 'high_value_order')
-                ->where('automationAndSchemaTable.dynamic.views.0.state.formatting_rules.1.id', 'cancelled_order_status')
-                ->has('automationAndSchemaTable.schema.formulas.definitions', 2)
-                ->has('schemaSummary.custom_fields', 3)
-                ->has('schemaSummary.formula_columns', 2)
-                ->where('schemaSummary.scheduled_exports_count', 2)
-                ->where('schemaSummary.alerts_count', 2)
-                ->has('schemaSummary.recent_alert_runs', 4),
+                ->where('automationTable.schema.name', 'automation_orders')
+                ->where('automationTable.schema.inertia_prop', 'automationTable')
+                ->where('automationTable.schema.capabilities.scheduled_reports', true)
+                ->where('automationTable.schema.capabilities.table_alerts', true)
+                ->where('automationSummary.scheduled_exports_count', 2)
+                ->where('automationSummary.alerts_count', 2)
+                ->has('automationSummary.recent_alert_runs', 4),
+            );
+
+        $this->actingAs($admin)
+            ->get('/demo/dynamic-schema')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/DynamicSchema', shouldExist: $dynamicSchemaShouldExist)
+                ->has('demoNav', 43)
+                ->where('demoNav.35', [
+                    'key' => 'dynamic-schema',
+                    'group' => 'automation-ai',
+                    'label' => 'Custom Fields & Formulas',
+                    'href' => '/demo/dynamic-schema',
+                    'description' => 'Tenant custom fields, SQL formula columns & conditional rules',
+                    'active' => true,
+                ])
+                ->where('dynamicSchemaTable.schema.name', 'dynamic_schema_orders')
+                ->where('dynamicSchemaTable.schema.inertia_prop', 'dynamicSchemaTable')
+                ->where('dynamicSchemaTable.schema.conditional_formatting.can_manage', true)
+                ->where('dynamicSchemaTable.schema.conditional_formatting.allow_row_scope', true)
+                ->where('dynamicSchemaTable.schema.capabilities.formula_columns_manage', true)
+                ->where('dynamicSchemaTable.state.view', 'preset:priority_alerts')
+                ->has('dynamicSchemaTable.dynamic.views', 1)
+                ->where('dynamicSchemaTable.dynamic.views.0.id', 'preset:priority_alerts')
+                ->where('dynamicSchemaTable.dynamic.views.0.name', 'VIP & Exception Watchlist')
+                ->where('dynamicSchemaTable.dynamic.views.0.is_preset', true)
+                ->where('dynamicSchemaTable.dynamic.views.0.is_default', true)
+                ->has('dynamicSchemaTable.dynamic.views.0.state.formatting_rules', 2)
+                ->where('dynamicSchemaTable.dynamic.views.0.state.formatting_rules.0.id', 'high_value_order')
+                ->where('dynamicSchemaTable.dynamic.views.0.state.formatting_rules.1.id', 'cancelled_order_status')
+                ->has('dynamicSchemaTable.schema.formulas.definitions', 2)
+                ->has('dynamicSchemaSummary.custom_fields', 3)
+                ->has('dynamicSchemaSummary.formula_columns', 2),
             );
     }
 
@@ -82,11 +100,11 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
         Queue::fake();
 
         // Guest cannot invoke schedule or alert endpoints
-        $this->postJson('/demo/automation-and-schema/set', [
+        $this->postJson('/demo/automation/set', [
             'operation' => 'list_schedules',
         ])->assertForbidden();
 
-        $this->postJson('/demo/automation-and-schema/set', [
+        $this->postJson('/demo/automation/set', [
             'operation' => 'list_alerts',
         ])->assertForbidden();
 
@@ -94,14 +112,14 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
         $admin = User::query()->where('email', 'admin@tabula.test')->firstOrFail();
 
         $listSchedules = $this->actingAs($admin)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/automation/set', [
                 'operation' => 'list_schedules',
             ])
             ->assertOk();
         $this->assertGreaterThanOrEqual(2, count($listSchedules->json('schedules') ?? []));
 
         $createdSchedule = $this->actingAs($admin)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/automation/set', [
                 'operation' => 'create_schedule',
                 'name' => 'Weekly Audit Digest CSV',
                 'state' => ['filters' => ['status' => OrderStatus::Completed->value]],
@@ -119,7 +137,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
         $this->assertNotSame('', $scheduleId);
 
         $this->actingAs($admin)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/automation/set', [
                 'operation' => 'toggle_schedule',
                 'schedule_id' => $scheduleId,
                 'is_enabled' => false,
@@ -128,7 +146,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
             ->assertJsonPath('schedule.is_enabled', false);
 
         $this->actingAs($admin)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/automation/set', [
                 'operation' => 'toggle_schedule',
                 'schedule_id' => $scheduleId,
                 'is_enabled' => true,
@@ -137,7 +155,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
             ->assertJsonPath('schedule.is_enabled', true);
 
         $this->actingAs($admin)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/automation/set', [
                 'operation' => 'run_schedule_now',
                 'schedule_id' => $scheduleId,
             ])
@@ -146,7 +164,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
         Queue::assertPushed(GenerateTableExportJob::class);
 
         $this->actingAs($admin)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/automation/set', [
                 'operation' => 'delete_schedule',
                 'schedule_id' => $scheduleId,
             ])
@@ -155,14 +173,14 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
 
         // Threshold alerts list/test/create/toggle/delete
         $listAlerts = $this->actingAs($admin)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/automation/set', [
                 'operation' => 'list_alerts',
             ])
             ->assertOk();
         $this->assertGreaterThanOrEqual(2, count($listAlerts->json('alerts') ?? []));
 
         $this->actingAs($admin)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/automation/set', [
                 'operation' => 'test_alert',
                 'state' => [],
                 'condition' => [
@@ -175,7 +193,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
             ->assertJsonPath('ok', true);
 
         $createdAlert = $this->actingAs($admin)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/automation/set', [
                 'operation' => 'create_alert',
                 'name' => 'Pending Volume Watch',
                 'state' => ['filters' => ['status' => OrderStatus::Pending->value]],
@@ -199,7 +217,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
         $this->assertNotSame('', $alertId);
 
         $this->actingAs($admin)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/automation/set', [
                 'operation' => 'toggle_alert',
                 'alert_id' => $alertId,
                 'is_enabled' => false,
@@ -208,15 +226,16 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
             ->assertJsonPath('alert.is_enabled', false);
 
         $this->actingAs($admin)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/automation/set', [
                 'operation' => 'delete_alert',
                 'alert_id' => $alertId,
             ])
             ->assertOk()
             ->assertJsonPath('deleted_id', $alertId);
 
-        // Existing /demo/extensions developer-registered scheduled export continues to render cleanly
+        // Existing /demo/extensions and /demo/scheduled-exports continue to render cleanly
         $this->get('/demo/extensions')->assertOk();
+        $this->get('/demo/scheduled-exports')->assertOk();
     }
 
     public function test_feat06_conditional_formatting_saved_view_and_feat08_custom_fields_and_formulas(): void
@@ -229,7 +248,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
 
         // Data includes seeded custom fields (po_reference, risk_tier, vip_priority) and formulas (avg_item_value, priority_score)
         $dataRes = $this->actingAs($manager)
-            ->getJson('/demo/automation-and-schema/data')
+            ->getJson('/demo/dynamic-schema/data')
             ->assertOk();
 
         $firstRow = $dataRes->json('data.0');
@@ -241,7 +260,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
 
         // FEAT-06: Save view with conditional formatting rule
         $this->actingAs($manager)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/dynamic-schema/set', [
                 'operation' => 'save_view',
                 'name' => 'Critical High Risk Watch',
                 'state' => [
@@ -278,7 +297,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
             ->firstOrFail();
 
         $this->actingAs($viewer)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/dynamic-schema/set', [
                 'operation' => 'component_interaction',
                 'row_key' => $firstRow['_key'],
                 'column' => 'po_reference',
@@ -288,7 +307,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
             ->assertForbidden();
 
         $this->actingAs($manager)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/dynamic-schema/set', [
                 'operation' => 'component_interaction',
                 'row_key' => $firstRow['_key'],
                 'column' => 'po_reference',
@@ -301,7 +320,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
 
         // FEAT-08: Formula validate + save + update + delete
         $this->actingAs($viewer)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/dynamic-schema/set', [
                 'operation' => 'save_formula_column',
                 'label' => 'Unauthorized Formula',
                 'expression' => 'amount_cents / 100',
@@ -310,7 +329,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
             ->assertForbidden();
 
         $this->actingAs($manager)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/dynamic-schema/set', [
                 'operation' => 'validate_formula',
                 'expression' => 'ROUND((amount_cents * 0.2) / 100, 2)',
             ])
@@ -319,7 +338,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
             ->assertJsonPath('sql_compilable', true);
 
         $savedFormula = $this->actingAs($manager)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/dynamic-schema/set', [
                 'operation' => 'save_formula_column',
                 'label' => 'Commission Reserve (20%)',
                 'expression' => 'ROUND((amount_cents * 0.2) / 100, 2)',
@@ -336,7 +355,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
         $this->assertDatabaseHas('tabula_formula_columns', ['id' => $formulaId]);
 
         $this->actingAs($manager)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/dynamic-schema/set', [
                 'operation' => 'update_formula_column',
                 'formula_id' => $formulaId,
                 'label' => 'Commission Reserve (22%)',
@@ -350,14 +369,14 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
             ->assertJsonPath('formula.label', 'Commission Reserve (22%)');
 
         $this->actingAs($manager)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/dynamic-schema/set', [
                 'operation' => 'delete_formula_column',
                 'formula_id' => $formulaId,
             ])
             ->assertOk()
             ->assertJsonPath('deleted_id', $formulaId);
 
-        $this->assertSame(2, DB::table('tabula_formula_columns')->where('table_name', 'automation_schema_orders')->count());
+        $this->assertSame(2, DB::table('tabula_formula_columns')->where('table_name', 'dynamic_schema_orders')->count());
     }
 
     public function test_feat04_rejects_disallowed_recipient_domains_invalid_metrics_and_cross_owner_mutations(): void
@@ -369,7 +388,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
         $manager = User::query()->where('email', 'manager@tabula.test')->firstOrFail();
 
         // Guest is forbidden from schedule/alert/formula/view creation & testing
-        $this->postJson('/demo/automation-and-schema/set', [
+        $this->postJson('/demo/automation/set', [
             'operation' => 'create_schedule',
             'name' => 'Guest Blocked',
             'state' => [],
@@ -380,7 +399,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
             'recipients' => ['ops@tabula.test'],
         ])->assertForbidden();
 
-        $this->postJson('/demo/automation-and-schema/set', [
+        $this->postJson('/demo/automation/set', [
             'operation' => 'test_alert',
             'state' => [],
             'condition' => ['metric' => 'row_count', 'operator' => 'gte', 'threshold' => 10],
@@ -388,7 +407,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
 
         // Disallowed recipient domain outside tabula.test fails 422
         $this->actingAs($manager)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/automation/set', [
                 'operation' => 'create_schedule',
                 'name' => 'External Domain Blocked',
                 'state' => [],
@@ -402,7 +421,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
 
         // Disallowed format fails 422
         $this->actingAs($manager)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/automation/set', [
                 'operation' => 'create_schedule',
                 'name' => 'Unsupported Format',
                 'state' => [],
@@ -416,7 +435,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
 
         // Unlisted alert metric, cooldown below min (15), and external domain fail 422
         $this->actingAs($manager)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/automation/set', [
                 'operation' => 'create_alert',
                 'name' => 'Invalid Metric Alert',
                 'state' => [],
@@ -434,7 +453,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
             ->assertStatus(422);
 
         $this->actingAs($manager)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/automation/set', [
                 'operation' => 'create_alert',
                 'name' => 'Low Cooldown Alert',
                 'state' => [],
@@ -453,7 +472,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
 
         // Cross-owner isolation: Viewer cannot toggle, run-now, or delete Admin's seeded schedule or alert
         $this->actingAs($viewer)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/automation/set', [
                 'operation' => 'toggle_schedule',
                 'schedule_id' => '01J0000000SCHEDEXP00000001',
                 'is_enabled' => false,
@@ -461,21 +480,21 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
             ->assertNotFound();
 
         $this->actingAs($viewer)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/automation/set', [
                 'operation' => 'run_schedule_now',
                 'schedule_id' => '01J0000000SCHEDEXP00000001',
             ])
             ->assertNotFound();
 
         $this->actingAs($viewer)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/automation/set', [
                 'operation' => 'delete_schedule',
                 'schedule_id' => '01J0000000SCHEDEXP00000001',
             ])
             ->assertNotFound();
 
         $this->actingAs($viewer)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/automation/set', [
                 'operation' => 'toggle_alert',
                 'alert_id' => '01J0000000TBLALERT00000001',
                 'is_enabled' => false,
@@ -483,7 +502,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
             ->assertNotFound();
 
         $this->actingAs($viewer)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/automation/set', [
                 'operation' => 'delete_alert',
                 'alert_id' => '01J0000000TBLALERT00000001',
             ])
@@ -500,14 +519,14 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
 
         // Viewer is forbidden from validating, updating, or deleting formulas
         $this->actingAs($viewer)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/dynamic-schema/set', [
                 'operation' => 'validate_formula',
                 'expression' => 'amount_cents / 100',
             ])
             ->assertForbidden();
 
         $this->actingAs($viewer)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/dynamic-schema/set', [
                 'operation' => 'delete_formula_column',
                 'formula_id' => '01J0000000FRMCOL0000000001',
             ])
@@ -520,7 +539,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
             '1 +',
         ] as $unsafeExpression) {
             $this->actingAs($manager)
-                ->postJson('/demo/automation-and-schema/set', [
+                ->postJson('/demo/dynamic-schema/set', [
                     'operation' => 'validate_formula',
                     'expression' => $unsafeExpression,
                 ])
@@ -528,7 +547,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
                 ->assertJsonPath('valid', false);
 
             $this->actingAs($manager)
-                ->postJson('/demo/automation-and-schema/set', [
+                ->postJson('/demo/dynamic-schema/set', [
                     'operation' => 'save_formula_column',
                     'label' => 'Blocked Unsafe Formula',
                     'expression' => $unsafeExpression,
@@ -538,11 +557,11 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
         }
 
         // Custom field select validation rejects invalid option; valid option updates metadata JSON
-        $dataRes = $this->actingAs($manager)->getJson('/demo/automation-and-schema/data')->assertOk();
+        $dataRes = $this->actingAs($manager)->getJson('/demo/dynamic-schema/data')->assertOk();
         $firstRow = $dataRes->json('data.0');
 
         $this->actingAs($manager)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/dynamic-schema/set', [
                 'operation' => 'component_interaction',
                 'row_key' => $firstRow['_key'],
                 'column' => 'risk_tier',
@@ -552,7 +571,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
             ->assertStatus(422);
 
         $this->actingAs($manager)
-            ->postJson('/demo/automation-and-schema/set', [
+            ->postJson('/demo/dynamic-schema/set', [
                 'operation' => 'component_interaction',
                 'row_key' => $firstRow['_key'],
                 'column' => 'risk_tier',
@@ -563,14 +582,14 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
 
         // Custom field search, filter, formula SQL sort, and CSV export with custom fields + formulas
         $searchRes = $this->actingAs($manager)
-            ->getJson('/demo/automation-and-schema/data?'.http_build_query([
+            ->getJson('/demo/dynamic-schema/data?'.http_build_query([
                 'search' => 'PO-2026-0001',
             ]))
             ->assertOk();
         $this->assertGreaterThanOrEqual(1, (int) $searchRes->json('meta.total'));
 
         $filterRes = $this->actingAs($manager)
-            ->getJson('/demo/automation-and-schema/data?'.http_build_query([
+            ->getJson('/demo/dynamic-schema/data?'.http_build_query([
                 'filters' => ['risk_tier' => 'high'],
                 'sort' => 'avg_item_value',
                 'direction' => 'desc',
@@ -579,7 +598,7 @@ final class DemoAutomationAndSchemaShowcaseTest extends TestCase
         $this->assertNotEmpty($filterRes->json('data'));
 
         $csvExport = $this->actingAs($manager)
-            ->post('/demo/automation-and-schema/export', [
+            ->post('/demo/dynamic-schema/export', [
                 'format' => 'csv',
                 'scope' => 'selected',
                 'keys' => [(string) $firstRow['_key']],

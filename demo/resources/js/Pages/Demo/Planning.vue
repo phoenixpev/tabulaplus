@@ -228,6 +228,16 @@ function getSwitcherButtonClass(active: boolean): string {
             </span>
         </section>
 
+        <DataTable :initial="props.planningWbsTable" :transport="props.transport">
+            <template #toolbar-actions="{ table }">
+                <StressTableBridge
+                    :table="table"
+                    @ready="onTableReady"
+                    @dispose="onTableDispose"
+                />
+            </template>
+        </DataTable>
+
         <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
             <article class="rounded-xl border border-slate-200 bg-white p-4 text-xs shadow-xs">
                 <h2 class="font-semibold text-slate-900">
@@ -263,15 +273,5 @@ function getSwitcherButtonClass(active: boolean): string {
                 </ul>
             </article>
         </div>
-
-        <DataTable :initial="props.planningWbsTable" :transport="props.transport">
-            <template #toolbar-actions="{ table }">
-                <StressTableBridge
-                    :table="table"
-                    @ready="onTableReady"
-                    @dispose="onTableDispose"
-                />
-            </template>
-        </DataTable>
     </section>
 </template>

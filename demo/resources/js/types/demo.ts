@@ -1,23 +1,11 @@
 import type { PageProps } from '@inertiajs/core'
-import type { DataTableUiClasses, TableInitialPayload, TableRow, TableTransport } from '@tabula'
+import type {
+    DataTableUiClasses,
+    TableAiSchema,
+    TableCapabilities,
+} from '@tabula'
 import type { CountStrategy, TransportMode } from '@tabula/headless'
 import type { OrderCategory, OrderStatus } from '@/types/orders'
-import type {
-    AiAssistantShowcaseTableCells,
-    AnalyticsAndIngestionOrdersTableCells,
-    AuditAndCollaborationOrdersTableCells,
-    AutoColumnsOrdersTableCells,
-    AutomationAndSchemaOrdersTableCells,
-    GovernanceApprovalsTableCells,
-    GovernanceOrdersTableCells,
-    PlanningWbsTableCells,
-    PolicyOrdersTableCells,
-    RelationshipsLabelsTableCells,
-    RelationshipsNestedProductsTableCells,
-    RelationshipsNotesTableCells,
-    RelationshipsOrdersTableCells,
-    RelationshipsXlsxModesTableCells,
-} from '@/types/tabula'
 
 /**
  * Mapped object alias preserving exact properties of generated `tabula.d.ts` cell interfaces
@@ -48,10 +36,9 @@ export interface HeadlessOrderCells extends Record<string, unknown> {
 }
 
 export interface DemoOrdersShowcaseState {
-    pagination_mode: 'offset' | 'simple' | 'cursor'
+    pagination_mode: 'offset' | 'simple' | 'cursor' | 'load_more'
     count_strategy: CountStrategy
     transport_mode: TransportMode
-    url_history_mode: 'replace' | 'push'
 }
 
 export interface DemoPaginatedPagesMode {
@@ -75,17 +62,38 @@ export interface DemoPersonaOption {
 
 export type DemoPrefillPreset = 'all' | 'query' | 'rows' | 'selection' | 'drafts'
 
-export type DemoNavStatus = 'live' | 'upcoming'
+export type DemoNavGroupKey =
+    | 'core'
+    | 'cells-views'
+    | 'relationships-io'
+    | 'theming-dx'
+    | 'enterprise-gov'
+    | 'automation-ai'
+    | 'scale'
+
+export interface DemoNavGroupMeta {
+    key: DemoNavGroupKey
+    label: string
+}
 
 export interface DemoNavItem {
     key: string
+    group: DemoNavGroupKey
     label: string
     href: string
-    milestone: string
     description: string
-    status: DemoNavStatus
     active: boolean
 }
+
+export const DEMO_NAV_GROUPS: readonly DemoNavGroupMeta[] = [
+    { key: 'core', label: 'Core & Querying' },
+    { key: 'cells-views', label: 'Cells, Actions & Views' },
+    { key: 'relationships-io', label: 'Relationships, Import & Export' },
+    { key: 'theming-dx', label: 'Theming, Plugins & Extending' },
+    { key: 'enterprise-gov', label: 'Enterprise, Governance & Audit' },
+    { key: 'automation-ai', label: 'Automation, Analytics & AI' },
+    { key: 'scale', label: 'Scale & Stress Lab' },
+]
 
 export interface DemoSharedPageProps extends PageProps {
     appName?: string
@@ -135,31 +143,50 @@ export interface DemoFeatureGroup {
 
 export type DemoPageKey =
     | 'orders'
-    | 'components'
-    | 'actions'
-    | 'viewsAndIo'
-    | 'detailsAndQuerying'
-    | 'viewModes'
-    | 'extensions'
-    | 'headless'
-    | 'prefill'
-    | 'extending'
-    | 'paginatedPages'
-    | 'teamOrders'
-    | 'relationships'
-    | 'enterprise'
-    | 'theming'
-    | 'stressTest'
     | 'infiniteScroll'
+    | 'paginatedPages'
     | 'unpaginated'
-    | 'aiAssistant'
-    | 'governance'
-    | 'automationAndSchema'
+    | 'details'
+    | 'teamOrders'
+    | 'querying'
+    | 'dataSources'
+    | 'prefill'
+    | 'headless'
+    | 'components'
+    | 'inlineEditing'
+    | 'actions'
+    | 'bulkWorkflows'
+    | 'viewModes'
+    | 'batchEditing'
+    | 'savedViews'
+    | 'linkedTables'
     | 'planning'
-    | 'auditAndCollaboration'
-    | 'analyticsAndIngestion'
+    | 'relationships'
+    | 'importExport'
+    | 'theming'
+    | 'pluginCustomization'
+    | 'ejecting'
+    | 'extending'
+    | 'security'
+    | 'realtimeAndHooks'
+    | 'extensions'
+    | 'publicEmbed'
+    | 'scheduledExports'
+    | 'cliReference'
+    | 'governance'
+    | 'approvals'
+    | 'audit'
+    | 'collaboration'
+    | 'automation'
+    | 'dynamicSchema'
+    | 'analytics'
+    | 'aiAssistant'
+    | 'aiObservability'
+    | 'stressTest'
+    | 'scaleWideMatrix'
+    | 'scaleChaosLab'
+    | 'scaleVirtualized'
 
-export type UnpaginatedTabKey = 'orders' | 'stress'
 export type UnpaginatedSliceSize = 500 | 1000 | 2500 | 5000
 
 export type StressPaginationMode = 'cursor' | 'simple' | 'offset'
@@ -213,8 +240,6 @@ export interface DemoStressBenchmarkReport {
     benchmarks: DemoStressBenchmarkItem[]
 }
 
-export type StressLabTabKey = 'shipments' | 'wide' | 'chaos' | 'virtualized'
-
 export type StressPlanBadge = 'COVERING_INDEX' | 'INDEX_SEEK' | 'TEMP_BTREE' | 'FULL_SCAN'
 
 export type StressPlanScope = 'primary' | 'relational' | 'catalog'
@@ -252,7 +277,7 @@ export interface StressTelemetrySnapshot {
 }
 
 export interface DemoStressExplainRequest {
-    table?: 'shipments' | 'wide' | null | undefined
+    table?: 'shipments' | 'wide' | 'virtualized' | null | undefined
     pagination_mode?: StressPaginationMode | null | undefined
     count_strategy?: StressCountStrategy | null | undefined
     sort?: string | null | undefined
@@ -267,7 +292,7 @@ export interface DemoStressExplainRequest {
 
 export interface DemoStressExplainResponse {
     ok: true
-    table: 'shipments' | 'wide'
+    table: 'shipments' | 'wide' | 'virtualized'
     telemetry: StressTelemetrySnapshot
     meta: Record<string, unknown>
     row_count: number
@@ -421,23 +446,6 @@ export interface DemoEjectionReference {
 
 export type DemoEnterpriseEncoderMode = 'encrypted' | 'plain'
 
-export type DemoPolicyPermissionKey =
-    | 'viewAny'
-    | 'view'
-    | 'create'
-    | 'update'
-    | 'delete'
-    | 'restore'
-    | 'forceDelete'
-    | 'export'
-    | 'import'
-
-export interface DemoPolicyMatrixRow {
-    role: DemoPersonaRole
-    label: string
-    permissions: Record<DemoPolicyPermissionKey, boolean>
-}
-
 export interface DemoHookTelemetry {
     hooks_executed: string[]
     last_run_at: string | null
@@ -527,11 +535,23 @@ export interface DemoApprovalQueueItem {
     created_at: string | null
 }
 
+export type DemoApprovalRequestItem = DemoApprovalQueueItem
+
 export interface DemoGovernanceTelemetry {
     export_audits: DemoExportAuditItem[]
     export_approvals: DemoExportApprovalItem[]
     approval_requests: DemoApprovalQueueItem[]
     quota_events_count: number
+}
+
+export interface DemoExportGovernanceTelemetry {
+    export_audits: DemoExportAuditItem[]
+    export_approvals: DemoExportApprovalItem[]
+    quota_events_count: number
+}
+
+export interface DemoApprovalTelemetry {
+    approval_requests: DemoApprovalQueueItem[]
 }
 
 export interface DemoCustomFieldSummary {
@@ -545,6 +565,8 @@ export interface DemoCustomFieldSummary {
     editable: boolean
 }
 
+export type DemoCustomFieldItem = DemoCustomFieldSummary
+
 export interface DemoFormulaSummary {
     id: string
     key: string
@@ -553,6 +575,8 @@ export interface DemoFormulaSummary {
     format: string
     sql_sortable: boolean
 }
+
+export type DemoFormulaColumnItem = DemoFormulaSummary
 
 export interface DemoAlertRunSummary {
     id: string
@@ -563,12 +587,17 @@ export interface DemoAlertRunSummary {
     evaluated_at: string
 }
 
-export interface DemoAutomationAndSchemaSummary {
-    custom_fields: DemoCustomFieldSummary[]
-    formula_columns: DemoFormulaSummary[]
+export type DemoAlertRunItem = DemoAlertRunSummary
+
+export interface DemoAutomationSummary {
     scheduled_exports_count: number
     alerts_count: number
     recent_alert_runs: DemoAlertRunSummary[]
+}
+
+export interface DemoDynamicSchemaSummary {
+    custom_fields: DemoCustomFieldSummary[]
+    formula_columns: DemoFormulaSummary[]
 }
 
 export interface DemoAiTokenUsageSummary {
@@ -591,6 +620,11 @@ export interface DemoAiObservabilitySummary {
     eval_cases_count: number
 }
 
+export interface DemoAiCapabilityConfig {
+    ai: TableAiSchema | null
+    capabilities: Partial<TableCapabilities>
+}
+
 export interface DemoChangeHistoryFieldDiff {
     field: string
     column_label: string | null
@@ -610,6 +644,8 @@ export interface DemoChangeHistorySummaryItem {
     reason: string | null
     occurred_at: string | null
 }
+
+export type DemoChangeHistoryItem = DemoChangeHistorySummaryItem
 
 export interface DemoFrozenSnapshotSignOffItem {
     id: string
@@ -638,6 +674,8 @@ export interface DemoFrozenSnapshotSummaryItem {
     is_permanently_locked: boolean
 }
 
+export type DemoFrozenSnapshotItem = DemoFrozenSnapshotSummaryItem
+
 export interface DemoPiiRevealAuditItem {
     id: string
     event_type: string
@@ -654,11 +692,14 @@ export interface DemoPiiRevealAuditItem {
     created_at: string | null
 }
 
-export interface DemoAuditCollaborationTelemetry {
+export interface DemoAuditTelemetry {
     change_history_count: number
     recent_change_history: DemoChangeHistorySummaryItem[]
     frozen_snapshots: DemoFrozenSnapshotSummaryItem[]
     pii_reveal_audits: DemoPiiRevealAuditItem[]
+}
+
+export interface DemoCollaborationTelemetry {
     comments_total: number
     comments_unresolved: number
     comment_mentions_count: number
@@ -686,75 +727,14 @@ export interface DemoIngestionPipelineInfo {
     command: string
 }
 
-export interface DemoAnalyticsAndIngestionSummary {
-    seeded_documents_orders_count: number
-    seeded_documents_files_count: number
+export interface DemoImportExportSummary {
     mapping_profiles: DemoImportProfileSummaryItem[]
     ingestion_pipeline: DemoIngestionPipelineInfo
 }
 
-export interface GovernancePageProps {
-    governanceOrdersTable: TableInitialPayload<TabulaCellRecord<GovernanceOrdersTableCells>>
-    governanceApprovalsTable: TableInitialPayload<TabulaCellRecord<GovernanceApprovalsTableCells>>
-    governanceTelemetry: DemoGovernanceTelemetry
-    transport?: TableTransport<TableRow<TabulaCellRecord<GovernanceOrdersTableCells>>> | undefined
-    approvalsTransport?: TableTransport<TableRow<TabulaCellRecord<GovernanceApprovalsTableCells>>> | undefined
-}
-
-export interface AutomationAndSchemaPageProps {
-    automationAndSchemaTable: TableInitialPayload<TabulaCellRecord<AutomationAndSchemaOrdersTableCells>>
-    schemaSummary: DemoAutomationAndSchemaSummary
-    transport?: TableTransport<TableRow<TabulaCellRecord<AutomationAndSchemaOrdersTableCells>>> | undefined
-}
-
-export interface PlanningPageProps {
-    planningWbsTable: TableInitialPayload<TabulaCellRecord<PlanningWbsTableCells>>
-    transport?: TableTransport<TableRow<TabulaCellRecord<PlanningWbsTableCells>>> | undefined
-}
-
-export interface AuditAndCollaborationPageProps {
-    auditCollaborationTable: TableInitialPayload<TabulaCellRecord<AuditAndCollaborationOrdersTableCells>>
-    auditCollaborationTelemetry: DemoAuditCollaborationTelemetry
-    transport?: TableTransport<TableRow<TabulaCellRecord<AuditAndCollaborationOrdersTableCells>>> | undefined
-}
-
-export interface AnalyticsAndIngestionPageProps {
-    analyticsIngestionTable: TableInitialPayload<TabulaCellRecord<AnalyticsAndIngestionOrdersTableCells>>
-    analyticsSummary: DemoAnalyticsAndIngestionSummary
-    transport?: TableTransport<TableRow<TabulaCellRecord<AnalyticsAndIngestionOrdersTableCells>>> | undefined
-}
-
-export interface DemoEnterprisePageProps {
-    policyTable: TableInitialPayload<TabulaCellRecord<PolicyOrdersTableCells>>
-    autoColumnsTable: TableInitialPayload<TabulaCellRecord<AutoColumnsOrdersTableCells>>
-    encoderMode?: DemoEnterpriseEncoderMode | undefined
-    guardrailsConfig?: DemoGuardrailsConfig | undefined
-    hookTelemetry?: DemoHookTelemetry | undefined
-    policyMatrix?: DemoPolicyMatrixRow[] | undefined
-    recentEvents?: DemoObservabilityEvent[] | undefined
-    cliCommands?: DemoCliCommandRef[] | undefined
-    generatorExamples?: DemoGeneratorExample[] | undefined
-    transport?: TableTransport<TableRow<TabulaCellRecord<PolicyOrdersTableCells>>> | undefined
-    autoColumnsTransport?: TableTransport<TableRow<TabulaCellRecord<AutoColumnsOrdersTableCells>>> | undefined
-}
-
-export interface DemoRelationshipsPageProps {
-    relationshipsOrdersTable: TableInitialPayload<TabulaCellRecord<RelationshipsOrdersTableCells>>
-    notesTable?: TableInitialPayload<TabulaCellRecord<RelationshipsNotesTableCells>> | undefined
-    labelsTable?: TableInitialPayload<TabulaCellRecord<RelationshipsLabelsTableCells>> | undefined
-    nestedProductsTable?: TableInitialPayload<TabulaCellRecord<RelationshipsNestedProductsTableCells>> | undefined
-    relationshipsNotesTable?: TableInitialPayload<TabulaCellRecord<RelationshipsNotesTableCells>> | undefined
-    relationshipsLabelsTable?: TableInitialPayload<TabulaCellRecord<RelationshipsLabelsTableCells>> | undefined
-    relationshipsNestedProductsTable?: TableInitialPayload<TabulaCellRecord<RelationshipsNestedProductsTableCells>> | undefined
-    relationshipsXlsxModesTable?: TableInitialPayload<TabulaCellRecord<RelationshipsXlsxModesTableCells>> | undefined
-    transport?: TableTransport<any> | undefined
-}
-
-export interface DemoAiAssistantPageProps {
-    aiAssistantTable: TableInitialPayload<TabulaCellRecord<AiAssistantShowcaseTableCells>>
-    aiTokenUsageSummary?: DemoAiTokenUsageSummary | undefined
-    aiObservabilitySummary?: DemoAiObservabilitySummary | undefined
-    transport?: TableTransport<TableRow<TabulaCellRecord<AiAssistantShowcaseTableCells>>> | undefined
+export interface DemoAnalyticsSummary {
+    seeded_documents_orders_count: number
+    seeded_documents_files_count: number
 }
 
 export interface DemoFeatureChecklistProps {
@@ -797,211 +777,355 @@ export const DEMO_PERSONA_OPTIONS: DemoPersonaOption[] = [
 ]
 
 export const DEFAULT_DEMO_NAV: DemoNavItem[] = [
+    // Group A: Core & Querying (9 items)
     {
         key: 'orders',
-        label: 'Core Orders',
+        group: 'core',
+        label: 'Core Orders & Pagination',
         href: '/demo/orders',
-        milestone: 'M1',
-        description: 'Query Engine, Pagination & Transports',
-        status: 'live',
-        active: false,
-    },
-    {
-        key: 'components',
-        label: 'Cell Components',
-        href: '/demo/components',
-        milestone: 'M2',
-        description: '24 Built-in Cells & Custom Stepper',
-        status: 'live',
-        active: false,
-    },
-    {
-        key: 'actions',
-        label: 'Actions & Bulk',
-        href: '/demo/actions',
-        milestone: 'M2',
-        description: 'Action Primitives, Cohorts & Precognition',
-        status: 'live',
-        active: false,
-    },
-    {
-        key: 'views-and-io',
-        label: 'Views & I/O',
-        href: '/demo/views-and-io',
-        milestone: 'M3',
-        description: 'Saved Views, Multi-Table & CSV/XLSX',
-        status: 'live',
-        active: false,
-    },
-    {
-        key: 'details-and-querying',
-        label: 'Details & Sub-Tables',
-        href: '/demo/details-and-querying',
-        milestone: 'M4',
-        description: 'Drawers, Scope Chains & Aggregates',
-        status: 'live',
-        active: false,
-    },
-    {
-        key: 'view-modes',
-        label: 'View Modes & UX',
-        href: '/demo/view-modes',
-        milestone: 'M5',
-        description: 'Kanban, Calendar, Maps & Batch Edit',
-        status: 'live',
-        active: false,
-    },
-    {
-        key: 'extensions',
-        label: 'Extensions (v2)',
-        href: '/demo/extensions',
-        milestone: 'M6',
-        description: 'Public Embeds, Caching & Diff Modal',
-        status: 'live',
-        active: false,
-    },
-    {
-        key: 'headless',
-        label: 'Headless Markup',
-        href: '/demo/headless',
-        milestone: 'M1',
-        description: 'Pure @tabula/headless Custom UI',
-        status: 'live',
-        active: false,
-    },
-    {
-        key: 'prefill',
-        label: 'Pre-Filled Tables',
-        href: '/demo/prefill',
-        milestone: 'M7',
-        description: 'Query State, Rows, Cohorts & Draft Edits',
-        status: 'live',
-        active: false,
-    },
-    {
-        key: 'paginated-pages',
-        label: 'Paginated Pages',
-        href: '/demo/paginated-pages',
-        milestone: 'M1',
-        description: 'Separate Pages per Pagination & History',
-        status: 'live',
-        active: false,
-    },
-    {
-        key: 'extending',
-        label: 'Extending Classes',
-        href: '/demo/extending',
-        milestone: 'M8',
-        description: 'Custom Tables, Columns, Cells, Filters, Actions & Views',
-        status: 'live',
-        active: false,
-    },
-    {
-        key: 'relationships',
-        label: 'Relationships',
-        href: '/demo/relationships',
-        milestone: 'M8',
-        description: 'All 12 Eloquent Relationships, XLSX Lookups & Import',
-        status: 'live',
-        active: false,
-    },
-    {
-        key: 'enterprise',
-        label: 'Enterprise & Policy',
-        href: '/demo/enterprise',
-        milestone: 'M9',
-        description: 'Policies, Guardrails, AutoColumns, Observability & CLI',
-        status: 'live',
-        active: false,
-    },
-    {
-        key: 'theming',
-        label: 'Components & Theming',
-        href: '/demo/theming',
-        milestone: 'M10',
-        description: 'Design Tokens, TabulaPlugin, Primitives, Slots & Ejection',
-        status: 'live',
-        active: false,
-    },
-    {
-        key: 'stress-test',
-        label: '1M+ Stress Test',
-        href: '/demo/stress-test',
-        milestone: 'Scale',
-        description: '1.05M Shipments, 5.35M Total Rows & Cursor Telemetry',
-        status: 'live',
+        description: 'Query engine, sorting, search & transports',
         active: false,
     },
     {
         key: 'infinite-scroll',
-        label: 'Infinite Scroll & Pinning',
+        group: 'core',
+        label: 'Infinite Scroll & Skeletons',
         href: '/demo/infinite-scroll',
-        milestone: 'M11',
-        description: 'Auto-Load Scroll, Zero-Jump Skeletons & Multi-Pin',
-        status: 'live',
+        description: 'Auto-load scroll, zero-jump skeletons & pinning',
+        active: false,
+    },
+    {
+        key: 'paginated-pages',
+        group: 'core',
+        label: 'Paginated Pages & History',
+        href: '/demo/paginated-pages',
+        description: 'Offset/Cursor/Simple/Keyset & URL history modes',
         active: false,
     },
     {
         key: 'unpaginated',
-        label: 'All Rows (No Pagination)',
+        group: 'core',
+        label: 'Unpaginated (All Rows)',
         href: '/demo/unpaginated',
-        milestone: 'M12',
-        description: 'PaginationMode::None, Zero LIMIT/OFFSET & Slice Scaling',
-        status: 'live',
+        description: 'PaginationMode::None, zero LIMIT/OFFSET',
         active: false,
     },
     {
-        key: 'ai-assistant',
-        label: 'AI Assistant',
-        href: '/demo/ai-assistant',
-        milestone: 'AI',
-        description: 'NL Query, Executive Summary, Import Assist & Command Palette',
-        status: 'live',
+        key: 'details',
+        group: 'core',
+        label: 'Row Details & Sub-Tables',
+        href: '/demo/details',
+        description: 'Inline/slide-over drawers, sub-tables & modal trails',
         active: false,
     },
     {
-        key: 'governance',
-        label: 'Governance & Approvals',
-        href: '/demo/governance',
-        milestone: 'GOV',
-        description: 'Export DLP Governance, Bulk Dry-Run Impact & Multi-Stage Approvals',
-        status: 'live',
+        key: 'querying',
+        group: 'core',
+        label: 'Querying, Aggregates & Grouping',
+        href: '/demo/querying',
+        description: 'Tabs, nested ColumnGroups, QueryBuilderFilter & RowGroup',
         active: false,
     },
     {
-        key: 'automation-and-schema',
-        label: 'Automation & Schema',
-        href: '/demo/automation-and-schema',
-        milestone: 'AUTO',
-        description: 'Self-Service Schedules, Threshold Alerts, Formatting & Custom Schema',
-        status: 'live',
+        key: 'data-sources',
+        group: 'core',
+        label: 'Non-Eloquent DataSources',
+        href: '/demo/data-sources',
+        description: 'CollectionDataSource & QueryBuilderDataSource',
+        active: false,
+    },
+    {
+        key: 'prefill',
+        group: 'core',
+        label: 'Pre-Filled Tables',
+        href: '/demo/prefill',
+        description: 'Initial query state, filters, cohorts & draft edits',
+        active: false,
+    },
+    {
+        key: 'headless',
+        group: 'core',
+        label: 'Headless (@tabula/headless)',
+        href: '/demo/headless',
+        description: 'Unstyled composables powering custom Tailwind markup',
+        active: false,
+    },
+    // Group B: Cells, Actions & Views (9 items)
+    {
+        key: 'components',
+        group: 'cells-views',
+        label: 'Cell Components (Display)',
+        href: '/demo/components',
+        description: 'Built-in read-only display cell renderers',
+        active: false,
+    },
+    {
+        key: 'inline-editing',
+        group: 'cells-views',
+        label: 'Inline Editing & Masked PII',
+        href: '/demo/inline-editing',
+        description: 'Editable cells, custom stepper, undo & reveal audits',
+        active: false,
+    },
+    {
+        key: 'actions',
+        group: 'cells-views',
+        label: 'Row Actions & Quick Create',
+        href: '/demo/actions',
+        description: '5 action primitives, conditional forms, undo & quick create',
+        active: false,
+    },
+    {
+        key: 'bulk-workflows',
+        group: 'cells-views',
+        label: 'Bulk Cohorts & Workflows',
+        href: '/demo/bulk-workflows',
+        description: 'Cohort selection, queued sweeps, bulk edit & approvals',
+        active: false,
+    },
+    {
+        key: 'view-modes',
+        group: 'cells-views',
+        label: 'View Modes & Charts',
+        href: '/demo/view-modes',
+        description: '9 view modes, charts, FilterPresets & SoftDeletes/Timestamps',
+        active: false,
+    },
+    {
+        key: 'batch-editing',
+        group: 'cells-views',
+        label: 'Batch Editing & Locks',
+        href: '/demo/batch-editing',
+        description: 'Transactional batch edits, edit locks & row pinning',
+        active: false,
+    },
+    {
+        key: 'saved-views',
+        group: 'cells-views',
+        label: 'Saved Views & Snapshots',
+        href: '/demo/saved-views',
+        description: 'ColumnSets, preset/locked views, drivers & snapshots',
+        active: false,
+    },
+    {
+        key: 'linked-tables',
+        group: 'cells-views',
+        label: 'Multi-Table Linked Dashboard',
+        href: '/demo/linked-tables',
+        description: 'Coordinated multi-table Customers + Invoices filtering',
         active: false,
     },
     {
         key: 'planning',
-        label: 'TreeGrid & Gantt',
+        group: 'cells-views',
+        label: 'TreeGrid & Gantt Planning',
         href: '/demo/planning',
-        milestone: 'PLAN',
-        description: 'Hierarchical TreeGrid Rollups & Interactive Resource Gantt Planning',
-        status: 'live',
+        description: 'Hierarchical TreeGrid rollups & resource Gantt',
+        active: false,
+    },
+    // Group C: Relationships, Import & Export (2 items)
+    {
+        key: 'relationships',
+        group: 'relationships-io',
+        label: 'Eloquent Relationships',
+        href: '/demo/relationships',
+        description: 'All 12 Eloquent relationships, nested dot-notation & labels',
         active: false,
     },
     {
-        key: 'audit-and-collaboration',
-        label: 'Audit & Collaboration',
-        href: '/demo/audit-and-collaboration',
-        milestone: 'AUDIT',
-        description: 'Change History, Frozen Snapshots, Break-Glass PII, Comments & Record Merge',
-        status: 'live',
+        key: 'import-export',
+        group: 'relationships-io',
+        label: 'CSV & XLSX Import / Export',
+        href: '/demo/import-export',
+        description: 'XLSX lookup sheets, team-scoped import, profiles & ingestion',
+        active: false,
+    },
+    // Group D: Theming, Plugins & Extending (4 items)
+    {
+        key: 'theming',
+        group: 'theming-dx',
+        label: 'CSS Tokens & Layout Presets',
+        href: '/demo/theming',
+        description: 'Live theme, dark mode, RTL, density & filter layouts',
         active: false,
     },
     {
-        key: 'analytics-and-ingestion',
-        label: 'Analytics & Ingestion',
-        href: '/demo/analytics-and-ingestion',
-        milestone: 'DATA',
-        description: 'Inline Attachments, Period Comparison Overlay & Saved Import Pipelines',
-        status: 'live',
+        key: 'plugin-customization',
+        group: 'theming-dx',
+        label: 'Plugin Customization',
+        href: '/demo/plugin-customization',
+        description: 'TabulaPlugin overrides, slots & custom renderers',
+        active: false,
+    },
+    {
+        key: 'ejecting',
+        group: 'theming-dx',
+        label: 'Composing & Ejecting',
+        href: '/demo/ejecting',
+        description: 'Primitive composition & Vite component ejection',
+        active: false,
+    },
+    {
+        key: 'extending',
+        group: 'theming-dx',
+        label: 'Extending Classes',
+        href: '/demo/extending',
+        description: 'Custom Table, Column, Cell, Filter, Action & View blueprints',
+        active: false,
+    },
+    // Group E: Enterprise, Governance & Audit (10 items)
+    {
+        key: 'security',
+        group: 'enterprise-gov',
+        label: 'Policies, Guardrails & Security',
+        href: '/demo/security',
+        description: 'OrderPolicy RBAC, signed row keys, guardrails & idempotency',
+        active: false,
+    },
+    {
+        key: 'realtime-and-hooks',
+        group: 'enterprise-gov',
+        label: 'AutoColumns, Hooks & Realtime',
+        href: '/demo/realtime-and-hooks',
+        description: 'Database schema introspection, hooks & live observability',
+        active: false,
+    },
+    {
+        key: 'extensions',
+        group: 'enterprise-gov',
+        label: 'Clipboard, Row Diff & Cache',
+        href: '/demo/extensions',
+        description: 'One-click copy, CompareRowsAction & query cache tags',
+        active: false,
+    },
+    {
+        key: 'public-embed',
+        group: 'enterprise-gov',
+        label: 'Signed Public Embed',
+        href: '/demo/public-embed',
+        description: 'HMAC-signed tamper-proof iframe embed & CSP headers',
+        active: false,
+    },
+    {
+        key: 'scheduled-exports',
+        group: 'enterprise-gov',
+        label: 'Scheduled Exports',
+        href: '/demo/scheduled-exports',
+        description: 'Recurring cron export registry & next-run schedule preview',
+        active: false,
+    },
+    {
+        key: 'cli-reference',
+        group: 'enterprise-gov',
+        label: 'Artisan CLI & Generators',
+        href: '/demo/cli-reference',
+        description: 'All 17 Artisan commands & schema generator previews',
+        active: false,
+    },
+    {
+        key: 'governance',
+        group: 'enterprise-gov',
+        label: 'Export Governance & Dry-Run',
+        href: '/demo/governance',
+        description: 'DLP watermarks, export quotas & bulk action dry-run',
+        active: false,
+    },
+    {
+        key: 'approvals',
+        group: 'enterprise-gov',
+        label: 'Multi-Stage Approvals',
+        href: '/demo/approvals',
+        description: 'Multi-stage approval chains, SLA escalations & sign-offs',
+        active: false,
+    },
+    {
+        key: 'audit',
+        group: 'enterprise-gov',
+        label: 'Audit, Snapshots & Break-Glass',
+        href: '/demo/audit',
+        description: 'Change history, frozen period snapshots & break-glass PII',
+        active: false,
+    },
+    {
+        key: 'collaboration',
+        group: 'enterprise-gov',
+        label: 'Comments, Mentions & Merge',
+        href: '/demo/collaboration',
+        description: 'Threaded cell comments, @mentions & two-phase record merge',
+        active: false,
+    },
+    // Group F: Automation, Analytics & AI (5 items)
+    {
+        key: 'automation',
+        group: 'automation-ai',
+        label: 'Schedules & Threshold Alerts',
+        href: '/demo/automation',
+        description: 'Self-service recurring reports & threshold/delta alerts',
+        active: false,
+    },
+    {
+        key: 'dynamic-schema',
+        group: 'automation-ai',
+        label: 'Custom Fields & Formulas',
+        href: '/demo/dynamic-schema',
+        description: 'Tenant custom fields, SQL formula columns & conditional rules',
+        active: false,
+    },
+    {
+        key: 'analytics',
+        group: 'automation-ai',
+        label: 'Attachments & Period Analytics',
+        href: '/demo/analytics',
+        description: 'Inline JSON file attachments & period-over-period sparklines',
+        active: false,
+    },
+    {
+        key: 'ai-assistant',
+        group: 'automation-ai',
+        label: 'AI Assistant',
+        href: '/demo/ai-assistant',
+        description: 'NL query bar, executive summary & AI command palette',
+        active: false,
+    },
+    {
+        key: 'ai-observability',
+        group: 'automation-ai',
+        label: 'AI Budgets & Capabilities',
+        href: '/demo/ai-observability',
+        description: 'Per-user/tenant token quotas, golden evals & capability schema',
+        active: false,
+    },
+    // Group G: Scale & Stress Lab (4 items)
+    {
+        key: 'stress-test',
+        group: 'scale',
+        label: '1.05M Shipments & Plans',
+        href: '/demo/stress-test',
+        description: '1.05M shipments, cursor telemetry & EXPLAIN query plans',
+        active: false,
+    },
+    {
+        key: 'scale-wide-matrix',
+        group: 'scale',
+        label: '50-Column Wide Matrix',
+        href: '/demo/scale/wide-matrix',
+        description: '50-column projection & horizontal scroll benchmark',
+        active: false,
+    },
+    {
+        key: 'scale-chaos-lab',
+        group: 'scale',
+        label: 'Chaos, Drift & Race Lab',
+        href: '/demo/scale/chaos-lab',
+        description: 'Live mutation stream, cache-tag drift & stale race simulator',
+        active: false,
+    },
+    {
+        key: 'scale-virtualized',
+        group: 'scale',
+        label: 'Virtualized & High-Volume',
+        href: '/demo/scale/virtualized',
+        description: 'Virtual scroll & 1k-10k unpaginated slice performance',
         active: false,
     },
 ]

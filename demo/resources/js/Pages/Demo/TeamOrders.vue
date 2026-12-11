@@ -33,11 +33,11 @@ const props = defineProps<{
         <header class="space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-3">
                 <Link
-                    href="/demo/details-and-querying"
+                    href="/demo/details"
                     class="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-slate-200 bg-white px-3 py-1 text-xs font-medium text-slate-700 shadow-2xs transition-colors hover:bg-slate-50 hover:text-slate-950"
                 >
                     <span aria-hidden="true">←</span>
-                    <span>Back to Details &amp; Sub-Tables</span>
+                    <span>Back to Row Details &amp; Sub-Tables</span>
                 </Link>
 
                 <span class="rounded bg-slate-100 px-2 py-0.5 font-mono text-xs text-slate-700">

@@ -61,8 +61,8 @@ class DemoPrefillShowcaseTest extends TestCase
             $response->assertInertia(function (Assert $page) use ($shouldExist, $expectedSelectedKeys, &$payload): void {
                 $page->component('Demo/Prefill', shouldExist: $shouldExist)
                     ->where('preset', 'all')
-                    ->where('demoNav.8.key', 'prefill')
-                    ->where('demoNav.8.active', true)
+                    ->where('demoNav.7.key', 'prefill')
+                    ->where('demoNav.7.active', true)
                     ->where('prefillTable.schema.inertia_prop', 'prefillTable')
                     ->where('prefillTable.schema.capabilities.batch_cell_editing', true)
                     ->where('prefillTable.schema.capabilities.multi_sort', true)

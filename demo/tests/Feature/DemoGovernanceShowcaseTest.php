@@ -39,31 +39,45 @@ final class DemoGovernanceShowcaseTest extends TestCase
         Model::preventLazyLoading(true);
 
         $shouldExist = is_file(resource_path('js/Pages/Demo/Governance.vue'));
+        $approvalsShouldExist = is_file(resource_path('js/Pages/Demo/Approvals.vue'));
 
         $this->get('/demo/governance')
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Demo/Governance', shouldExist: $shouldExist)
-                ->has('demoNav', 23)
-                ->where('demoNav.18', [
+                ->has('demoNav', 43)
+                ->where('demoNav.30', [
                     'key' => 'governance',
-                    'label' => 'Governance & Approvals',
+                    'group' => 'enterprise-gov',
+                    'label' => 'Export Governance & Dry-Run',
                     'href' => '/demo/governance',
-                    'milestone' => 'GOV',
-                    'description' => 'Export DLP Governance, Bulk Dry-Run Impact & Multi-Stage Approvals',
-                    'status' => 'live',
+                    'description' => 'DLP watermarks, export quotas & bulk action dry-run',
                     'active' => true,
                 ])
                 ->where('governanceOrdersTable.schema.name', 'governance_orders')
                 ->where('governanceOrdersTable.schema.inertia_prop', 'governanceOrdersTable')
                 ->where('governanceOrdersTable.schema.url_param_prefix', 'gov_orders')
+                ->has('exportTelemetry.export_audits', 4)
+                ->has('exportTelemetry.export_approvals', 2)
+                ->where('exportTelemetry.quota_events_count', 2),
+            );
+
+        $this->get('/demo/approvals')
+            ->assertOk()
+            ->assertInertia(fn (Assert $page) => $page
+                ->component('Demo/Approvals', shouldExist: $approvalsShouldExist)
+                ->where('demoNav.31', [
+                    'key' => 'approvals',
+                    'group' => 'enterprise-gov',
+                    'label' => 'Multi-Stage Approvals',
+                    'href' => '/demo/approvals',
+                    'description' => 'Multi-stage approval chains, SLA escalations & sign-offs',
+                    'active' => true,
+                ])
                 ->where('governanceApprovalsTable.schema.name', 'governance_approvals')
                 ->where('governanceApprovalsTable.schema.inertia_prop', 'governanceApprovalsTable')
                 ->where('governanceApprovalsTable.schema.url_param_prefix', 'gov_approvals')
-                ->has('governanceTelemetry.export_audits', 4)
-                ->has('governanceTelemetry.export_approvals', 2)
-                ->has('governanceTelemetry.approval_requests', 6)
-                ->where('governanceTelemetry.quota_events_count', 2),
+                ->has('approvalTelemetry.approval_requests', 6),
             );
     }
 

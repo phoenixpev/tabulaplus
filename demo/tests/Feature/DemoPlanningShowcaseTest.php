@@ -37,14 +37,13 @@ final class DemoPlanningShowcaseTest extends TestCase
             ->assertOk()
             ->assertInertia(fn (Assert $page) => $page
                 ->component('Demo/Planning', shouldExist: $shouldExist)
-                ->has('demoNav', 23)
-                ->where('demoNav.20', [
+                ->has('demoNav', 43)
+                ->where('demoNav.17', [
                     'key' => 'planning',
-                    'label' => 'TreeGrid & Gantt',
+                    'group' => 'cells-views',
+                    'label' => 'TreeGrid & Gantt Planning',
                     'href' => '/demo/planning',
-                    'milestone' => 'PLAN',
-                    'description' => 'Hierarchical TreeGrid Rollups & Interactive Resource Gantt Planning',
-                    'status' => 'live',
+                    'description' => 'Hierarchical TreeGrid rollups & resource Gantt',
                     'active' => true,
                 ])
                 ->where('planningWbsTable.schema.name', 'planning_wbs')

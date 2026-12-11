@@ -9,6 +9,7 @@ use App\Services\StressTelemetryService;
 use App\Tables\StressShipmentsTable;
 use App\Tables\StressVirtualizedShipmentsTable;
 use App\Tables\StressWideMatrixTable;
+use App\Tables\UnpaginatedStressSliceTable;
 use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Http\JsonResponse;
@@ -41,17 +42,50 @@ final class DemoStressTestController extends Controller
     public function index(
         Request $request,
         StressShipmentsTable $table,
-        StressWideMatrixTable $wideTable,
-        StressVirtualizedShipmentsTable $virtualizedTable,
     ): Response {
         $datasetStats = $this->collectDatasetStats();
 
         return Inertia::render('Demo/StressTest', [
             'stressTable' => $datasetStats['ready'] ? $table->toInertiaProp($request) : null,
-            'wideMatrixTable' => $datasetStats['ready'] ? $wideTable->toDeferredInertiaProp($request) : null,
-            'virtualizedTable' => $datasetStats['ready'] ? $virtualizedTable->toDeferredInertiaProp($request) : null,
             'datasetStats' => $datasetStats,
             'stressConfig' => $table->showcaseOptions($request),
+            'seedCommand' => self::SEED_COMMAND,
+        ]);
+    }
+
+    public function wideMatrix(
+        Request $request,
+        StressWideMatrixTable $wideTable,
+    ): Response {
+        $datasetStats = $this->collectDatasetStats();
+
+        return Inertia::render('Demo/Scale/WideMatrix', [
+            'wideMatrixTable' => $datasetStats['ready'] ? $wideTable->toInertiaProp($request) : null,
+            'datasetStats' => $datasetStats,
+            'seedCommand' => self::SEED_COMMAND,
+        ]);
+    }
+
+    public function chaosLab(): Response
+    {
+        return Inertia::render('Demo/Scale/ChaosLab', [
+            'datasetStats' => $this->collectDatasetStats(),
+            'seedCommand' => self::SEED_COMMAND,
+        ]);
+    }
+
+    public function virtualized(
+        Request $request,
+        StressVirtualizedShipmentsTable $virtualizedTable,
+        UnpaginatedStressSliceTable $sliceTable,
+    ): Response {
+        $datasetStats = $this->collectDatasetStats();
+
+        return Inertia::render('Demo/Scale/Virtualized', [
+            'virtualizedTable' => $datasetStats['ready'] ? $virtualizedTable->toInertiaProp($request) : null,
+            'unpaginatedStressTable' => $sliceTable->toDeferredInertiaProp($request),
+            'activeSlice' => UnpaginatedStressSliceTable::resolveSlice($request),
+            'datasetStats' => $datasetStats,
             'seedCommand' => self::SEED_COMMAND,
         ]);
     }

@@ -16,9 +16,15 @@ use App\Models\Team;
 use App\Models\User;
 use App\Notifications\DemoOrderNotice;
 use App\Tables\ActionsShowcaseTable;
+use App\Tables\BatchEditingOrdersTable;
+use App\Tables\BulkWorkflowsShowcaseTable;
 use App\Tables\ComponentsCatalogTable;
 use App\Tables\DetailsAndQueryingTable;
+use App\Tables\ImportExportOrdersTable;
+use App\Tables\InlineEditingCatalogTable;
 use App\Tables\OrdersTable;
+use App\Tables\QueryingShowcaseTable;
+use App\Tables\ThemingShowcaseTable;
 use App\Tables\ViewModesShowcaseTable;
 use App\Tables\ViewsAndIoOrdersTable;
 use Carbon\CarbonImmutable;
@@ -42,6 +48,7 @@ use OpenSpout\Writer\XLSX\Writer;
 use Tabula\AbstractTable;
 use Tabula\Enums\ExecutionMode;
 use Tabula\Enums\ExpandMode;
+use Tabula\Enums\FilterLayout;
 use Tabula\Enums\QuickCreatePosition;
 use Tabula\Enums\TimelineOrientation;
 use Tabula\Jobs\GenerateTableExportJob;
@@ -162,10 +169,12 @@ final class DemoFullFeatureCoverageTest extends TestCase
             ->assertJsonCount(1, 'data')
             ->assertJsonPath('data.0.cells.order_number', 'ORD-MATCH-ALPHA');
 
-        // Display toggles (density, theme, auto_load_on_scroll, multi_default_sort) + column features
+        // Display toggles (multi_default_sort) + column features. Density, theme and auto_load_on_scroll moved to
+        // /demo/theming and /demo/infinite-scroll, so Orders ignores those query params and keeps fixed defaults.
         $displayRes = $this->getJson('/demo/orders/data?density=spacious&theme=minimal&auto_load_on_scroll=1&multi_default_sort=1')
             ->assertOk()
-            ->assertJsonPath('schema.default_density', 'spacious')
+            ->assertJsonPath('schema.default_density', 'comfortable')
+            ->assertJsonPath('schema.auto_load_on_scroll', false)
             ->assertJsonPath('schema.default_sort', [
                 ['column' => 'status', 'direction' => 'desc'],
                 ['column' => 'ordered_at', 'direction' => 'asc'],
@@ -173,8 +182,8 @@ final class DemoFullFeatureCoverageTest extends TestCase
 
         $cols = collect($displayRes->json('schema.columns'))->keyBy('key');
         $this->assertSame('left', $cols->get('order_number')['default_pin'] ?? null);
-        $this->assertSame('minimal', $cols->get('order_number')['meta']['theme'] ?? null);
-        $this->assertTrue($cols->get('order_number')['meta']['auto_load_on_scroll'] ?? false);
+        $this->assertArrayNotHasKey('theme', $cols->get('order_number')['meta'] ?? []);
+        $this->assertArrayNotHasKey('auto_load_on_scroll', $cols->get('order_number')['meta'] ?? []);
         $this->assertTrue($cols->get('order_number')['meta']['multi_default_sort'] ?? false);
         $this->assertSame('FX', $cols->get('amount_cents')['unit'] ?? null);
         $this->assertSame(0, $cols->get('items_count')['component']['props']['decimals'] ?? null);
@@ -207,16 +216,11 @@ final class DemoFullFeatureCoverageTest extends TestCase
             ?->name;
         $this->assertLessThanOrEqual(0, strcmp((string) $firstCustomerName, (string) $lastCustomerName));
 
-        // DemoOrdersShowcaseController validates & persists display options separately without altering 4-key SESSION_KEY
+        // DemoOrdersShowcaseController validates & persists display options separately without altering 3-key SESSION_KEY;
+        // removed density/theme/auto_load_on_scroll/url_history_mode inputs are ignored rather than persisted.
         $this->postJson(route('demo.orders.showcase'), ['search_mode' => 'fuzzy'])
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['search_mode']);
-        $this->postJson(route('demo.orders.showcase'), ['density' => 'ultra'])
-            ->assertUnprocessable()
-            ->assertJsonValidationErrors(['density']);
-        $this->postJson(route('demo.orders.showcase'), ['theme' => 'neon'])
-            ->assertUnprocessable()
-            ->assertJsonValidationErrors(['theme']);
 
         $this->post(route('demo.orders.showcase'), [
             'pagination_mode' => 'load_more',
@@ -224,6 +228,7 @@ final class DemoFullFeatureCoverageTest extends TestCase
             'density' => 'compact',
             'theme' => 'minimal',
             'auto_load_on_scroll' => true,
+            'url_history_mode' => 'push',
             'multi_default_sort' => true,
         ])
             ->assertStatus(303)
@@ -231,13 +236,9 @@ final class DemoFullFeatureCoverageTest extends TestCase
                 'pagination_mode' => 'load_more',
                 'count_strategy' => 'exact',
                 'transport_mode' => 'tanstack-query',
-                'url_history_mode' => 'replace',
             ])
             ->assertSessionHas(OrdersTable::DISPLAY_SESSION_KEY, [
                 'search_mode' => 'starts_with',
-                'density' => 'compact',
-                'theme' => 'minimal',
-                'auto_load_on_scroll' => true,
                 'multi_default_sort' => true,
             ]);
 
@@ -248,10 +249,11 @@ final class DemoFullFeatureCoverageTest extends TestCase
                     'pagination_mode' => 'load_more',
                     'count_strategy' => 'exact',
                     'transport_mode' => 'tanstack-query',
-                    'url_history_mode' => 'replace',
                 ])
                 ->where('ordersTable.schema.pagination_mode', 'load_more')
-                ->where('ordersTable.schema.default_density', 'compact')
+                ->where('ordersTable.schema.default_density', 'comfortable')
+                ->where('ordersTable.schema.auto_load_on_scroll', false)
+                ->where('ordersTable.schema.url_history_mode', 'replace')
                 ->where('ordersTable.schema.search.mode', 'starts_with')
             );
     }
@@ -260,31 +262,42 @@ final class DemoFullFeatureCoverageTest extends TestCase
     {
         $this->seed(DemoShowcaseSeeder::class);
 
-        $pagePayload = null;
+        $componentsPayload = null;
         $this->get('/demo/components')
             ->assertOk()
-            ->assertInertia(function (Assert $page) use (&$pagePayload): void {
-                $page->has('componentsCatalogTable.schema.columns', 29);
-                $pagePayload = $page->toArray()['props']['componentsCatalogTable'];
+            ->assertInertia(function (Assert $page) use (&$componentsPayload): void {
+                $page->component('Demo/Components', shouldExist: is_file(resource_path('js/Pages/Demo/Components.vue')))
+                    ->has('componentsCatalogTable.schema.columns', 17);
+                $componentsPayload = $page->toArray()['props']['componentsCatalogTable'];
             });
 
-        $columns = collect($pagePayload['schema']['columns'])->keyBy('key');
+        $displayColumns = collect($componentsPayload['schema']['columns'])->keyBy('key');
+        $this->assertSame('ID-', $displayColumns->get('order_number')['component']['props']['prefix'] ?? null);
+        $this->assertSame(4, $displayColumns->get('order_number')['component']['props']['mask_tail'] ?? null);
+        $this->assertSame('rounded', $displayColumns->get('customer_avatar')['component']['props']['shape'] ?? null);
+        $this->assertTrue($displayColumns->get('team_link')['component']['props']['external'] ?? false);
+        $this->assertFalse($displayColumns->get('team_link')['component']['props']['inertia'] ?? true);
 
-        $this->assertSame('ID-', $columns->get('order_number')['component']['props']['prefix'] ?? null);
-        $this->assertSame(4, $columns->get('order_number')['component']['props']['mask_tail'] ?? null);
-        $this->assertSame('rounded', $columns->get('customer_avatar')['component']['props']['shape'] ?? null);
-        $this->assertTrue($columns->get('team_link')['component']['props']['external'] ?? false);
-        $this->assertFalse($columns->get('team_link')['component']['props']['inertia'] ?? true);
-        $this->assertTrue($columns->get('customer_name')['component']['props']['multiline'] ?? false);
-        $this->assertSame(5, $columns->get('items_count_edit')['component']['props']['step'] ?? null);
-        $this->assertSame('2020-01-01', $columns->get('shipped_at')['component']['props']['min_date'] ?? null);
-        $this->assertSame('2035-12-31', $columns->get('shipped_at')['component']['props']['max_date'] ?? null);
+        $inlinePayload = null;
+        $this->get('/demo/inline-editing')
+            ->assertOk()
+            ->assertInertia(function (Assert $page) use (&$inlinePayload): void {
+                $page->component('Demo/InlineEditing', shouldExist: is_file(resource_path('js/Pages/Demo/InlineEditing.vue')))
+                    ->has('inlineEditingTable.schema.columns', 13);
+                $inlinePayload = $page->toArray()['props']['inlineEditingTable'];
+            });
+
+        $inlineColumns = collect($inlinePayload['schema']['columns'])->keyBy('key');
+        $this->assertTrue($inlineColumns->get('customer_name')['component']['props']['multiline'] ?? false);
+        $this->assertSame(5, $inlineColumns->get('items_count_edit')['component']['props']['step'] ?? null);
+        $this->assertSame('2020-01-01', $inlineColumns->get('shipped_at')['component']['props']['min_date'] ?? null);
+        $this->assertSame('2035-12-31', $inlineColumns->get('shipped_at')['component']['props']['max_date'] ?? null);
         $this->assertSame(
             'Update Amount?',
-            $columns->get('amount_cents')['component']['interactions'][0]['confirm']['title'] ?? null,
+            $inlineColumns->get('amount_cents')['component']['interactions'][0]['confirm']['title'] ?? null,
         );
 
-        // Order with zero tags still serializes TagListCell comma separator string fallback
+        // Order with zero tags still serializes TagListCell comma separator string fallback on ComponentsCatalogTable
         $team = Team::query()->orderBy('id')->firstOrFail();
         $untaggedOrder = Order::factory()->create([
             'team_id' => $team->id,
@@ -310,7 +323,7 @@ final class DemoFullFeatureCoverageTest extends TestCase
         );
 
         // Guest forbidden on cycle_channel
-        $this->table(ComponentsCatalogTable::class)
+        $this->table(InlineEditingCatalogTable::class)
             ->interact($untaggedOrder, 'channel_pill', 'cycle_channel')
             ->assertForbidden();
 
@@ -318,42 +331,42 @@ final class DemoFullFeatureCoverageTest extends TestCase
         $manager = User::query()->where('email', 'manager@tabula.test')->firstOrFail();
         $this->actingAs($manager);
 
-        $this->table(ComponentsCatalogTable::class)
+        $this->table(InlineEditingCatalogTable::class)
             ->interact($untaggedOrder, 'customer_company', 'update', ['value' => ''])
             ->assertUnprocessable()
             ->baseResponse()
             ->assertJsonFragment(['Company name is required for billing.']);
 
-        $this->table(ComponentsCatalogTable::class)
+        $this->table(InlineEditingCatalogTable::class)
             ->interact($untaggedOrder, 'items_count_edit', 'update', ['value' => 0])
             ->assertUnprocessable()
             ->baseResponse()
             ->assertJsonFragment(['Order quantity must be at least 1 unit.']);
 
-        $this->table(ComponentsCatalogTable::class)
+        $this->table(InlineEditingCatalogTable::class)
             ->interact($untaggedOrder, 'items_count_edit', 'update', ['value' => 'not_numeric'])
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['value']);
 
-        $this->table(ComponentsCatalogTable::class)
+        $this->table(InlineEditingCatalogTable::class)
             ->interact($untaggedOrder, 'shipped_at', 'update', ['value' => '2015-01-01'])
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['value']);
 
-        $this->table(ComponentsCatalogTable::class)
+        $this->table(InlineEditingCatalogTable::class)
             ->interact($untaggedOrder, 'shipped_at', 'update', ['value' => '2026-12-10 09:30:00'])
             ->assertOk();
         $this->assertSame('2026-12-10', $untaggedOrder->fresh()?->shipped_at?->toDateString());
 
         $previousAmount = $untaggedOrder->amount_cents;
-        $amountUpdateRes = $this->table(ComponentsCatalogTable::class)
+        $amountUpdateRes = $this->table(InlineEditingCatalogTable::class)
             ->interact($untaggedOrder, 'amount_cents', 'update', ['value' => 88800])
             ->assertOk();
         $this->assertSame(88800, $untaggedOrder->fresh()?->amount_cents);
         $undoToken = (string) $amountUpdateRes->json('undo.token');
         $this->assertNotSame('', $undoToken);
 
-        $this->postJson('/demo/components/action', [
+        $this->postJson('/demo/inline-editing/action', [
             'scope' => 'undo',
             'token' => $undoToken,
         ])->assertOk()->assertJsonPath('ok', true);
@@ -361,14 +374,14 @@ final class DemoFullFeatureCoverageTest extends TestCase
 
         // CustomCell::interaction('cycle_channel'): web -> api -> sales -> partner -> web
         foreach (['api', 'sales', 'partner', 'web'] as $expectedChannel) {
-            $cycleRes = $this->table(ComponentsCatalogTable::class)
+            $cycleRes = $this->table(InlineEditingCatalogTable::class)
                 ->interact($untaggedOrder->fresh(), 'channel_pill', 'cycle_channel')
                 ->assertOk();
             $this->assertSame($expectedChannel, $cycleRes->json('meta.channel'));
             $this->assertSame($expectedChannel, $untaggedOrder->fresh()?->metadata['channel'] ?? null);
         }
 
-        $this->table(ComponentsCatalogTable::class)
+        $this->table(InlineEditingCatalogTable::class)
             ->interact($untaggedOrder->fresh(), 'channel_pill', 'cycle_channel', ['value' => 'invalid-channel'])
             ->assertUnprocessable();
     }
@@ -415,23 +428,26 @@ final class DemoFullFeatureCoverageTest extends TestCase
         ])->assertForbidden();
 
         $this->actingAs($admin);
-        $adminSchemaRes = $this->getJson('/demo/actions/data?row_actions_menu=1&quick_create_position=top&cohort=closure')
+        $adminActionsSchemaRes = $this->getJson('/demo/actions/data?row_actions_menu=1&quick_create_position=top')
             ->assertOk()
             ->assertJsonPath('schema.row_actions_menu.enabled', true)
             ->assertJsonPath('schema.row_actions.0.key', 'row_actions_menu')
             ->assertJsonPath('schema.quick_create.position', 'top')
-            ->assertJsonPath('schema.selection.match_columns', [])
             ->assertJsonPath('schema.empty_state.action.key', 'create_sample_order');
 
-        $qcFieldNames = array_column($adminSchemaRes->json('schema.quick_create.fields'), 'name');
+        $qcFieldNames = array_column($adminActionsSchemaRes->json('schema.quick_create.fields'), 'name');
         $this->assertContains('ordered_at', $qcFieldNames);
         $this->assertContains('notes', $qcFieldNames);
 
-        $createAction = collect($adminSchemaRes->json('schema.header_actions'))->firstWhere('key', 'create');
+        $createAction = collect($adminActionsSchemaRes->json('schema.header_actions'))->firstWhere('key', 'create');
         $serviceTierField = collect($createAction['fields'] ?? [])->firstWhere('name', 'service_tier');
         $this->assertSame('fulfillment_type', $serviceTierField['options_map']['field'] ?? null);
 
-        $bulkByKey = collect($adminSchemaRes->json('schema.bulk_actions'))->keyBy('key');
+        $adminBulkSchemaRes = $this->getJson('/demo/bulk-workflows/data?cohort=closure')
+            ->assertOk()
+            ->assertJsonPath('schema.selection.match_columns', []);
+
+        $bulkByKey = collect($adminBulkSchemaRes->json('schema.bulk_actions'))->keyBy('key');
         $this->assertArrayHasKey('bulk_queued_audit', $bulkByKey->all());
         $workflowGroup = $bulkByKey->get('workflow');
         $this->assertSame('group', $workflowGroup['type'] ?? null);
@@ -451,13 +467,13 @@ final class DemoFullFeatureCoverageTest extends TestCase
         $this->assertSame('Run Fulfillment Pipeline?', $pipelineSchema['confirm']['title'] ?? null);
 
         // Closure matchSelectedBy rejects mismatched tier_band (25000 standard vs 75000 enterprise)
-        $this->table(ActionsShowcaseTable::class)
+        $this->table(BulkWorkflowsShowcaseTable::class)
             ->bulkAction('bulk_edit', [$pendingOne, $pendingTwo], ['fields' => ['notes' => 'Cohort fail']])
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['keys']);
 
         // Matching enterprise tier_band (>= 50000 USD) succeeds
-        $this->table(ActionsShowcaseTable::class)
+        $this->table(BulkWorkflowsShowcaseTable::class)
             ->bulkAction('bulk_edit', [$pendingTwo, $pendingHighTwo], ['fields' => ['notes' => 'Cohort pass']])
             ->assertActionSucceeded();
 
@@ -502,7 +518,7 @@ final class DemoFullFeatureCoverageTest extends TestCase
         $this->assertSame('Deliver before noon', $qcOrder->notes);
 
         // Switch cohort back to default columns for subsequent bulk tests
-        $this->getJson('/demo/actions/data?cohort=columns')->assertOk();
+        $this->getJson('/demo/bulk-workflows/data?cohort=columns')->assertOk();
 
         // EmptyState CTA action creates a sample order
         $beforeOrders = Order::query()->count();
@@ -515,19 +531,19 @@ final class DemoFullFeatureCoverageTest extends TestCase
 
         // Sync run of JobAction writes AuditLog (executed before Queue::fake() activates)
         $auditOrder = Order::factory()->create(['status' => OrderStatus::Processing, 'currency' => 'USD']);
-        $this->table(ActionsShowcaseTable::class)
+        $this->table(BulkWorkflowsShowcaseTable::class)
             ->bulkAction('dispatch_audit_job', [$auditOrder], ['audit_note' => 'Recorded via job'])
             ->assertActionSucceeded();
         $this->assertTrue(AuditLog::query()->where('order_id', $auditOrder->id)->where('event', 'job_audited')->exists());
 
         // ApprovalAction: reject requires reason; valid approve/reject update status, notes, audit log & notification
         Notification::fake();
-        $this->table(ActionsShowcaseTable::class)
+        $this->table(BulkWorkflowsShowcaseTable::class)
             ->bulkAction('approve_orders', [$pendingOne], ['decision' => 'reject'])
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['input.reason']);
 
-        $this->table(ActionsShowcaseTable::class)
+        $this->table(BulkWorkflowsShowcaseTable::class)
             ->bulkAction('approve_orders', [$pendingOne], [
                 'decision' => 'reject',
                 'reason' => 'Missing customs tax ID',
@@ -539,13 +555,13 @@ final class DemoFullFeatureCoverageTest extends TestCase
         Notification::assertSentTo($admin, DemoOrderNotice::class);
 
         // Ineligible Completed row fails PipelineAction
-        $this->table(ActionsShowcaseTable::class)
+        $this->table(BulkWorkflowsShowcaseTable::class)
             ->bulkAction('fulfill_pipeline', [$completedOrder], ['pipeline_note' => 'Should fail'])
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['keys']);
 
         // PipelineAction succeeds transactionally on pendingTwo
-        $this->table(ActionsShowcaseTable::class)
+        $this->table(BulkWorkflowsShowcaseTable::class)
             ->bulkAction('fulfill_pipeline', [$pendingTwo], ['pipeline_note' => 'Auto-fulfilled by pipeline'])
             ->assertActionSucceeded();
         $this->assertSame(OrderStatus::Completed, $pendingTwo->fresh()?->status);
@@ -554,34 +570,34 @@ final class DemoFullFeatureCoverageTest extends TestCase
 
         // RelationAction syncs tags
         $tags = Tag::query()->orderBy('id')->limit(2)->pluck('id')->map(static fn (int|string $id): string => (string) $id)->all();
-        $this->table(ActionsShowcaseTable::class)
+        $this->table(BulkWorkflowsShowcaseTable::class)
             ->bulkAction('sync_tags', [$pendingHighTwo], ['ids' => $tags])
             ->assertActionSucceeded();
         $this->assertCount(2, $pendingHighTwo->fresh('tags')->tags);
 
         // MailAction sends DemoOrderSummaryMail cleanly via array mailer
         Mail::fake();
-        $this->table(ActionsShowcaseTable::class)
+        $this->table(BulkWorkflowsShowcaseTable::class)
             ->bulkAction('send_order_summary', [$auditOrder], ['summary_note' => 'Enclosed receipt'])
             ->assertActionSucceeded();
         Mail::assertSent(DemoOrderSummaryMail::class, static fn (DemoOrderSummaryMail $mail): bool => $mail->hasTo($auditOrder->customer_email));
 
         // NotificationAction sends DemoOrderNotice cleanly
         Notification::fake();
-        $this->table(ActionsShowcaseTable::class)
+        $this->table(BulkWorkflowsShowcaseTable::class)
             ->bulkAction('notify_order_owner', [$auditOrder], ['notice_message' => 'Priority review'])
             ->assertActionSucceeded();
         Notification::assertSentTo($admin, DemoOrderNotice::class);
 
         // WebhookAction: Manager 403, Admin dispatches HMAC-signed POST via Http::fake()
         $this->actingAs($manager);
-        $this->table(ActionsShowcaseTable::class)
+        $this->table(BulkWorkflowsShowcaseTable::class)
             ->bulkAction('dispatch_webhook', [$auditOrder])
             ->assertForbidden();
 
         $this->actingAs($admin);
         Http::fake(['https://example.test/*' => Http::response(['received' => true], 200)]);
-        $this->table(ActionsShowcaseTable::class)
+        $this->table(BulkWorkflowsShowcaseTable::class)
             ->bulkAction('dispatch_webhook', [$auditOrder])
             ->assertActionSucceeded();
         Http::assertSent(static fn (HttpClientRequest $req): bool => $req->url() === 'https://example.test/webhooks/tabula-orders'
@@ -590,12 +606,12 @@ final class DemoFullFeatureCoverageTest extends TestCase
         // Queued dispatch tests: bulk_queued_audit (ExecutionMode::Queued) + JobAction DemoAuditOrderJob
         Queue::fake();
         $queuedTarget = Order::factory()->create(['status' => OrderStatus::Processing, 'currency' => 'USD']);
-        $this->table(ActionsShowcaseTable::class)
+        $this->table(BulkWorkflowsShowcaseTable::class)
             ->bulkAction('bulk_queued_audit', [$queuedTarget])
             ->assertActionQueued();
         Queue::assertPushed(RunBulkActionJob::class);
 
-        $this->table(ActionsShowcaseTable::class)
+        $this->table(BulkWorkflowsShowcaseTable::class)
             ->bulkAction('dispatch_audit_job', [$pendingHighTwo], ['audit_note' => 'Queue test'])
             ->assertActionSucceeded();
         Queue::assertPushed(DemoAuditOrderJob::class, static fn (DemoAuditOrderJob $job): bool => $job->orderId === $pendingHighTwo->id);
@@ -609,8 +625,9 @@ final class DemoFullFeatureCoverageTest extends TestCase
         $table = new ViewsAndIoOrdersTable;
         $this->assertSame(2, $table->schemaVersion());
 
-        // ImportColumn::unique() is registered on order_number
-        $importColumns = collect($table->import()?->getColumns() ?? [])->keyBy(static fn ($col): string => $col->getKey());
+        // ImportColumn::unique() is registered on ImportExportOrdersTable order_number
+        $importTable = new ImportExportOrdersTable;
+        $importColumns = collect($importTable->import()?->getColumns() ?? [])->keyBy(static fn ($col): string => $col->getKey());
         $orderNumberRules = $importColumns->get('order_number')->buildRules([], isUpsertKey: false);
         $this->assertNotEmpty(array_filter($orderNumberRules, static fn (mixed $rule): bool => $rule instanceof Unique));
 
@@ -662,7 +679,7 @@ final class DemoFullFeatureCoverageTest extends TestCase
             'updated_at' => now(),
         ]);
         $this->actingAs($admin);
-        $migratedViewRes = $this->getJson('/demo/views-and-io/data?'.http_build_query(['orders' => ['view' => $v1ViewId]]))
+        $migratedViewRes = $this->getJson('/demo/saved-views/data?'.http_build_query(['orders' => ['view' => $v1ViewId]]))
             ->assertOk()
             ->assertJsonPath('state.filters.amount_cents.min', 100)
             ->assertJsonPath('state.sort.0.column', 'order_number');
@@ -674,8 +691,8 @@ final class DemoFullFeatureCoverageTest extends TestCase
             $migratedSavedView['state']['columns']['visible'] ?? null,
         );
 
-        // preference_driver, state_driver, default_view & PresetView column modifiers
-        $driverRes = $this->getJson('/demo/views-and-io/data?preference_driver=session&state_driver=database&default_view=high_value_usd')
+        // preference_driver, state_driver, default_view & PresetView column modifiers on /demo/saved-views
+        $driverRes = $this->getJson('/demo/saved-views/data?preference_driver=session&state_driver=database&default_view=high_value_usd')
             ->assertOk()
             ->assertJsonPath('schema.schema_version', 2)
             ->assertJsonPath('schema.preference_driver', 'session')
@@ -691,7 +708,7 @@ final class DemoFullFeatureCoverageTest extends TestCase
         $this->assertSame(150, $activePipeline['state']['columns']['widths']['order_number'] ?? null);
 
         // default_view=none clears active_pipeline preset default so state.view is null and rows are unfiltered
-        $noneDefaultRes = $this->getJson('/demo/views-and-io/data?default_view=none')
+        $noneDefaultRes = $this->getJson('/demo/saved-views/data?default_view=none')
             ->assertOk();
         $this->assertNull($noneDefaultRes->json('state.view'));
         $this->assertSame([
@@ -706,15 +723,15 @@ final class DemoFullFeatureCoverageTest extends TestCase
         $this->assertFalse($noneActivePipeline['is_default'] ?? true);
 
         // Switching back to default_view=active_pipeline restores active_pipeline as default
-        $activeDefaultRes = $this->getJson('/demo/views-and-io/data?default_view=active_pipeline')
+        $activeDefaultRes = $this->getJson('/demo/saved-views/data?default_view=active_pipeline')
             ->assertOk()
             ->assertJsonPath('state.view', 'preset:active_pipeline');
         $restoredActivePipeline = collect($activeDefaultRes->json('dynamic.views'))->firstWhere('id', 'preset:active_pipeline');
         $this->assertTrue($restoredActivePipeline['is_default'] ?? false);
 
-        // export_mode=queued forces queued export even for a 1-row subset
+        // export_mode=queued forces queued export even for a 1-row subset on /demo/import-export
         Queue::fake();
-        $this->postJson('/demo/views-and-io/export?export_mode=queued', [
+        $this->postJson('/demo/import-export/export?export_mode=queued', [
             'format' => 'xlsx',
             'scope' => 'filtered',
             'query' => [
@@ -723,11 +740,11 @@ final class DemoFullFeatureCoverageTest extends TestCase
         ])->assertStatus(202)->assertJsonPath('mode', 'queued');
         Queue::assertPushed(GenerateTableExportJob::class);
 
-        // Live XLSX Export + XLSX Template + XLSX Import Round-Trip via OpenSpout
+        // Live XLSX Export + XLSX Template + XLSX Import Round-Trip via OpenSpout on /demo/import-export
         $manager = User::query()->where('email', 'manager@tabula.test')->firstOrFail();
         $this->actingAs($manager);
 
-        $xlsxExport = $this->post('/demo/views-and-io/export?export_mode=auto', [
+        $xlsxExport = $this->post('/demo/import-export/export?export_mode=auto', [
             'format' => 'xlsx',
             'scope' => 'filtered',
             'query' => [
@@ -747,7 +764,7 @@ final class DemoFullFeatureCoverageTest extends TestCase
         $this->assertContains('Ref_Currencies', $exportSheets);
 
         // XLSX Import template contains Ref_Teams and Ref_Customers
-        $templateRes = $this->get('/demo/views-and-io/import/template?format=xlsx')->assertOk();
+        $templateRes = $this->get('/demo/import-export/import/template?format=xlsx')->assertOk();
         $templateTmp = tempnam(sys_get_temp_dir(), 'tabula_test_tpl_').'.xlsx';
         file_put_contents($templateTmp, $templateRes->streamedContent());
         $templateSheets = $this->readXlsxSheetNames($templateTmp);
@@ -805,14 +822,14 @@ final class DemoFullFeatureCoverageTest extends TestCase
             true,
         );
 
-        $preview = $this->postJson('/demo/views-and-io/import/preview', ['file' => $xlsxUpload])->assertOk();
+        $preview = $this->postJson('/demo/import-export/import/preview', ['file' => $xlsxUpload])->assertOk();
         @unlink($importTmp);
 
         $this->assertSame(1, $preview->json('valid_rows'));
         $this->assertSame(1, $preview->json('invalid_rows'));
         $this->assertSame('team_slug', $preview->json('errors.0.field'));
 
-        $commit = $this->postJson('/demo/views-and-io/import', [
+        $commit = $this->postJson('/demo/import-export/import', [
             'import_token' => (string) $preview->json('import_token'),
             'mapping' => (array) $preview->json('detected_mapping'),
             'skip_invalid_rows' => true,
@@ -852,8 +869,8 @@ final class DemoFullFeatureCoverageTest extends TestCase
             'metadata' => ['priority_tier' => 'express', 'channel' => 'sales', 'warehouse' => 'us-east-1'],
         ]);
 
-        // Schema checks: all filters, all 8 DatePresets, summaries Both scopes, Modal TableModalAction
-        $schemaRes = $this->getJson('/demo/details-and-querying/data')
+        // Schema checks on QueryingShowcaseTable: all filters, all 8 DatePresets, summaries Both scopes
+        $schemaRes = $this->getJson('/demo/querying/data')
             ->assertOk();
         $filtersByKey = collect($schemaRes->json('schema.filters'))->keyBy('key');
         $this->assertSame('callback', $filtersByKey->get('min_line_items')['type'] ?? null);
@@ -867,7 +884,8 @@ final class DemoFullFeatureCoverageTest extends TestCase
             array_column($filtersByKey->get('shipped_at')['presets'] ?? [], 'value'),
         );
 
-        $auditModalAction = collect($schemaRes->json('schema.row_actions'))->firstWhere('key', 'order_audit_logs');
+        $detailsSchemaRes = $this->getJson('/demo/details/data')->assertOk();
+        $auditModalAction = collect($detailsSchemaRes->json('schema.row_actions'))->firstWhere('key', 'order_audit_logs');
         $this->assertSame('modal', $auditModalAction['modal']['presentation'] ?? null);
 
         // Summaries on amount_cents: Sum index 0 (filtered) + Average, Min, Max, CustomSummary(vip_share) in Both scopes
@@ -882,7 +900,7 @@ final class DemoFullFeatureCoverageTest extends TestCase
         }
 
         // CallbackFilter min_line_items=4
-        $min4 = $this->table(DetailsAndQueryingTable::class)
+        $min4 = $this->table(QueryingShowcaseTable::class)
             ->filter('min_line_items', '4')
             ->get()
             ->assertOk();
@@ -892,7 +910,7 @@ final class DemoFullFeatureCoverageTest extends TestCase
         }
 
         // Filter::jsonPath channel='api'
-        $apiRows = $this->table(DetailsAndQueryingTable::class)
+        $apiRows = $this->table(QueryingShowcaseTable::class)
             ->filter('channel', 'api')
             ->get()
             ->assertOk()
@@ -904,14 +922,14 @@ final class DemoFullFeatureCoverageTest extends TestCase
         }
 
         // SelectFilter::optionsFromQuery currency returns distinct DB currencies
-        $currencyOpts = $this->table(DetailsAndQueryingTable::class)
+        $currencyOpts = $this->table(QueryingShowcaseTable::class)
             ->filterOptions('currency')
             ->assertOk()
             ->json('options');
         $this->assertSame(['EUR', 'JPY', 'KWD', 'USD'], array_column($currencyOpts, 'value'));
 
         // MultiSelectFilter searchable on category
-        $catRows = $this->table(DetailsAndQueryingTable::class)
+        $catRows = $this->table(QueryingShowcaseTable::class)
             ->filter('category', ['electronics', 'services'])
             ->get()
             ->assertOk()
@@ -922,21 +940,21 @@ final class DemoFullFeatureCoverageTest extends TestCase
         }
 
         // DateRangeFilter::whereDate(true) across Today, Yesterday, LastMonth, ThisQuarter
-        $todayRows = $this->table(DetailsAndQueryingTable::class)
+        $todayRows = $this->table(QueryingShowcaseTable::class)
             ->filter('shipped_at', ['preset' => 'today'])
             ->get()
             ->assertOk()
             ->rows();
         $this->assertContains('ORD-DT-TODAY', array_column(array_column($todayRows, 'cells'), 'order_number'));
 
-        $yesterdayRows = $this->table(DetailsAndQueryingTable::class)
+        $yesterdayRows = $this->table(QueryingShowcaseTable::class)
             ->filter('shipped_at', ['preset' => 'yesterday'])
             ->get()
             ->assertOk()
             ->rows();
         $this->assertContains('ORD-DT-YESTERDAY', array_column(array_column($yesterdayRows, 'cells'), 'order_number'));
 
-        $lastMonthRows = $this->table(DetailsAndQueryingTable::class)
+        $lastMonthRows = $this->table(QueryingShowcaseTable::class)
             ->filter('shipped_at', ['preset' => 'last_month'])
             ->perPage(50)
             ->get()
@@ -944,7 +962,7 @@ final class DemoFullFeatureCoverageTest extends TestCase
             ->rows();
         $this->assertContains('ORD-DT-LASTMONTH', array_column(array_column($lastMonthRows, 'cells'), 'order_number'));
 
-        $quarterRows = $this->table(DetailsAndQueryingTable::class)
+        $quarterRows = $this->table(QueryingShowcaseTable::class)
             ->filter('shipped_at', ['preset' => 'this_quarter'])
             ->perPage(50)
             ->get()
@@ -953,15 +971,15 @@ final class DemoFullFeatureCoverageTest extends TestCase
         $this->assertNotEmpty($quarterRows);
 
         // NumberRangeFilter bounds (0..50000 step 5) + rejects > 50000
-        $this->getJson('/demo/details-and-querying/data?'.http_build_query([
-            'filters' => ['amount_cents' => ['min' => 30000, 'max' => 45000]],
+        $this->getJson('/demo/querying/data?'.http_build_query([
+            'querying' => ['filters' => ['amount_cents' => ['min' => 30000, 'max' => 45000]]],
         ]))->assertOk();
-        $this->getJson('/demo/details-and-querying/data?'.http_build_query([
-            'filters' => ['amount_cents' => ['max' => 60000]],
+        $this->getJson('/demo/querying/data?'.http_build_query([
+            'querying' => ['filters' => ['amount_cents' => ['max' => 60000]]],
         ]))->assertUnprocessable();
 
         // Structured search chips: status:completed, -status:cancelled, amount_cents:>=50000
-        $completedSearch = $this->table(DetailsAndQueryingTable::class)
+        $completedSearch = $this->table(QueryingShowcaseTable::class)
             ->search('status:completed')
             ->get()
             ->assertOk()
@@ -971,7 +989,7 @@ final class DemoFullFeatureCoverageTest extends TestCase
             $this->assertSame('completed', $r['cells']['status']);
         }
 
-        $excludedCancelled = $this->table(DetailsAndQueryingTable::class)
+        $excludedCancelled = $this->table(QueryingShowcaseTable::class)
             ->search('-status:cancelled')
             ->perPage(25)
             ->get()
@@ -982,7 +1000,7 @@ final class DemoFullFeatureCoverageTest extends TestCase
             $this->assertNotSame('cancelled', $r['cells']['status']);
         }
 
-        $highSearch = $this->table(DetailsAndQueryingTable::class)
+        $highSearch = $this->table(QueryingShowcaseTable::class)
             ->search('amount_cents:>=50000')
             ->get()
             ->assertOk()
@@ -993,7 +1011,7 @@ final class DemoFullFeatureCoverageTest extends TestCase
         }
 
         // TableTab high_value uses custom query, columns, and sort
-        $highValueRes = $this->table(DetailsAndQueryingTable::class)
+        $highValueRes = $this->table(QueryingShowcaseTable::class)
             ->tab('high_value')
             ->get()
             ->assertOk();
@@ -1005,7 +1023,7 @@ final class DemoFullFeatureCoverageTest extends TestCase
         $this->assertSame(['order_number', 'customer_name', 'status', 'amount_cents', 'ordered_at'], $highTabSchema['defaults']['columns'] ?? null);
         $this->assertSame([['column' => 'amount_cents', 'direction' => 'desc']], $highTabSchema['defaults']['sort'] ?? null);
 
-        // RowDetail::tabs([...]) + nested ModalAction inspect_detail_json
+        // RowDetail::tabs([...]) + nested ModalAction inspect_detail_json on DetailsAndQueryingTable
         $itemOrder = Order::query()->whereHas('items')->firstOrFail();
         $detailRes = $this->table(DetailsAndQueryingTable::class)
             ->rowDetails($itemOrder)
@@ -1018,17 +1036,20 @@ final class DemoFullFeatureCoverageTest extends TestCase
         );
 
         $itemOrderKey = $this->encodeKeys(DetailsAndQueryingTable::class, [$itemOrder])[0];
-        $this->getJson('/demo/details-and-querying/action/inspect_detail_json/modal?row_key='.urlencode($itemOrderKey))
+        $this->getJson('/demo/details/action/inspect_detail_json/modal?row_key='.urlencode($itemOrderKey))
             ->assertOk()
             ->assertJsonPath('payload.order_number', $itemOrder->order_number);
 
-        // ExpandMode::Eager + RowGroup::default(true) toggles
-        $eagerGrouped = $this->getJson('/demo/details-and-querying/data?expand_mode=eager&grouped=1')
+        // ExpandMode::Eager on DetailsAndQueryingTable & RowGroup::default(true) on QueryingShowcaseTable
+        $eagerRes = $this->getJson('/demo/details/data?expand_mode=eager')
             ->assertOk()
-            ->assertJsonPath('schema.row_component.props.mode', 'eager')
+            ->assertJsonPath('schema.row_component.props.mode', 'eager');
+        $this->assertNotNull($eagerRes->json('data.0._component_props._row.detail'));
+
+        $groupedRes = $this->getJson('/demo/querying/data?grouped=1')
+            ->assertOk()
             ->assertJsonPath('state.group_by', 'status');
-        $this->assertNotEmpty($eagerGrouped->json('groups'));
-        $this->assertNotNull($eagerGrouped->json('data.0._component_props._row.detail'));
+        $this->assertNotEmpty($groupedRes->json('groups'));
     }
 
     public function test_demo_view_modes_covers_grid_items_per_row_kanban_swimlanes_timeline_map_bottom_pin_mobile_lock_and_date_charts(): void
@@ -1071,13 +1092,13 @@ final class DemoFullFeatureCoverageTest extends TestCase
         )->keyBy('key');
         $this->assertSame('horizontal', $horizontalModes->get('timeline')['props']['orientation'] ?? null);
 
-        // Hard lock toggle as authenticated actor
+        // Hard lock toggle & pinRowWhen live on BatchEditingOrdersTable (/demo/batch-editing/data)
         $manager = User::query()->where('email', 'manager@tabula.test')->firstOrFail();
         $this->actingAs($manager);
-        $this->getJson('/demo/view-modes/data?hard_lock=1')
+        $this->getJson('/demo/batch-editing/data?hard_lock=1')
             ->assertOk()
             ->assertJsonPath('schema.locking.block_other_editors', true);
-        $this->getJson('/demo/view-modes/data?hard_lock=0')
+        $this->getJson('/demo/batch-editing/data?hard_lock=0')
             ->assertOk()
             ->assertJsonPath('schema.locking.block_other_editors', false);
 
@@ -1087,7 +1108,7 @@ final class DemoFullFeatureCoverageTest extends TestCase
             'status' => OrderStatus::Cancelled,
             'metadata' => ['priority_tier' => 'standard', 'channel' => 'web', 'warehouse' => 'us-east-1'],
         ]);
-        $pinnedBot = $this->table(ViewModesShowcaseTable::class)
+        $pinnedBot = $this->table(BatchEditingOrdersTable::class)
             ->search($cancelledRowOrder->order_number)
             ->get()
             ->assertOk()
@@ -1141,57 +1162,60 @@ final class DemoFullFeatureCoverageTest extends TestCase
             'multi_default_sort' => 'not-bool',
         ]);
         $display = $ordersTable->showcaseDisplayOptions($sessionlessOrdersReq);
-        $this->assertSame('contains', $display['search_mode']);
-        $this->assertSame('comfortable', $display['density']);
-        $this->assertSame('default', $display['theme']);
-        $this->assertFalse($display['auto_load_on_scroll']);
-        $this->assertFalse($display['multi_default_sort']);
+        $this->assertSame(['search_mode' => 'contains', 'multi_default_sort' => false], $display);
 
         $actionsTable = new ActionsShowcaseTable;
         $sessionlessActionsReq = Request::create('/demo/actions', 'GET', [
-            'cohort' => 'invalid',
             'quick_create_position' => 'invalid',
             'row_actions_menu' => 'not-bool',
         ]);
-        $this->assertSame('columns', $actionsTable->resolveCohortMode($sessionlessActionsReq));
         $this->assertSame(QuickCreatePosition::Bottom, $actionsTable->resolveQuickCreatePosition($sessionlessActionsReq));
         $this->assertFalse($actionsTable->resolveRowActionsMenu($sessionlessActionsReq));
 
+        $bulkTable = new BulkWorkflowsShowcaseTable;
+        $this->assertSame('columns', $bulkTable->resolveCohortMode(Request::create('/demo/bulk-workflows', 'GET', ['cohort' => 'invalid'])));
+
         $viewsTable = new ViewsAndIoOrdersTable;
-        $sessionlessViewsReq = Request::create('/demo/views-and-io', 'GET', [
+        $sessionlessViewsReq = Request::create('/demo/saved-views', 'GET', [
             'preference_driver' => 'invalid',
             'state_driver' => 'invalid',
-            'export_mode' => 'invalid',
             'default_view' => 'invalid',
         ]);
         $this->assertSame('database', $viewsTable->resolvePreferenceDriver($sessionlessViewsReq));
         $this->assertSame('url', $viewsTable->resolveStateDriver($sessionlessViewsReq));
-        $this->assertSame(ExecutionMode::Auto, $viewsTable->resolveExportMode($sessionlessViewsReq));
         $this->assertSame('preset:active_pipeline', $viewsTable->defaultView($sessionlessViewsReq));
         $this->assertSame('active_pipeline', $viewsTable->resolveDefaultView($sessionlessViewsReq));
         $this->assertNull(
-            $viewsTable->defaultView(Request::create('/demo/views-and-io', 'GET', ['default_view' => 'none'])),
+            $viewsTable->defaultView(Request::create('/demo/saved-views', 'GET', ['default_view' => 'none'])),
         );
 
+        $importExportTable = new ImportExportOrdersTable;
+        $this->assertSame(ExecutionMode::Auto, $importExportTable->resolveExportMode(Request::create('/demo/import-export', 'GET', ['export_mode' => 'invalid'])));
+
+        $themingTable = new ThemingShowcaseTable;
+        $this->assertSame(FilterLayout::Toolbar, $themingTable->resolveFilterLayout(Request::create('/demo/theming', 'GET', ['filter_layout' => 'invalid'])));
+
         $detailsTable = new DetailsAndQueryingTable;
-        $sessionlessDetailsReq = Request::create('/demo/details-and-querying', 'GET', [
+        $sessionlessDetailsReq = Request::create('/demo/details', 'GET', [
             'expand_mode' => 'invalid',
-            'grouped' => 'not-bool',
         ]);
         $this->assertSame(ExpandMode::Lazy, $detailsTable->resolveExpandMode($sessionlessDetailsReq));
-        $this->assertFalse($detailsTable->resolveGroupedDefault($sessionlessDetailsReq));
+
+        $queryingTable = new QueryingShowcaseTable;
+        $this->assertFalse($queryingTable->resolveGroupedDefault(Request::create('/demo/querying', 'GET', ['grouped' => 'not-bool'])));
 
         $viewModesTable = new ViewModesShowcaseTable;
         $sessionlessViewModesReq = Request::create('/demo/view-modes', 'GET', [
             'grid_cols' => '99',
             'timeline_orientation' => 'diagonal',
             'mobile_cards' => 'not-bool',
-            'hard_lock' => 'not-bool',
         ]);
         $this->assertSame(3, $viewModesTable->resolveGridCols($sessionlessViewModesReq));
         $this->assertSame(TimelineOrientation::Horizontal, $viewModesTable->resolveTimelineOrientation($sessionlessViewModesReq));
         $this->assertFalse($viewModesTable->resolveMobileCards($sessionlessViewModesReq));
-        $this->assertFalse($viewModesTable->resolveHardLock($sessionlessViewModesReq));
+
+        $batchTable = new BatchEditingOrdersTable;
+        $this->assertFalse($batchTable->resolveHardLock(Request::create('/demo/batch-editing', 'GET', ['hard_lock' => 'not-bool'])));
     }
 
     /**

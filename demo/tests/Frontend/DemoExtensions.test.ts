@@ -10,6 +10,8 @@ import {
     createTableRow,
 } from '@tabula/testing'
 import DemoExtensionsPage from '@/Pages/Demo/Extensions.vue'
+import DemoPublicEmbedPage from '@/Pages/Demo/PublicEmbed.vue'
+import DemoScheduledExportsPage from '@/Pages/Demo/ScheduledExports.vue'
 import type { DemoScheduledExportPreview, TabulaCellRecord } from '@/types/demo'
 import type { ExtensionsShowcaseTableCells } from '@/types/tabula'
 
@@ -181,8 +183,6 @@ describe('Demo/Extensions.vue', () => {
         const wrapper = mount(DemoExtensionsPage, {
             props: {
                 extensionsTable: makeExtensionsPayload([makeExtensionRow(1)]),
-                embedUrl: 'https://example.test/tabula/embed/token',
-                scheduledExportsPreview: sampleScheduledExports,
                 transport: createMockTransport<TableRow<ExtensionsCells>>(),
             },
             global: {
@@ -191,7 +191,7 @@ describe('Demo/Extensions.vue', () => {
         })
         await flushPromises()
 
-        const cacheSection = wrapper.get('section[aria-label="Query result cache controls"]')
+        const cacheSection = wrapper.get('[data-testid="extensions-cache-panel"]')
         const flushButton = cacheSection.get('[data-testid="flush-table-cache"]')
         await flushButton.trigger('click')
 
@@ -224,13 +224,9 @@ describe('Demo/Extensions.vue', () => {
         expect(removeQueriesSpy).toHaveBeenCalledTimes(1)
         expect(removeQueriesSpy).toHaveBeenCalledWith({
             queryKey: ['/demo/extensions/data'],
-            type: 'inactive',
         })
-        expect(invalidateQueriesSpy).toHaveBeenCalledTimes(1)
-        expect(invalidateQueriesSpy).toHaveBeenCalledWith({
-            queryKey: ['/demo/extensions/data'],
-        })
-        expect(cacheSection.get('[role="status"]').text()).toBe('Server response cache tags flushed.')
+        expect(invalidateQueriesSpy).not.toHaveBeenCalled()
+        expect(cacheSection.get('[role="status"]').text()).toBe('Tagged server query cache flushed.')
         expect((flushButton.element as HTMLButtonElement).disabled).toBe(false)
 
         wrapper.unmount()
@@ -249,8 +245,6 @@ describe('Demo/Extensions.vue', () => {
         const wrapper = mount(DemoExtensionsPage, {
             props: {
                 extensionsTable: makeExtensionsPayload([makeExtensionRow(1)]),
-                embedUrl: 'https://example.test/tabula/embed/token',
-                scheduledExportsPreview: [],
                 transport: createMockTransport<TableRow<ExtensionsCells>>(),
             },
             global: {
@@ -259,7 +253,7 @@ describe('Demo/Extensions.vue', () => {
         })
         await flushPromises()
 
-        const cacheSection = wrapper.get('section[aria-label="Query result cache controls"]')
+        const cacheSection = wrapper.get('[data-testid="extensions-cache-panel"]')
         const flushButton = cacheSection.get('[data-testid="flush-table-cache"]')
         await flushButton.trigger('click')
         await flushPromises()
@@ -282,8 +276,6 @@ describe('Demo/Extensions.vue', () => {
         const wrapper = mount(DemoExtensionsPage, {
             props: {
                 extensionsTable: makeExtensionsPayload([makeExtensionRow(1)]),
-                embedUrl: 'https://example.test/tabula/embed/token',
-                scheduledExportsPreview: [],
                 transport: createMockTransport<TableRow<ExtensionsCells>>(),
             },
             global: {
@@ -292,7 +284,7 @@ describe('Demo/Extensions.vue', () => {
         })
         await flushPromises()
 
-        const cacheSection = wrapper.get('section[aria-label="Query result cache controls"]')
+        const cacheSection = wrapper.get('[data-testid="extensions-cache-panel"]')
         const flushButton = cacheSection.get('[data-testid="flush-table-cache"]')
         await flushButton.trigger('click')
         await flushPromises()
@@ -304,9 +296,40 @@ describe('Demo/Extensions.vue', () => {
                 preserveScroll: true,
             }),
         )
-        expect(cacheSection.get('[role="status"]').text()).toBe('Server response cache tags flushed.')
+        expect(cacheSection.get('[role="status"]').text()).toBe('Tagged server query cache flushed.')
         expect((flushButton.element as HTMLButtonElement).disabled).toBe(false)
 
         wrapper.unmount()
+    })
+
+    it('renders signed embed iframe and copy button on PublicEmbed.vue, and schedule registry on ScheduledExports.vue', async () => {
+        const embedWrapper = mount(DemoPublicEmbedPage, {
+            props: {
+                embedUrl: 'https://example.test/tabula/embed/signed-token',
+            },
+        })
+        await flushPromises()
+
+        expect(embedWrapper.get('[data-testid="signed-embed-url"]').text()).toContain('signed-token')
+        expect(embedWrapper.get('iframe').attributes('src')).toBe(
+            'https://example.test/tabula/embed/signed-token',
+        )
+        expect(embedWrapper.get('[data-testid="open-embed-new-tab"]').attributes('href')).toBe(
+            'https://example.test/tabula/embed/signed-token',
+        )
+        embedWrapper.unmount()
+
+        const scheduleWrapper = mount(DemoScheduledExportsPage, {
+            props: {
+                scheduledExportsPreview: sampleScheduledExports,
+            },
+        })
+        await flushPromises()
+
+        const scheduleTable = scheduleWrapper.get('[data-testid="scheduled-exports-table"]')
+        expect(scheduleTable.text()).toContain('daily_orders_csv')
+        expect(scheduleTable.text()).toContain('0 2 * * *')
+        expect(scheduleTable.text()).toContain('storage:exports')
+        scheduleWrapper.unmount()
     })
 })

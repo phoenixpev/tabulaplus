@@ -28,12 +28,11 @@ use Tabula\Columns\TextColumn;
 use Tabula\Components\Cells\AvatarCell;
 use Tabula\Components\Cells\BadgeCell;
 use Tabula\Components\Cells\CodeCell;
-use Tabula\Components\Cells\EditableDateCell;
-use Tabula\Components\Cells\EditableMoneyCell;
-use Tabula\Components\Cells\EditableNumberCell;
-use Tabula\Components\Cells\EditableTextCell;
+use Tabula\Components\Cells\DateCell;
 use Tabula\Components\Cells\EnumCell;
-use Tabula\Components\Cells\SelectCell;
+use Tabula\Components\Cells\MoneyCell;
+use Tabula\Components\Cells\NumberCell;
+use Tabula\Components\Cells\TextCell;
 use Tabula\Components\ComponentInteractionResult;
 use Tabula\Enums\Aggregate;
 use Tabula\Enums\ChartType;
@@ -63,8 +62,8 @@ use Tabula\Views\Modes\TableView;
 use Tabula\Views\Modes\TimelineView;
 
 /**
- * Showcase table demonstrating all 9 view modes, charts, batch cell editing, row pinning,
- * edit locks, mobile adaptive layout, print, polling, FilterPresets, SoftDeletes/Timestamps plugins, and ops presets.
+ * Showcase table demonstrating all 9 view modes, charts, mobile adaptive layout,
+ * print, polling, FilterPresets, SoftDeletes/Timestamps plugins, and ops presets.
  *
  * @extends AbstractTable<Order>
  */
@@ -75,8 +74,6 @@ final class ViewModesShowcaseTable extends AbstractTable
     public const SESSION_TIMELINE_ORIENTATION_KEY = 'tabula_demo.view_modes.timeline_orientation';
 
     public const SESSION_MOBILE_CARDS_KEY = 'tabula_demo.view_modes.mobile_cards';
-
-    public const SESSION_HARD_LOCK_KEY = 'tabula_demo.view_modes.hard_lock';
 
     /** @var list<int> */
     public const ALLOWED_GRID_COLS = [2, 3, 4, 5];
@@ -158,21 +155,10 @@ final class ViewModesShowcaseTable extends AbstractTable
         );
     }
 
-    public function resolveHardLock(?Request $request = null): bool
-    {
-        return $this->resolveBooleanToggle(
-            $request ?? $this->resolveCurrentRequest(),
-            'hard_lock',
-            self::SESSION_HARD_LOCK_KEY,
-            false,
-        );
-    }
-
     public function configure(TableConfig $config): void
     {
         $request = $this->resolveCurrentRequest();
         $mobileCards = $this->resolveMobileCards($request);
-        $hardLock = $this->resolveHardLock($request);
 
         $config
             ->paginationMode(PaginationMode::Offset)
@@ -184,16 +170,6 @@ final class ViewModesShowcaseTable extends AbstractTable
                 new SoftDeletesPlugin(trashedFilter: true, rowActions: true, bulkActions: true),
                 new TimestampsPlugin(created: true, updated: true, sortable: false, hiddenByDefault: true),
             )
-            ->allowBatchCellEditing(enabled: true, transactional: true, maxChangesPerBatch: 100)
-            ->allowRowPinning(true)
-            ->pinRowWhen(static fn (Order $order): ?string => match (true) {
-                ($order->metadata['priority_tier'] ?? null) === 'vip' => 'top',
-                $order->status === OrderStatus::Cancelled => 'bottom',
-                default => null,
-            })
-            ->contextMenu(true)
-            ->commandPalette(true)
-            ->lockOnEdit(ttlSeconds: 60, heartbeatSeconds: 20, blockOtherEditors: $hardLock)
             ->mobileLayout($mobileCards ? MobileLayout::Cards : MobileLayout::Auto, breakpoint: 'md')
             ->printable(true, 'Tabula Operations Orders Dispatch', landscape: true)
             ->poll(30)
@@ -210,8 +186,6 @@ final class ViewModesShowcaseTable extends AbstractTable
 
     public function columns(): array
     {
-        $canMutate = static fn (Request $request): bool => $request->user()?->role?->canMutate() === true;
-
         return [
             TextColumn::make('order_number', 'Order #')
                 ->sortable()
@@ -232,12 +206,7 @@ final class ViewModesShowcaseTable extends AbstractTable
             TextColumn::make('customer_name', 'Customer')
                 ->sortable()
                 ->searchable()
-                ->component(
-                    EditableTextCell::make()
-                        ->authorize($canMutate)
-                        ->rules(['required', 'string', 'max:120'])
-                        ->placeholder('Customer name'),
-                ),
+                ->component(TextCell::make()),
 
             TextColumn::make('cover_url', 'Cover URL')
                 ->value(static fn (Order $order): string => sprintf(
@@ -260,15 +229,14 @@ final class ViewModesShowcaseTable extends AbstractTable
                 ->sortable()
                 ->mobileBadge(true)
                 ->component(
-                    SelectCell::make()
-                        ->options(OrderStatus::class)
+                    EnumCell::make()
+                        ->enum(OrderStatus::class)
                         ->colors([
                             'pending' => 'warning',
                             'processing' => 'info',
                             'completed' => 'success',
                             'cancelled' => 'danger',
-                        ])
-                        ->authorize($canMutate),
+                        ]),
                 ),
 
             TextColumn::make('category', 'Category')
@@ -279,22 +247,17 @@ final class ViewModesShowcaseTable extends AbstractTable
                 ->sortable()
                 ->unindexedOk()
                 ->alignRight()
-                ->component(
-                    EditableNumberCell::make()
-                        ->min(1)
-                        ->max(999)
-                        ->authorize($canMutate),
-                ),
+                ->component(NumberCell::make()),
 
             MoneyColumn::make('amount_cents', 'Amount')
                 ->sortable()
                 ->alignRight()
+                ->currencyColumn('currency')
+                ->inCents(true)
                 ->component(
-                    EditableMoneyCell::make()
+                    MoneyCell::make()
                         ->currencyColumn('currency')
-                        ->inCents(true)
-                        ->min(0)
-                        ->authorize($canMutate),
+                        ->inCents(true),
                 ),
 
             BadgeColumn::make('priority_tier', 'Priority')
@@ -316,12 +279,8 @@ final class ViewModesShowcaseTable extends AbstractTable
                 ->sortable()
                 ->unindexedOk()
                 ->nulls(NullsPosition::Last)
-                ->component(
-                    EditableDateCell::make()
-                        ->withTime(true)
-                        ->nullable(true)
-                        ->authorize($canMutate),
-                ),
+                ->format('date')
+                ->component(DateCell::make()->format('date')),
         ];
     }
 

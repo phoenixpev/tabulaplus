@@ -42,30 +42,29 @@ class DemoExtendingShowcaseTest extends TestCase
             ->assertOk()
             ->assertInertia(function (Assert $page) use ($shouldExist, &$schema): void {
                 $page->component('Demo/Extending', shouldExist: $shouldExist)
-                    ->has('demoNav', 23)
-                    ->where('demoNav.9.href', '/demo/paginated-pages')
-                    ->where('demoNav.9.active', false)
-                    ->where('demoNav.10', [
+                    ->has('demoNav', 43)
+                    ->where('demoNav.2.href', '/demo/paginated-pages')
+                    ->where('demoNav.2.active', false)
+                    ->where('demoNav.23', [
                         'key' => 'extending',
+                        'group' => 'theming-dx',
                         'label' => 'Extending Classes',
                         'href' => '/demo/extending',
-                        'milestone' => 'M8',
-                        'description' => 'Custom Tables, Columns, Cells, Filters, Actions & Views',
-                        'status' => 'live',
+                        'description' => 'Custom Table, Column, Cell, Filter, Action & View blueprints',
                         'active' => true,
                     ])
-                    ->where('demoNav.12.key', 'enterprise')
-                    ->where('demoNav.12.active', false)
-                    ->where('demoNav.13.key', 'theming')
-                    ->where('demoNav.13.active', false)
-                    ->where('demoNav.14.key', 'stress-test')
-                    ->where('demoNav.14.active', false)
-                    ->where('demoNav.15.key', 'infinite-scroll')
-                    ->where('demoNav.15.active', false)
-                    ->where('demoNav.16.key', 'unpaginated')
-                    ->where('demoNav.16.active', false)
-                    ->where('demoNav.17.key', 'ai-assistant')
-                    ->where('demoNav.17.active', false)
+                    ->where('demoNav.24.key', 'security')
+                    ->where('demoNav.24.active', false)
+                    ->where('demoNav.20.key', 'theming')
+                    ->where('demoNav.20.active', false)
+                    ->where('demoNav.39.key', 'stress-test')
+                    ->where('demoNav.39.active', false)
+                    ->where('demoNav.1.key', 'infinite-scroll')
+                    ->where('demoNav.1.active', false)
+                    ->where('demoNav.3.key', 'unpaginated')
+                    ->where('demoNav.3.active', false)
+                    ->where('demoNav.37.key', 'ai-assistant')
+                    ->where('demoNav.37.active', false)
                     ->where('extendingTable.schema.name', 'extending_showcase')
                     ->where('extendingTable.schema.inertia_prop', 'extendingTable')
                     ->where('extendingTable.schema.capabilities.row_selection', true)
