@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "d0f289b5c4dc2fd727d8d67c820c5eb8",
+    "content-hash": "ba1234aaaddcae73c40704bd68270681",
     "packages": [
         {
             "name": "brick/math",
@@ -3447,12 +3447,12 @@
             "version": "dev-master",
             "source": {
                 "type": "git",
-                "url": "https://codeberg.org/Resurgencebird/tabulaplus.git",
+                "url": "https://github.com/phoenixpev/tabulaplus.git",
                 "reference": "d8c728f6364a7a029f62c85bf10dac8d4a1a9c9a"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://codeberg.org/api/v1/repos/Resurgencebird/tabulaplus/archive/d8c728f6364a7a029f62c85bf10dac8d4a1a9c9a.zip",
+                "url": "https://api.github.com/repos/phoenixpev/tabulaplus/zipball/d8c728f6364a7a029f62c85bf10dac8d4a1a9c9a",
                 "reference": "d8c728f6364a7a029f62c85bf10dac8d4a1a9c9a",
                 "shasum": ""
             },
@@ -3503,8 +3503,8 @@
             ],
             "description": "Backend-driven server tables for Laravel, Inertia, Vue 3, and TanStack Table v9.",
             "support": {
-                "source": "https://codeberg.org/Resurgencebird/tabulaplus/branch/master",
-                "issues": "https://codeberg.org/Resurgencebird/tabulaplus/issues"
+                "source": "https://github.com/phoenixpev/tabulaplus/tree/master",
+                "issues": "https://github.com/phoenixpev/tabulaplus/issues"
             },
             "time": "2026-12-08T14:24:50+00:00"
         },
