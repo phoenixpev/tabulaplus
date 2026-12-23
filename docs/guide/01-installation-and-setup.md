@@ -15,9 +15,9 @@ Shipping an interactive server table usually splits UI components into an npm ta
 
 ---
 
-## 1. Install the Composer Package from Codeberg
+## 1. Install the Composer Package from GitHub
 
-`resurgencebird/tabulaplus` is hosted on Codeberg (`https://codeberg.org/Resurgencebird/tabulaplus.git`) with default branch `master`. Add the VCS repository entry and require `dev-master` so Composer tracks `master` without relaxing `"minimum-stability": "stable"` across your project:
+`resurgencebird/tabulaplus` is hosted on GitHub (`https://github.com/phoenixpev/tabulaplus.git`) with default branch `master`. Add the VCS repository entry and require `dev-master` so Composer tracks `master` without relaxing `"minimum-stability": "stable"` across your project:
 
 ### HTTPS (`composer.json`)
 
@@ -26,7 +26,7 @@ Shipping an interactive server table usually splits UI components into an npm ta
     "repositories": [
         {
             "type": "vcs",
-            "url": "https://codeberg.org/Resurgencebird/tabulaplus.git"
+            "url": "https://github.com/phoenixpev/tabulaplus.git"
         }
     ],
     "require": {
@@ -44,7 +44,7 @@ Shipping an interactive server table usually splits UI components into an npm ta
     "repositories": [
         {
             "type": "vcs",
-            "url": "ssh://git@codeberg.org/Resurgencebird/tabulaplus.git"
+            "url": "git@github.com:phoenixpev/tabulaplus.git"
         }
     ]
 }

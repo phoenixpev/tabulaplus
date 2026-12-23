@@ -426,7 +426,7 @@ describe('DemoLayout.vue', () => {
         }
     })
 
-    it('opens Install Package modal with Codeberg snippets, transport toggle, copy feedback, focus trap, and Escape close', async () => {
+    it('opens Install Package modal with GitHub snippets, transport toggle, copy feedback, focus trap, and Escape close', async () => {
         const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
         const writeText = vi.fn().mockResolvedValue(undefined)
         Object.defineProperty(navigator, 'clipboard', {
@@ -456,8 +456,8 @@ describe('DemoLayout.vue', () => {
             expect(dialog.attributes('aria-labelledby')).toBe('install-package-title')
 
             const dialogText = dialog.text()
-            expect(dialogText).toContain('https://codeberg.org/Resurgencebird/tabulaplus.git')
-            expect(dialogText).toContain('ssh://git@codeberg.org/Resurgencebird/tabulaplus.git')
+            expect(dialogText).toContain('https://github.com/phoenixpev/tabulaplus.git')
+            expect(dialogText).toContain('git@github.com:phoenixpev/tabulaplus.git')
             expect(dialogText).toContain('resurgencebird/tabulaplus')
             expect(dialogText).toContain('dev-master')
             expect(dialogText).toContain('composer require resurgencebird/tabulaplus:dev-master')
@@ -502,22 +502,22 @@ describe('DemoLayout.vue', () => {
             expect(httpsBtn.attributes('aria-pressed')).toBe('true')
             expect(sshBtn.attributes('aria-pressed')).toBe('false')
             expect(composerCard.get('pre').text()).toContain(
-                'https://codeberg.org/Resurgencebird/tabulaplus.git',
+                'https://github.com/phoenixpev/tabulaplus.git',
             )
 
             await sshBtn.trigger('click')
             expect(sshBtn.attributes('aria-pressed')).toBe('true')
             expect(httpsBtn.attributes('aria-pressed')).toBe('false')
             expect(composerCard.get('pre').text()).toContain(
-                'ssh://git@codeberg.org/Resurgencebird/tabulaplus.git',
+                'git@github.com:phoenixpev/tabulaplus.git',
             )
             expect(composerCard.text()).toContain(
-                'https://codeberg.org/Resurgencebird/tabulaplus.git',
+                'https://github.com/phoenixpev/tabulaplus.git',
             )
 
             await httpsBtn.trigger('click')
             expect(composerCard.get('pre').text()).toContain(
-                'https://codeberg.org/Resurgencebird/tabulaplus.git',
+                'https://github.com/phoenixpev/tabulaplus.git',
             )
 
             // One-click Copy copies snippet and resets after timer
@@ -529,7 +529,7 @@ describe('DemoLayout.vue', () => {
 
             expect(writeText).toHaveBeenCalledTimes(1)
             expect(writeText).toHaveBeenCalledWith(
-                expect.stringContaining('https://codeberg.org/Resurgencebird/tabulaplus.git'),
+                expect.stringContaining('https://github.com/phoenixpev/tabulaplus.git'),
             )
             expect(writeText).toHaveBeenCalledWith(
                 expect.stringContaining('composer require resurgencebird/tabulaplus:dev-master'),
