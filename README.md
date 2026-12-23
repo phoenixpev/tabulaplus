@@ -45,9 +45,9 @@ Define queries, authorization, columns, filters, search, row/bulk actions, inlin
 
 ---
 
-## Installing from Codeberg
+## Installing from GitHub
 
-`resurgencebird/tabulaplus` is hosted on Codeberg (`https://codeberg.org/Resurgencebird/tabulaplus.git`, default branch `master`).
+`resurgencebird/tabulaplus` is hosted on GitHub (`https://github.com/phoenixpev/tabulaplus.git`, default branch `master`).
 
 ### 1. Add the VCS repository and require `dev-master`
 
@@ -58,7 +58,7 @@ Using `"resurgencebird/tabulaplus": "dev-master"` lets Composer track `master` w
     "repositories": [
         {
             "type": "vcs",
-            "url": "https://codeberg.org/Resurgencebird/tabulaplus.git"
+            "url": "https://github.com/phoenixpev/tabulaplus.git"
         }
     ],
     "require": {
@@ -660,7 +660,7 @@ const {
 | Guide | Covers |
 | --- | --- |
 | [Docs Home](docs/README.md) | Learning graph and one-home-per-fact topic map |
-| [01 · Installation & Setup](docs/guide/01-installation-and-setup.md) | Codeberg VCS install, Vite plugin, `tsconfig.json`, Tailwind v4, `TabulaPlugin`, `tabula:install`, Docker multi-stage builds |
+| [01 · Installation & Setup](docs/guide/01-installation-and-setup.md) | GitHub VCS install, Vite plugin, `tsconfig.json`, Tailwind v4, `TabulaPlugin`, `tabula:install`, Docker multi-stage builds |
 | [02 · Defining Tables & Routing](docs/guide/02-defining-tables-and-routing.md) | `AbstractTable` lifecycle & Octane safety, `TableConfig` (`withoutPagination()`, `virtualize()`, `maxPerPage()`, `topScrollbar()`, `maxHeight()`, `frozenSnapshots()`, `comments()`, `attachments()`), `Route::table()` Mode A/B (`withoutReveal()`, `withoutComments()`, `withoutFrozenSnapshots()`, `withAttachments()`, `withoutAttachments()`, `comments.*`, `/frozen-snapshots*`, opt-in `attachment.*`), Inertia embedding, plugins |
 | [03 · Columns & Cell Components](docs/guide/03-columns-and-cell-components.md) | 13 Column types (`withMorph`, `exportHierarchy`, `FormulaColumn`, `AttachmentColumn`), `CustomFieldsPlugin` (JSON & EAV), `ColumnGroup`/`ColumnSet`/`AutoColumns`, 26 `CellComponent`s (`ApprovalStatusCell`, `AttachmentCell`, `SelectCell::multiple()`, `optionsForRow`), `TruncatedTextCell`, `MaskedTextCell` (`revealable()`, `breakGlassReveal()`), relation editing (`saveRelation`, `createIfMissing`, `saveForeignKey`, `syncRelation`, `syncNestedRelation`, `saveMorphRelation`), `ComponentInteraction`, custom cells |
 | [04 · Filtering, Searching, Sorting & Pagination](docs/guide/04-filtering-searching-sorting-pagination.md) | 11 Filters (`ApprovalFilter`, `CommentsFilter`), async & cascading filters, `FilterLayout`, `FilterPreset`, structured search, multi-sort, 5 `PaginationMode`s (`None` + chunked `virtualize()`), 4 `CountStrategy` modes, tabs, `summarize()` |
@@ -675,7 +675,7 @@ const {
 
 ## Standalone `demo/` Showcase
 
-A complete Laravel 13 + Inertia v3 + Vue 3 showcase application lives in [`demo/`](demo/README.md) and pulls `resurgencebird/tabulaplus` (`dev-master`) directly from Codeberg:
+A complete Laravel 13 + Inertia v3 + Vue 3 showcase application lives in [`demo/`](demo/README.md) and pulls `resurgencebird/tabulaplus` (`dev-master`) directly from GitHub:
 
 ```bash
 cd demo

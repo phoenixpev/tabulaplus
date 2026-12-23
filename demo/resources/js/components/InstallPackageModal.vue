@@ -14,8 +14,8 @@ interface InstallSnippet {
     helperText?: string
 }
 
-const CODEBERG_HTTPS_URL = 'https://codeberg.org/Resurgencebird/tabulaplus.git'
-const CODEBERG_SSH_URL = 'ssh://git@codeberg.org/Resurgencebird/tabulaplus.git'
+const GITHUB_HTTPS_URL = 'https://github.com/phoenixpev/tabulaplus.git'
+const GITHUB_SSH_URL = 'git@github.com:phoenixpev/tabulaplus.git'
 
 const props = defineProps<{
     open: boolean
@@ -46,13 +46,13 @@ useDialogFocusTrap(
 )
 
 const activeRepoUrl = computed(() =>
-    composerTransport.value === 'https' ? CODEBERG_HTTPS_URL : CODEBERG_SSH_URL,
+    composerTransport.value === 'https' ? GITHUB_HTTPS_URL : GITHUB_SSH_URL,
 )
 
 const alternateRepoLabel = computed(() =>
     composerTransport.value === 'https'
-        ? `SSH alternative: ${CODEBERG_SSH_URL}`
-        : `HTTPS alternative: ${CODEBERG_HTTPS_URL}`,
+        ? `SSH alternative: ${GITHUB_SSH_URL}`
+        : `HTTPS alternative: ${GITHUB_HTTPS_URL}`,
 )
 
 const snippets = computed<readonly InstallSnippet[]>(() => [
@@ -62,7 +62,7 @@ const snippets = computed<readonly InstallSnippet[]>(() => [
         title: 'Composer VCS Repository',
         filename: 'composer.json',
         description:
-            'Pull resurgencebird/tabulaplus (branch master) directly from Codeberg. The explicit "dev-master" constraint works cleanly with "minimum-stability": "stable".',
+            'Pull resurgencebird/tabulaplus (branch master) directly from GitHub. The explicit "dev-master" constraint works cleanly with "minimum-stability": "stable".',
         helperText: alternateRepoLabel.value,
         code: `{
     "repositories": [
@@ -219,10 +219,10 @@ async function copySnippet(snippet: InstallSnippet): Promise<void> {
                         id="install-package-title"
                         class="mt-0.5 text-lg font-semibold text-slate-900"
                     >
-                        Install resurgencebird/tabulaplus from Codeberg
+                        Install resurgencebird/tabulaplus from GitHub
                     </h2>
                     <p class="mt-1 text-sm text-slate-600">
-                        Wire Composer directly to the Codeberg VCS repository and configure Vite,
+                        Wire Composer directly to the GitHub VCS repository and configure Vite,
                         TypeScript, Tailwind CSS v4, and the Laravel installer.
                     </p>
                 </div>
@@ -289,7 +289,7 @@ async function copySnippet(snippet: InstallSnippet): Promise<void> {
                             <div
                                 v-if="snippet.id === 'composer'"
                                 role="group"
-                                aria-label="Codeberg repository transport"
+                                aria-label="GitHub repository transport"
                                 class="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-slate-100 p-0.5"
                             >
                                 <button

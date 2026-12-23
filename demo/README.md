@@ -4,11 +4,11 @@ Standalone Laravel 13 + Inertia v3 + Vue 3 showcase application demonstrating `r
 
 ---
 
-## Package Source (Codeberg VCS)
+## Package Source (GitHub VCS)
 
-`demo/composer.json` pulls `resurgencebird/tabulaplus` (`dev-master`) directly from the Codeberg Git repository (`https://codeberg.org/Resurgencebird/tabulaplus.git`) via Composer's `vcs` repository type while preserving `"minimum-stability": "stable"` and `"prefer-stable": true`.
+`demo/composer.json` pulls `resurgencebird/tabulaplus` (`dev-master`) directly from the GitHub Git repository (`https://github.com/phoenixpev/tabulaplus.git`) via Composer's `vcs` repository type while preserving `"minimum-stability": "stable"` and `"prefer-stable": true`.
 
-To refresh the installed package directly from Codeberg:
+To refresh the installed package directly from GitHub:
 
 ```bash
 composer update resurgencebird/tabulaplus
