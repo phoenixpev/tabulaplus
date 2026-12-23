@@ -459,8 +459,9 @@ describe('DemoLayout.vue', () => {
             expect(dialogText).toContain('https://github.com/phoenixpev/tabulaplus.git')
             expect(dialogText).toContain('git@github.com:phoenixpev/tabulaplus.git')
             expect(dialogText).toContain('resurgencebird/tabulaplus')
-            expect(dialogText).toContain('dev-master')
-            expect(dialogText).toContain('composer require resurgencebird/tabulaplus:dev-master')
+            expect(dialogText).toContain('v0.1.0')
+            expect(dialogText).toContain('^0.1.0')
+            expect(dialogText).toContain('composer require "resurgencebird/tabulaplus:^0.1.0"')
             expect(dialogText).toContain('npm install vue @inertiajs/vue3 @tanstack/vue-table')
             expect(dialogText).toContain('npm install @tanstack/vue-query')
             expect(dialogText).toContain('inertia()')
@@ -532,7 +533,7 @@ describe('DemoLayout.vue', () => {
                 expect.stringContaining('https://github.com/phoenixpev/tabulaplus.git'),
             )
             expect(writeText).toHaveBeenCalledWith(
-                expect.stringContaining('composer require resurgencebird/tabulaplus:dev-master'),
+                expect.stringContaining('composer require "resurgencebird/tabulaplus:^0.1.0"'),
             )
             expect(copyComposerBtn.text()).toBe('Copied')
 

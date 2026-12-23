@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "ba1234aaaddcae73c40704bd68270681",
+    "content-hash": "312f4905e1262724d58201c86fe06e85",
     "packages": [
         {
             "name": "brick/math",
@@ -3444,16 +3444,16 @@
         },
         {
             "name": "resurgencebird/tabulaplus",
-            "version": "dev-master",
+            "version": "v0.1.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/phoenixpev/tabulaplus.git",
-                "reference": "d8c728f6364a7a029f62c85bf10dac8d4a1a9c9a"
+                "reference": "206c770f707222580fdbeae83a4d3a4b13c746dd"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/phoenixpev/tabulaplus/zipball/d8c728f6364a7a029f62c85bf10dac8d4a1a9c9a",
-                "reference": "d8c728f6364a7a029f62c85bf10dac8d4a1a9c9a",
+                "url": "https://api.github.com/repos/phoenixpev/tabulaplus/zipball/206c770f707222580fdbeae83a4d3a4b13c746dd",
+                "reference": "206c770f707222580fdbeae83a4d3a4b13c746dd",
                 "shasum": ""
             },
             "require": {
@@ -3476,7 +3476,6 @@
                 "inertiajs/inertia-laravel": "Required for Inertia SSR hydration and the Inertia transport (^2.0|^3.0).",
                 "openspout/openspout": "Required to use the built-in XLSX export driver (^4.0|^5.0)."
             },
-            "default-branch": true,
             "type": "library",
             "extra": {
                 "laravel": {
@@ -3503,10 +3502,10 @@
             ],
             "description": "Backend-driven server tables for Laravel, Inertia, Vue 3, and TanStack Table v9.",
             "support": {
-                "source": "https://github.com/phoenixpev/tabulaplus/tree/master",
+                "source": "https://github.com/phoenixpev/tabulaplus/tree/v0.1.0",
                 "issues": "https://github.com/phoenixpev/tabulaplus/issues"
             },
-            "time": "2026-12-08T14:24:50+00:00"
+            "time": "2026-12-23T10:44:02+00:00"
         },
         {
             "name": "symfony/clock",
@@ -8757,9 +8756,7 @@
     ],
     "aliases": [],
     "minimum-stability": "stable",
-    "stability-flags": {
-        "resurgencebird/tabulaplus": 20
-    },
+    "stability-flags": {},
     "prefer-stable": true,
     "prefer-lowest": false,
     "platform": {

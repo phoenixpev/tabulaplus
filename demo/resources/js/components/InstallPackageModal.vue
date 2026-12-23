@@ -62,7 +62,7 @@ const snippets = computed<readonly InstallSnippet[]>(() => [
         title: 'Composer VCS Repository',
         filename: 'composer.json',
         description:
-            'Pull resurgencebird/tabulaplus (branch master) directly from GitHub. The explicit "dev-master" constraint works cleanly with "minimum-stability": "stable".',
+            'Pull resurgencebird/tabulaplus directly from GitHub using the "^0.1.0" constraint (starting from release v0.1.0) with "minimum-stability": "stable".',
         helperText: alternateRepoLabel.value,
         code: `{
     "repositories": [
@@ -72,12 +72,12 @@ const snippets = computed<readonly InstallSnippet[]>(() => [
         }
     ],
     "require": {
-        "resurgencebird/tabulaplus": "dev-master"
+        "resurgencebird/tabulaplus": "^0.1.0"
     }
 }
 
 # or via CLI:
-composer require resurgencebird/tabulaplus:dev-master`,
+composer require "resurgencebird/tabulaplus:^0.1.0"`,
     },
     {
         id: 'npm',
@@ -213,7 +213,7 @@ async function copySnippet(snippet: InstallSnippet): Promise<void> {
             <div class="flex items-start justify-between gap-4 border-b border-slate-200 px-6 py-4">
                 <div>
                     <p class="font-mono text-xs font-medium text-indigo-700">
-                        resurgencebird/tabulaplus · dev-master
+                        resurgencebird/tabulaplus · v0.1.0
                     </p>
                     <h2
                         id="install-package-title"

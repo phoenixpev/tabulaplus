@@ -17,7 +17,7 @@
         "laravel/framework": "^13.17",
         "laravel/tinker": "^3.0",
         "openspout/openspout": "^5.15",
-        "resurgencebird/tabulaplus": "dev-master"
+        "resurgencebird/tabulaplus": "^0.1.0"
     },
     "require-dev": {
         "fakerphp/faker": "^1.23",
