@@ -18,12 +18,14 @@ use Tabula\Actions\WebhookAction;
 use Tabula\Columns\MoneyColumn;
 use Tabula\Columns\TextColumn;
 use Tabula\Contracts\DataSource;
+use Tabula\Contracts\DnsResolver;
 use Tabula\DataSources\CollectionDataSource;
 use Tabula\DataSources\QueryBuilderDataSource;
 use Tabula\Enums\ExecutionMode;
 use Tabula\Exports\ExportConfig;
 use Tabula\Filters\SelectFilter;
 use Tabula\Search\SearchConfig;
+use Tabula\Security\Outbound\OutboundUrlGuard;
 use Tabula\Tests\Fixtures\Models\Order;
 use Tabula\Tests\Fixtures\TestSchema;
 use Tabula\Tests\TestCase;
@@ -104,6 +106,15 @@ final class ExtendedDataSourcesAndSchemaCliTest extends TestCase
 
     public function test_ops_actions_execute_cleanly_over_http_action_endpoint(): void
     {
+        $this->app->instance(DnsResolver::class, new class implements DnsResolver
+        {
+            public function resolve(string $host): array
+            {
+                return ['93.184.216.34'];
+            }
+        });
+        $this->app->forgetInstance(OutboundUrlGuard::class);
+
         Http::fake([
             'https://erp.example.test/webhook' => Http::response(['ok' => true], 200),
         ]);

@@ -66,7 +66,12 @@ import type {
     TableSchema,
     WrapMode,
 } from '../types/schema'
-import type { FilterValue, NonPaginatedTableQueryState, TableQueryState } from '../types/state'
+import type {
+    FilterValue,
+    NonPaginatedTableQueryState,
+    TableQueryState,
+    ViewOptionValue,
+} from '../types/state'
 import type {
     ActionExecutionPayload,
     AiActionItemsRequestPayload,
@@ -1825,7 +1830,7 @@ function buildAppliedPatch(
     if (!modeExcluded) {
         if (patch.view_options !== undefined) {
             const sanitizedIncoming = sanitizeViewOptions(patch.view_options)
-            const keptOptions: Record<string, string | number | boolean | null> = {}
+            const keptOptions: Record<string, ViewOptionValue> = {}
             if (sanitizedIncoming) {
                 for (const [optKey, optVal] of Object.entries(sanitizedIncoming)) {
                     if (!excluded.has(`view_option:${optKey}`)) {
@@ -1936,7 +1941,10 @@ function buildEffectiveAiPatch(
         if (sanitized) {
             const keptOptions: Record<string, string | number | boolean | null> = {}
             for (const [optKey, optVal] of Object.entries(sanitized)) {
-                if (!excluded.has(`view_option:${optKey}`)) {
+                if (
+                    !excluded.has(`view_option:${optKey}`) &&
+                    (optVal === null || typeof optVal !== 'object')
+                ) {
                     keptOptions[optKey] = optVal
                 }
             }

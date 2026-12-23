@@ -27,5 +27,9 @@ final readonly class TableRouteDefinition
         public ?string $inertiaPropKey = null,
         public array $endpoints = [],
         public TablePrefill|Closure|null $prefill = null,
+        public bool $hasPortalPage = false,
+        public ?string $portalInertiaComponent = null,
+        public ?string $portalInertiaPropKey = null,
+        public ?Closure $portalPageProps = null,
     ) {}
 }

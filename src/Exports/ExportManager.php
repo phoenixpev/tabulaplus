@@ -9,6 +9,9 @@ use InvalidArgumentException;
 use Tabula\Contracts\ExportDriver;
 use Tabula\Exports\Drivers\CsvExportDriver;
 use Tabula\Exports\Drivers\OpenSpoutXlsxDriver;
+use Tabula\Exports\Drivers\PdfExportDriver;
+use Tabula\Exports\Pdf\PdfBrandConfig;
+use Tabula\Exports\Pdf\PdfRendererManager;
 use Tabula\Support\AbstractDriverManager;
 use Tabula\Support\ContainerConfig;
 
@@ -60,6 +63,20 @@ final class ExportManager extends AbstractDriverManager
                 sheetName: is_string($driverConfig['sheet_name'] ?? null) ? $driverConfig['sheet_name'] : 'Export',
                 sanitizeFormulas: $globalSanitize,
             );
+        } elseif ($driverClass === PdfExportDriver::class) {
+            $container = Container::getInstance();
+            $rendererManager = $container->bound(PdfRendererManager::class)
+                ? $container->make(PdfRendererManager::class)
+                : null;
+            $brandConfig = (array_key_exists('pdf_brand', $options) && $options['pdf_brand'] instanceof PdfBrandConfig)
+                ? null
+                : PdfBrandConfig::fromConfig($driverConfig);
+
+            $driver = new PdfExportDriver(
+                rendererManager: $rendererManager instanceof PdfRendererManager ? $rendererManager : null,
+                rendererName: is_string($driverConfig['renderer'] ?? null) ? $driverConfig['renderer'] : null,
+                brandConfig: $brandConfig,
+            );
         } else {
             $driver = Container::getInstance()->make($driverClass);
 
@@ -85,6 +102,37 @@ final class ExportManager extends AbstractDriverManager
         bool $globalSanitize,
         array $options,
     ): ExportDriver {
+        if ($driver instanceof PdfExportDriver) {
+            $pdfOptions = [];
+
+            foreach ([
+                'pdf_brand',
+                'pdf_paper',
+                'pdf_orientation',
+                'metadata_header',
+                'watermark',
+                'active_filters',
+                'summaries',
+                'max_rows',
+                'pdf_renderer',
+                'renderer',
+                'gotenberg',
+                'chroot',
+                'title',
+                'subtitle',
+                'generated_at',
+                'empty_message',
+            ] as $key) {
+                if (array_key_exists($key, $options)) {
+                    $pdfOptions[$key] = $options[$key];
+                } elseif (in_array($key, ['renderer', 'gotenberg', 'chroot'], true) && array_key_exists($key, $driverConfig)) {
+                    $pdfOptions[$key] = $driverConfig[$key];
+                }
+            }
+
+            return $driver->withOptions($pdfOptions);
+        }
+
         if (! method_exists($driver, 'withOptions')) {
             return $driver;
         }

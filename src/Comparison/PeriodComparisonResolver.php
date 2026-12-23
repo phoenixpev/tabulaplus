@@ -6,6 +6,8 @@ namespace Tabula\Comparison;
 
 use Carbon\CarbonImmutable;
 use Closure;
+use DateTimeInterface;
+use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Query\Builder as QueryBuilder;
@@ -24,6 +26,10 @@ use Tabula\Enums\ComparisonPolarity;
 use Tabula\Enums\SummaryScope;
 use Tabula\Enums\ZeroBaselineBehavior;
 use Tabula\Filters\DateRangeFilter;
+use Tabula\Fx\FxExecutionContext;
+use Tabula\Fx\FxManager;
+use Tabula\Fx\FxRateKey;
+use Tabula\Fx\FxSqlCompiler;
 use Tabula\Grouping\GroupSummaryResolver;
 use Tabula\Grouping\RowGroup;
 use Tabula\Query\DateWindowResolver;
@@ -54,6 +60,7 @@ final class PeriodComparisonResolver
      * @param  array<string, list<array<string, mixed>>>  $summaries
      * @param  list<array<string, mixed>>  $groups
      * @param  Collection<int, mixed>  $pageModels
+     * @param  list<RowGroup>  $activeGroups
      * @return array{
      *     meta: array<string, mixed>|null,
      *     summaries: array<string, list<array<string, mixed>>>,
@@ -69,6 +76,8 @@ final class PeriodComparisonResolver
         Collection $pageModels,
         ?RowGroup $activeGroup = null,
         ?DataSource $customDataSource = null,
+        ?FxExecutionContext $fxContext = null,
+        array $activeGroups = [],
     ): array {
         $resolved = $this->resolveWindowOrInactive($context, $customDataSource);
 
@@ -132,6 +141,10 @@ final class PeriodComparisonResolver
             );
         }
 
+        $priorFxContext = ($fxContext !== null && $fxContext->active)
+            ? $this->resolvePriorFxContext($engine, $context, $fxContext, $priorQuery, $priorCollection)
+            : null;
+
         if ($comparisonConfig->shouldCompareSummaries() && $summaries !== []) {
             $summaries = $this->resolveFooterComparisons(
                 engine: $engine,
@@ -147,17 +160,23 @@ final class PeriodComparisonResolver
                 useWhereDate: $useWhereDate,
                 activeViewMode: $activeViewMode,
                 customDataSource: $customDataSource,
+                fxContext: $fxContext,
+                priorFxContext: $priorFxContext,
             );
         }
 
-        if ($comparisonConfig->shouldCompareGroups() && $groups !== [] && $activeGroup !== null) {
+        $effectiveGroups = $activeGroups !== []
+            ? array_values($activeGroups)
+            : ($activeGroup !== null ? [$activeGroup] : []);
+
+        if ($comparisonConfig->shouldCompareGroups() && $groups !== [] && $effectiveGroups !== []) {
             $groups = $this->resolveGroupComparisons(
                 engine: $engine,
                 context: $context,
                 config: $comparisonConfig,
                 window: $window,
                 groups: $groups,
-                activeGroup: $activeGroup,
+                activeGroups: $effectiveGroups,
                 priorQuery: $priorQuery,
                 priorCollection: $priorCollection,
                 currentCollection: $currentCollection,
@@ -166,6 +185,8 @@ final class PeriodComparisonResolver
                 useWhereDate: $useWhereDate,
                 activeViewMode: $activeViewMode,
                 customDataSource: $customDataSource,
+                fxContext: $fxContext,
+                priorFxContext: $priorFxContext,
             );
         }
 
@@ -188,6 +209,8 @@ final class PeriodComparisonResolver
                 activeViewMode: $activeViewMode,
                 customDataSource: $customDataSource,
                 includeSparklines: true,
+                fxContext: $fxContext,
+                priorFxContext: $priorFxContext,
             );
         }
 
@@ -318,6 +341,7 @@ final class PeriodComparisonResolver
         array $chunkRows,
         array $exportColumns,
         ?DataSource $customDataSource = null,
+        ?FxExecutionContext $fxContext = null,
     ): array {
         if ($chunkRows === []) {
             return [];
@@ -374,6 +398,10 @@ final class PeriodComparisonResolver
             );
         }
 
+        $priorFxContext = ($fxContext !== null && $fxContext->active)
+            ? $this->resolvePriorFxContext($engine, $context, $fxContext, $priorQuery, $priorCollection)
+            : null;
+
         $maxBatch = ContainerConfig::int('tabula.period_comparison.max_row_matcher_keys', 250, 1);
         $merged = [];
 
@@ -394,6 +422,8 @@ final class PeriodComparisonResolver
                 activeViewMode: $activeViewMode,
                 customDataSource: $customDataSource,
                 includeSparklines: false,
+                fxContext: $fxContext,
+                priorFxContext: $priorFxContext,
             );
 
             foreach ($batchResult as $rowKeyStr => $cols) {
@@ -811,6 +841,8 @@ final class PeriodComparisonResolver
         bool $useWhereDate,
         ?TableViewMode $activeViewMode,
         ?DataSource $customDataSource,
+        ?FxExecutionContext $fxContext = null,
+        ?FxExecutionContext $priorFxContext = null,
     ): array {
         $columnsByKey = [];
 
@@ -898,9 +930,16 @@ final class PeriodComparisonResolver
 
                 $component = $column->getComponent();
                 $currencyColumn = $component instanceof MoneyCell ? $component->getCurrencyColumn() : null;
-                $isMultiCurrency = $summarizer->isGroupByCurrency()
-                    || ($currencyColumn !== null)
-                    || is_array($entry['value'] ?? null);
+                $fxConsolidated = $fxContext !== null
+                    && $fxContext->active
+                    && $component instanceof MoneyCell
+                    && ($entry['fx_normalized'] ?? false) === true
+                    && ! is_array($entry['value'] ?? null);
+                $isMultiCurrency = $fxConsolidated
+                    ? false
+                    : ($summarizer->isGroupByCurrency()
+                        || ($currencyColumn !== null)
+                        || is_array($entry['value'] ?? null));
 
                 $aggFn = SqlSummaryCompiler::resolveSqlFunction($summarizer);
                 $coerceZero = ! ($summarizer instanceof Average || $summarizer instanceof Min || $summarizer instanceof Max);
@@ -939,6 +978,7 @@ final class PeriodComparisonResolver
             context: $context,
             comparableColumns: $comparableColumns,
             targets: $targets,
+            priorFxContext: $priorFxContext,
         );
 
         // If a currencyColumn MoneyCell forgot ->groupByCurrency(), backfill segregated current currencies cleanly.
@@ -1010,6 +1050,7 @@ final class PeriodComparisonResolver
                 useWhereDate: $useWhereDate,
                 activeViewMode: $activeViewMode,
                 customDataSource: $customDataSource,
+                fxContext: $fxContext,
             )
             : [];
 
@@ -1084,15 +1125,16 @@ final class PeriodComparisonResolver
         TableQueryContext $context,
         array $comparableColumns,
         array $targets,
+        ?FxExecutionContext $priorFxContext = null,
     ): array {
         if ($customDataSource instanceof CollectionDataSource && $priorCollection !== null) {
-            return $customDataSource->summarizeCollectionColumns($priorCollection, $comparableColumns, $context);
+            return $customDataSource->summarizeCollectionColumns($priorCollection, $comparableColumns, $context, $priorFxContext);
         }
 
         $out = [];
 
         if ($priorQuery instanceof EloquentBuilder) {
-            $raw = SqlSummaryCompiler::executeBatchedColumnSummaries(clone $priorQuery, $comparableColumns);
+            $raw = SqlSummaryCompiler::executeBatchedColumnSummaries(clone $priorQuery, $comparableColumns, $priorFxContext);
 
             foreach ($raw as $colKey => $byIdx) {
                 foreach ($byIdx as $idx => $val) {
@@ -1138,7 +1180,7 @@ final class PeriodComparisonResolver
             }
 
             if ($scalarSpecs !== []) {
-                $out = SqlSummaryCompiler::executeDataSourceSummaries(clone $priorQuery, $scalarSpecs, 'tabula_qb_cmp_', $columnsByKey);
+                $out = SqlSummaryCompiler::executeDataSourceSummaries(clone $priorQuery, $scalarSpecs, 'tabula_qb_cmp_', $columnsByKey, $priorFxContext);
             }
 
             if ($currencyTargets !== []) {
@@ -1262,6 +1304,7 @@ final class PeriodComparisonResolver
         bool $useWhereDate,
         ?TableViewMode $activeViewMode,
         ?DataSource $customDataSource,
+        ?FxExecutionContext $fxContext = null,
     ): array {
         $buckets = $config->getSparklineBuckets();
 
@@ -1331,42 +1374,144 @@ final class PeriodComparisonResolver
 
         $selects = ["{$bucketSql} AS {$grammar->wrap('tabula_spark_bucket')}"];
         $bindings = $bucketBindings;
+        $fxMetaByPos = [];
+        $chunkedSparkTargets = [];
 
         foreach ($sparklineTargets as $pos => $item) {
             $col = $item['column'];
             $isCount = $item['aggFn'] === 'COUNT';
             $compiled = SqlSummaryCompiler::resolveTargetSqlCompiled($query, $col, null, $isCount);
+            $fxMeta = ! $isCount ? SqlSummaryCompiler::resolveMoneyColumnMeta($col, $fxContext) : null;
+
+            if ($fxMeta !== null && $fxContext !== null) {
+                $currCol = $fxMeta['currency_column'];
+                $inCents = $fxMeta['in_cents'];
+
+                if ($currCol !== null && SqlSummaryCompiler::needsChunkedFxFallback($fxContext, $currCol, $inCents)) {
+                    $chunkedSparkTargets[$pos] = [
+                        'item' => $item,
+                        'compiled' => $compiled,
+                        'fxMeta' => $fxMeta,
+                    ];
+
+                    continue;
+                }
+
+                $compiled = FxSqlCompiler::compileConvertedExpression(
+                    $query,
+                    $compiled,
+                    $currCol,
+                    $fxContext,
+                    $inCents,
+                    $fxContext->dateColumn,
+                    $fxMeta['fixed_currency'],
+                );
+                $fxMetaByPos[$pos] = $fxMeta;
+            }
+
             $alias = "tabula_sp_{$pos}";
             $selects[] = "{$item['aggFn']}({$compiled->sql}) AS {$grammar->wrap($alias)}";
             array_push($bindings, ...$compiled->bindings);
         }
 
-        $rows = (clone $base)
-            ->selectRaw(implode(', ', $selects), $bindings)
-            ->groupByRaw($grammar->wrap('tabula_spark_bucket'))
-            ->get();
-
         $byBucket = [];
 
-        foreach ($rows as $row) {
-            $bIdx = (int) ($row->tabula_spark_bucket ?? -1);
+        if (count($selects) > 1) {
+            $rows = (clone $base)
+                ->selectRaw(implode(', ', $selects), $bindings)
+                ->groupByRaw($grammar->wrap('tabula_spark_bucket'))
+                ->get();
 
-            if ($bIdx >= 0 && $bIdx < $buckets) {
-                $byBucket[$bIdx] = $row;
+            foreach ($rows as $row) {
+                $bIdx = (int) ($row->tabula_spark_bucket ?? -1);
+
+                if ($bIdx >= 0 && $bIdx < $buckets) {
+                    $byBucket[$bIdx] = $row;
+                }
             }
         }
 
         $out = [];
 
         foreach ($sparklineTargets as $pos => $item) {
-            $alias = "tabula_sp_{$pos}";
             $zeroFill = in_array($item['aggFn'], ['SUM', 'COUNT'], true);
+
+            if (isset($chunkedSparkTargets[$pos]) && $fxContext !== null) {
+                $chunkMeta = $chunkedSparkTargets[$pos]['fxMeta'];
+                $amountTarget = $chunkedSparkTargets[$pos]['compiled'];
+                $currExpr = FxSqlCompiler::wrapCurrencyColumn($query, (string) $chunkMeta['currency_column']);
+                $dayExpr = ($fxContext->dateColumn !== null && trim($fxContext->dateColumn) !== '')
+                    ? FxSqlCompiler::dateDayExpression($query, $fxContext->dateColumn)
+                    : 'NULL';
+                $spSelects = [
+                    "{$bucketSql} AS {$grammar->wrap('tabula_spark_bucket')}",
+                    "({$amountTarget->sql}) AS {$grammar->wrap('tabula_fx_amount')}",
+                    "{$currExpr} AS {$grammar->wrap('tabula_fx_currency')}",
+                    "{$dayExpr} AS {$grammar->wrap('tabula_fx_date')}",
+                ];
+                $spBindings = [...$bucketBindings, ...$amountTarget->bindings];
+                $bucketAcc = [];
+                $processed = 0;
+
+                foreach ((clone $base)->selectRaw(implode(', ', $spSelects), $spBindings)->cursor() as $row) {
+                    $processed++;
+                    FxSqlCompiler::assertRowLimit($processed, $fxContext);
+                    $bIdx = (int) ($row->tabula_spark_bucket ?? -1);
+                    $rawAmt = $row->tabula_fx_amount ?? null;
+
+                    if ($bIdx < 0 || $bIdx >= $buckets || $rawAmt === null || ! is_numeric($rawAmt)) {
+                        continue;
+                    }
+
+                    $curr = is_string($row->tabula_fx_currency ?? null) ? FxRateKey::normalizeCurrency($row->tabula_fx_currency) : '';
+                    $date = is_string($row->tabula_fx_date ?? null) && trim($row->tabula_fx_date) !== '' ? trim($row->tabula_fx_date) : null;
+                    $quote = $curr !== '' ? $fxContext->quoteForDate($curr, $date) : null;
+
+                    if ($quote === null || $fxContext->reportingCurrency === null) {
+                        continue;
+                    }
+
+                    $conv = $fxContext->converter->convertDecimal((string) $rawAmt, $curr, $fxContext->reportingCurrency, $quote->rate, $chunkMeta['in_cents'], $chunkMeta['decimals']);
+
+                    if ($conv === null) {
+                        continue;
+                    }
+
+                    $num = (float) $conv;
+                    $bucketAcc[$bIdx] ??= ['sum' => 0.0, 'count' => 0, 'min' => null, 'max' => null];
+                    $bucketAcc[$bIdx]['sum'] += $num;
+                    $bucketAcc[$bIdx]['count']++;
+                    $bucketAcc[$bIdx]['min'] = $bucketAcc[$bIdx]['min'] === null ? $num : min($bucketAcc[$bIdx]['min'], $num);
+                    $bucketAcc[$bIdx]['max'] = $bucketAcc[$bIdx]['max'] === null ? $num : max($bucketAcc[$bIdx]['max'], $num);
+                }
+
+                $values = [];
+
+                for ($b = 0; $b < $buckets; $b++) {
+                    $acc = $bucketAcc[$b] ?? null;
+                    $raw = $acc === null ? null : match ($item['aggFn']) {
+                        'AVG' => $acc['count'] > 0 ? $acc['sum'] / $acc['count'] : null,
+                        'MIN' => $acc['min'],
+                        'MAX' => $acc['max'],
+                        default => $acc['sum'],
+                    };
+                    $val = $raw !== null ? SqlSummaryCompiler::normalizeFxAggregate($raw, $chunkMeta['in_cents'], $chunkMeta['decimals'], $item['aggFn'], $fxContext->reportingCurrency) : null;
+                    $values[] = $val ?? ($zeroFill ? 0 : null);
+                }
+
+                $out[$item['key']] = $this->finalizeSparklinePayload($buckets, $values, $labels);
+
+                continue;
+            }
+
+            $alias = "tabula_sp_{$pos}";
             $values = [];
 
             for ($b = 0; $b < $buckets; $b++) {
-                $val = isset($byBucket[$b])
-                    ? SqlSummaryCompiler::normalizeNumeric($byBucket[$b]->{$alias} ?? null)
-                    : null;
+                $rawVal = isset($byBucket[$b]) ? ($byBucket[$b]->{$alias} ?? null) : null;
+                $val = (isset($fxMetaByPos[$pos]) && $fxContext !== null)
+                    ? SqlSummaryCompiler::normalizeFxAggregate($rawVal, $fxMetaByPos[$pos]['in_cents'], $fxMetaByPos[$pos]['decimals'], $item['aggFn'], $fxContext->reportingCurrency)
+                    : SqlSummaryCompiler::normalizeNumeric($rawVal);
                 $values[] = $val ?? ($zeroFill ? 0 : null);
             }
 
@@ -1379,6 +1524,7 @@ final class PeriodComparisonResolver
     /**
      * @param  array<string, mixed>  $window
      * @param  list<array<string, mixed>>  $groups
+     * @param  list<RowGroup>  $activeGroups
      * @param  EloquentBuilder<Model>|QueryBuilder|null  $priorQuery
      * @param  Collection<int, mixed>|null  $priorCollection
      * @param  Collection<int, mixed>|null  $currentCollection
@@ -1391,7 +1537,7 @@ final class PeriodComparisonResolver
         PeriodComparisonConfig $config,
         array $window,
         array $groups,
-        RowGroup $activeGroup,
+        array $activeGroups,
         EloquentBuilder|QueryBuilder|null $priorQuery,
         ?Collection $priorCollection,
         ?Collection $currentCollection,
@@ -1400,12 +1546,22 @@ final class PeriodComparisonResolver
         bool $useWhereDate,
         ?TableViewMode $activeViewMode,
         ?DataSource $customDataSource,
+        ?FxExecutionContext $fxContext = null,
+        ?FxExecutionContext $priorFxContext = null,
     ): array {
-        if ($activeGroup->getDateBucket() !== null) {
-            $groupField = $activeGroup->getJsonPath() ?? $activeGroup->getColumn();
+        $activeGroups = array_values($activeGroups);
 
-            if ($this->columnsReferToSameField($groupField, $window['date_column'])) {
-                return $groups;
+        if ($activeGroups === []) {
+            return $groups;
+        }
+
+        foreach ($activeGroups as $grp) {
+            if ($grp->getDateBucket() !== null) {
+                $groupField = $grp->getJsonPath() ?? $grp->getColumn();
+
+                if ($this->columnsReferToSameField($groupField, $window['date_column'])) {
+                    return $groups;
+                }
             }
         }
 
@@ -1427,12 +1583,37 @@ final class PeriodComparisonResolver
             }
         }
 
+        $isMultiLevel = count($activeGroups) > 1;
         $priorGroupsRaw = [];
 
+        if ($isMultiLevel) {
+            if ($customDataSource instanceof CollectionDataSource && $priorCollection !== null) {
+                $priorGroupsRaw = $customDataSource->groupCollectionColumnsMulti($priorCollection, $context, $activeGroups, $comparableSummaryCols, $priorFxContext)['groups'];
+            } elseif ($priorQuery !== null) {
+                $priorGroupsRaw = (new GroupSummaryResolver)->resolveMultiFromBuilder($priorQuery, $activeGroups, $comparableSummaryCols, $priorFxContext)['groups'];
+            }
+
+            $priorByPath = [];
+            $this->indexGroupsByPath($priorGroupsRaw, $priorByPath);
+
+            $processedCount = 0;
+
+            return $this->applyGroupComparisonsRecursive(
+                groups: $groups,
+                priorByPath: $priorByPath,
+                columnsByKey: $columnsByKey,
+                config: $config,
+                processedCount: $processedCount,
+                maxGroups: $maxGroups,
+            );
+        }
+
+        $activeGroup = $activeGroups[0];
+
         if ($customDataSource instanceof CollectionDataSource && $priorCollection !== null) {
-            $priorGroupsRaw = $customDataSource->groupCollectionColumns($priorCollection, $context, $activeGroup, $comparableSummaryCols);
+            $priorGroupsRaw = $customDataSource->groupCollectionColumns($priorCollection, $context, $activeGroup, $comparableSummaryCols, $priorFxContext);
         } elseif ($priorQuery !== null) {
-            $priorGroupsRaw = (new GroupSummaryResolver)->resolveFromBuilder($priorQuery, $activeGroup, $comparableSummaryCols);
+            $priorGroupsRaw = (new GroupSummaryResolver)->resolveFromBuilder($priorQuery, $activeGroup, $comparableSummaryCols, $priorFxContext);
         }
 
         $priorByKey = [];
@@ -1441,14 +1622,15 @@ final class PeriodComparisonResolver
             $priorByKey[(string) ($pGroup['key'] ?? '')] = $pGroup;
         }
 
-        // Check whether any group summary column is multi-currency (MoneyCell with currencyColumn) on SQL builders.
         $multiCurrencyCols = [];
 
-        foreach ($comparableSummaryCols as $col) {
-            $comp = $col->getComponent();
+        if ($fxContext === null || ! $fxContext->active) {
+            foreach ($comparableSummaryCols as $col) {
+                $comp = $col->getComponent();
 
-            if ($comp instanceof MoneyCell && $comp->getCurrencyColumn() !== null) {
-                $multiCurrencyCols[] = $col;
+                if ($comp instanceof MoneyCell && $comp->getCurrencyColumn() !== null) {
+                    $multiCurrencyCols[] = $col;
+                }
             }
         }
 
@@ -1692,7 +1874,7 @@ final class PeriodComparisonResolver
 
             if ($dateBucket !== null && $raw !== null && $raw !== '') {
                 try {
-                    $dt = $raw instanceof \DateTimeInterface
+                    $dt = $raw instanceof DateTimeInterface
                         ? CarbonImmutable::instance($raw)->setTimezone($tz)
                         : CarbonImmutable::parse((string) $raw, 'UTC')->setTimezone($tz);
                     $gKey = $dateBucket->formatKey($dt);
@@ -1787,6 +1969,8 @@ final class PeriodComparisonResolver
         ?TableViewMode $activeViewMode,
         ?DataSource $customDataSource,
         bool $includeSparklines,
+        ?FxExecutionContext $fxContext = null,
+        ?FxExecutionContext $priorFxContext = null,
     ): array {
         $entityColumn = $config->getRowKeyColumn();
 
@@ -1947,7 +2131,9 @@ final class PeriodComparisonResolver
             $targetsByCurrencyCol = [];
 
             foreach ($rowTargets as $t) {
-                $targetsByCurrencyCol[$t['currencyColumn'] ?? ''][] = $t;
+                $fxMeta = $priorFxContext !== null ? SqlSummaryCompiler::resolveMoneyColumnMeta($t['column'], $priorFxContext) : null;
+                $bucketKey = $fxMeta !== null ? '' : ($t['currencyColumn'] ?? '');
+                $targetsByCurrencyCol[$bucketKey][] = $t;
             }
 
             foreach ($targetsByCurrencyCol as $groupCurrCol => $groupTargets) {
@@ -1971,35 +2157,128 @@ final class PeriodComparisonResolver
                     $base->groupBy($qualifiedEntityCol);
                 }
 
+                $fxMetaByPos = [];
+                $chunkedTargets = [];
+                $chunkedPositions = [];
+
                 foreach ($groupTargets as $pos => $t) {
                     $isCount = $t['sqlFn'] === 'COUNT';
                     $compiled = SqlSummaryCompiler::resolveTargetSqlCompiled($priorQuery, $t['column'], null, $isCount);
+                    $fxMeta = (! $isCount && $priorFxContext !== null) ? SqlSummaryCompiler::resolveMoneyColumnMeta($t['column'], $priorFxContext) : null;
+
+                    if ($fxMeta !== null && $priorFxContext !== null) {
+                        $currCol = $fxMeta['currency_column'];
+                        $inCents = $fxMeta['in_cents'];
+
+                        if ($currCol !== null && SqlSummaryCompiler::needsChunkedFxFallback($priorFxContext, $currCol, $inCents)) {
+                            $chunkedTargets[] = ['t' => $t, 'compiled' => $compiled, 'fxMeta' => $fxMeta];
+                            $chunkedPositions[$pos] = true;
+
+                            continue;
+                        }
+
+                        $compiled = FxSqlCompiler::compileConvertedExpression(
+                            $priorQuery,
+                            $compiled,
+                            $currCol,
+                            $priorFxContext,
+                            $inCents,
+                            $priorFxContext->dateColumn,
+                            $fxMeta['fixed_currency'],
+                        );
+                        $fxMetaByPos[$pos] = $fxMeta;
+                    }
+
                     $alias = "tabula_rk_{$pos}";
                     $selects[] = "{$t['sqlFn']}({$compiled->sql}) AS {$grammar->wrap($alias)}";
                     array_push($bindings, ...$compiled->bindings);
                 }
 
-                $rows = $base->selectRaw(implode(', ', $selects), $bindings)->get();
+                if (count($selects) > ($groupCurrCol !== '' ? 2 : 1)) {
+                    $rows = $base->selectRaw(implode(', ', $selects), $bindings)->get();
 
-                foreach ($rows as $dbRow) {
-                    $eStr = (string) ($dbRow->tabula_rk_entity ?? '');
+                    foreach ($rows as $dbRow) {
+                        $eStr = (string) ($dbRow->tabula_rk_entity ?? '');
 
-                    if ($eStr === '') {
-                        continue;
+                        if ($eStr === '') {
+                            continue;
+                        }
+
+                        $currCode = $groupCurrCol !== '' && ($dbRow->tabula_rk_curr ?? null) !== null && $dbRow->tabula_rk_curr !== ''
+                            ? (string) $dbRow->tabula_rk_curr
+                            : null;
+
+                        foreach ($groupTargets as $pos => $t) {
+                            if (isset($chunkedPositions[$pos])) {
+                                continue;
+                            }
+
+                            $rawVal = $dbRow->{"tabula_rk_{$pos}"} ?? null;
+                            $val = (isset($fxMetaByPos[$pos]) && $priorFxContext !== null)
+                                ? SqlSummaryCompiler::normalizeFxAggregate($rawVal, $fxMetaByPos[$pos]['in_cents'], $fxMetaByPos[$pos]['decimals'], $t['sqlFn'], $priorFxContext->reportingCurrency)
+                                : SqlSummaryCompiler::normalizeNumeric($rawVal);
+
+                            if ($groupCurrCol !== '' && $currCode !== null) {
+                                $priorByEntityCurrency[$groupCurrCol][$eStr][$currCode][$t['colKey']] = $val;
+                            } elseif ($groupCurrCol === '') {
+                                $priorByEntityScalar[$eStr][$t['colKey']] = $val;
+                            }
+                        }
+                    }
+                }
+
+                foreach ($chunkedTargets as $ct) {
+                    $t = $ct['t'];
+                    $fxMeta = $ct['fxMeta'];
+                    $compiled = $ct['compiled'];
+                    $currExpr = FxSqlCompiler::wrapCurrencyColumn($priorQuery, (string) $fxMeta['currency_column']);
+                    $dayExpr = ($priorFxContext !== null && $priorFxContext->dateColumn !== null && trim($priorFxContext->dateColumn) !== '')
+                        ? FxSqlCompiler::dateDayExpression($priorQuery, $priorFxContext->dateColumn)
+                        : 'NULL';
+                    $cBase = SqlQueryHelpers::stripOrderingAndSelects(clone $priorQuery)->whereIn($qualifiedEntityCol, $entityKeys);
+                    $cAcc = [];
+                    $processed = 0;
+
+                    foreach ($cBase->selectRaw("{$wrappedEntity} AS {$grammar->wrap('tabula_rk_entity')}, ({$compiled->sql}) AS {$grammar->wrap('tabula_fx_amount')}, {$currExpr} AS {$grammar->wrap('tabula_fx_currency')}, {$dayExpr} AS {$grammar->wrap('tabula_fx_date')}", $compiled->bindings)->cursor() as $cRow) {
+                        $processed++;
+                        FxSqlCompiler::assertRowLimit($processed, $priorFxContext);
+                        $eStr = (string) ($cRow->tabula_rk_entity ?? '');
+                        $rawAmt = $cRow->tabula_fx_amount ?? null;
+
+                        if ($eStr === '' || $rawAmt === null || ! is_numeric($rawAmt)) {
+                            continue;
+                        }
+
+                        $curr = is_string($cRow->tabula_fx_currency ?? null) ? FxRateKey::normalizeCurrency($cRow->tabula_fx_currency) : '';
+                        $date = is_string($cRow->tabula_fx_date ?? null) && trim($cRow->tabula_fx_date) !== '' ? trim($cRow->tabula_fx_date) : null;
+                        $quote = $curr !== '' ? $priorFxContext->quoteForDate($curr, $date) : null;
+
+                        if ($quote === null || $priorFxContext->reportingCurrency === null) {
+                            continue;
+                        }
+
+                        $conv = $priorFxContext->converter->convertDecimal((string) $rawAmt, $curr, $priorFxContext->reportingCurrency, $quote->rate, $fxMeta['in_cents'], $fxMeta['decimals']);
+
+                        if ($conv === null) {
+                            continue;
+                        }
+
+                        $num = (float) $conv;
+                        $cAcc[$eStr] ??= ['sum' => 0.0, 'count' => 0, 'min' => null, 'max' => null];
+                        $cAcc[$eStr]['sum'] += $num;
+                        $cAcc[$eStr]['count']++;
+                        $cAcc[$eStr]['min'] = $cAcc[$eStr]['min'] === null ? $num : min($cAcc[$eStr]['min'], $num);
+                        $cAcc[$eStr]['max'] = $cAcc[$eStr]['max'] === null ? $num : max($cAcc[$eStr]['max'], $num);
                     }
 
-                    $currCode = $groupCurrCol !== '' && ($dbRow->tabula_rk_curr ?? null) !== null && $dbRow->tabula_rk_curr !== ''
-                        ? (string) $dbRow->tabula_rk_curr
-                        : null;
-
-                    foreach ($groupTargets as $pos => $t) {
-                        $val = SqlSummaryCompiler::normalizeNumeric($dbRow->{"tabula_rk_{$pos}"} ?? null);
-
-                        if ($groupCurrCol !== '' && $currCode !== null) {
-                            $priorByEntityCurrency[$groupCurrCol][$eStr][$currCode][$t['colKey']] = $val;
-                        } elseif ($groupCurrCol === '') {
-                            $priorByEntityScalar[$eStr][$t['colKey']] = $val;
-                        }
+                    foreach ($cAcc as $eStr => $acc) {
+                        $raw = match ($t['sqlFn']) {
+                            'AVG' => $acc['count'] > 0 ? $acc['sum'] / $acc['count'] : null,
+                            'MIN' => $acc['min'],
+                            'MAX' => $acc['max'],
+                            default => $acc['sum'],
+                        };
+                        $priorByEntityScalar[$eStr][$t['colKey']] = SqlSummaryCompiler::normalizeFxAggregate($raw, $fxMeta['in_cents'], $fxMeta['decimals'], $t['sqlFn'], $priorFxContext->reportingCurrency);
                     }
                 }
             }
@@ -2044,9 +2323,32 @@ final class PeriodComparisonResolver
             foreach ($rowTargets as $t) {
                 $col = $t['column'];
                 $colKey = $t['colKey'];
-                $currentVal = $this->toNumericOrNull($col->extractValue($row));
+                $rawCurrentVal = $this->toNumericOrNull($col->extractValue($row));
+                $fxMeta = ($fxContext !== null && $fxContext->active) ? SqlSummaryCompiler::resolveMoneyColumnMeta($col, $fxContext) : null;
 
-                if ($customAggregate === null && $t['currencyColumn'] !== null) {
+                if ($fxMeta !== null && $fxContext !== null) {
+                    $rawRowCurr = $fxMeta['currency_column'] !== null
+                        ? ScalarNormalizer::toNullableString(ScalarNormalizer::enumValue(data_get($row, str_replace('->', '.', $fxMeta['currency_column']))))
+                        : $fxMeta['fixed_currency'];
+                    $rowCurr = ($rawRowCurr !== null && $rawRowCurr !== '') ? FxRateKey::normalizeCurrency($rawRowCurr) : '';
+                    $rawDate = ($fxContext->dateColumn !== null && trim($fxContext->dateColumn) !== '')
+                        ? ScalarNormalizer::enumValue(data_get($row, str_replace('->', '.', $fxContext->dateColumn)))
+                        : null;
+                    $dateStr = $rawDate instanceof DateTimeInterface
+                        ? $rawDate->format('Y-m-d')
+                        : (is_string($rawDate) && trim($rawDate) !== '' ? substr(trim($rawDate), 0, 10) : null);
+                    $asOf = null;
+
+                    if ($dateStr !== null && preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateStr) === 1) {
+                        $parsed = CarbonImmutable::createFromFormat('!Y-m-d', $dateStr, 'UTC');
+                        $asOf = $parsed instanceof CarbonImmutable ? $parsed : null;
+                    }
+
+                    $cellMeta = $fxContext->convertCell($rawCurrentVal, $rowCurr, $fxMeta['in_cents'], $fxMeta['decimals'], $asOf);
+                    $currentVal = ($cellMeta !== null && ! $cellMeta['unconvertible']) ? $this->toNumericOrNull($cellMeta['converted']) : null;
+                    $priorVal = $priorByEntityScalar[$entityKeyStr][$colKey] ?? null;
+                } elseif ($customAggregate === null && $t['currencyColumn'] !== null) {
+                    $currentVal = $rawCurrentVal;
                     $rawRowCurr = ScalarNormalizer::toNullableString(ScalarNormalizer::enumValue(data_get($row, $t['currencyColumn'])));
                     $component = $col->getComponent();
                     $rowCurr = ($rawRowCurr !== null && $rawRowCurr !== '')
@@ -2073,6 +2375,7 @@ final class PeriodComparisonResolver
 
                     $priorVal = $priorBuckets[$rowCurr][$colKey] ?? null;
                 } else {
+                    $currentVal = $rawCurrentVal;
                     $priorVal = $priorByEntityScalar[$entityKeyStr][$colKey] ?? null;
                 }
 
@@ -2383,6 +2686,228 @@ final class PeriodComparisonResolver
             'max' => $max,
             'trend' => $trend,
         ];
+    }
+
+    /**
+     * Resolve an FX execution context covering the prior comparison period's currencies/dated pairs.
+     *
+     * @param  EloquentBuilder<Model>|QueryBuilder|null  $priorQuery
+     * @param  Collection<int, mixed>|null  $priorCollection
+     */
+    private function resolvePriorFxContext(
+        TableQueryEngine $engine,
+        TableQueryContext $context,
+        FxExecutionContext $currentFx,
+        EloquentBuilder|QueryBuilder|null $priorQuery,
+        ?Collection $priorCollection,
+    ): ?FxExecutionContext {
+        if (! $currentFx->active || $currentFx->reportingCurrency === null) {
+            return null;
+        }
+
+        $fxConfig = $context->config->getFxConfig();
+
+        if ($fxConfig === null) {
+            return $currentFx;
+        }
+
+        $currencyColumns = [];
+        $fixedCurrencies = [];
+
+        if ($fxConfig->getFxColumn() !== null) {
+            $currencyColumns[] = $fxConfig->getFxColumn();
+        }
+
+        foreach ($context->visibleColumns as $col) {
+            $comp = $col->getComponent();
+
+            if (! $comp instanceof MoneyCell) {
+                continue;
+            }
+
+            if ($comp->getCurrencyColumn() !== null) {
+                $currencyColumns[] = $comp->getCurrencyColumn();
+            } else {
+                $fixedCurrencies[] = $comp->getCurrency();
+            }
+        }
+
+        $currencyColumns = array_values(array_unique($currencyColumns));
+        $fixedCurrencies = array_values(array_unique($fixedCurrencies));
+
+        $container = Container::getInstance();
+        $fxManager = $container->bound(FxManager::class) ? $container->make(FxManager::class) : new FxManager;
+        $provider = $fxManager->resolveForTable($context->config, $context->request);
+
+        if ($priorCollection !== null) {
+            return $engine->resolveFxContextFromCollection(
+                $priorCollection,
+                $fxConfig,
+                $provider,
+                $currentFx->reportingCurrency,
+                $currencyColumns,
+                $fixedCurrencies,
+                $context,
+            );
+        }
+
+        if ($priorQuery !== null) {
+            return $engine->resolveFxContextFromBuilder(
+                $priorQuery,
+                $fxConfig,
+                $provider,
+                $currentFx->reportingCurrency,
+                $currencyColumns,
+                $fixedCurrencies,
+            );
+        }
+
+        return $currentFx;
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $nodes
+     * @param  array<string, array<string, mixed>>  $index
+     */
+    private function indexGroupsByPath(array $nodes, array &$index): void
+    {
+        foreach ($nodes as $node) {
+            $path = (string) ($node['path'] ?? $node['key'] ?? '');
+
+            if ($path !== '') {
+                $index[$path] = $node;
+            }
+
+            if (is_array($node['children'] ?? null) && $node['children'] !== []) {
+                $this->indexGroupsByPath($node['children'], $index);
+            }
+        }
+    }
+
+    /**
+     * @param  list<array<string, mixed>>  $groups
+     * @param  array<string, array<string, mixed>>  $priorByPath
+     * @param  array<string, Column<mixed>>  $columnsByKey
+     * @return list<array<string, mixed>>
+     */
+    private function applyGroupComparisonsRecursive(
+        array $groups,
+        array $priorByPath,
+        array $columnsByKey,
+        PeriodComparisonConfig $config,
+        int &$processedCount,
+        int $maxGroups,
+    ): array {
+        $defaultPolarity = $config->getDefaultPolarity();
+        $defaultFormat = $config->getDefaultFormat();
+        $defaultZeroBaseline = $config->getZeroBaselineBehavior();
+        $infinityCap = $config->getInfinityCapPercent();
+
+        foreach ($groups as $gIdx => $group) {
+            if ($processedCount >= $maxGroups) {
+                break;
+            }
+
+            $processedCount++;
+            $path = (string) ($group['path'] ?? $group['key'] ?? '');
+            $priorGroup = $priorByPath[$path] ?? null;
+
+            $groups[$gIdx]['comparison'] = [
+                'count' => VarianceCalculator::compute(
+                    current: (int) ($group['count'] ?? 0),
+                    prior: $priorGroup !== null ? (int) ($priorGroup['count'] ?? 0) : 0,
+                    polarity: $defaultPolarity,
+                    zeroBaseline: $defaultZeroBaseline,
+                    infinityCapPercent: $infinityCap,
+                    coerceNullPriorToZero: true,
+                ),
+            ];
+
+            if (is_array($group['summaries'] ?? null)) {
+                foreach ($group['summaries'] as $colKey => $entries) {
+                    $col = $columnsByKey[$colKey] ?? null;
+
+                    if ($col === null || $col->isSensitive() || $col->isComparisonExcluded()) {
+                        continue;
+                    }
+
+                    $filteredSummarizers = [];
+
+                    foreach ($col->getSummarizers() as $summarizer) {
+                        if (in_array($summarizer->getScope(), [SummaryScope::Filtered, SummaryScope::Both], true)) {
+                            $filteredSummarizers[] = $summarizer;
+                        }
+                    }
+
+                    foreach ($entries as $sPos => $entry) {
+                        /** @var Summarizer|null $summarizer */
+                        $summarizer = $filteredSummarizers[$sPos] ?? null;
+
+                        if ($summarizer !== null && $summarizer->isComparisonExcluded()) {
+                            continue;
+                        }
+
+                        $sumRule = $summarizer?->getComparisonRule();
+                        $colRule = $col->getComparisonRule();
+
+                        if (($sumRule !== null && ! $sumRule->isEnabled()) || ($colRule !== null && ! $colRule->isEnabled())) {
+                            continue;
+                        }
+
+                        $polarity = $sumRule?->getRawPolarity() ?? $colRule?->getRawPolarity() ?? $defaultPolarity;
+                        $format = $sumRule?->getRawFormat() ?? $colRule?->getRawFormat() ?? $defaultFormat;
+                        $zeroBaseline = $sumRule?->getRawZeroBaseline() ?? $colRule?->getRawZeroBaseline() ?? $defaultZeroBaseline;
+                        $coerceZero = ! ($summarizer instanceof Average || $summarizer instanceof Min || $summarizer instanceof Max);
+
+                        $currRaw = $entry['value'] ?? null;
+                        $priorRaw = $priorGroup['summaries'][$colKey][$sPos]['value'] ?? null;
+
+                        if (is_array($currRaw) || is_array($priorRaw)) {
+                            $currMap = is_array($currRaw) ? $this->normalizeCurrencyMap($currRaw) : [];
+                            $priorMap = is_array($priorRaw) ? $this->normalizeCurrencyMap($priorRaw) : [];
+                            $groups[$gIdx]['summaries'][$colKey][$sPos]['comparison'] = VarianceCalculator::computeMultiCurrency(
+                                currentByCurrency: $currMap,
+                                priorByCurrency: $priorMap,
+                                polarity: $polarity,
+                                format: $format,
+                                zeroBaseline: $zeroBaseline,
+                                infinityCapPercent: $infinityCap,
+                                coerceNullPriorToZero: $coerceZero,
+                                sparklineRequested: false,
+                            );
+
+                            continue;
+                        }
+
+                        $metric = VarianceCalculator::compute(
+                            current: $this->toNumericOrNull($currRaw),
+                            prior: $this->toNumericOrNull($priorRaw),
+                            polarity: $polarity,
+                            zeroBaseline: $zeroBaseline,
+                            infinityCapPercent: $infinityCap,
+                            coerceNullPriorToZero: $coerceZero,
+                        );
+                        $metric['polarity'] = $polarity->value;
+                        $metric['format'] = $format->value;
+
+                        $groups[$gIdx]['summaries'][$colKey][$sPos]['comparison'] = $metric;
+                    }
+                }
+            }
+
+            if (is_array($group['children'] ?? null) && $group['children'] !== []) {
+                $groups[$gIdx]['children'] = $this->applyGroupComparisonsRecursive(
+                    groups: $group['children'],
+                    priorByPath: $priorByPath,
+                    columnsByKey: $columnsByKey,
+                    config: $config,
+                    processedCount: $processedCount,
+                    maxGroups: $maxGroups,
+                );
+            }
+        }
+
+        return $groups;
     }
 
     private function columnsReferToSameField(string $left, string $right): bool

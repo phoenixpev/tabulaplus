@@ -40,7 +40,25 @@ final readonly class TableQueryState
         public ?string $compare = null,
         public ?string $compareStart = null,
         public ?string $compareEnd = null,
+        public ?string $currency = null,
     ) {}
+
+    /**
+     * Parse the canonical comma-delimited group_by string into ordered level keys.
+     *
+     * @return list<string>
+     */
+    public function groupByLevels(): array
+    {
+        if ($this->groupBy === null || $this->groupBy === '') {
+            return [];
+        }
+
+        return array_values(array_filter(
+            array_map('trim', explode(',', $this->groupBy)),
+            static fn (string $level): bool => $level !== '',
+        ));
+    }
 
     /**
      * @return array{
@@ -53,6 +71,7 @@ final readonly class TableQueryState
      *     tab: string|null,
      *     filter_presets: list<string>,
      *     group_by: string|null,
+     *     group_by_levels?: list<string>,
      *     view: string|null,
      *     mode: string,
      *     now: string,
@@ -64,6 +83,7 @@ final readonly class TableQueryState
      *     compare?: string,
      *     compare_start?: string,
      *     compare_end?: string,
+     *     currency?: string,
      * }
      */
     public function toArray(): array
@@ -90,6 +110,12 @@ final readonly class TableQueryState
             'date_period' => $this->datePeriod,
         ];
 
+        $levels = $this->groupByLevels();
+
+        if (count($levels) > 1) {
+            $state['group_by_levels'] = $levels;
+        }
+
         if ($this->viewOptions !== []) {
             $state['view_options'] = $this->viewOptions;
         }
@@ -104,6 +130,10 @@ final readonly class TableQueryState
 
         if ($this->compareEnd !== null) {
             $state['compare_end'] = $this->compareEnd;
+        }
+
+        if ($this->currency !== null) {
+            $state['currency'] = $this->currency;
         }
 
         return $state;

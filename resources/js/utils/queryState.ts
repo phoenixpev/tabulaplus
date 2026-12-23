@@ -3,6 +3,7 @@ import type {
     NonPaginatedTableQueryState,
     SortClause,
     TableQueryState,
+    ViewOptionValue,
 } from '../types/state'
 
 const VALID_ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/
@@ -70,15 +71,64 @@ export function cleanFilterMap(
     return cleaned
 }
 
+/**
+ * Splits a single, comma-delimited, or array `group_by` input into distinct non-empty keys.
+ */
+export function normalizeGroupByLevels(value: unknown): string[] {
+    const rawList: unknown[] = Array.isArray(value)
+        ? value.flatMap((entry) => (typeof entry === 'string' ? entry.split(',') : []))
+        : typeof value === 'string'
+          ? value.split(',')
+          : []
+    const seen = new Set<string>()
+    const levels: string[] = []
+    for (const item of rawList) {
+        if (typeof item !== 'string') {
+            continue
+        }
+        const trimmed = item.trim()
+        if (trimmed === '' || seen.has(trimmed)) {
+            continue
+        }
+        seen.add(trimmed)
+        levels.push(trimmed)
+    }
+    return levels
+}
+
+/**
+ * Normalizes a reporting currency parameter (`'native'` lowercase, ISO-4217 uppercase).
+ */
+export function normalizeCurrencyParam(value: unknown): string | undefined {
+    if (typeof value !== 'string') {
+        return undefined
+    }
+    const trimmed = value.trim()
+    if (trimmed === '') {
+        return undefined
+    }
+    return trimmed.toLowerCase() === 'native' ? 'native' : trimmed.toUpperCase()
+}
+
 const UNSAFE_VIEW_OPTION_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+const PRESERVED_EMPTY_ARRAY_VIEW_OPTIONS = new Set(['rows', 'cols'])
+
+/**
+ * Returns true for `view_options` keys whose explicit empty array `[]`
+ * carries semantic meaning (e.g. Pivot axis dimensions cleared by user).
+ */
+export function shouldPreserveEmptyViewOptionArray(key: string): boolean {
+    return PRESERVED_EMPTY_ARRAY_VIEW_OPTIONS.has(key)
+}
 
 /**
  * Normalizes `view_options` by sorting keys, stripping prototype-pollution keys and
- * empty (`''` / `undefined`) entries, and returning `undefined` when nothing remains.
+ * empty (`''` / `undefined` / non-preserved `[]`) entries, and returning `undefined`
+ * when nothing remains.
  */
 export function sanitizeViewOptions(
     viewOptions: Readonly<Record<string, unknown>> | null | undefined,
-): Record<string, string | number | boolean | null> | undefined {
+): Record<string, ViewOptionValue> | undefined {
     if (
         viewOptions === null ||
         viewOptions === undefined ||
@@ -87,13 +137,23 @@ export function sanitizeViewOptions(
     ) {
         return undefined
     }
-    const cleaned: Record<string, string | number | boolean | null> = {}
+    const cleaned: Record<string, ViewOptionValue> = {}
     let count = 0
     for (const key of Object.keys(viewOptions).sort()) {
         if (UNSAFE_VIEW_OPTION_KEYS.has(key)) {
             continue
         }
         const value = viewOptions[key]
+        if (Array.isArray(value)) {
+            const items = value.filter(
+                (item): item is string => typeof item === 'string' && item !== '',
+            )
+            if (items.length > 0 || shouldPreserveEmptyViewOptionArray(key)) {
+                cleaned[key] = items
+                count++
+            }
+            continue
+        }
         if (
             value === null ||
             typeof value === 'string' ||
@@ -115,10 +175,16 @@ export function sanitizeViewOptions(
 
 /**
  * Creates a shallow-isolated copy of a `TableQueryState` (cloning sort clauses,
- * filter map, filter presets, and non-empty view_options).
+ * filter map, filter presets, group_by_levels, currency, and non-empty view_options).
  */
 export function cloneQueryState(state: TableQueryState): TableQueryState {
     const viewOptions = sanitizeViewOptions(state.view_options)
+    const groupByLevels =
+        state.group_by !== null && state.group_by !== ''
+            ? normalizeGroupByLevels(state.group_by)
+            : normalizeGroupByLevels(state.group_by_levels)
+    const currency =
+        state.currency === null ? null : normalizeCurrencyParam(state.currency)
     return {
         page: state.page,
         cursor: state.cursor,
@@ -129,6 +195,7 @@ export function cloneQueryState(state: TableQueryState): TableQueryState {
         tab: state.tab,
         filter_presets: [...state.filter_presets],
         group_by: state.group_by,
+        ...(groupByLevels.length > 1 ? { group_by_levels: groupByLevels } : {}),
         view: state.view,
         mode: state.mode,
         now: state.now,
@@ -139,6 +206,7 @@ export function cloneQueryState(state: TableQueryState): TableQueryState {
         ...(state.compare !== undefined ? { compare: state.compare } : {}),
         ...(state.compare_start !== undefined ? { compare_start: state.compare_start } : {}),
         ...(state.compare_end !== undefined ? { compare_end: state.compare_end } : {}),
+        ...(currency !== undefined ? { currency } : {}),
         ...(viewOptions !== undefined ? { view_options: viewOptions } : {}),
     }
 }
@@ -149,6 +217,11 @@ export function cloneQueryState(state: TableQueryState): TableQueryState {
  */
 export function toNonPaginatedQueryState(state: TableQueryState): NonPaginatedTableQueryState {
     const viewOptions = sanitizeViewOptions(state.view_options)
+    const groupByLevels =
+        state.group_by !== null && state.group_by !== ''
+            ? normalizeGroupByLevels(state.group_by)
+            : normalizeGroupByLevels(state.group_by_levels)
+    const currency = normalizeCurrencyParam(state.currency)
     return {
         sort: state.sort.map((clause) => ({ ...clause })),
         search: state.search,
@@ -156,6 +229,7 @@ export function toNonPaginatedQueryState(state: TableQueryState): NonPaginatedTa
         tab: state.tab,
         filter_presets: [...state.filter_presets],
         group_by: state.group_by,
+        ...(groupByLevels.length > 1 ? { group_by_levels: groupByLevels } : {}),
         view: state.view,
         mode: state.mode,
         now: state.now,
@@ -170,6 +244,7 @@ export function toNonPaginatedQueryState(state: TableQueryState): NonPaginatedTa
         ...(state.compare === 'custom' && state.compare_end
             ? { compare_end: state.compare_end }
             : {}),
+        ...(currency !== undefined ? { currency } : {}),
         ...(viewOptions !== undefined ? { view_options: viewOptions } : {}),
     }
 }
@@ -190,23 +265,27 @@ export function areSortsEqual(
     )
 }
 
+export interface AppendSerializedQueryEntryOptions {
+    preserveEmptyArray?: boolean | undefined
+}
+
 /**
  * Appends a filter or nested query parameter entry into `URLSearchParams`
  * using Laravel bracket notation (`key[]`, `key[index][subKey]`, `1`/`0` booleans),
- * skipping logically empty values.
+ * skipping logically empty values unless `preserveEmptyArray` requests an empty sentinel (`key=`).
  */
 export function appendSerializedQueryEntry(
     params: URLSearchParams,
     key: string,
     value: unknown,
+    options?: AppendSerializedQueryEntryOptions | undefined,
 ): void {
-    if (isEmptyFilterValue(value)) {
-        return
-    }
-
     if (Array.isArray(value)) {
         const nonEmpty = value.filter((item) => !isEmptyFilterValue(item))
         if (nonEmpty.length === 0) {
+            if (options?.preserveEmptyArray === true) {
+                params.set(key, '')
+            }
             return
         }
         if (nonEmpty.some((item) => item !== null && typeof item === 'object')) {
@@ -218,6 +297,10 @@ export function appendSerializedQueryEntry(
         for (const item of nonEmpty) {
             params.append(`${key}[]`, String(item))
         }
+        return
+    }
+
+    if (isEmptyFilterValue(value)) {
         return
     }
 
@@ -242,6 +325,11 @@ export function appendSerializedQueryEntry(
  */
 export function resetFingerprint(state: TableQueryState): string {
     const viewOptions = sanitizeViewOptions(state.view_options)
+    const groupByLevels =
+        state.group_by !== null && state.group_by !== ''
+            ? normalizeGroupByLevels(state.group_by)
+            : normalizeGroupByLevels(state.group_by_levels)
+    const currency = normalizeCurrencyParam(state.currency)
     return JSON.stringify({
         per_page: state.per_page,
         sort: state.sort,
@@ -250,6 +338,7 @@ export function resetFingerprint(state: TableQueryState): string {
         tab: state.tab,
         filter_presets: state.filter_presets,
         group_by: state.group_by,
+        ...(groupByLevels.length > 1 ? { group_by_levels: groupByLevels } : {}),
         view: state.view,
         mode: state.mode,
         date_start: state.date_start ?? null,
@@ -258,6 +347,7 @@ export function resetFingerprint(state: TableQueryState): string {
         compare: state.compare ?? null,
         compare_start: state.compare_start ?? null,
         compare_end: state.compare_end ?? null,
+        ...(currency !== undefined ? { currency } : {}),
         ...(viewOptions !== undefined ? { view_options: viewOptions } : {}),
     })
 }

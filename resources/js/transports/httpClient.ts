@@ -1,4 +1,9 @@
-import type { TableHttpClient, TableHttpRequest, TableHttpResponse } from '../types/transport'
+import type {
+    DefaultHttpClientOptions,
+    TableHttpClient,
+    TableHttpRequest,
+    TableHttpResponse,
+} from '../types/transport'
 import type { ActionDownloadResponse, TabulaErrorPayload } from '../types/wire'
 import { extractXsrfToken } from '../utils/http'
 import { isSameOriginSafeUrl } from '../utils/url'
@@ -87,7 +92,9 @@ async function parseErrorBody(response: Response): Promise<unknown> {
     }
 }
 
-export function createDefaultHttpClient(): TableHttpClient {
+export function createDefaultHttpClient(options: DefaultHttpClientOptions = {}): TableHttpClient {
+    const isPortalMode = options.portalCsrfToken !== undefined
+
     return {
         async request<TResponse = unknown>(
             input: TableHttpRequest,
@@ -99,13 +106,28 @@ export function createDefaultHttpClient(): TableHttpClient {
                 ...(input.headers ?? {}),
             }
 
-            const xsrfToken = extractXsrfToken()
-            if (
-                xsrfToken !== null &&
-                headers['X-XSRF-TOKEN'] === undefined &&
-                isSameOriginSafeUrl(input.url)
-            ) {
-                headers['X-XSRF-TOKEN'] = xsrfToken
+            if (isPortalMode) {
+                const portalCsrfToken =
+                    typeof options.portalCsrfToken === 'function'
+                        ? options.portalCsrfToken()
+                        : options.portalCsrfToken
+                if (
+                    typeof portalCsrfToken === 'string' &&
+                    portalCsrfToken !== '' &&
+                    headers['X-Tabula-Portal-Csrf'] === undefined &&
+                    isSameOriginSafeUrl(input.url)
+                ) {
+                    headers['X-Tabula-Portal-Csrf'] = portalCsrfToken
+                }
+            } else {
+                const xsrfToken = extractXsrfToken()
+                if (
+                    xsrfToken !== null &&
+                    headers['X-XSRF-TOKEN'] === undefined &&
+                    isSameOriginSafeUrl(input.url)
+                ) {
+                    headers['X-XSRF-TOKEN'] = xsrfToken
+                }
             }
 
             if (input.forceWriteConnection === true) {

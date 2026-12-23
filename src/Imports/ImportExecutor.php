@@ -16,8 +16,10 @@ use Stringable;
 use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
+use Tabula\Automations\RowTriggers\RowTriggerEngine;
 use Tabula\Enums\ExecutionMode;
 use Tabula\Enums\ImportMatchMode;
+use Tabula\Enums\RowTriggerEvent;
 use Tabula\Imports\Profiles\ImportMappingProfileManager;
 use Tabula\Imports\Profiles\ImportMappingProfileResolver;
 use Tabula\Imports\Profiles\ImportProfileSanitizer;
@@ -626,6 +628,10 @@ final class ImportExecutor
         }
 
         $savedModel = null;
+        $hasImportTriggers = $this->hasImportRowTriggers($table);
+        $beforeTriggerAttrs = ($hasImportTriggers && $existing instanceof Model)
+            ? $existing->getAttributes()
+            : null;
 
         if ($existing instanceof Model) {
             if ($handler !== null) {
@@ -678,6 +684,18 @@ final class ImportExecutor
 
         if ($afterRow !== null && $savedModel instanceof Model) {
             $afterRow($savedModel, $cleanRow, $request, $wasUpdated);
+        }
+
+        if ($hasImportTriggers && $savedModel instanceof Model) {
+            RowTriggerEngine::resolveInstance()->dispatchMutation(
+                table: $table,
+                config: $table->resolveConfig(),
+                row: $savedModel,
+                event: $wasUpdated ? RowTriggerEvent::Updated : RowTriggerEvent::Created,
+                request: $request,
+                before: $wasUpdated ? $beforeTriggerAttrs : null,
+                fromImport: true,
+            );
         }
 
         return $existing instanceof Model ? 'updated' : 'imported';
@@ -1133,5 +1151,25 @@ final class ImportExecutor
         }
 
         return [$hasConfiguredProfiles, $profilesAuthorized];
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function hasImportRowTriggers(AbstractTable $table): bool
+    {
+        $triggerConfig = $table->rowTriggers();
+
+        if ($triggerConfig === null) {
+            return false;
+        }
+
+        foreach ($triggerConfig->getTriggers() as $trigger) {
+            if ($trigger->isEnabled() && $trigger->shouldFireOnImport()) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }

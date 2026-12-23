@@ -88,6 +88,8 @@ final class QueryCacheBuffer
             $filters,
             $includeTab ? $context->state->tab : null,
             $context->state->filterPresets,
+            $context->state->groupBy,
+            $context->state->currency,
         ];
 
         return $prefix.hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR));

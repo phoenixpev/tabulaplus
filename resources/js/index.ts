@@ -149,6 +149,13 @@ export const TableTimelineView = defineAsyncComponent(() => import('./views/Tabl
 export const TableGanttView = defineAsyncComponent(() => import('./views/TableGanttView.vue'))
 export const TableMapView = defineAsyncComponent(() => import('./views/TableMapView.vue'))
 export const TableTreeGridView = defineAsyncComponent(() => import('./views/TableTreeGridView.vue'))
+export const TablePivotView = defineAsyncComponent(() => import('./views/TablePivotView.vue'))
+export const TableCurrencyControl = defineAsyncComponent(
+    () => import('@tabula/components/TableCurrencyControl.vue'),
+)
+export const TableGroupByControl = defineAsyncComponent(
+    () => import('@tabula/components/TableGroupByControl.vue'),
+)
 
 export const TableChartStrip = defineAsyncComponent(
     () => import('@tabula/components/TableChartStrip.vue'),
@@ -281,4 +288,16 @@ export const TableFrozenSnapshotsModal = defineAsyncComponent(
 )
 export const TableFrozenSnapshotDiffModal = defineAsyncComponent(
     () => import('@tabula/components/TableFrozenSnapshotDiffModal.vue'),
+)
+export const TablePortalShell = defineAsyncComponent(
+    () => import('@tabula/components/TablePortalShell.vue'),
+)
+export const TableFindReplaceBar = defineAsyncComponent(
+    () => import('@tabula/components/TableFindReplaceBar.vue'),
+)
+export const TableHygieneDrawer = defineAsyncComponent(
+    () => import('@tabula/components/TableHygieneDrawer.vue'),
+)
+export const TableDuplicateClustersPanel = defineAsyncComponent(
+    () => import('@tabula/components/TableDuplicateClustersPanel.vue'),
 )

@@ -8,6 +8,10 @@ use Illuminate\Container\Container;
 use InvalidArgumentException;
 use Tabula\Automations\Channels\MailDeliveryChannel;
 use Tabula\Automations\Channels\NotificationDeliveryChannel;
+use Tabula\Automations\Channels\SlackDeliveryChannel;
+use Tabula\Automations\Channels\StorageDropDeliveryChannel;
+use Tabula\Automations\Channels\TeamsDeliveryChannel;
+use Tabula\Automations\Channels\WebhookDeliveryChannel;
 use Tabula\Contracts\DeliveryChannelDriver;
 use Tabula\Support\AbstractDriverManager;
 use Tabula\Support\ContainerConfig;
@@ -17,6 +21,9 @@ use Tabula\Support\ContainerConfig;
  */
 final class DeliveryChannelManager extends AbstractDriverManager
 {
+    /** @var list<string> */
+    private const OPT_IN_CHANNELS = ['slack', 'teams', 'webhook', 'storage_drop'];
+
     public function driver(string $channel): DeliveryChannelDriver
     {
         $tabula = $this->resolveTabulaManager();
@@ -35,6 +42,14 @@ final class DeliveryChannelManager extends AbstractDriverManager
             return $custom;
         }
 
+        if (in_array($channel, self::OPT_IN_CHANNELS, true) && ! ContainerConfig::bool("tabula.automations.channels.{$channel}.enabled", false)) {
+            throw new InvalidArgumentException("Delivery channel [{$channel}] is disabled.");
+        }
+
+        if (array_key_exists('enabled', $driverConfig) && $driverConfig['enabled'] === false) {
+            throw new InvalidArgumentException("Delivery channel [{$channel}] is disabled.");
+        }
+
         $configuredClass = $driverConfig['driver'] ?? null;
 
         if (is_string($configuredClass) && $configuredClass !== '' && class_exists($configuredClass)) {
@@ -48,6 +63,10 @@ final class DeliveryChannelManager extends AbstractDriverManager
         return match ($channel) {
             'mail' => new MailDeliveryChannel,
             'notification' => new NotificationDeliveryChannel,
+            'slack' => new SlackDeliveryChannel,
+            'teams' => new TeamsDeliveryChannel,
+            'webhook' => new WebhookDeliveryChannel,
+            'storage_drop' => new StorageDropDeliveryChannel,
             default => throw new InvalidArgumentException("Unsupported delivery channel [{$channel}]."),
         };
     }
@@ -62,6 +81,15 @@ final class DeliveryChannelManager extends AbstractDriverManager
 
         if (in_array($channel, ['mail', 'notification'], true)) {
             return true;
+        }
+
+        if (in_array($channel, self::OPT_IN_CHANNELS, true)) {
+            return ContainerConfig::bool("tabula.automations.channels.{$channel}.enabled", false);
+        }
+
+        $explicitEnabled = ContainerConfig::get("tabula.automations.channels.{$channel}.enabled");
+        if ($explicitEnabled === false) {
+            return false;
         }
 
         $configured = ContainerConfig::nullableString("tabula.automations.channels.{$channel}.driver");

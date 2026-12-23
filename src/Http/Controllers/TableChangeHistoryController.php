@@ -13,6 +13,7 @@ use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\ValidationException;
 use Symfony\Component\HttpFoundation\Response;
 use Tabula\AbstractTable;
+use Tabula\DataSources\EloquentDataSource;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\History\ChangeHistoryConfig;
 use Tabula\History\ChangeHistoryManager;
@@ -97,10 +98,26 @@ final class TableChangeHistoryController
             return $this->unauthorizedResponse($request, 'access this row');
         }
 
-        $model = $this->loadScopedRowModel($table, $config, $builder, $decodedId, $request);
+        $dataSource = $table->dataSource();
 
-        if (! $model instanceof Model) {
-            return $this->notFoundResponse();
+        if ($dataSource !== null && ! $dataSource instanceof EloquentDataSource) {
+            $row = $this->findAuthorizedTableRow($table, $config, $request, $decodedId, 'row.history');
+
+            if ($row === null) {
+                return $this->notFoundResponse();
+            }
+
+            if (! $row instanceof Model) {
+                return $this->unsupportedDataSourceResponse();
+            }
+
+            $model = $row;
+        } else {
+            $model = $this->loadScopedRowModel($table, $config, $builder, $decodedId, $request);
+
+            if (! $model instanceof Model) {
+                return $this->notFoundResponse();
+            }
         }
 
         if (! PolicyResolver::authorizeChangeHistoryView($history, $table, $config, $request, $model)) {
@@ -221,10 +238,26 @@ final class TableChangeHistoryController
             return $this->unauthorizedResponse($request, 'access this row');
         }
 
-        $model = $this->loadScopedRowModel($table, $config, $builder, $decodedId, $request);
+        $dataSource = $table->dataSource();
 
-        if (! $model instanceof Model) {
-            return $this->notFoundResponse();
+        if ($dataSource !== null && ! $dataSource instanceof EloquentDataSource) {
+            $row = $this->findAuthorizedTableRow($table, $config, $request, $decodedId, 'row.history');
+
+            if ($row === null) {
+                return $this->notFoundResponse();
+            }
+
+            if (! $row instanceof Model) {
+                return $this->unsupportedDataSourceResponse();
+            }
+
+            $model = $row;
+        } else {
+            $model = $this->loadScopedRowModel($table, $config, $builder, $decodedId, $request);
+
+            if (! $model instanceof Model) {
+                return $this->notFoundResponse();
+            }
         }
 
         if (! PolicyResolver::authorizeChangeHistoryView($history, $table, $config, $request, $model)) {
@@ -281,6 +314,12 @@ final class TableChangeHistoryController
             return $this->notFoundResponse();
         }
 
+        $dataSource = $table->dataSource();
+
+        if ($dataSource !== null && ! $dataSource instanceof EloquentDataSource) {
+            return $this->unsupportedDataSourceResponse();
+        }
+
         $builder = TableBuilder::resolve($table, $config, $request);
         $encodedRowKey = (string) $request->route('rowKey', '');
 
@@ -327,5 +366,13 @@ final class TableChangeHistoryController
         }
 
         return $parsed->utc();
+    }
+
+    private function unsupportedDataSourceResponse(): JsonResponse
+    {
+        return response()->json([
+            'message' => trans('tabula::tabula.errors.unsupported_datasource_operation'),
+            'code' => 'unsupported_datasource_operation',
+        ], 422);
     }
 }

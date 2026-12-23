@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tabula\Query;
 
+use DateTimeInterface;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Pagination\CursorPaginator;
 use Illuminate\Contracts\Pagination\LengthAwarePaginator;
@@ -11,12 +12,14 @@ use Illuminate\Contracts\Pagination\Paginator;
 use Illuminate\Database\ConnectionInterface;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Http\Request;
 use Illuminate\Pagination\Cursor;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tabula\AbstractTable;
 use Tabula\Charts\ChartDataResolver;
 use Tabula\Charts\ChartSeries;
@@ -30,22 +33,37 @@ use Tabula\Components\Cells\MaskedTextCell;
 use Tabula\Components\Cells\MoneyCell;
 use Tabula\Contracts\DataSource;
 use Tabula\Contracts\DataSourceResult;
+use Tabula\Contracts\FxRateProvider;
+use Tabula\DataSources\CollectionDataSource;
 use Tabula\DataSources\EloquentDataSource;
+use Tabula\DataSources\QueryBuilderDataSource;
 use Tabula\Enums\ComparisonMode;
 use Tabula\Enums\CountStrategy;
+use Tabula\Enums\FxFallbackBehavior;
+use Tabula\Enums\FxRateMode;
 use Tabula\Enums\PaginationMode;
 use Tabula\Enums\SummaryScope;
 use Tabula\Enums\TreeLoadStrategy;
 use Tabula\Enums\TreeStorage;
 use Tabula\Events\TableQueryExecuted;
 use Tabula\Exceptions\FormulaSyntaxException;
+use Tabula\Exceptions\FxRateUnavailableException;
 use Tabula\Exceptions\UnsupportedCursorSortException;
 use Tabula\Exports\ExportValueExtractor;
 use Tabula\Filters\CommentsFilter;
 use Tabula\Filters\Filter;
 use Tabula\Filters\QueryBuilderFilter;
+use Tabula\Formulas\CompiledSqlFormula;
+use Tabula\Fx\FxConfig;
+use Tabula\Fx\FxExecutionContext;
+use Tabula\Fx\FxManager;
+use Tabula\Fx\FxRateKey;
+use Tabula\Fx\FxSqlCompiler;
 use Tabula\Grouping\GroupSummaryResolver;
 use Tabula\Grouping\RowGroup;
+use Tabula\Pivot\PivotQueryResolver;
+use Tabula\Portals\PartnerPortalContext;
+use Tabula\Portals\PartnerPortalScopeEnforcer;
 use Tabula\Search\SearchQueryApplier;
 use Tabula\Summaries\Average;
 use Tabula\Summaries\Count;
@@ -68,9 +86,11 @@ use Tabula\Tree\TreeRollupResolver;
 use Tabula\Views\Modes\CalendarView;
 use Tabula\Views\Modes\GanttView;
 use Tabula\Views\Modes\GridView;
+use Tabula\Views\Modes\PivotView;
 use Tabula\Views\Modes\TableViewMode;
 use Tabula\Views\Modes\TimelineView;
 use Tabula\Views\Modes\TreeGridView;
+use Throwable;
 
 /**
  * Executes scoped table queries across Eloquent or custom DataSource adapters with telemetry and pagination strategies.
@@ -90,7 +110,7 @@ final class TableQueryEngine
     }
 
     /**
-     * @param  array{endpoint?: string, include_counts?: bool, include_summaries?: bool, include_groups?: bool, include_charts?: bool}  $options
+     * @param  array{endpoint?: string, include_counts?: bool, include_summaries?: bool, include_groups?: bool, include_charts?: bool, include_pivot?: bool}  $options
      */
     public function execute(
         AbstractTable $table,
@@ -102,16 +122,22 @@ final class TableQueryEngine
         $builder = TableBuilder::resolve($table, $config, $request);
 
         $endpoint = $options['endpoint'] ?? 'get';
+        $portalContext = PartnerPortalContext::fromRequest($request);
         $stripSensitiveForEmbed = $endpoint === 'embed' && $config->shouldEmbedStripSensitiveColumns();
-        $sensitiveTargets = $stripSensitiveForEmbed
-            ? self::resolveSensitiveColumnTargets($builder)
+        $restrictSensitive = $stripSensitiveForEmbed || $portalContext !== null;
+        $sensitiveTargets = $restrictSensitive
+            ? self::resolveSensitiveColumnTargets($builder, true)
             : ['keys' => [], 'attributes' => []];
         $sensitiveAttributes = $sensitiveTargets['attributes'];
 
         $visibleColumns = [];
 
         foreach ($builder->columns() as $column) {
-            if ($stripSensitiveForEmbed && $column->isSensitive()) {
+            if ($restrictSensitive && ($column->isSensitive() || isset($sensitiveTargets['keys'][$column->getKey()]))) {
+                continue;
+            }
+
+            if ($portalContext !== null && ! $portalContext->allowsColumn($column->getKey())) {
                 continue;
             }
 
@@ -125,7 +151,7 @@ final class TableQueryEngine
 
         $visibleFilters = array_values(array_filter(
             $builder->filters(),
-            static function (Filter $filter) use ($table, $config, $request, $endpoint, $stripSensitiveForEmbed, $sensitiveAttributes, &$commentsActive): bool {
+            static function (Filter $filter) use ($table, $config, $request, $endpoint, $restrictSensitive, $portalContext, $sensitiveAttributes, &$commentsActive): bool {
                 if (! $filter->isVisible($request)) {
                     return false;
                 }
@@ -138,7 +164,15 @@ final class TableQueryEngine
                     }
                 }
 
-                if (! $stripSensitiveForEmbed || $sensitiveAttributes === [] || $filter instanceof QueryBuilderFilter) {
+                if ($filter instanceof QueryBuilderFilter) {
+                    return true;
+                }
+
+                if ($portalContext !== null && ! $portalContext->allowsColumn($filter->getKey())) {
+                    return false;
+                }
+
+                if (! $restrictSensitive || $sensitiveAttributes === []) {
                     return true;
                 }
 
@@ -156,6 +190,8 @@ final class TableQueryEngine
             ?? ($isInitialHydration ? true : self::shouldIncludeSection($request, 'groups', default: true));
         $includeCharts = $options['include_charts']
             ?? self::shouldIncludeCharts($request);
+        $includePivot = $options['include_pivot']
+            ?? ($isInitialHydration ? true : self::shouldIncludeSection($request, 'pivot', default: true));
 
         $context = new TableQueryContext(
             table: $table,
@@ -191,7 +227,11 @@ final class TableQueryEngine
             $visibleColumns,
             static fn (Column $column): bool => $column->hasSummarizers(),
         ));
-        $activeGroup = self::resolveActiveGroup($context);
+        $activeViewModePre = self::resolveActiveViewMode($context);
+        $isPivotRequest = $activeViewModePre instanceof PivotView;
+        $isPivotAllowed = $isPivotRequest && ($endpoint !== 'embed' || $activeViewModePre->allowsInEmbeds());
+        $activeGroups = self::resolveActiveGroups($context);
+        $activeGroup = $activeGroups[0] ?? null;
         $authorizedCharts = array_values(array_filter(
             $builder->charts(),
             static function (ChartSeries $chart) use ($request, $stripSensitiveForEmbed, $sensitiveAttributes): bool {
@@ -212,7 +252,11 @@ final class TableQueryEngine
         $collector = DebugTelemetryCollector::start();
         $summaries = [];
         $groups = [];
+        $groupsTruncated = false;
         $charts = [];
+        $pivot = null;
+        $fxContext = null;
+        $fxMeta = null;
         $tabCounts = [];
         $comparisonMeta = null;
         $rowComparisons = [];
@@ -271,36 +315,63 @@ final class TableQueryEngine
                 $hasFilteredSummaries,
                 $includeGroups,
                 $includeCharts,
+                $includePivot,
+                $isPivotRequest,
+                $isPivotAllowed,
+                $activeViewModePre,
                 $tabs,
                 $summaryColumns,
+                $activeGroups,
                 $activeGroup,
                 $authorizedCharts,
                 &$summaries,
                 &$groups,
+                &$groupsTruncated,
                 &$charts,
+                &$pivot,
+                &$fxContext,
                 &$tabCounts,
                 &$comparisonMeta,
                 &$rowComparisons,
             ): DataSourceResult {
                 /** @var DataSourceResult<mixed> $result */
-                $result = $collector->measureStage('rows_ms', function () use ($prefill, $usingPrefilledRows, $config, $state, $dataSource, $context, $hiddenColumnKeys, &$listingQuery, $customDataSource, $collector, $cacheBuffer): DataSourceResult {
-                    if ($usingPrefilledRows) {
-                        return $this->buildPrefilledDataSourceResult($prefill, $config, $state);
-                    }
+                if ($isPivotRequest) {
+                    $result = new DataSourceResult(
+                        rows: new Collection,
+                        mode: PaginationMode::None,
+                        currentPage: 1,
+                        perPage: 0,
+                        total: 0,
+                        totalIsEstimate: false,
+                        totalCapped: false,
+                        lastPage: 1,
+                        from: null,
+                        to: null,
+                        nextCursor: null,
+                        prevCursor: null,
+                        hasMore: false,
+                        hasPrevious: false,
+                    );
+                } else {
+                    $result = $collector->measureStage('rows_ms', function () use ($prefill, $usingPrefilledRows, $config, $state, $dataSource, $customDataSource, $context, $hiddenColumnKeys, &$listingQuery, $collector, $cacheBuffer): DataSourceResult {
+                        if ($usingPrefilledRows) {
+                            return $this->buildPrefilledDataSourceResult($prefill, $config, $state);
+                        }
 
-                    if ($customDataSource === null && $dataSource instanceof EloquentDataSource) {
-                        return $dataSource->executeWithCollector($context, $hiddenColumnKeys, $collector, $cacheBuffer, $listingQuery);
-                    }
+                        if ($customDataSource === null && $dataSource instanceof EloquentDataSource) {
+                            return $dataSource->executeWithCollector($context, $hiddenColumnKeys, $collector, $cacheBuffer, $listingQuery);
+                        }
 
-                    $activeMode = TableQueryEngine::resolveActiveViewMode($context);
-                    $activeMode?->modifyQuery($context);
+                        $activeMode = TableQueryEngine::resolveActiveViewMode($context);
+                        $activeMode?->modifyQuery($context);
 
-                    return $dataSource->execute($context);
-                });
+                        return $dataSource->execute($context);
+                    });
 
-                $pageData = $table->afterPaginate($result->rows, $context);
-                $context = $context->withPageData($pageData);
-                $table->authorizeMany($result->rows, $request);
+                    $pageData = $table->afterPaginate($result->rows, $context);
+                    $context = $context->withPageData($pageData);
+                    $table->authorizeMany($result->rows, $request);
+                }
 
                 if (! $usingPrefilledRows && $includeCounts && $tabs !== []) {
                     $tabCounts = $collector->measureStage(
@@ -309,7 +380,7 @@ final class TableQueryEngine
                     );
                 }
 
-                $activeViewMode = self::resolveActiveViewMode($context);
+                $activeViewMode = $activeViewModePre ?? self::resolveActiveViewMode($context);
                 $sharedAggregateQuery = null;
                 $getAggregateQuery = function () use (&$sharedAggregateQuery, &$context, $hiddenColumnKeys, $activeViewMode): Builder {
                     if ($sharedAggregateQuery !== null) {
@@ -340,6 +411,59 @@ final class TableQueryEngine
                     return $sharedAggregateQuery = $query;
                 };
 
+                $prefillCollection = ($usingPrefilledRows && $prefill !== null)
+                    ? $this->extractPrefillCollection($prefill)
+                    : null;
+
+                $fxContext = $this->resolveExecutionFxContext(
+                    context: $context,
+                    customDataSource: $customDataSource,
+                    getAggregateQuery: $getAggregateQuery,
+                    prefillCollection: $prefillCollection,
+                    authorizedCharts: $authorizedCharts,
+                    activePivotView: ($isPivotAllowed && $includePivot && $activeViewMode instanceof PivotView) ? $activeViewMode : null,
+                );
+
+                if ($isPivotRequest && ! $isPivotAllowed) {
+                    $pivot = ['unsupported_reason' => 'embed_not_allowed'];
+                } elseif ($isPivotAllowed && $activeViewMode instanceof PivotView && $includePivot) {
+                    $pivot = $collector->measureStage(
+                        'pivot_ms',
+                        function () use ($usingPrefilledRows, $prefillCollection, $context, $activeViewMode, $customDataSource, $getAggregateQuery, $fxContext): array {
+                            $resolver = new PivotQueryResolver;
+
+                            if ($usingPrefilledRows && $prefillCollection !== null) {
+                                return $resolver->resolveFromCollection($prefillCollection, $context, $activeViewMode, $fxContext);
+                            }
+
+                            return $resolver->resolve(
+                                engine: $this,
+                                context: $context,
+                                view: $activeViewMode,
+                                customDataSource: $customDataSource,
+                                scopedQuery: $customDataSource === null ? clone $getAggregateQuery() : null,
+                                fxContext: $fxContext,
+                            );
+                        },
+                    );
+                    $result = new DataSourceResult(
+                        rows: new Collection,
+                        mode: PaginationMode::None,
+                        currentPage: 1,
+                        perPage: 0,
+                        total: (int) ($pivot['matched_rows'] ?? 0),
+                        totalIsEstimate: false,
+                        totalCapped: false,
+                        lastPage: 1,
+                        from: null,
+                        to: null,
+                        nextCursor: null,
+                        prevCursor: null,
+                        hasMore: false,
+                        hasPrevious: false,
+                    );
+                }
+
                 if ($includeSummaries && $summaryColumns !== []) {
                     $summaries = $collector->measureStage(
                         'summaries_ms',
@@ -350,21 +474,25 @@ final class TableQueryEngine
                             $customDataSource,
                             skipFiltered: $usingPrefilledRows,
                             scopedQuery: ($customDataSource === null && $hasFilteredSummaries) ? clone $getAggregateQuery() : null,
+                            fxContext: $fxContext,
                         ),
                     );
                 }
 
-                if (! $usingPrefilledRows && $includeGroups && $activeGroup !== null) {
-                    $groups = $collector->measureStage(
+                if (! $usingPrefilledRows && ! $isPivotRequest && $includeGroups && $activeGroups !== []) {
+                    $groupsOutput = $collector->measureStage(
                         'groups_ms',
-                        fn (): array => $this->computeGroups(
+                        fn (): array => $this->computeGroupsMulti(
                             $context,
-                            $activeGroup,
+                            $activeGroups,
                             $summaryColumns,
                             $customDataSource,
                             scopedQuery: $customDataSource === null ? clone $getAggregateQuery() : null,
+                            fxContext: $fxContext,
                         ),
                     );
+                    $groups = $groupsOutput['groups'];
+                    $groupsTruncated = $groupsOutput['truncated'];
                 }
 
                 if (! $usingPrefilledRows && $includeCharts && $authorizedCharts !== []) {
@@ -375,6 +503,7 @@ final class TableQueryEngine
                             $authorizedCharts,
                             $customDataSource,
                             scopedQuery: $customDataSource === null ? clone $getAggregateQuery() : null,
+                            fxContext: $fxContext,
                         ),
                     );
                 }
@@ -395,6 +524,8 @@ final class TableQueryEngine
                             pageModels: $result->rows,
                             activeGroup: $activeGroup,
                             customDataSource: $customDataSource,
+                            fxContext: $fxContext,
+                            activeGroups: $activeGroups,
                         ),
                     );
                     $comparisonMeta = $comparisonOutput['meta'];
@@ -429,6 +560,9 @@ final class TableQueryEngine
         $debug = $this->shouldEmitDebug($config)
             ? $collector->toDebugArray()
             : null;
+        $fxMeta = ($fxContext !== null && $fxContext->active)
+            ? $fxContext->toMetaArray()
+            : null;
 
         return new TableExecutionResult(
             result: $result,
@@ -441,6 +575,10 @@ final class TableQueryEngine
             treeState: $result->treeState,
             comparisonMeta: $comparisonMeta,
             rowComparisons: $rowComparisons,
+            pivot: $pivot,
+            fxMeta: $fxMeta,
+            groupsTruncated: $groupsTruncated,
+            fxContext: $fxContext,
         );
     }
 
@@ -461,15 +599,30 @@ final class TableQueryEngine
 
     public static function resolveActiveGroup(TableQueryContext $context): ?RowGroup
     {
-        if (self::resolveActiveViewMode($context) instanceof TreeGridView) {
-            return null;
+        return self::resolveActiveGroups($context)[0] ?? null;
+    }
+
+    /**
+     * Resolve ordered authorized RowGroup instances for single- or multi-level grouping.
+     *
+     * @return list<RowGroup>
+     */
+    public static function resolveActiveGroups(TableQueryContext $context): array
+    {
+        $activeMode = self::resolveActiveViewMode($context);
+
+        if ($activeMode instanceof TreeGridView || $activeMode instanceof PivotView) {
+            return [];
         }
 
-        $key = $context->state->groupBy;
+        $levels = $context->state->groupByLevels();
 
-        if ($key === null || $key === '') {
-            return null;
+        if ($levels === []) {
+            return [];
         }
+
+        $maxLevels = $context->config->getMaxGroupLevels();
+        $levels = array_slice($levels, 0, max(1, $maxLevels));
 
         $builder = TableBuilder::resolve($context->table, $context->config, $context->request);
         $stripSensitiveForEmbed = $context->endpoint === 'embed' && $context->config->shouldEmbedStripSensitiveColumns();
@@ -477,21 +630,86 @@ final class TableQueryEngine
             ? self::resolveSensitiveColumnTargets($builder)['attributes']
             : [];
 
+        $byKey = [];
+
         foreach ($builder->groupByOptions() as $group) {
-            if ($group->getKey() === $key && $group->isAuthorized($context->request)) {
-                if ($sensitiveAttributes !== [] && (
-                    self::matchesSensitiveTarget($group->getKey(), $sensitiveAttributes)
-                    || self::matchesSensitiveTarget($group->getColumn(), $sensitiveAttributes)
-                    || self::matchesSensitiveTarget($group->getJsonPath(), $sensitiveAttributes)
-                )) {
-                    return null;
+            if (! $group->isAuthorized($context->request)) {
+                continue;
+            }
+
+            if ($sensitiveAttributes !== [] && (
+                self::matchesSensitiveTarget($group->getKey(), $sensitiveAttributes)
+                || self::matchesSensitiveTarget($group->getColumn(), $sensitiveAttributes)
+                || self::matchesSensitiveTarget($group->getJsonPath(), $sensitiveAttributes)
+            )) {
+                continue;
+            }
+
+            $byKey[$group->getKey()] = $group;
+        }
+
+        $resolved = [];
+        $seen = [];
+
+        foreach ($levels as $key) {
+            if (isset($seen[$key]) || ! isset($byKey[$key])) {
+                continue;
+            }
+
+            $seen[$key] = true;
+            $resolved[] = $byKey[$key];
+        }
+
+        return $resolved;
+    }
+
+    /**
+     * Compute the canonical encoded `_group_path` metadata value for a row without mutating the row object.
+     *
+     * @param  list<RowGroup>  $activeGroups
+     */
+    public static function computeRowGroupPath(mixed $row, array $activeGroups, string $timezone = 'UTC'): string
+    {
+        if ($activeGroups === []) {
+            return '';
+        }
+
+        $tz = $timezone !== '' ? $timezone : 'UTC';
+        $segments = [];
+
+        foreach ($activeGroups as $group) {
+            $jsonPath = $group->getJsonPath();
+
+            if ($jsonPath !== null && $jsonPath !== '') {
+                $parts = explode('->', $jsonPath);
+                $root = $parts[0];
+                $raw = data_get($row, $root);
+
+                if (is_string($raw)) {
+                    $decoded = json_decode($raw, true);
+
+                    if (json_last_error() === JSON_ERROR_NONE) {
+                        $raw = $decoded;
+                    }
                 }
 
-                return $group;
+                for ($i = 1, $len = count($parts); $i < $len; $i++) {
+                    $raw = is_array($raw) || is_object($raw) ? data_get($raw, $parts[$i]) : null;
+                }
+            } else {
+                $raw = data_get($row, $group->getColumn());
+            }
+
+            $raw = ScalarNormalizer::enumValue($raw);
+
+            if ($group->getDateBucket() !== null) {
+                $segments[] = GroupSummaryResolver::formatRawDateBucketKey($raw, $group->getDateBucket(), $tz);
+            } else {
+                $segments[] = $raw === null ? '' : (string) $raw;
             }
         }
 
-        return null;
+        return GroupSummaryResolver::encodePath($segments);
     }
 
     public static function shouldIncludeSection(Request $request, string $section, bool $default = true): bool
@@ -1163,6 +1381,20 @@ final class TableQueryEngine
 
         $table->beforeQuery($query, $context);
 
+        $portalContext = PartnerPortalContext::fromRequest($context->request);
+
+        if ($portalContext !== null) {
+            $portalConfig = $portalContext->config ?? $config->getPartnerPortalConfig();
+
+            if ($portalConfig === null) {
+                throw new HttpException(403, 'Partner portal configuration is missing.');
+            }
+
+            $enforcer = new PartnerPortalScopeEnforcer;
+            $enforcer->assertScopeFiltersUnmodified($state->filters, $portalContext->grant, $portalConfig);
+            $enforcer->applyToQuery($query, $portalContext->grant, $portalConfig, $context->request);
+        }
+
         if ($applyTab && $state->tab !== null && $state->tab !== '') {
             $builder = TableBuilder::resolve($table, $config, $context->request);
 
@@ -1177,6 +1409,7 @@ final class TableQueryEngine
 
         if ($applySearchAndFilters) {
             $searchConfig = $table->search();
+            $portalSensitiveAttrs = null;
 
             if ($searchConfig !== null && trim($state->search) !== '') {
                 $searchBuilder = TableBuilder::resolve($table, $config, $context->request);
@@ -1190,14 +1423,65 @@ final class TableQueryEngine
                     );
                 }
 
+                $searchableVisibleColumns = $context->visibleColumns;
+                $effectiveHiddenKeys = $hiddenColumnKeys;
+                $extraSearchColumns = $searchBuilder->extraSearchColumns();
+                $searchContext = $context;
+
+                if ($portalContext !== null) {
+                    $portalSensitive = self::resolveSensitiveColumnTargets($searchBuilder, true);
+                    $portalSensitiveKeys = $portalSensitive['keys'];
+                    $portalSensitiveAttrs = $portalSensitive['attributes'];
+                    $searchableVisibleColumns = array_values(array_filter(
+                        $searchableVisibleColumns,
+                        static fn (Column $col): bool => ! $col->isSensitive()
+                            && ! isset($portalSensitiveKeys[$col->getKey()])
+                            && $portalContext->allowsColumn($col->getKey()),
+                    ));
+                    $extraSearchColumns = array_values(array_filter(
+                        $extraSearchColumns,
+                        static fn (string $extraCol): bool => $portalContext->allowsColumn($extraCol)
+                            && ! self::matchesSensitiveTarget($extraCol, $portalSensitiveAttrs),
+                    ));
+
+                    foreach ($searchConfig->getColumns() as $configuredCol) {
+                        if (
+                            ! $portalContext->allowsColumn($configuredCol)
+                            || self::matchesSensitiveTarget($configuredCol, $portalSensitiveAttrs)
+                        ) {
+                            $effectiveHiddenKeys[] = $configuredCol;
+                        }
+                    }
+
+                    $effectiveHiddenKeys = array_values(array_unique($effectiveHiddenKeys));
+                    $portalVisibleFilters = array_values(array_filter(
+                        $context->visibleFilters,
+                        static fn (Filter $filter): bool => $portalContext->allowsColumn($filter->getKey())
+                            && ! self::matchesSensitiveTarget($filter->getKey(), $portalSensitiveAttrs)
+                            && ! self::matchesSensitiveTarget($filter->getColumn(), $portalSensitiveAttrs)
+                            && ! self::matchesSensitiveTarget($filter->getJsonPath(), $portalSensitiveAttrs),
+                    ));
+                    $searchContext = new TableQueryContext(
+                        table: $context->table,
+                        config: $context->config,
+                        state: $context->state,
+                        request: $context->request,
+                        visibleColumns: $searchableVisibleColumns,
+                        visibleFilters: $portalVisibleFilters,
+                        pageData: $context->pageData,
+                        endpoint: $context->endpoint,
+                        query: $context->query,
+                    );
+                }
+
                 $this->searchApplier->apply(
                     $query,
                     $searchConfig,
                     $state->search,
-                    $context->visibleColumns,
-                    $context,
-                    $hiddenColumnKeys,
-                    $searchBuilder->extraSearchColumns(),
+                    $searchableVisibleColumns,
+                    $searchContext,
+                    $effectiveHiddenKeys,
+                    $extraSearchColumns,
                 );
             }
 
@@ -1206,6 +1490,22 @@ final class TableQueryEngine
 
                 if ($excludeFilterKey !== null && $key === $excludeFilterKey) {
                     continue;
+                }
+
+                if ($portalContext !== null && ! ($filter instanceof QueryBuilderFilter)) {
+                    $portalSensitiveAttrs ??= self::resolveSensitiveColumnTargets(
+                        TableBuilder::resolve($table, $config, $context->request),
+                        true,
+                    )['attributes'];
+
+                    if (
+                        ! $portalContext->allowsColumn($key)
+                        || self::matchesSensitiveTarget($key, $portalSensitiveAttrs)
+                        || self::matchesSensitiveTarget($filter->getColumn(), $portalSensitiveAttrs)
+                        || self::matchesSensitiveTarget($filter->getJsonPath(), $portalSensitiveAttrs)
+                    ) {
+                        continue;
+                    }
                 }
 
                 if (! array_key_exists($key, $state->filters)) {
@@ -1221,7 +1521,7 @@ final class TableQueryEngine
                 $filter->apply($query, $value, $context);
             }
 
-            if ($state->filterPresets !== []) {
+            if ($portalContext === null && $state->filterPresets !== []) {
                 $presetBuilder = TableBuilder::resolve($table, $config, $context->request);
                 $presetsByKey = [];
 
@@ -1366,7 +1666,7 @@ final class TableQueryEngine
 
             $schema = $connection->getSchemaBuilder();
             $columns = $schema->getColumns($tableName);
-        } catch (\Throwable) {
+        } catch (Throwable) {
             return [];
         }
 
@@ -1504,9 +1804,10 @@ final class TableQueryEngine
             true,
         );
 
-        $activeGroup = self::resolveActiveGroup($context);
+        $activeGroups = self::resolveActiveGroups($context);
+        $isMultiGroup = count($activeGroups) > 1;
 
-        if ($activeGroup !== null) {
+        foreach ($activeGroups as $gIdx => $activeGroup) {
             $groupDirection = $activeGroup->getDirection();
 
             if ($activeGroup->getDateBucket() !== null || $activeGroup->getJsonPath() !== null) {
@@ -1517,9 +1818,10 @@ final class TableQueryEngine
                 );
 
                 if ($isCursorMode) {
+                    $alias = $isMultiGroup ? "__tabula_group_{$gIdx}" : '__tabula_group';
                     SqlQueryHelpers::ensureBaseStarSelect($query);
-                    $query->selectRaw("({$groupSql}) AS ".$query->getQuery()->getGrammar()->wrap('__tabula_group'));
-                    $query->orderBy('__tabula_group', $groupDirection);
+                    $query->selectRaw("({$groupSql}) AS ".$query->getQuery()->getGrammar()->wrap($alias));
+                    $query->orderBy($alias, $groupDirection);
                 } else {
                     $query->orderByRaw("({$groupSql}) ".strtoupper($groupDirection));
                 }
@@ -2115,6 +2417,444 @@ final class TableQueryEngine
     }
 
     /**
+     * Resolve request-scoped FX execution context from an Eloquent or QueryBuilder query.
+     *
+     * @param  Builder<Model>|QueryBuilder  $query
+     * @param  list<string>  $currencyColumns
+     * @param  list<string>  $fixedCurrencies
+     * @param  list<array{amount: string|null, currency: string|null, column?: Column<mixed>|null}>  $moneyTargets
+     */
+    public function resolveFxContextFromBuilder(
+        Builder|QueryBuilder $query,
+        FxConfig $fxConfig,
+        FxRateProvider $provider,
+        ?string $activeCurrency,
+        array $currencyColumns,
+        array $fixedCurrencies,
+        array $moneyTargets = [],
+    ): FxExecutionContext {
+        $trimmed = $activeCurrency !== null ? trim($activeCurrency) : '';
+
+        if ($trimmed === '' || strtolower($trimmed) === 'native') {
+            return FxExecutionContext::inactive($fxConfig->getRateMode(), $fxConfig->getFallbackBehavior());
+        }
+
+        $reportingCurrency = FxRateKey::assertValidCurrency($trimmed);
+        $currencies = [];
+
+        foreach ($fixedCurrencies as $fixed) {
+            $norm = FxRateKey::normalizeCurrency($fixed);
+
+            if ($norm !== '') {
+                $currencies[$norm] = $norm;
+            }
+        }
+
+        $datedPairs = [];
+        $dateCol = $fxConfig->getDateColumn();
+        $isDated = $fxConfig->getRateMode() === FxRateMode::TransactionDate && $dateCol !== null && trim($dateCol) !== '';
+        $maxCurrencies = ContainerConfig::int('tabula.fx.max_distinct_currencies', 200, 1);
+        $maxPairs = ContainerConfig::int('tabula.fx.max_distinct_rate_pairs', 500, 1);
+
+        foreach (array_values(array_unique($currencyColumns)) as $currCol) {
+            if (trim($currCol) === '') {
+                continue;
+            }
+
+            if ($isDated) {
+                $discovered = FxSqlCompiler::discoverDistinctCurrencyDatePairs($query, $currCol, (string) $dateCol, $maxPairs);
+
+                if ($discovered['truncated'] && $fxConfig->getFallbackBehavior() === FxFallbackBehavior::Fail) {
+                    throw FxRateUnavailableException::pairLimitExceeded($maxPairs + 1, $maxPairs, $reportingCurrency);
+                }
+
+                foreach ($discovered['pairs'] as $pair) {
+                    $key = $pair['currency'].'|'.($pair['date'] ?? '');
+                    $datedPairs[$key] = $pair;
+                }
+            } else {
+                $discovered = FxSqlCompiler::discoverDistinctCurrencies($query, $currCol, $maxCurrencies);
+
+                if ($discovered['truncated'] && $fxConfig->getFallbackBehavior() === FxFallbackBehavior::Fail) {
+                    throw FxRateUnavailableException::pairLimitExceeded($maxCurrencies + 1, $maxCurrencies, $reportingCurrency);
+                }
+
+                foreach ($discovered['currencies'] as $curr) {
+                    $currencies[$curr] = $curr;
+                }
+            }
+        }
+
+        $fxContext = FxExecutionContext::resolveBatch(
+            provider: $provider,
+            config: $fxConfig,
+            activeCurrency: $reportingCurrency,
+            currencies: array_values($currencies),
+            datedPairs: array_values($datedPairs),
+        );
+
+        if ($fxContext->active && $moneyTargets !== []) {
+            $seenPairs = [];
+
+            foreach ($moneyTargets as $target) {
+                $currCol = $target['currency'];
+                $targetCol = $target['column'] ?? null;
+                $amountAttr = $target['amount'] ?? '';
+
+                if ($currCol === null || trim($currCol) === '' || ($targetCol === null && trim($amountAttr) === '')) {
+                    continue;
+                }
+
+                $dedup = ($targetCol !== null ? 'col:'.$targetCol->getKey() : $amountAttr).'|'.$currCol;
+
+                if (isset($seenPairs[$dedup])) {
+                    continue;
+                }
+
+                $seenPairs[$dedup] = true;
+                $base = SqlQueryHelpers::stripOrderingAndSelects($query);
+
+                if ($targetCol instanceof FormulaColumn) {
+                    $compiledFormula = $targetCol->compileForQuery($query);
+
+                    if ($compiledFormula === null) {
+                        continue;
+                    }
+
+                    $amtCompiled = new CompiledSqlFormula("({$compiledFormula->sql})", $compiledFormula->bindings);
+                } elseif ($targetCol instanceof ComputedColumn) {
+                    if ($targetCol->hasJsonPath()) {
+                        $amtCompiled = new CompiledSqlFormula(JsonPathSql::extract($query, (string) $targetCol->getJsonPath(), 'numeric'));
+                    } elseif ($query instanceof Builder && $targetCol->getSelectRaw() !== null) {
+                        $amtCompiled = SqlSummaryCompiler::resolveTargetSqlCompiled($query, $targetCol);
+                    } else {
+                        continue;
+                    }
+                } elseif ($targetCol !== null) {
+                    $amtCompiled = SqlSummaryCompiler::resolveTargetSqlCompiled($query, $targetCol);
+                } else {
+                    $amtCompiled = JsonPathSql::isJsonPath($amountAttr)
+                        ? new CompiledSqlFormula(JsonPathSql::extract($query, $amountAttr, 'numeric'))
+                        : new CompiledSqlFormula(SqlSummaryCompiler::wrapColumn($query, $amountAttr));
+                }
+
+                $currExpr = FxSqlCompiler::wrapCurrencyColumn($query, $currCol);
+
+                $hasMissingNullCurr = (clone $base)
+                    ->whereRaw("({$amtCompiled->sql}) IS NOT NULL AND ({$currExpr} IS NULL OR TRIM({$currExpr}) = '')", $amtCompiled->bindings)
+                    ->exists();
+
+                if ($hasMissingNullCurr) {
+                    $fxContext->recordMissingPair('UNKNOWN', $reportingCurrency);
+                    $fxContext->assertNoMissingRatesIfFailMode();
+                }
+            }
+        }
+
+        return $fxContext;
+    }
+
+    /**
+     * Resolve request-scoped FX execution context from an in-memory row collection.
+     *
+     * @param  Collection<int, mixed>  $rows
+     * @param  list<string>  $currencyColumns
+     * @param  list<string>  $fixedCurrencies
+     */
+    public function resolveFxContextFromCollection(
+        Collection $rows,
+        FxConfig $fxConfig,
+        FxRateProvider $provider,
+        ?string $activeCurrency,
+        array $currencyColumns,
+        array $fixedCurrencies,
+        TableQueryContext $context,
+    ): FxExecutionContext {
+        $trimmed = $activeCurrency !== null ? trim($activeCurrency) : '';
+
+        if ($trimmed === '' || strtolower($trimmed) === 'native') {
+            return FxExecutionContext::inactive($fxConfig->getRateMode(), $fxConfig->getFallbackBehavior());
+        }
+
+        $reportingCurrency = FxRateKey::assertValidCurrency($trimmed);
+        $currencies = [];
+
+        foreach ($fixedCurrencies as $fixed) {
+            $norm = FxRateKey::normalizeCurrency($fixed);
+
+            if ($norm !== '') {
+                $currencies[$norm] = $norm;
+            }
+        }
+
+        $datedPairs = [];
+        $dateCol = $fxConfig->getDateColumn();
+        $isDated = $fxConfig->getRateMode() === FxRateMode::TransactionDate && $dateCol !== null && trim($dateCol) !== '';
+        $dateDot = $isDated ? str_replace('->', '.', (string) $dateCol) : null;
+        $uniqueCurrCols = array_values(array_unique(array_filter($currencyColumns, static fn (string $c): bool => trim($c) !== '')));
+
+        foreach ($rows as $row) {
+            $dateStr = null;
+
+            if ($dateDot !== null) {
+                $rawDate = ScalarNormalizer::enumValue(self::readNestedRowValue($row, $dateDot, str_contains((string) $dateCol, '->')));
+
+                if ($rawDate instanceof DateTimeInterface) {
+                    $dateStr = $rawDate->format('Y-m-d');
+                } elseif (is_string($rawDate) && trim($rawDate) !== '') {
+                    $dateStr = substr(trim($rawDate), 0, 10);
+                }
+            }
+
+            foreach ($uniqueCurrCols as $currCol) {
+                $dot = str_replace('->', '.', $currCol);
+                $rawCurr = ScalarNormalizer::toNullableString(ScalarNormalizer::enumValue(self::readNestedRowValue($row, $dot, str_contains($currCol, '->'))));
+                $norm = $rawCurr !== null ? FxRateKey::normalizeCurrency($rawCurr) : '';
+
+                if ($norm === '') {
+                    continue;
+                }
+
+                if ($isDated) {
+                    $datedPairs["{$norm}|".($dateStr ?? '')] = ['currency' => $norm, 'date' => $dateStr];
+                } else {
+                    $currencies[$norm] = $norm;
+                }
+            }
+        }
+
+        return FxExecutionContext::resolveBatch(
+            provider: $provider,
+            config: $fxConfig,
+            activeCurrency: $reportingCurrency,
+            currencies: array_values($currencies),
+            datedPairs: array_values($datedPairs),
+        );
+    }
+
+    /**
+     * @param  DataSource<mixed>|null  $customDataSource
+     * @param  callable(): Builder<Model>  $getAggregateQuery
+     * @param  Collection<int, mixed>|null  $prefillCollection
+     * @param  list<ChartSeries>  $authorizedCharts
+     */
+    private function resolveExecutionFxContext(
+        TableQueryContext $context,
+        ?DataSource $customDataSource,
+        callable $getAggregateQuery,
+        ?Collection $prefillCollection,
+        array $authorizedCharts,
+        ?PivotView $activePivotView,
+    ): ?FxExecutionContext {
+        $fxConfig = $context->config->getFxConfig();
+
+        if ($fxConfig === null || ! $fxConfig->isAuthorized($context->request)) {
+            return null;
+        }
+
+        if ($context->endpoint === 'embed' && ! $fxConfig->allowsInEmbeds()) {
+            return null;
+        }
+
+        $activeCurrency = $context->state->currency ?? $fxConfig->getReportingCurrency();
+
+        if ($activeCurrency === null || $activeCurrency === '' || strtolower($activeCurrency) === 'native') {
+            return FxExecutionContext::inactive($fxConfig->getRateMode(), $fxConfig->getFallbackBehavior());
+        }
+
+        if (
+            $customDataSource !== null
+            && ! $customDataSource instanceof QueryBuilderDataSource
+            && ! $customDataSource instanceof CollectionDataSource
+            && $prefillCollection === null
+        ) {
+            return FxExecutionContext::inactive($fxConfig->getRateMode(), $fxConfig->getFallbackBehavior());
+        }
+
+        $currencyColumns = [];
+        $fixedCurrencies = [];
+        $moneyTargets = [];
+
+        if ($fxConfig->getFxColumn() !== null) {
+            $currencyColumns[] = $fxConfig->getFxColumn();
+        }
+
+        foreach ($context->visibleColumns as $col) {
+            $comp = $col->getComponent();
+
+            if (! $comp instanceof MoneyCell) {
+                continue;
+            }
+
+            $amt = $col->hasJsonPath() ? (string) $col->getJsonPath() : $col->getAttribute();
+            $currCol = $comp->getCurrencyColumn() ?? $fxConfig->getFxColumn();
+
+            if ($currCol !== null) {
+                $currencyColumns[] = $currCol;
+                $moneyTargets[] = ['amount' => $amt, 'currency' => $currCol, 'column' => $col];
+            } else {
+                $fixedCurrencies[] = $comp->getCurrency();
+            }
+        }
+
+        if ($activePivotView !== null) {
+            $builder = TableBuilder::resolve($context->table, $context->config, $context->request);
+            $stripSensitive = $context->endpoint === 'embed' && $context->config->shouldEmbedStripSensitiveColumns();
+
+            foreach ($activePivotView->resolveAuthorizedMeasures($context->request, $builder, $stripSensitive) as $measure) {
+                if ($measure->getFormat() !== 'money') {
+                    continue;
+                }
+
+                $currCol = $measure->getCurrencyColumn() ?? $fxConfig->getFxColumn();
+
+                if ($currCol !== null) {
+                    $currencyColumns[] = $currCol;
+                    $moneyTargets[] = ['amount' => $measure->getJsonPath() ?? $measure->getColumn(), 'currency' => $currCol];
+                } elseif ($measure->getCurrency() !== null) {
+                    $fixedCurrencies[] = $measure->getCurrency();
+                }
+            }
+        }
+
+        foreach ($authorizedCharts as $chart) {
+            $aggCol = $chart->getAggregateColumn();
+
+            if ($aggCol === null) {
+                continue;
+            }
+
+            foreach ($context->visibleColumns as $col) {
+                if ($col->getKey() !== $aggCol && $col->getAttribute() !== $aggCol) {
+                    continue;
+                }
+
+                $comp = $col->getComponent();
+
+                if ($comp instanceof MoneyCell && $comp->getCurrencyColumn() !== null) {
+                    $currencyColumns[] = $comp->getCurrencyColumn();
+                } elseif ($comp instanceof MoneyCell) {
+                    $fixedCurrencies[] = $comp->getCurrency();
+                }
+            }
+        }
+
+        $currencyColumns = array_values(array_unique($currencyColumns));
+        $fixedCurrencies = array_values(array_unique($fixedCurrencies));
+
+        $container = Container::getInstance();
+        $fxManager = $container->bound(FxManager::class) ? $container->make(FxManager::class) : new FxManager;
+        $provider = $fxManager->resolveForTable($context->config, $context->request);
+
+        if ($prefillCollection !== null) {
+            return $this->resolveFxContextFromCollection($prefillCollection, $fxConfig, $provider, $activeCurrency, $currencyColumns, $fixedCurrencies, $context);
+        }
+
+        if ($customDataSource instanceof CollectionDataSource) {
+            $rows = $customDataSource->resolveScopedCollectionExcludingFilter($context);
+
+            return $this->resolveFxContextFromCollection($rows, $fxConfig, $provider, $activeCurrency, $currencyColumns, $fixedCurrencies, $context);
+        }
+
+        if ($customDataSource instanceof QueryBuilderDataSource) {
+            $query = $customDataSource->buildScopedQueryForComparison($context);
+
+            return $this->resolveFxContextFromBuilder($query, $fxConfig, $provider, $activeCurrency, $currencyColumns, $fixedCurrencies, $moneyTargets);
+        }
+
+        return $this->resolveFxContextFromBuilder(clone $getAggregateQuery(), $fxConfig, $provider, $activeCurrency, $currencyColumns, $fixedCurrencies, $moneyTargets);
+    }
+
+    /**
+     * @return Collection<int, mixed>
+     */
+    private function extractPrefillCollection(TablePrefill $prefill): Collection
+    {
+        $rows = $prefill->rows;
+
+        if ($rows instanceof Collection) {
+            return $rows->values();
+        }
+
+        if ($rows instanceof LengthAwarePaginator || $rows instanceof Paginator || $rows instanceof CursorPaginator) {
+            return new Collection(array_values($rows->items()));
+        }
+
+        if (is_array($rows)) {
+            return new Collection(array_values($rows));
+        }
+
+        if (is_iterable($rows)) {
+            $collected = [];
+
+            foreach ($rows as $item) {
+                $collected[] = $item;
+            }
+
+            return new Collection($collected);
+        }
+
+        return new Collection;
+    }
+
+    private static function readNestedRowValue(mixed $row, string $dotPath, bool $decodeJson): mixed
+    {
+        $parts = explode('.', $dotPath);
+        $current = $row;
+
+        foreach ($parts as $idx => $part) {
+            if ($decodeJson && $idx > 0 && is_string($current)) {
+                $decoded = json_decode($current, true);
+                $current = json_last_error() === JSON_ERROR_NONE ? $decoded : null;
+            }
+
+            if (is_array($current) || is_object($current)) {
+                $current = data_get($current, $part);
+            } else {
+                return null;
+            }
+        }
+
+        return $current;
+    }
+
+    /**
+     * @param  list<RowGroup>  $groups
+     * @param  list<Column<mixed>>  $summaryColumns
+     * @param  Builder<Model>|null  $scopedQuery
+     * @return array{groups: list<array<string, mixed>>, truncated: bool}
+     */
+    private function computeGroupsMulti(
+        TableQueryContext $context,
+        array $groups,
+        array $summaryColumns,
+        ?DataSource $customDataSource,
+        ?Builder $scopedQuery = null,
+        ?FxExecutionContext $fxContext = null,
+    ): array {
+        if ($groups === []) {
+            return ['groups' => [], 'truncated' => false];
+        }
+
+        if ($customDataSource !== null) {
+            if (! $customDataSource->capabilities()->grouping) {
+                return ['groups' => [], 'truncated' => false];
+            }
+
+            if ($customDataSource instanceof QueryBuilderDataSource || $customDataSource instanceof CollectionDataSource) {
+                return $customDataSource->groupCountsMulti($context, $groups, $summaryColumns, $fxContext);
+            }
+
+            /** @var list<array<string, mixed>> $dsGroups */
+            $dsGroups = $customDataSource->groupCounts($context, $groups[0], $summaryColumns);
+
+            return ['groups' => $dsGroups, 'truncated' => false];
+        }
+
+        return (new GroupSummaryResolver)->resolveMulti($this, $context, $groups, $summaryColumns, $scopedQuery, $fxContext);
+    }
+
+    /**
      * @param  list<Column<mixed>>  $summaryColumns
      * @param  Builder<Model>|null  $scopedQuery
      * @return list<array<string, mixed>>
@@ -2125,19 +2865,9 @@ final class TableQueryEngine
         array $summaryColumns,
         ?DataSource $customDataSource,
         ?Builder $scopedQuery = null,
+        ?FxExecutionContext $fxContext = null,
     ): array {
-        if ($customDataSource !== null) {
-            if (! $customDataSource->capabilities()->grouping) {
-                return [];
-            }
-
-            /** @var list<array<string, mixed>> $dsGroups */
-            $dsGroups = $customDataSource->groupCounts($context, $group, $summaryColumns);
-
-            return $dsGroups;
-        }
-
-        return (new GroupSummaryResolver)->resolve($this, $context, $group, $summaryColumns, $scopedQuery);
+        return $this->computeGroupsMulti($context, [$group], $summaryColumns, $customDataSource, $scopedQuery, $fxContext)['groups'];
     }
 
     /**
@@ -2150,16 +2880,21 @@ final class TableQueryEngine
         array $charts,
         ?DataSource $customDataSource,
         ?Builder $scopedQuery = null,
+        ?FxExecutionContext $fxContext = null,
     ): array {
         if ($customDataSource !== null) {
             if (! $customDataSource->capabilities()->charts) {
                 return [];
             }
 
+            if ($customDataSource instanceof QueryBuilderDataSource || $customDataSource instanceof CollectionDataSource) {
+                return $customDataSource->chartSeries($context, $charts, $fxContext);
+            }
+
             return $customDataSource->chartSeries($context, $charts);
         }
 
-        return (new ChartDataResolver)->resolve($this, $context, $charts, $scopedQuery);
+        return (new ChartDataResolver)->resolve($this, $context, $charts, $scopedQuery, $fxContext);
     }
 
     /**
@@ -2358,7 +3093,7 @@ final class TableQueryEngine
      * @param  Collection<int, mixed>  $pageModels
      * @param  DataSource<mixed>|null  $customDataSource
      * @param  Builder<Model>|null  $scopedQuery
-     * @return array<string, list<array{key: string, label: string, value: mixed, scope: string}>>
+     * @return array<string, list<array<string, mixed>>>
      */
     public function computeColumnSummaries(
         TableQueryContext $context,
@@ -2367,6 +3102,7 @@ final class TableQueryEngine
         ?DataSource $customDataSource = null,
         bool $skipFiltered = false,
         ?Builder $scopedQuery = null,
+        ?FxExecutionContext $fxContext = null,
     ): array {
         if ($summaryColumns === []) {
             return [];
@@ -2391,20 +3127,23 @@ final class TableQueryEngine
         if ($needsFiltered) {
             if ($customDataSource !== null) {
                 if ($customDataSource->capabilities()->summaries) {
+                    $usesKeyLookup = $customDataSource instanceof QueryBuilderDataSource || $customDataSource instanceof CollectionDataSource;
                     $specs = [];
 
                     foreach ($summaryColumns as $col) {
                         foreach ($col->getSummarizers() as $idx => $sum) {
                             if (in_array($sum->getScope(), [SummaryScope::Filtered, SummaryScope::Both], true)) {
                                 $specs["{$col->getKey()}:{$idx}"] = [
-                                    'column' => $col->getAttribute(),
+                                    'column' => $usesKeyLookup ? $col->getKey() : $col->getAttribute(),
                                     'aggregate' => $sum->aggregateName(),
                                 ];
                             }
                         }
                     }
 
-                    $dsValues = $customDataSource->summarize($context, $specs);
+                    $dsValues = $usesKeyLookup
+                        ? $customDataSource->summarize($context, $specs, $fxContext)
+                        : $customDataSource->summarize($context, $specs);
 
                     foreach ($summaryColumns as $col) {
                         foreach ($col->getSummarizers() as $idx => $sum) {
@@ -2418,7 +3157,7 @@ final class TableQueryEngine
                 $filteredQuery = $scopedQuery !== null
                     ? clone $scopedQuery
                     : $this->buildScopedQuery($context, forListing: false, applyTab: true);
-                $filteredResults = SqlSummaryCompiler::executeBatchedColumnSummaries($filteredQuery, $summaryColumns);
+                $filteredResults = SqlSummaryCompiler::executeBatchedColumnSummaries($filteredQuery, $summaryColumns, $fxContext);
             }
         }
 
@@ -2430,27 +3169,55 @@ final class TableQueryEngine
             }
 
             $colKey = $column->getKey();
+            $isFxMoney = $fxContext !== null
+                && $fxContext->active
+                && SqlSummaryCompiler::resolveMoneyColumnMeta($column, $fxContext) !== null;
             $entries = [];
 
             foreach ($column->getSummarizers() as $idx => $summarizer) {
                 $scope = $summarizer->getScope();
+                $applyFxMeta = $isFxMoney && ! ($summarizer instanceof Count) && ! ($summarizer instanceof CustomSummary);
 
                 if (! $skipFiltered && ($scope === SummaryScope::Filtered || $scope === SummaryScope::Both)) {
-                    $entries[] = [
+                    $val = $filteredResults[$colKey][$idx] ?? ($summarizer instanceof Count ? 0 : null);
+                    $entry = [
                         'key' => $summarizer->getKey(),
                         'label' => $summarizer->getLabel(),
-                        'value' => $filteredResults[$colKey][$idx] ?? ($summarizer instanceof Count ? 0 : null),
+                        'value' => $val,
                         'scope' => SummaryScope::Filtered->value,
                     ];
+
+                    if ($applyFxMeta) {
+                        if (is_array($val)) {
+                            $entry['fx_normalized'] = false;
+                        } else {
+                            $entry['currency'] = $fxContext->reportingCurrency;
+                            $entry['fx_normalized'] = true;
+                        }
+                    }
+
+                    $entries[] = $entry;
                 }
 
                 if ($scope === SummaryScope::Page || $scope === SummaryScope::Both) {
-                    $entries[] = [
+                    $pageVal = $this->computeInMemorySummary($column, $summarizer, $pageModels, $applyFxMeta ? $fxContext : null);
+                    $pageEntry = [
                         'key' => $summarizer->getKey(),
                         'label' => $summarizer->getLabel(),
-                        'value' => $this->computeInMemorySummary($column, $summarizer, $pageModels),
+                        'value' => $pageVal,
                         'scope' => SummaryScope::Page->value,
                     ];
+
+                    if ($applyFxMeta) {
+                        if (is_array($pageVal)) {
+                            $pageEntry['fx_normalized'] = false;
+                        } else {
+                            $pageEntry['currency'] = $fxContext->reportingCurrency;
+                            $pageEntry['fx_normalized'] = true;
+                        }
+                    }
+
+                    $entries[] = $pageEntry;
                 }
             }
 
@@ -2466,14 +3233,90 @@ final class TableQueryEngine
      * @param  Column<mixed>  $column
      * @param  Collection<int, mixed>  $pageModels
      */
-    private function computeInMemorySummary(Column $column, Summarizer $summarizer, Collection $pageModels): mixed
-    {
+    private function computeInMemorySummary(
+        Column $column,
+        Summarizer $summarizer,
+        Collection $pageModels,
+        ?FxExecutionContext $fxContext = null,
+    ): mixed {
         if ($summarizer instanceof CustomSummary) {
             return ($summarizer->getResolver())($pageModels, $column->getKey());
         }
 
         if ($summarizer instanceof Count) {
             return $pageModels->count();
+        }
+
+        if ($fxContext !== null && $fxContext->active) {
+            $fxMeta = SqlSummaryCompiler::resolveMoneyColumnMeta($column, $fxContext);
+
+            if ($fxMeta !== null) {
+                $reporting = (string) $fxContext->reportingCurrency;
+                $currCol = $fxMeta['currency_column'];
+                $currDot = $currCol !== null ? str_replace('->', '.', $currCol) : null;
+                $dateDot = ($fxContext->dateColumn !== null && trim($fxContext->dateColumn) !== '') ? str_replace('->', '.', $fxContext->dateColumn) : null;
+                $converted = [];
+                $nativeBuckets = [];
+
+                foreach ($pageModels as $row) {
+                    $rawVal = $column->extractValue($row);
+
+                    if ($rawVal === null || ! is_numeric($rawVal)) {
+                        continue;
+                    }
+
+                    $rawCurr = $currDot !== null
+                        ? ScalarNormalizer::toNullableString(ScalarNormalizer::enumValue(self::readNestedRowValue($row, $currDot, str_contains((string) $currCol, '->'))))
+                        : $fxMeta['fixed_currency'];
+                    $normCurr = $rawCurr !== null ? FxRateKey::normalizeCurrency($rawCurr) : '';
+                    $dateStr = null;
+
+                    if ($dateDot !== null) {
+                        $rawDate = ScalarNormalizer::enumValue(self::readNestedRowValue($row, $dateDot, str_contains((string) $fxContext->dateColumn, '->')));
+                        $dateStr = $rawDate instanceof DateTimeInterface
+                            ? $rawDate->format('Y-m-d')
+                            : (is_string($rawDate) && trim($rawDate) !== '' ? substr(trim($rawDate), 0, 10) : null);
+                    }
+
+                    $quote = $normCurr !== '' ? $fxContext->quoteForDate($normCurr, $dateStr) : null;
+
+                    if ($quote === null) {
+                        if ($fxContext->fallbackBehavior === FxFallbackBehavior::KeepNative) {
+                            $nativeBuckets[$normCurr !== '' ? $normCurr : 'UNKNOWN'][] = (float) $rawVal;
+                        }
+
+                        continue;
+                    }
+
+                    $dec = $fxContext->converter->convertDecimal((string) $rawVal, $normCurr, $reporting, $quote->rate, $fxMeta['in_cents'], $fxMeta['decimals']);
+
+                    if ($dec !== null) {
+                        $val = (float) $dec;
+                        $converted[] = $val;
+                        $nativeBuckets[$reporting][] = $val;
+                    }
+                }
+
+                if ($fxContext->fallbackBehavior === FxFallbackBehavior::KeepNative && $fxContext->hasMissingRates()) {
+                    $out = [];
+
+                    foreach ($nativeBuckets as $curr => $vals) {
+                        $agg = $this->aggregateNumericList($summarizer, $vals);
+
+                        if ($agg !== null) {
+                            $out[$curr] = SqlSummaryCompiler::normalizeFxAggregate($agg, $fxMeta['in_cents'], $fxMeta['decimals'], SqlSummaryCompiler::resolveSqlFunction($summarizer) ?? 'SUM', $curr);
+                        }
+                    }
+
+                    ksort($out);
+
+                    return $out;
+                }
+
+                $rawAgg = $this->aggregateNumericList($summarizer, $converted);
+
+                return SqlSummaryCompiler::normalizeFxAggregate($rawAgg, $fxMeta['in_cents'], $fxMeta['decimals'], SqlSummaryCompiler::resolveSqlFunction($summarizer) ?? 'SUM', $reporting);
+            }
         }
 
         if ($summarizer->isGroupByCurrency()) {
@@ -2702,13 +3545,20 @@ final class TableQueryEngine
         Request $request,
         string $endpoint,
     ): array {
+        $portalContext = PartnerPortalContext::fromRequest($request);
         $stripSensitiveForEmbed = $endpoint === 'embed' && $config->shouldEmbedStripSensitiveColumns();
+        $restrictSensitive = $stripSensitiveForEmbed || $portalContext !== null;
+        $sensitiveTargets = $restrictSensitive
+            ? self::resolveSensitiveColumnTargets($builder, true)
+            : ['keys' => [], 'attributes' => []];
+        $sensitiveAttributes = $sensitiveTargets['attributes'];
         $hidden = [];
 
         foreach ($builder->columns() as $column) {
-            $isSensitiveMasked = $stripSensitiveForEmbed && $column->isSensitive();
+            $isSensitiveBlocked = $restrictSensitive && ($column->isSensitive() || isset($sensitiveTargets['keys'][$column->getKey()]));
+            $isPortalDisallowed = $portalContext !== null && ! $portalContext->allowsColumn($column->getKey());
 
-            if ($isSensitiveMasked) {
+            if ($isSensitiveBlocked || $isPortalDisallowed) {
                 $hidden[] = $column->getKey();
                 $hidden[] = $column->getAttribute();
 
@@ -2721,6 +3571,26 @@ final class TableQueryEngine
 
             if (! $column->isVisible($request)) {
                 $hidden[] = $column->getKey();
+            }
+        }
+
+        if ($portalContext !== null) {
+            foreach ($builder->extraSearchColumns() as $extraCol) {
+                if (
+                    ! $portalContext->allowsColumn($extraCol)
+                    || self::matchesSensitiveTarget($extraCol, $sensitiveAttributes)
+                ) {
+                    $hidden[] = $extraCol;
+                }
+            }
+
+            foreach ($builder->table()->search()?->getColumns() ?? [] as $configuredCol) {
+                if (
+                    ! $portalContext->allowsColumn($configuredCol)
+                    || self::matchesSensitiveTarget($configuredCol, $sensitiveAttributes)
+                ) {
+                    $hidden[] = $configuredCol;
+                }
             }
         }
 

@@ -1,4 +1,4 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { type DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import DataTable from '../../resources/js/components/DataTable.vue'
 import {
@@ -11,6 +11,22 @@ vi.mock('virtual:tabula-env', () => ({
     hasTanStackQuery: false,
     createTanStackQueryTransport: undefined,
 }))
+
+function findFieldByLabel(
+    wrapper: Pick<VueWrapper, 'find'>,
+    containerSelector: string,
+    labelText: string,
+): DOMWrapper<Element> {
+    const container = wrapper.find(containerSelector)
+    expect(container.exists()).toBe(true)
+    const label = container.findAll('label').find((el) => el.text().trim() === labelText)
+    expect(label).toBeDefined()
+    const forId = label!.attributes('for')
+    expect(forId).toBeTruthy()
+    const control = container.find(`[id="${forId}"]`)
+    expect(control.exists()).toBe(true)
+    return control
+}
 
 describe('TableScheduleModal & DataTable lazy schedule triggers', () => {
     beforeEach(() => {
@@ -212,7 +228,9 @@ describe('TableScheduleModal & DataTable lazy schedule triggers', () => {
         await flushPromises()
         expect(wrapper.find('[data-tabula-schedule-form]').exists()).toBe(true)
 
-        await wrapper.find('#tabula-schedule-name-invoices').setValue('Monday Finance Digest')
+        await findFieldByLabel(wrapper, '[data-tabula-schedule-form]', 'Schedule name').setValue(
+            'Monday Finance Digest',
+        )
         await wrapper.find('[data-tabula-schedule-format="xlsx"]').setValue(true)
         await wrapper.find('[data-tabula-schedule-preset]').setValue('weekly')
         await flushPromises()
@@ -273,7 +291,9 @@ describe('TableScheduleModal & DataTable lazy schedule triggers', () => {
         await wrapper.find('[data-tabula-schedule-channel]').setValue('slack')
         await flushPromises()
         await wrapper.find('[data-tabula-target-option="#finance"]').setValue(true)
-        await wrapper.find('#tabula-schedule-name-invoices').setValue('Monday Slack Digest')
+        await findFieldByLabel(wrapper, '[data-tabula-schedule-form]', 'Schedule name').setValue(
+            'Monday Slack Digest',
+        )
         await wrapper.find('[data-tabula-schedule-form]').trigger('submit')
         await flushPromises()
 
@@ -296,6 +316,11 @@ describe('TableScheduleModal & DataTable lazy schedule triggers', () => {
         ).toBe(true)
 
         await wrapper.find(`[data-tabula-schedule-delete="${newId}"]`).trigger('click')
+        await flushPromises()
+        expect(wrapper.find(`[data-tabula-schedule-item="${newId}"]`).exists()).toBe(true)
+        const confirmDeleteBtn = wrapper.find(`[data-tabula-schedule-confirm-delete="${newId}"]`)
+        expect(confirmDeleteBtn.exists()).toBe(true)
+        await confirmDeleteBtn.trigger('click')
         await flushPromises()
         expect(wrapper.find(`[data-tabula-schedule-item="${newId}"]`).exists()).toBe(false)
 
@@ -326,9 +351,12 @@ describe('TableScheduleModal & DataTable lazy schedule triggers', () => {
         await wrapper.find('[data-tabula-view-schedule="view_overdue"]').trigger('click')
         await vi.dynamicImportSettled()
         await flushPromises()
-        expect(wrapper.find<HTMLSelectElement>('#tabula-schedule-view-invoices').element.value).toBe(
-            'view_overdue',
+        const viewSelect = findFieldByLabel(
+            wrapper,
+            '[data-tabula-schedule-form]',
+            'Filters & view',
         )
+        expect((viewSelect.element as HTMLSelectElement).value).toBe('view_overdue')
 
         // Verify RTL direction inherited on root table container and self-only/non-custom-time mode
         expect(wrapper.find('section[data-tabula-table="invoices"]').attributes('dir')).toBe('rtl')
@@ -411,7 +439,9 @@ describe('TableScheduleModal & DataTable lazy schedule triggers', () => {
         // Edit again and save: custom filter state must not be overwritten with table's empty search
         await wrapper.find('[data-tabula-schedule-edit="sched_custom_1"]').trigger('click')
         await flushPromises()
-        await wrapper.find('#tabula-schedule-name-invoices').setValue('Custom Overdue Renamed')
+        await findFieldByLabel(wrapper, '[data-tabula-schedule-form]', 'Schedule name').setValue(
+            'Custom Overdue Renamed',
+        )
         await wrapper.find('[data-tabula-schedule-form]').trigger('submit')
         await flushPromises()
 
@@ -475,7 +505,9 @@ describe('TableScheduleModal & DataTable lazy schedule triggers', () => {
             }),
         )
 
-        await wrapper.find('#tabula-schedule-name-reports').setValue('Duplicate')
+        await findFieldByLabel(wrapper, '[data-tabula-schedule-form]', 'Schedule name').setValue(
+            'Duplicate',
+        )
         await wrapper.find('[data-tabula-schedule-form]').trigger('submit')
         await flushPromises()
 

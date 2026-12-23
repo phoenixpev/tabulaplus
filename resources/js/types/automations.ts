@@ -268,3 +268,22 @@ export interface AlertMutationResponse {
     ok: true
     alert: TableAlertRecordSchema
 }
+
+export interface RowTriggerTestInput {
+    trigger_key: string
+    row_key: string
+}
+
+export interface RowTriggerTestActionPreview {
+    type: 'assign_column' | 'run_action' | 'escalate_approval' | 'deliver' | (string & {})
+    summary: string
+}
+
+export interface RowTriggerTestResult {
+    ok: true
+    trigger_key: string
+    row_key: string
+    matched: boolean
+    blocked_reason: string | null
+    would_execute: RowTriggerTestActionPreview[]
+}

@@ -20,12 +20,11 @@ use Illuminate\Support\Facades\Storage;
 use RuntimeException;
 use SplQueue;
 use Tabula\AbstractTable;
-use Tabula\Automations\Channels\MailDeliveryChannel;
-use Tabula\Automations\Channels\NotificationDeliveryChannel;
 use Tabula\Automations\DeliveryChannelManager;
 use Tabula\Automations\OwnerAuthorizationGuard;
 use Tabula\Automations\ScheduledExportDeliveryPayload;
 use Tabula\Columns\Column;
+use Tabula\Contracts\PolicyAwareDeliveryChannel;
 use Tabula\Enums\AutomationStatus;
 use Tabula\Enums\XlsxMultiSelectMode;
 use Tabula\Events\ScheduledExportAutoPaused;
@@ -109,6 +108,8 @@ final class GenerateTableExportJob implements ShouldQueue
         public readonly ?string $deliveryChannel = null,
         public readonly ?string $xlsxLayout = null,
         public readonly array $formattingRules = [],
+        public readonly ?string $pdfPaper = null,
+        public readonly ?string $pdfOrientation = null,
     ) {}
 
     public function handle(
@@ -392,6 +393,8 @@ final class GenerateTableExportJob implements ShouldQueue
                 formattingContext: $formattingContext,
                 formattingRowBuffer: $formattingRowBuffer,
                 builder: $builder,
+                pdfPaper: $this->pdfPaper,
+                pdfOrientation: $this->pdfOrientation,
             );
 
             $headers = $prepared['headers'];
@@ -616,8 +619,8 @@ final class GenerateTableExportJob implements ShouldQueue
 
         $driver->deliverScheduledExport($payload);
 
-        $recipientCount = ($driver instanceof MailDeliveryChannel || $driver instanceof NotificationDeliveryChannel)
-            ? count($policy->resolveDeliveryTargets($scheduleRecord->recipients, $owner, $request))
+        $recipientCount = $driver instanceof PolicyAwareDeliveryChannel
+            ? $driver->countResolvedTargets($scheduleRecord->recipients, $owner, $request, $policy)
             : max(1, count($scheduleRecord->recipients));
 
         $ranAt = CarbonImmutable::now('UTC');

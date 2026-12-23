@@ -73,18 +73,28 @@ import {
     toTanStackPinning,
 } from '../utils/columnPreferences'
 import { copyTextToClipboard, formatRowsForClipboard } from '../utils/clipboard'
+import {
+    buildClearChartCrossFilterPatch,
+    isChartCrossFilterActive as checkChartCrossFilterActive,
+    resolveActiveChartBucketKeys,
+    resolveChartPointFilterPatch,
+} from '../utils/chartCrossFilter'
 import { escapeSelectorAttr, isTypingTarget, readDocumentHidden } from '../utils/dom'
 import { formatFilterChipValue } from '../utils/filterChips'
 import { stripTransientFormattingRule } from '../utils/formattingRules'
 import { resolveModePerPageConfig } from '../utils/gridPagination'
 import { getColumnPinZone } from '../utils/gridPinning'
+import { isPlainRecord } from '../utils/guards'
 import { isAbortError } from '../utils/http'
 import { parseNumericPx } from '../utils/layout'
 import {
     cleanFilterMap,
     cloneQueryState,
     isEmptyFilterValue,
+    normalizeCurrencyParam,
+    normalizeGroupByLevels,
     resetFingerprint,
+    sanitizeViewOptions,
     toNonPaginatedQueryState,
 } from '../utils/queryState'
 import { sanitizeSafeUrl } from '../utils/url'
@@ -106,6 +116,7 @@ import type {
     RowPinningUndoSnapshot,
     ComposedAiChartEntry,
     CreateShareableSnapshotOptions,
+    PivotDrillThroughPayload,
     RowDrillDownExecution,
     RowDrillDownExecutionResult,
     RowDrillDownFocusTarget,
@@ -143,8 +154,13 @@ import type {
     FilterValue,
     SortClause,
     TableQueryState,
+    ViewOptionValue,
 } from '../types/state'
-import type { TransportConnection, WriteRequestOptions } from '../types/transport'
+import type {
+    KeydownDelegateOptions,
+    TransportConnection,
+    WriteRequestOptions,
+} from '../types/transport'
 import type {
     AiChartPreviewPayload,
     AiChartProposalSpec,
@@ -158,12 +174,15 @@ import type {
     FilterOptionsResponse,
     FrozenSnapshotViewPayload,
     PaginationMeta,
+    PivotPayload,
     RowDetailPayload,
     SavedViewSchema,
     SavedViewStateSchema,
     SaveViewResponse,
     SetOperationPayload,
+    TableChartPoint,
     TableChartSeries,
+    TableFxMeta,
     TableGroupItem,
     TableInitialPayload,
     TableRefreshPayload,
@@ -188,6 +207,7 @@ import { useTableActions } from './useTableActions'
 import { useTableComments } from './useTableComments'
 import { useTableAttachments } from './useTableAttachments'
 import { useTableExport } from './useTableExport'
+import { useTableHygiene } from './useTableHygiene'
 import { useTableImport } from './useTableImport'
 import { isViewModeDatePaginated, useTableAi } from './useTableAi'
 import { tableLinkBus } from './useTableLinkBus'
@@ -196,6 +216,32 @@ import { parseUrlQueryState, useUrlStateCoordinator } from './useUrlStateCoordin
 const warnedMissingCellKeys = new Set<string>()
 const warnedMissingViewKeys = new Set<string>()
 const EMPTY_EVALUATED_FORMATTING: ReadonlyMap<string, EvaluatedRowFormatting> = new Map()
+const PIVOT_DRILL_THROUGH_KEYS = new Set([
+    'filters',
+    'queryParams',
+    'rowKeys',
+    'colKeys',
+    'measureKey',
+])
+
+interface RegisteredKeydownDelegate {
+    handler: (event: KeyboardEvent) => boolean | void
+    priority: number
+    allowWithoutKeyboardNav: boolean
+    seq: number
+}
+
+function isPivotDrillThroughPayload(
+    input: PivotDrillThroughPayload | Record<string, FilterValue | undefined>,
+): input is PivotDrillThroughPayload {
+    if (!isPlainRecord(input) || !Object.hasOwn(input, 'filters')) {
+        return false
+    }
+    if (!isPlainRecord(input['filters'])) {
+        return false
+    }
+    return Object.keys(input).every((key) => PIVOT_DRILL_THROUGH_KEYS.has(key))
+}
 
 export const serverTableFeatures: ServerTableFeatures = tableFeatures({
     rowPaginationFeature,
@@ -335,6 +381,7 @@ function buildArchiveSchemaOverlay<TCells extends Record<string, unknown>>(
         virtualization: null,
         view_modes: base.view_modes.filter((mode) => mode.key === 'table'),
         group_by_options: [],
+        max_group_levels: 1,
         column_groups: [],
         column_sets: [],
         charts_enabled: false,
@@ -354,6 +401,8 @@ function buildArchiveSchemaOverlay<TCells extends Record<string, unknown>>(
         alerts: null,
         conditional_formatting: null,
         formulas: null,
+        fx: null,
+        hygiene: null,
         ai: null,
         printable_config: null,
         command_palette: false,
@@ -421,6 +470,17 @@ function buildArchiveSchemaOverlay<TCells extends Record<string, unknown>>(
             ai_chart_composer: false,
             ai_copyable_brief: false,
             ai_prompt_library: false,
+            multi_level_grouping: false,
+            pivot_view: false,
+            chart_cross_filter: false,
+            fx_normalization: false,
+            range_selection: false,
+            fill_handle: false,
+            multi_cell_paste: false,
+            find_replace: false,
+            find_replace_edit: false,
+            data_hygiene: false,
+            duplicate_detection: false,
             frozen_snapshots: true,
         },
     }
@@ -504,6 +564,9 @@ export function useServerTable<
     let resetAiFormattingState: (() => void) | null = null
     let closeChangeHistoryDrawer: (() => void) | null = null
     let clearAttachmentCache: (() => void) | null = null
+    let closeHygieneDrawer: (() => void) | null = null
+    let refreshHygieneIfOpen: (() => void) | null = null
+    let isHygieneDrawerOpenRef: Readonly<Ref<boolean>> | null = null
 
     function cloneFormattingRule(rule: ConditionalFormattingRule): ConditionalFormattingRule {
         return JSON.parse(JSON.stringify(rule)) as ConditionalFormattingRule
@@ -586,6 +649,7 @@ export function useServerTable<
             date_start: queryState.value.date_start ?? null,
             date_end: queryState.value.date_end ?? null,
             date_period: queryState.value.date_period ?? null,
+            currency: normalizeCurrencyParam(queryState.value.currency) ?? null,
         }),
     )
     const isCommandPaletteOpen = shallowRef(false)
@@ -872,12 +936,21 @@ export function useServerTable<
         () => options.precognition ?? liveSchema.value.capabilities.precognition,
     )
     const activeInclude = computed<readonly IncludeSection[] | undefined>(() => {
-        if (!liveSchema.value.charts_enabled) {
+        const isPivotMode = !isFrozenArchiveMode.value && liveViewMode.value === 'pivot'
+        if (!liveSchema.value.charts_enabled && !isPivotMode) {
             return undefined
         }
-        return isChartsExpanded.value
-            ? ['counts', 'summaries', 'groups', 'charts']
-            : ['counts', 'summaries', 'groups']
+        const sections: IncludeSection[] = isPivotMode ? ['counts'] : ['counts', 'summaries']
+        if (liveSchema.value.charts_enabled) {
+            sections.push('groups')
+            if (isChartsExpanded.value) {
+                sections.push('charts')
+            }
+        }
+        if (isPivotMode) {
+            sections.push('pivot')
+        }
+        return sections
     })
 
     const resolvedHistoryMode = computed<'push' | 'replace'>(
@@ -1051,6 +1124,7 @@ export function useServerTable<
                     )
                 }
             }
+            refreshHygieneIfOpen?.()
         },
     })
 
@@ -1280,7 +1354,27 @@ export function useServerTable<
     }
 
     const externalRowSources = new Set<ExternalRowSource<TCells>>()
-    let keydownDelegate: ((event: KeyboardEvent) => boolean | void) | null = null
+    const keydownDelegates: RegisteredKeydownDelegate[] = []
+    let keydownDelegateSeq = 0
+
+    function dispatchKeydownDelegates(
+        event: KeyboardEvent,
+        allowWithoutKeyboardNav: boolean,
+    ): boolean {
+        if (keydownDelegates.length === 0) {
+            return false
+        }
+        const candidates = keydownDelegates
+            .filter((entry) => entry.allowWithoutKeyboardNav === allowWithoutKeyboardNav)
+            .sort((a, b) => b.priority - a.priority || b.seq - a.seq)
+        for (const entry of candidates) {
+            const handled = entry.handler(event)
+            if (handled === true || event.defaultPrevented) {
+                return true
+            }
+        }
+        return false
+    }
 
     function findExternalRow(rowKey: string): TableRow<TCells> | undefined {
         for (const source of externalRowSources) {
@@ -1520,6 +1614,7 @@ export function useServerTable<
                 composedCharts.value = []
                 chartRefreshEpoch++
                 closeChangeHistoryDrawer?.()
+                closeHygieneDrawer?.()
                 breakGlass.cancelRevealPrompt()
                 breakGlass.remaskAll()
                 attachments.closeAttachmentDrawer()
@@ -1556,6 +1651,15 @@ export function useServerTable<
         }
         if (next.compare_end === undefined) {
             delete next.compare_end
+        }
+        if (next.group_by_levels === undefined) {
+            delete next.group_by_levels
+        }
+        if (next.currency === undefined) {
+            delete next.currency
+        }
+        if (next.view_options === undefined) {
+            delete next.view_options
         }
 
         if (JSON.stringify(next) === JSON.stringify(queryState.value)) {
@@ -1781,6 +1885,9 @@ export function useServerTable<
     )
     const charts = computed<Record<string, TableChartSeries>>(() =>
         isFrozenArchiveMode.value ? {} : rawConnection.charts.value,
+    )
+    const pivot = computed<PivotPayload | null>(() =>
+        isFrozenArchiveMode.value ? null : rawConnection.pivot.value,
     )
     const isFetching = computed<boolean>(() =>
         isFrozenArchiveMode.value ? frozenSnapshots.isLoadingArchive.value : rawConnection.isFetching.value,
@@ -2096,6 +2203,7 @@ export function useServerTable<
         pluginTranslator: pluginContext.t,
         onCompleted: async () => {
             await connection.refresh({ forceWriteConnection: true })
+            refreshHygieneIfOpen?.()
         },
         onError: options.onError,
     })
@@ -2580,8 +2688,11 @@ export function useServerTable<
             return { ok: false, updated_rows: [], count: 0 }
         }
         const response = await batchEditing.commitBatchChanges()
-        if (response.ok === true && batchEditing.aiStagedCount.value === 0) {
-            ai.clearAiBatchEdit()
+        if (response.ok === true) {
+            if (batchEditing.aiStagedCount.value === 0) {
+                ai.clearAiBatchEdit()
+            }
+            refreshHygieneIfOpen?.()
         }
         return response
     }
@@ -3304,7 +3415,9 @@ export function useServerTable<
             filter_presets: [],
             tab: defaultTab,
             group_by: null,
+            group_by_levels: undefined,
             view: null,
+            currency: undefined,
             compare: defaultCompareMode,
             compare_start: undefined,
             compare_end: undefined,
@@ -3751,6 +3864,8 @@ export function useServerTable<
         }
 
         const activeFormattingRules = draftFormattingRules.value ?? formattingRules.value
+        const sanitizedViewOptions = sanitizeViewOptions(queryState.value.view_options)
+        const activeCurrency = normalizeCurrencyParam(queryState.value.currency)
 
         return {
             filters: cleanFilterMap(queryState.value.filters),
@@ -3786,6 +3901,10 @@ export function useServerTable<
             queryState.value.compare === 'custom' &&
             queryState.value.compare_end !== undefined
                 ? { compare_end: queryState.value.compare_end }
+                : {}),
+            ...(sanitizedViewOptions !== undefined ? { view_options: sanitizedViewOptions } : {}),
+            ...(fxConfig.value !== null && activeCurrency !== undefined
+                ? { currency: activeCurrency }
                 : {}),
         }
     }
@@ -3884,6 +4003,15 @@ export function useServerTable<
                 ? vs.compare_end
                 : undefined
 
+        const resolvedGroupByLevels =
+            vs.group_by !== undefined ? normalizeGroupByLevels(vs.group_by) : null
+        const resolvedViewOptions =
+            vs.view_options !== undefined ? sanitizeViewOptions(vs.view_options) : undefined
+        const resolvedCurrency =
+            fxConfig.value !== null && vs.currency !== undefined
+                ? normalizeCurrencyParam(vs.currency)
+                : undefined
+
         commitQueryState({
             view: view.id,
             page: 1,
@@ -3898,8 +4026,21 @@ export function useServerTable<
             ...(vs.filter_presets !== undefined
                 ? { filter_presets: [...vs.filter_presets] }
                 : {}),
-            ...(vs.group_by !== undefined ? { group_by: vs.group_by } : {}),
+            ...(resolvedGroupByLevels !== null
+                ? {
+                      group_by:
+                          resolvedGroupByLevels.length > 0
+                              ? resolvedGroupByLevels.join(',')
+                              : null,
+                      group_by_levels:
+                          resolvedGroupByLevels.length > 1 ? resolvedGroupByLevels : undefined,
+                  }
+                : {}),
             ...(resolvedMode !== undefined ? { mode: resolvedMode } : {}),
+            ...(vs.view_options !== undefined ? { view_options: resolvedViewOptions } : {}),
+            ...(fxConfig.value !== null && vs.currency !== undefined
+                ? { currency: resolvedCurrency }
+                : {}),
             compare: resolvedCompare,
             compare_start: resolvedCompareStart,
             compare_end: resolvedCompareEnd,
@@ -4242,6 +4383,9 @@ export function useServerTable<
                 ? { filter_presets: [...state.filter_presets] }
                 : {}),
             ...(state.group_by !== undefined ? { group_by: state.group_by } : {}),
+            ...(state.group_by_levels !== undefined
+                ? { group_by_levels: [...state.group_by_levels] }
+                : {}),
             ...(state.view !== undefined ? { view: state.view } : {}),
             ...(state.mode !== undefined ? { mode: state.mode } : {}),
             ...(state.now !== undefined ? { now: state.now } : {}),
@@ -4252,6 +4396,10 @@ export function useServerTable<
             ...(state.compare !== undefined ? { compare: state.compare } : {}),
             ...(state.compare_start !== undefined ? { compare_start: state.compare_start } : {}),
             ...(state.compare_end !== undefined ? { compare_end: state.compare_end } : {}),
+            ...(state.currency !== undefined ? { currency: state.currency } : {}),
+            ...(state.view_options !== undefined
+                ? { view_options: sanitizeViewOptions(state.view_options) }
+                : {}),
         }
     }
 
@@ -4846,6 +4994,7 @@ export function useServerTable<
             activeDrawerRowKey.value !== null ||
             changeHistory.activeRowKey.value !== null ||
             attachments.attachmentDrawer.value !== null ||
+            isHygieneDrawerOpenRef?.value === true ||
             activeOverlays.value.size > 0,
     )
 
@@ -4980,6 +5129,30 @@ export function useServerTable<
             return
         }
 
+        const hasOpenModalOrOverlay =
+            tableActions.pendingActionDialog.value !== null ||
+            ai.actionProposal.value !== null ||
+            tableActions.managedModal.value !== null ||
+            tableActions.merge?.isOpen.value === true ||
+            interactions.pendingInteractionConfirm.value !== null ||
+            breakGlass.pendingRequest.value !== null ||
+            activeDrawerRowKey.value !== null ||
+            changeHistory.activeRowKey.value !== null ||
+            attachments.attachmentDrawer.value !== null ||
+            isHygieneDrawerOpenRef?.value === true ||
+            activeOverlays.value.size > 0
+
+        const isFindShortcut =
+            (event.metaKey || event.ctrlKey) &&
+            !event.altKey &&
+            !event.shiftKey &&
+            (event.key.toLowerCase() === 'f' || event.key.toLowerCase() === 'h')
+        if (!hasOpenModalOrOverlay && (isFindShortcut || !isTypingTarget(event.target))) {
+            if (dispatchKeydownDelegates(event, true)) {
+                return
+            }
+        }
+
         if (!liveSchema.value.capabilities.keyboard_navigation) {
             return
         }
@@ -4997,18 +5170,7 @@ export function useServerTable<
             return
         }
 
-        if (
-            tableActions.pendingActionDialog.value !== null ||
-            ai.actionProposal.value !== null ||
-            tableActions.managedModal.value !== null ||
-            tableActions.merge?.isOpen.value === true ||
-            interactions.pendingInteractionConfirm.value !== null ||
-            breakGlass.pendingRequest.value !== null ||
-            activeDrawerRowKey.value !== null ||
-            changeHistory.activeRowKey.value !== null ||
-            attachments.attachmentDrawer.value !== null ||
-            activeOverlays.value.size > 0
-        ) {
+        if (hasOpenModalOrOverlay) {
             return
         }
 
@@ -5025,7 +5187,7 @@ export function useServerTable<
             return
         }
 
-        if (keydownDelegate?.(event) === true) {
+        if (dispatchKeydownDelegates(event, false)) {
             return
         }
 
@@ -5355,6 +5517,24 @@ export function useServerTable<
         commitQueryState(buildModeChangePatch(key))
     }
 
+    function setViewOptions(nextOptions: Record<string, ViewOptionValue> | undefined): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
+        const sanitized = sanitizeViewOptions(nextOptions)
+        if (
+            JSON.stringify(sanitized ?? null) ===
+            JSON.stringify(sanitizeViewOptions(queryState.value.view_options) ?? null)
+        ) {
+            return
+        }
+        commitQueryState({
+            view_options: sanitized,
+            page: 1,
+            cursor: null,
+        })
+    }
+
     const isDatePaginated = computed<boolean>(
         () => !isFrozenArchiveMode.value && isViewModeDatePaginated(liveSchema.value, viewMode.value),
     )
@@ -5577,16 +5757,240 @@ export function useServerTable<
         isFrozenArchiveMode.value ? null : queryState.value.group_by,
     )
 
-    function setGroupBy(key: string | null): void {
+    const groupByLevels = computed<readonly string[]>(() => {
+        if (isFrozenArchiveMode.value) {
+            return []
+        }
+        const raw = queryState.value.group_by
+        if (raw !== null && raw !== '') {
+            return normalizeGroupByLevels(raw)
+        }
+        return normalizeGroupByLevels(queryState.value.group_by_levels)
+    })
+
+    function resolveMaxGroupLevels(): number {
+        const configured = liveSchema.value.max_group_levels
+        if (typeof configured === 'number' && Number.isFinite(configured) && configured >= 1) {
+            return Math.floor(configured)
+        }
+        return liveSchema.value.capabilities.multi_level_grouping === true ? 3 : 1
+    }
+
+    function commitGroupByLevels(levels: readonly string[]): void {
         if (isFrozenArchiveMode.value) {
             return
         }
-        const normalized = key && key.trim() !== '' ? key : null
+        const capped = normalizeGroupByLevels(levels).slice(0, resolveMaxGroupLevels())
         commitQueryState({
-            group_by: normalized,
+            group_by: capped.length > 0 ? capped.join(',') : null,
+            group_by_levels: capped.length > 1 ? capped : undefined,
             page: 1,
             cursor: null,
         })
+    }
+
+    function setGroupBy(key: string | readonly string[] | null): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
+        if (key === null) {
+            commitGroupByLevels([])
+            return
+        }
+        commitGroupByLevels(normalizeGroupByLevels(key))
+    }
+
+    function addGroupByLevel(key: string): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
+        const trimmed = key.trim()
+        if (trimmed === '') {
+            return
+        }
+        const current = groupByLevels.value
+        if (current.includes(trimmed) || current.length >= resolveMaxGroupLevels()) {
+            return
+        }
+        const optionsList = liveSchema.value.group_by_options
+        if (optionsList.length > 0 && !optionsList.some((opt) => opt.key === trimmed)) {
+            return
+        }
+        commitGroupByLevels([...current, trimmed])
+    }
+
+    function removeGroupByLevel(key: string): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
+        const current = groupByLevels.value
+        const next = current.filter((entry) => entry !== key)
+        if (next.length === current.length) {
+            return
+        }
+        commitGroupByLevels(next)
+    }
+
+    function reorderGroupByLevels(levels: readonly string[]): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
+        const optionsList = liveSchema.value.group_by_options
+        const allowed =
+            optionsList.length > 0 ? new Set(optionsList.map((opt) => opt.key)) : null
+        const normalized = normalizeGroupByLevels(levels)
+        const filtered = allowed ? normalized.filter((key) => allowed.has(key)) : normalized
+        commitGroupByLevels(filtered)
+    }
+
+    function applyAtomicFilterPatch(
+        patch: Record<string, FilterValue | undefined>,
+        extraPatch?: Partial<TableQueryState>,
+    ): void {
+        const entries = Object.entries(patch)
+        if (entries.length === 0 && !extraPatch) {
+            return
+        }
+        const currentFilters = queryState.value.filters
+        const nextFilters: Record<string, FilterValue> = { ...currentFilters }
+        for (const [key, value] of entries) {
+            const prevValue = currentFilters[key]
+            const changed =
+                isEmptyFilterValue(prevValue) !== isEmptyFilterValue(value) ||
+                JSON.stringify(prevValue ?? null) !== JSON.stringify(value ?? null)
+            if (changed) {
+                clearDependentChildren(key, nextFilters)
+            }
+        }
+        for (const [key, value] of entries) {
+            if (value === undefined || isEmptyFilterValue(value)) {
+                delete nextFilters[key]
+            } else {
+                nextFilters[key] = value
+            }
+        }
+        commitQueryState({
+            ...(extraPatch ?? {}),
+            filters: cleanFilterMap(nextFilters),
+            page: 1,
+            cursor: null,
+        })
+    }
+
+    function drillThroughPivotCell(
+        payload: PivotDrillThroughPayload | Record<string, FilterValue | undefined>,
+    ): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
+        const filterPatch = isPivotDrillThroughPayload(payload)
+            ? payload.filters
+            : payload
+        applyAtomicFilterPatch(filterPatch, buildModeChangePatch('table'))
+    }
+
+    function toggleChartCrossFilter(series: TableChartSeries, point: TableChartPoint): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
+        const patch = resolveChartPointFilterPatch(series, point, queryState.value.filters)
+        if (!patch) {
+            return
+        }
+        applyAtomicFilterPatch(patch)
+    }
+
+    function clearChartCrossFilter(
+        seriesOrList?: TableChartSeries | readonly TableChartSeries[],
+    ): void {
+        if (isFrozenArchiveMode.value) {
+            return
+        }
+        const target = seriesOrList ?? Object.values(charts.value)
+        const patch = buildClearChartCrossFilterPatch(target)
+        const hasActiveKey = Object.keys(patch).some(
+            (key) => key in queryState.value.filters,
+        )
+        if (!hasActiveKey) {
+            return
+        }
+        applyAtomicFilterPatch(patch)
+    }
+
+    function getActiveChartBucketKeys(series: TableChartSeries): string[] {
+        if (isFrozenArchiveMode.value) {
+            return []
+        }
+        return resolveActiveChartBucketKeys(series, queryState.value.filters)
+    }
+
+    function isChartCrossFilterActive(series: TableChartSeries): boolean {
+        if (isFrozenArchiveMode.value) {
+            return false
+        }
+        return checkChartCrossFilterActive(series, queryState.value.filters)
+    }
+
+    const fxConfig = computed(() =>
+        liveSchema.value.capabilities.fx_normalization === true &&
+        liveSchema.value.fx?.enabled === true
+            ? liveSchema.value.fx
+            : null,
+    )
+
+    const canToggleCurrency = computed<boolean>(
+        () =>
+            !isFrozenArchiveMode.value &&
+            fxConfig.value !== null &&
+            fxConfig.value.allow_user_toggle === true,
+    )
+
+    const currency = computed<string | null>(() => {
+        if (isFrozenArchiveMode.value || fxConfig.value === null) {
+            return null
+        }
+        const explicit = normalizeCurrencyParam(queryState.value.currency)
+        if (explicit !== undefined) {
+            return explicit
+        }
+        const defaultCode = normalizeCurrencyParam(fxConfig.value.default_currency)
+        if (defaultCode !== undefined) {
+            return defaultCode
+        }
+        return fxConfig.value.allow_native ? 'native' : null
+    })
+
+    const fxMeta = computed<TableFxMeta | null>(() =>
+        isFrozenArchiveMode.value ? null : (meta.value.fx ?? null),
+    )
+
+    function setCurrency(nextCurrency: string | null): void {
+        const cfg = fxConfig.value
+        if (isFrozenArchiveMode.value || cfg === null || !cfg.allow_user_toggle) {
+            return
+        }
+        if (nextCurrency === null || nextCurrency.trim() === '') {
+            commitQueryState({ currency: undefined })
+            return
+        }
+        const normalized = normalizeCurrencyParam(nextCurrency)
+        if (normalized === undefined) {
+            return
+        }
+        if (normalized === 'native') {
+            if (!cfg.allow_native) {
+                return
+            }
+            commitQueryState({ currency: 'native' })
+            return
+        }
+        const isAllowed = cfg.allowed_currencies.some(
+            (code) => code.trim().toUpperCase() === normalized,
+        )
+        if (!isAllowed) {
+            return
+        }
+        commitQueryState({ currency: normalized })
     }
 
     async function toggleCharts(expandedState?: boolean): Promise<void> {
@@ -6048,6 +6452,7 @@ export function useServerTable<
         async openSnapshot(snapshotId, query) {
             clearPendingSearchTimer()
             isCommandPaletteOpen.value = false
+            closeHygieneDrawer?.()
             await frozenSnapshots.openSnapshot(snapshotId, query)
             if (isFrozenArchiveMode.value) {
                 isCommandPaletteOpen.value = false
@@ -6073,6 +6478,29 @@ export function useServerTable<
         pluginTranslator: pluginContext.t,
         onError: options.onError,
     })
+
+    const hygiene = useTableHygiene({
+        schema,
+        endpoints,
+        httpClient,
+        dynamicSummary: computed(() =>
+            isFrozenArchiveMode.value ? null : (dynamic.value.hygiene ?? null),
+        ),
+        pluginTranslator: pluginContext.t,
+        onError: options.onError,
+    })
+    isHygieneDrawerOpenRef = hygiene.isDrawerOpen
+    closeHygieneDrawer = hygiene.closeDrawer
+    refreshHygieneIfOpen = () => {
+        if (
+            !isFrozenArchiveMode.value &&
+            hygiene.isDrawerOpen.value &&
+            (liveSchema.value.capabilities.data_hygiene === true ||
+                liveSchema.value.capabilities.duplicate_detection === true)
+        ) {
+            void hygiene.refresh()
+        }
+    }
 
     const result: UseServerTableReturn<TCells> = {
         table,
@@ -6379,6 +6807,7 @@ export function useServerTable<
         activeViewMode,
         viewMode,
         setViewMode,
+        setViewOptions,
         isDatePaginated,
         setDateWindow,
         setDatePeriod,
@@ -6393,14 +6822,28 @@ export function useServerTable<
         clearComparison,
         resolveViewModeComponent,
         groupBy,
+        groupByLevels,
         setGroupBy,
+        addGroupByLevel,
+        removeGroupByLevel,
+        reorderGroupByLevels,
         groups,
+        pivot,
+        drillThroughPivotCell,
         charts,
         composedCharts: composedCharts as Readonly<Ref<readonly ComposedAiChartEntry[]>>,
         isChartsExpanded: isChartsExpanded as Readonly<Ref<boolean>>,
         toggleCharts,
         removeComposedChart,
         updateComposedChartType,
+        toggleChartCrossFilter,
+        clearChartCrossFilter,
+        getActiveChartBucketKeys,
+        isChartCrossFilterActive,
+        currency,
+        fxMeta,
+        setCurrency,
+        canToggleCurrency,
         activeFilterPresets,
         toggleFilterPreset,
         isBatchEditMode: batchEditing.isBatchEditMode,
@@ -6484,6 +6927,7 @@ export function useServerTable<
         frozenSnapshots: exposedFrozenSnapshots,
         breakGlass,
         comments,
+        hygiene,
     }
 
     registerVirtualGridBridge<TCells>(result, {
@@ -6519,11 +6963,22 @@ export function useServerTable<
                 externalRowSources.delete(source)
             }
         },
-        registerKeydownDelegate(delegate) {
-            keydownDelegate = delegate
+        registerKeydownDelegate(delegate, delegateOptions?: KeydownDelegateOptions) {
+            const entry: RegisteredKeydownDelegate = {
+                handler: delegate,
+                priority:
+                    typeof delegateOptions?.priority === 'number' &&
+                    Number.isFinite(delegateOptions.priority)
+                        ? delegateOptions.priority
+                        : 0,
+                allowWithoutKeyboardNav: delegateOptions?.allowWithoutKeyboardNav === true,
+                seq: ++keydownDelegateSeq,
+            }
+            keydownDelegates.push(entry)
             return () => {
-                if (keydownDelegate === delegate) {
-                    keydownDelegate = null
+                const idx = keydownDelegates.indexOf(entry)
+                if (idx >= 0) {
+                    keydownDelegates.splice(idx, 1)
                 }
             }
         },

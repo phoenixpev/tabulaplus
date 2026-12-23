@@ -12,10 +12,13 @@ use Illuminate\Support\Str;
 use Tabula\AbstractTable;
 use Tabula\Components\Cells\AttachmentCell;
 use Tabula\Drivers\Preferences\PreferenceManager;
+use Tabula\Fx\Providers\StaticFxRateProvider;
 use Tabula\Security\ActorResolver;
 use Tabula\Support\ContainerConfig;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
+use Tabula\TabulaManager;
+use Throwable;
 
 /**
  * Full-payload GET/hydration cache with schema/state/actor keys, tag support, and universal epoch invalidation.
@@ -87,6 +90,26 @@ final class TableResponseCache
 
         if ($minSignedAttachmentTtl !== null) {
             $ttl = min($ttl, max(1, intdiv($minSignedAttachmentTtl, 2)));
+        }
+
+        $fxMeta = $payload['meta']['fx'] ?? null;
+
+        if (is_array($fxMeta) && ($fxMeta['active'] ?? false) === true) {
+            $fxCacheEnabled = ContainerConfig::bool('tabula.fx.cache.enabled', true);
+            $fxCacheTtl = ContainerConfig::int('tabula.fx.cache.ttl_seconds', 3600, 0);
+
+            if (! $fxCacheEnabled || $fxCacheTtl <= 0) {
+                return $payload;
+            }
+
+            $isStale = ($fxMeta['stale'] ?? false) === true;
+
+            if ($isStale) {
+                $staleCap = min(30, $fxCacheTtl);
+                $ttl = min($ttl, max(1, $staleCap));
+            } else {
+                $ttl = min($ttl, $fxCacheTtl);
+            }
         }
 
         $tagged->put($cacheKey, $payload, now()->addSeconds($ttl));
@@ -167,12 +190,65 @@ final class TableResponseCache
             'scope' => $table->context()->scopeToken(),
             'route_params' => $table->context()->routeParameters(),
             'prefill' => $table->resolvePrefill($request)?->cacheFingerprint(),
+            'fx' => $this->resolveFxCacheFingerprint($config, $state, $request),
             'locale' => app()->getLocale(),
         ];
 
         $prefix = $this->resolvePrefix();
 
         return $prefix.':'.sha1(json_encode($components, JSON_THROW_ON_ERROR));
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function resolveFxCacheFingerprint(TableConfig $config, TableQueryState $state, Request $request): ?array
+    {
+        $fxConfig = $config->getFxConfig();
+
+        if ($fxConfig === null || ! $fxConfig->isAuthorized($request)) {
+            return null;
+        }
+
+        $container = Container::getInstance();
+        $tabula = $container->bound(TabulaManager::class) ? $container->make(TabulaManager::class) : null;
+        $fake = $tabula instanceof TabulaManager ? $tabula->fakeFxProvider() : null;
+        $providerFingerprint = null;
+
+        if ($fake !== null) {
+            try {
+                $serializedFake = serialize($fake);
+            } catch (Throwable) {
+                $serializedFake = $fake::class.':'.spl_object_id($fake);
+            }
+
+            $providerFingerprint = 'fake:'.sha1($serializedFake);
+        } else {
+            $override = $fxConfig->getProvider();
+
+            if ($override instanceof StaticFxRateProvider) {
+                $providerFingerprint = 'static_obj:'.sha1(serialize($override));
+            } elseif (is_object($override)) {
+                $providerFingerprint = $override::class;
+            } elseif (is_string($override) && $override !== '') {
+                $providerFingerprint = $override;
+            } else {
+                $driverName = ContainerConfig::string('tabula.fx.driver', 'null');
+                $driverCfg = ContainerConfig::get("tabula.fx.drivers.{$driverName}", []);
+                $providerFingerprint = $driverName.':'.sha1((string) json_encode($driverCfg));
+            }
+        }
+
+        return [
+            'active_currency' => $state->currency ?? $fxConfig->getReportingCurrency(),
+            'rate_mode' => $fxConfig->getRateMode()->value,
+            'fallback_behavior' => $fxConfig->getFallbackBehavior()->value,
+            'fx_column' => $fxConfig->getFxColumn(),
+            'date_column' => $fxConfig->getDateColumn(),
+            'allow_native' => $fxConfig->allowsNative(),
+            'provider' => $providerFingerprint,
+            'cache_ttl' => ContainerConfig::int('tabula.fx.cache.ttl_seconds', 3600, 0),
+        ];
     }
 
     private function epochKey(string $tableName): string

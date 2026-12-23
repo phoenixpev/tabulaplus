@@ -19,7 +19,10 @@ import {
     areSortsEqual,
     isEmptyFilterValue,
     isValidCalendarIsoDate,
+    normalizeCurrencyParam,
+    normalizeGroupByLevels,
     sanitizeViewOptions,
+    shouldPreserveEmptyViewOptionArray,
 } from '../utils/queryState'
 import { createDefaultHttpClient } from './httpClient'
 import {
@@ -117,8 +120,12 @@ function buildInertiaVisitParams(
         inner['filter_presets'] = [...state.filter_presets]
     }
 
-    if (state.group_by !== null && state.group_by !== '') {
-        inner['group_by'] = state.group_by
+    const normalizedGroupLevels =
+        state.group_by !== null && state.group_by !== ''
+            ? normalizeGroupByLevels(state.group_by)
+            : normalizeGroupByLevels(state.group_by_levels)
+    if (normalizedGroupLevels.length > 0) {
+        inner['group_by'] = normalizedGroupLevels.join(',')
     }
 
     if (state.view !== null && state.view !== '') {
@@ -173,11 +180,43 @@ function buildInertiaVisitParams(
         }
     }
 
+    const fxSchema =
+        schema.capabilities.fx_normalization === true && schema.fx?.enabled === true
+            ? schema.fx
+            : null
+    if (fxSchema !== null && fxSchema.allow_user_toggle) {
+        const normalizedCurrency = normalizeCurrencyParam(state.currency)
+        const hasActiveView = state.view !== null && state.view !== ''
+        if (normalizedCurrency !== undefined) {
+            const defaultCurrency =
+                fxSchema.default_currency !== null
+                    ? normalizeCurrencyParam(fxSchema.default_currency)
+                    : fxSchema.allow_native
+                      ? 'native'
+                      : undefined
+            const isAllowed =
+                normalizedCurrency === 'native'
+                    ? fxSchema.allow_native
+                    : fxSchema.allowed_currencies.some(
+                          (code) => code.toUpperCase() === normalizedCurrency,
+                      )
+            if (isAllowed && (normalizedCurrency !== defaultCurrency || hasActiveView)) {
+                inner['currency'] = normalizedCurrency
+            }
+        }
+    }
+
     const sanitizedViewOptions = sanitizeViewOptions(state.view_options)
     if (sanitizedViewOptions !== undefined) {
         const activeViewOptions: Record<string, QueryParamValue> = {}
         for (const [optKey, optVal] of Object.entries(sanitizedViewOptions)) {
-            if (!isEmptyFilterValue(optVal)) {
+            if (
+                Array.isArray(optVal) &&
+                optVal.length === 0 &&
+                shouldPreserveEmptyViewOptionArray(optKey)
+            ) {
+                activeViewOptions[optKey] = ''
+            } else if (!isEmptyFilterValue(optVal)) {
                 activeViewOptions[optKey] = toFormDataValue(optVal)
             }
         }

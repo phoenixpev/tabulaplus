@@ -18,6 +18,7 @@ use Tabula\Actions\DryRun\ActionDryRunExecutor;
 use Tabula\Actions\Merge\MergeRecordsExecutor;
 use Tabula\Actions\MergeRecordsAction;
 use Tabula\Components\ExpandableRow;
+use Tabula\DataSources\EloquentDataSource;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Exceptions\InvalidScopeTokenException;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
@@ -139,23 +140,33 @@ final class TableActionController
                 return $this->unauthorizedResponse($request, 'access this row');
             }
 
-            $query = $table->query();
+            $dataSource = $table->dataSource();
 
-            if ($actionObj !== null && $actionObj->includesTrashed() && $query->hasMacro('withTrashed')) {
-                $query->withTrashed();
-            }
+            if ($dataSource !== null && ! $dataSource instanceof EloquentDataSource) {
+                $model = $this->findAuthorizedTableRow($table, $config, $request, $decodedId, 'action.modal');
 
-            $qualifiedKey = $query->getModel()->qualifyColumn($config->getRowKey());
-            $model = $query->where($qualifiedKey, $decodedId)->first();
+                if ($model === null) {
+                    return $this->notFoundResponse();
+                }
+            } else {
+                $query = $table->query();
 
-            if (! $model instanceof Model && $actionObj === null && $query->hasMacro('withTrashed')) {
-                $trashedQuery = $table->query();
-                $trashedQuery->withTrashed();
-                $model = $trashedQuery->where($qualifiedKey, $decodedId)->first();
-            }
+                if ($actionObj !== null && $actionObj->includesTrashed() && $query->hasMacro('withTrashed')) {
+                    $query->withTrashed();
+                }
 
-            if (! $model instanceof Model) {
-                return $this->notFoundResponse();
+                $qualifiedKey = $query->getModel()->qualifyColumn($config->getRowKey());
+                $model = $query->where($qualifiedKey, $decodedId)->first();
+
+                if (! $model instanceof Model && $actionObj === null && $query->hasMacro('withTrashed')) {
+                    $trashedQuery = $table->query();
+                    $trashedQuery->withTrashed();
+                    $model = $trashedQuery->where($qualifiedKey, $decodedId)->first();
+                }
+
+                if (! $model instanceof Model) {
+                    return $this->notFoundResponse();
+                }
             }
 
             if ($actionObj === null) {

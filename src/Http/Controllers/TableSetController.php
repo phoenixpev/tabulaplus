@@ -12,6 +12,7 @@ use Illuminate\Contracts\Support\Responsable;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
@@ -37,11 +38,13 @@ use Tabula\Alerts\TableAlertRecord;
 use Tabula\Automations\DeliveryChannelManager;
 use Tabula\Automations\OwnerAuthorizationGuard;
 use Tabula\Automations\RecipientPolicy;
+use Tabula\Automations\RowTriggers\RowTriggerEngine;
 use Tabula\Automations\ScheduleCadence;
 use Tabula\Columns\Column;
 use Tabula\Comments\CommentService;
 use Tabula\Components\Cells\DateCell;
 use Tabula\Components\Cells\MaskedTextCell;
+use Tabula\Components\Cells\MoneyCell;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ComponentInteractionResult;
 use Tabula\Contracts\AlertStore;
@@ -52,6 +55,7 @@ use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Drivers\State\StateManager;
 use Tabula\Enums\AutomationStatus;
 use Tabula\Enums\PaginationMode;
+use Tabula\Enums\RowTriggerEvent;
 use Tabula\Enums\TableDensity;
 use Tabula\Events\ScheduledExportCreated;
 use Tabula\Events\ScheduledExportDeleted;
@@ -65,6 +69,7 @@ use Tabula\Events\TableSensitiveValueRevealed;
 use Tabula\Events\TableSnapshotCreated;
 use Tabula\Exceptions\FormulaSecurityException;
 use Tabula\Exceptions\FormulaSyntaxException;
+use Tabula\Exceptions\FxRateUnavailableException;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Exports\DatabaseScheduledExportStore;
 use Tabula\Exports\ExportConfig;
@@ -89,11 +94,16 @@ use Tabula\Formulas\FormulaParser;
 use Tabula\Formulas\FormulaReferenceContext;
 use Tabula\Formulas\FormulaReferenceResolver;
 use Tabula\Formulas\FormulaSqlCompiler;
+use Tabula\Fx\FxExecutionContext;
+use Tabula\Fx\FxManager;
 use Tabula\History\ChangeHistoryConfig;
 use Tabula\History\ChangeHistoryContext;
 use Tabula\History\ChangeHistoryRecorder;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Jobs\GenerateTableExportJob;
+use Tabula\Portals\PartnerPortalConfig;
+use Tabula\Portals\PartnerPortalContext;
+use Tabula\Portals\PartnerPortalScopeEnforcer;
 use Tabula\Query\SqlSummaryCompiler;
 use Tabula\Query\TableExecutionContext;
 use Tabula\Query\TablePayloadSerializer;
@@ -180,114 +190,132 @@ final class TableSetController
             ]);
         }
 
-        if ($operation === 'selection_summary') {
-            return $this->handleSelectionSummary($table, $config, $request);
+        $portalContext = PartnerPortalContext::fromRequest($request);
+
+        if ($portalContext !== null) {
+            $portalError = $this->enforcePartnerPortalRequest($portalContext, $operation, $table, $config, $builder, $request);
+
+            if ($portalError !== null) {
+                return $portalError;
+            }
         }
 
-        if ($operation === 'list_schedules') {
-            return $this->handleListSchedules($table, $config, $builder, $request);
-        }
+        try {
+            if ($operation === 'selection_summary') {
+                return $this->handleSelectionSummary($table, $config, $request);
+            }
 
-        if ($operation === 'list_alerts') {
-            return $this->handleListAlerts($table, $config, $builder, $request);
-        }
+            if ($operation === 'list_schedules') {
+                return $this->handleListSchedules($table, $config, $builder, $request);
+            }
 
-        if ($operation === 'test_alert') {
-            return $this->handleTestAlert($table, $config, $builder, $request);
-        }
+            if ($operation === 'list_alerts') {
+                return $this->handleListAlerts($table, $config, $builder, $request);
+            }
 
-        if ($operation === 'audit_ai_brief_copy') {
-            return $this->handleAuditAiBriefCopy($table, $config, $request);
-        }
+            if ($operation === 'test_alert') {
+                return $this->handleTestAlert($table, $config, $builder, $request);
+            }
 
-        $supported = [
-            'component_interaction',
-            'batch_component_interaction',
-            'view_mode_action',
-            'create_row',
-            'reparent_row',
-            'acquire_lock',
-            'heartbeat_lock',
-            'release_lock',
-            'reorder',
-            'save_preferences',
-            'reset_preferences',
-            'save_view',
-            'update_view',
-            'delete_view',
-            'duplicate_view',
-            'persist_state',
-            'reset_state',
-            'create_snapshot',
-            'create_schedule',
-            'update_schedule',
-            'delete_schedule',
-            'toggle_schedule',
-            'run_schedule_now',
-            'create_alert',
-            'update_alert',
-            'delete_alert',
-            'toggle_alert',
-            'validate_formula',
-            'save_formula_column',
-            'update_formula_column',
-            'delete_formula_column',
-            'create_comment',
-            'update_comment',
-            'delete_comment',
-            'resolve_comment',
-            'reopen_comment',
-            'mark_comments_read',
-        ];
+            if ($operation === 'test_row_trigger') {
+                return $this->handleTestRowTrigger($table, $config, $builder, $request);
+            }
 
-        if (! in_array($operation, $supported, true)) {
-            throw ValidationException::withMessages([
-                'operation' => ["Unsupported set operation [{$operation}]."],
-            ]);
-        }
+            if ($operation === 'audit_ai_brief_copy') {
+                return $this->handleAuditAiBriefCopy($table, $config, $request);
+            }
 
-        // Step 2: Idempotency check (atomic Cache::lock, skipped for Precognition or when no Idempotency-Key header is sent)
-        return $this->idempotency->execute($request, $table->name(), 'set', function () use ($operation, $table, $config, $builder, $request): Response {
-            return match ($operation) {
-                'component_interaction' => $this->handleComponentInteraction($table, $config, $builder, $request),
-                'batch_component_interaction' => $this->handleBatchComponentInteraction($table, $config, $builder, $request),
-                'view_mode_action' => $this->handleViewModeAction($table, $config, $builder, $request),
-                'create_row' => $this->handleCreateRow($table, $config, $request),
-                'reparent_row' => $this->resolveTreeReparentService()->handleReparent($table, $config, $builder, $request),
-                'acquire_lock' => $this->handleAcquireLock($table, $config, $request),
-                'heartbeat_lock' => $this->handleHeartbeatLock($table, $config, $request),
-                'release_lock' => $this->handleReleaseLock($table, $config, $request),
-                'reorder' => $this->handleReorder($table, $config, $request),
-                'save_preferences' => $this->handleSavePreferences($table, $config, $builder, $request),
-                'reset_preferences' => $this->handleResetPreferences($table, $config, $builder, $request),
-                'save_view' => $this->handleSaveView($table, $config, $builder, $request),
-                'update_view' => $this->handleUpdateView($table, $config, $builder, $request),
-                'delete_view' => $this->handleDeleteView($table, $config, $builder, $request),
-                'duplicate_view' => $this->handleDuplicateView($table, $config, $builder, $request),
-                'persist_state' => $this->handlePersistState($table, $config, $request),
-                'reset_state' => $this->handleResetState($table, $config, $request),
-                'create_snapshot' => $this->handleCreateSnapshot($table, $config, $builder, $request),
-                'create_schedule' => $this->handleCreateSchedule($table, $config, $builder, $request),
-                'update_schedule' => $this->handleUpdateSchedule($table, $config, $builder, $request),
-                'delete_schedule' => $this->handleDeleteSchedule($table, $config, $request),
-                'toggle_schedule' => $this->handleToggleSchedule($table, $config, $builder, $request),
-                'run_schedule_now' => $this->handleRunScheduleNow($table, $config, $builder, $request),
-                'create_alert' => $this->handleCreateAlert($table, $config, $builder, $request),
-                'update_alert' => $this->handleUpdateAlert($table, $config, $builder, $request),
-                'delete_alert' => $this->handleDeleteAlert($table, $config, $request),
-                'toggle_alert' => $this->handleToggleAlert($table, $config, $builder, $request),
-                'validate_formula' => $this->handleValidateFormula($table, $config, $builder, $request),
-                'save_formula_column' => $this->handleSaveFormulaColumn($table, $config, $builder, $request),
-                'update_formula_column' => $this->handleUpdateFormulaColumn($table, $config, $builder, $request),
-                'delete_formula_column' => $this->handleDeleteFormulaColumn($table, $config, $builder, $request),
+            $supported = [
+                'component_interaction',
+                'batch_component_interaction',
+                'view_mode_action',
+                'create_row',
+                'reparent_row',
+                'acquire_lock',
+                'heartbeat_lock',
+                'release_lock',
+                'reorder',
+                'save_preferences',
+                'reset_preferences',
+                'save_view',
+                'update_view',
+                'delete_view',
+                'duplicate_view',
+                'persist_state',
+                'reset_state',
+                'create_snapshot',
+                'create_schedule',
+                'update_schedule',
+                'delete_schedule',
+                'toggle_schedule',
+                'run_schedule_now',
+                'create_alert',
+                'update_alert',
+                'delete_alert',
+                'toggle_alert',
+                'validate_formula',
+                'save_formula_column',
+                'update_formula_column',
+                'delete_formula_column',
                 'create_comment',
                 'update_comment',
                 'delete_comment',
                 'resolve_comment',
                 'reopen_comment',
-                'mark_comments_read' => $this->handleCommentOperation($operation, $table, $config, $builder, $request),
-            };
-        });
+                'mark_comments_read',
+            ];
+
+            if (! in_array($operation, $supported, true)) {
+                throw ValidationException::withMessages([
+                    'operation' => ["Unsupported set operation [{$operation}]."],
+                ]);
+            }
+
+            // Step 2: Idempotency check (atomic Cache::lock, skipped for Precognition or when no Idempotency-Key header is sent)
+            return $this->idempotency->execute($request, $table->name(), 'set', function () use ($operation, $table, $config, $builder, $request): Response {
+                return match ($operation) {
+                    'component_interaction' => $this->handleComponentInteraction($table, $config, $builder, $request),
+                    'batch_component_interaction' => $this->handleBatchComponentInteraction($table, $config, $builder, $request),
+                    'view_mode_action' => $this->handleViewModeAction($table, $config, $builder, $request),
+                    'create_row' => $this->handleCreateRow($table, $config, $request),
+                    'reparent_row' => $this->resolveTreeReparentService()->handleReparent($table, $config, $builder, $request),
+                    'acquire_lock' => $this->handleAcquireLock($table, $config, $request),
+                    'heartbeat_lock' => $this->handleHeartbeatLock($table, $config, $request),
+                    'release_lock' => $this->handleReleaseLock($table, $config, $request),
+                    'reorder' => $this->handleReorder($table, $config, $request),
+                    'save_preferences' => $this->handleSavePreferences($table, $config, $builder, $request),
+                    'reset_preferences' => $this->handleResetPreferences($table, $config, $builder, $request),
+                    'save_view' => $this->handleSaveView($table, $config, $builder, $request),
+                    'update_view' => $this->handleUpdateView($table, $config, $builder, $request),
+                    'delete_view' => $this->handleDeleteView($table, $config, $builder, $request),
+                    'duplicate_view' => $this->handleDuplicateView($table, $config, $builder, $request),
+                    'persist_state' => $this->handlePersistState($table, $config, $request),
+                    'reset_state' => $this->handleResetState($table, $config, $request),
+                    'create_snapshot' => $this->handleCreateSnapshot($table, $config, $builder, $request),
+                    'create_schedule' => $this->handleCreateSchedule($table, $config, $builder, $request),
+                    'update_schedule' => $this->handleUpdateSchedule($table, $config, $builder, $request),
+                    'delete_schedule' => $this->handleDeleteSchedule($table, $config, $request),
+                    'toggle_schedule' => $this->handleToggleSchedule($table, $config, $builder, $request),
+                    'run_schedule_now' => $this->handleRunScheduleNow($table, $config, $builder, $request),
+                    'create_alert' => $this->handleCreateAlert($table, $config, $builder, $request),
+                    'update_alert' => $this->handleUpdateAlert($table, $config, $builder, $request),
+                    'delete_alert' => $this->handleDeleteAlert($table, $config, $request),
+                    'toggle_alert' => $this->handleToggleAlert($table, $config, $builder, $request),
+                    'validate_formula' => $this->handleValidateFormula($table, $config, $builder, $request),
+                    'save_formula_column' => $this->handleSaveFormulaColumn($table, $config, $builder, $request),
+                    'update_formula_column' => $this->handleUpdateFormulaColumn($table, $config, $builder, $request),
+                    'delete_formula_column' => $this->handleDeleteFormulaColumn($table, $config, $builder, $request),
+                    'create_comment',
+                    'update_comment',
+                    'delete_comment',
+                    'resolve_comment',
+                    'reopen_comment',
+                    'mark_comments_read' => $this->handleCommentOperation($operation, $table, $config, $builder, $request),
+                };
+            });
+        } catch (FxRateUnavailableException $e) {
+            return $e->render($request);
+        }
     }
 
     private function handleComponentInteraction(AbstractTable $table, TableConfig $config, TableBuilder $builder, Request $request): Response
@@ -389,6 +417,9 @@ final class TableSetController
         $historyPrep = $interaction->getName() !== 'reveal'
             ? $this->prepareInlineHistorySnapshot($table, $config, $builder, $model, $request)
             : null;
+        $triggerBefore = ($interaction->getName() !== 'reveal' && $table->rowTriggers() !== null && ! $this->isCustomDataSource($table))
+            ? $model->getAttributes()
+            : null;
         $execute = static fn (): ComponentInteractionResult => $interaction->execute($model, $validatedPayload, $request, $column);
 
         try {
@@ -426,8 +457,9 @@ final class TableSetController
 
         $serializedUndo = null;
         $undo = $result->getUndo();
+        $isPortal = PartnerPortalContext::isPortalRequest($request);
 
-        if ($undo !== null) {
+        if ($undo !== null && ! $isPortal) {
             $serializedUndo = $this->undoStore->issue(
                 actorId: $this->actorResolver->resolve($request),
                 tableName: $table->name(),
@@ -441,7 +473,7 @@ final class TableSetController
         }
 
         $serializedRow = null;
-        $treeView = TreeReparentService::resolveAuthorizedTreeView($builder, $request);
+        $treeView = ! $isPortal ? TreeReparentService::resolveAuthorizedTreeView($builder, $request) : null;
         $reloadedModel = null;
 
         if ($result->getRefresh() === 'row' && $result->getRow() !== null) {
@@ -482,6 +514,8 @@ final class TableSetController
             );
         }
 
+        $historyAfterModel = null;
+
         if ($historyPrep !== null) {
             $candidate = $result->getRow() instanceof Model ? $result->getRow() : $model;
             $historyAfterModel = $reloadedModel ?? $this->reloadModelForHistory($table, $config, $builder, $candidate, $request);
@@ -503,12 +537,33 @@ final class TableSetController
             );
         }
 
+        if ($triggerBefore !== null) {
+            $triggerCandidate = $historyAfterModel ?? $reloadedModel ?? ($result->getRow() instanceof Model ? $result->getRow() : $model);
+            $triggerAfter = ($historyAfterModel ?? $reloadedModel) instanceof Model
+                ? $triggerCandidate
+                : $this->reloadModelForHistory($table, $config, $builder, $triggerCandidate, $request);
+
+            if ($this->triggerAttributesDiffer($triggerBefore, $triggerAfter->getAttributes())) {
+                RowTriggerEngine::resolveInstance()->dispatchMutation(
+                    table: $table,
+                    config: $config,
+                    row: $triggerAfter,
+                    event: RowTriggerEvent::Updated,
+                    request: $request,
+                    before: $triggerBefore,
+                );
+            }
+        }
+
         return response()->json($responsePayload);
     }
 
     private function handleBatchComponentInteraction(AbstractTable $table, TableConfig $config, TableBuilder $builder, Request $request): Response
     {
-        if ($config->hasExplicitBatchCellEditing() && ! $config->allowsBatchCellEditing()) {
+        if (
+            ($config->hasExplicitBatchCellEditing() && ! $config->allowsBatchCellEditing())
+            || (ContainerConfig::bool('tabula.security.strict_batch_cell_editing_gate', false) && ! $config->allowsBatchCellEditing())
+        ) {
             return $this->unauthorizedResponse($request, 'edit this field');
         }
 
@@ -727,6 +782,7 @@ final class TableSetController
         $request->attributes->set('tabula.table', $table);
         $request->attributes->set('tabula.config', $config);
         $historyPrep = $this->prepareBatchHistorySnapshots($table, $config, $builder, $modelsById, $request);
+        $triggerBeforeSnapshots = $this->captureTriggerBeforeSnapshots($table, $resolvedItems, $modelsById);
         $touchedIds = [];
         $batchInteractionAction = 'edit this field';
 
@@ -761,6 +817,10 @@ final class TableSetController
             $this->recordBatchInteractionHistory($table, $config, $builder, $historyPrep, $touchedIds, $modelsById, $freshModelsById, $request);
         }
 
+        if ($triggerBeforeSnapshots !== [] && $touchedIds !== []) {
+            $this->dispatchBatchRowTriggers($table, $config, $triggerBeforeSnapshots, $touchedIds, $modelsById, $freshModelsById, $request);
+        }
+
         foreach ($resolvedItems as $item) {
             $this->dispatchEvent(new TableComponentInteracted(
                 tableClass: $table::class,
@@ -780,7 +840,9 @@ final class TableSetController
             'count' => count($updatedRows),
         ];
 
-        $treeView = TreeReparentService::resolveAuthorizedTreeView($builder, $request);
+        $treeView = ! PartnerPortalContext::isPortalRequest($request)
+            ? TreeReparentService::resolveAuthorizedTreeView($builder, $request)
+            : null;
 
         if ($treeView !== null && $treeView->hasRollups() && $freshModelsById !== []) {
             $response['affected_rows'] = $this->resolveTreeReparentService()->resolveAffectedAncestorRows(
@@ -923,6 +985,7 @@ final class TableSetController
         }
 
         $historyPrep = $this->prepareBatchHistorySnapshots($table, $config, $builder, $validTargetModels, $request);
+        $triggerBeforeSnapshots = $this->captureTriggerBeforeSnapshots($table, $validItems, $modelsById);
         $touchedIds = [];
 
         foreach ($validItems as $item) {
@@ -968,6 +1031,10 @@ final class TableSetController
             if ($historyPrep !== null) {
                 $this->recordBatchInteractionHistory($table, $config, $builder, $historyPrep, $touchedIds, $modelsById, $freshModelsById, $request);
             }
+
+            if ($triggerBeforeSnapshots !== []) {
+                $this->dispatchBatchRowTriggers($table, $config, $triggerBeforeSnapshots, $touchedIds, $modelsById, $freshModelsById, $request);
+            }
         }
 
         $updatedRows = $this->serializeTouchedRows($table, $config, $touchedIds, $request, $builder, $locks, $freshModelsById);
@@ -1006,7 +1073,9 @@ final class TableSetController
             'conflicts' => $conflicts,
         ];
 
-        $treeView = TreeReparentService::resolveAuthorizedTreeView($builder, $request);
+        $treeView = ! PartnerPortalContext::isPortalRequest($request)
+            ? TreeReparentService::resolveAuthorizedTreeView($builder, $request)
+            : null;
 
         if ($treeView !== null && $treeView->hasRollups() && $freshModelsById !== []) {
             $response['affected_rows'] = $this->resolveTreeReparentService()->resolveAffectedAncestorRows(
@@ -1151,6 +1220,10 @@ final class TableSetController
         $state = $this->validator->validateQueryStateArray($table, $config, is_array($queryInput) ? $queryInput : [], $request);
         $queryContext = $this->actionExecutor->buildActionQueryContext($table, $config, $state, $request);
 
+        if ($this->isCustomDataSource($table)) {
+            return $this->unsupportedDataSourceResponse();
+        }
+
         $query = $this->actionExecutor->buildBulkTargetQuery(
             table: $table,
             config: $config,
@@ -1169,36 +1242,76 @@ final class TableSetController
             && ($selectionConfig->hasSelectablePredicate() || $selectionConfig->hasClosureCohort());
 
         $summaryDefinitions = $config->getSelectionSummaries();
+        $columnsByKey = [];
+
+        foreach ($queryContext->visibleColumns as $col) {
+            $columnsByKey[$col->getKey()] = $col;
+        }
+
         $rowKey = $config->getRowKey();
         $qualifiedKey = $query->getModel()->qualifyColumn($rowKey);
 
-        if ($needsRowFiltering) {
-            /** @var EloquentCollection<int, Model> $matchedModels */
-            $matchedModels = new EloquentCollection;
+        try {
+            if ($needsRowFiltering) {
+                /** @var EloquentCollection<int, Model> $matchedModels */
+                $matchedModels = new EloquentCollection;
 
-            (clone $query)->chunkById(200, function (EloquentCollection $chunk) use ($table, $config, $request, $selectionConfig, $cohort, &$matchedModels): void {
-                $filtered = $this->actionExecutor->filterEligibleChunk($chunk, $request, $selectionConfig, null, is_array($cohort) ? $cohort : null, $table, $config);
+                (clone $query)->chunkById(200, function (EloquentCollection $chunk) use ($table, $config, $request, $selectionConfig, $cohort, &$matchedModels): void {
+                    $filtered = $this->actionExecutor->filterEligibleChunk($chunk, $request, $selectionConfig, null, is_array($cohort) ? $cohort : null, $table, $config);
 
-                foreach ($filtered as $m) {
-                    $matchedModels->push($m);
-                }
-            }, $qualifiedKey, $rowKey);
+                    foreach ($filtered as $m) {
+                        $matchedModels->push($m);
+                    }
+                }, $qualifiedKey, $rowKey);
 
-            $count = $matchedModels->count();
-            $eligibleIds = $matchedModels->map(static fn (Model $m): mixed => $m->getAttribute($rowKey))->values()->all();
-            $aggregateQuery = $eligibleIds === []
-                ? (clone $query)->whereRaw('1 = 0')
-                : $table->query()->whereIn($qualifiedKey, $eligibleIds);
+                $count = $matchedModels->count();
+                $eligibleIds = $matchedModels->map(static fn (Model $m): mixed => $m->getAttribute($rowKey))->values()->all();
+                $aggregateQuery = $eligibleIds === []
+                    ? (clone $query)->whereRaw('1 = 0')
+                    : $table->query()->whereIn($qualifiedKey, $eligibleIds);
 
-            TableQueryEngine::applyReadConnectionToBuilder($aggregateQuery, $config, $request, $table);
+                TableQueryEngine::applyReadConnectionToBuilder($aggregateQuery, $config, $request, $table);
 
-            $summaries = SqlSummaryCompiler::executeSelectionSummaries($aggregateQuery, $summaryDefinitions);
-        } else {
-            $count = (! $selectAllMatching && $rawIds === [])
-                ? 0
-                : (int) (clone $query)->toBase()->getCountForPagination();
+                $fxContext = $this->resolveSelectionSummaryFxContext(
+                    $config,
+                    $request,
+                    $state,
+                    $aggregateQuery,
+                    $summaryDefinitions,
+                    $columnsByKey,
+                    isEmpty: $count === 0,
+                );
+                $summaries = SqlSummaryCompiler::executeSelectionSummaries(
+                    $aggregateQuery,
+                    $summaryDefinitions,
+                    $count === 0,
+                    $fxContext,
+                    $columnsByKey,
+                );
+            } else {
+                $count = (! $selectAllMatching && $rawIds === [])
+                    ? 0
+                    : (int) (clone $query)->toBase()->getCountForPagination();
 
-            $summaries = SqlSummaryCompiler::executeSelectionSummaries($query, $summaryDefinitions, $count === 0);
+                $fxContext = $this->resolveSelectionSummaryFxContext(
+                    $config,
+                    $request,
+                    $state,
+                    $query,
+                    $summaryDefinitions,
+                    $columnsByKey,
+                    isEmpty: $count === 0,
+                );
+                $summaries = SqlSummaryCompiler::executeSelectionSummaries(
+                    $query,
+                    $summaryDefinitions,
+                    $count === 0,
+                    $fxContext,
+                    $columnsByKey,
+                );
+            }
+        } catch (FxRateUnavailableException $e) {
+            return $e->render($request);
         }
 
         return response()->json([
@@ -1242,6 +1355,10 @@ final class TableSetController
 
         $createUsing = $quickCreate->getCreateUsing();
 
+        if ($createUsing === null && $this->isCustomDataSource($table)) {
+            return $this->unsupportedDataSourceResponse();
+        }
+
         $created = ChangeHistoryContext::suppressingObserver($request, static function () use ($createUsing, $table, $validated, $request): mixed {
             return DB::transaction(static function () use ($createUsing, $table, $validated, $request): mixed {
                 if ($createUsing !== null) {
@@ -1260,7 +1377,9 @@ final class TableSetController
         TableQueryEngine::markFreshWriteSession($request, $table, $config);
 
         if ($created instanceof Model) {
-            $reloaded = $this->loadScopedModel($table, $config, $created->getAttribute($config->getRowKey()), $request);
+            $reloaded = $this->isCustomDataSource($table)
+                ? null
+                : $this->loadScopedModel($table, $config, $created->getAttribute($config->getRowKey()), $request);
             $created = $reloaded ?? $created;
 
             if (($historyConfig = $config->getChangeHistoryConfig()) !== null && $historyConfig->shouldRecordTabulaWrites()) {
@@ -1278,6 +1397,16 @@ final class TableSetController
                         ticketId: $historyTicketId,
                     );
                 }
+            }
+
+            if ($table->rowTriggers() !== null && ! $this->isCustomDataSource($table)) {
+                RowTriggerEngine::resolveInstance()->dispatchMutation(
+                    table: $table,
+                    config: $config,
+                    row: $created,
+                    event: RowTriggerEvent::Created,
+                    request: $request,
+                );
             }
         }
 
@@ -1388,8 +1517,23 @@ final class TableSetController
         ?TableBuilder $builder = null,
         ?TableViewMode $activeViewMode = null,
     ): Builder {
+        if ($this->isCustomDataSource($table)) {
+            throw new HttpResponseException($this->unsupportedDataSourceResponse());
+        }
+
         $builder ??= TableBuilder::resolve($table, $config, $request);
         $query = $table->query();
+        $portalContext = PartnerPortalContext::fromRequest($request);
+
+        if ($portalContext !== null) {
+            $portalConfig = $portalContext->config ?? $config->getPartnerPortalConfig();
+
+            if ($portalConfig === null) {
+                throw new HttpResponseException($this->portalForbiddenResponse('operation_forbidden'));
+            }
+
+            (new PartnerPortalScopeEnforcer)->applyToQuery($query, $portalContext->grant, $portalConfig, $request);
+        }
         $visibleColumns = [];
         $allColumns = [];
 
@@ -5916,6 +6060,10 @@ final class TableSetController
      */
     private function resolveHistoryFallbackEagerLoads(AbstractTable $table, TableBuilder $builder): array
     {
+        if ($this->isCustomDataSource($table)) {
+            return [];
+        }
+
         $query = $table->query();
         $columns = array_values(array_filter(
             $builder->columns(),
@@ -6099,6 +6247,517 @@ final class TableSetController
     private function resolveCommentService(): CommentService
     {
         return $this->commentService ?? CommentService::resolveInstance();
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function handleTestRowTrigger(
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): Response {
+        $triggerConfig = $table->rowTriggers();
+
+        if ($triggerConfig === null || $this->isScopedSubTable($table)) {
+            return $this->notFoundResponse();
+        }
+
+        if (! PolicyResolver::authorizeRowTriggers($triggerConfig, $table, $config, $request)) {
+            return $this->unauthorizedResponse($request, 'manage row triggers');
+        }
+
+        $rateLimitResponse = $this->enforceAutomationRateLimit('test_row_trigger', $table, $request);
+
+        if ($rateLimitResponse !== null) {
+            return $rateLimitResponse;
+        }
+
+        $validated = $this->validateRequestData($request->all(), [
+            'trigger_key' => ['required', 'string', 'max:128'],
+            'row_key' => ['required', 'string', 'max:512'],
+        ], attributes: [
+            'trigger_key' => 'trigger',
+            'row_key' => 'row',
+        ]);
+
+        $trigger = $triggerConfig->findTrigger((string) $validated['trigger_key']);
+
+        if ($trigger === null) {
+            return $this->notFoundResponse();
+        }
+
+        if ($this->isCustomDataSource($table)) {
+            return $this->unsupportedDataSourceResponse();
+        }
+
+        $rowKey = (string) $validated['row_key'];
+
+        try {
+            $decodedId = $this->decodeRowKey($table, $config, $request, $rowKey);
+        } catch (InvalidRowKeyException) {
+            return $this->unauthorizedResponse($request, 'access this row');
+        }
+
+        $model = $this->loadScopedModel($table, $config, $decodedId, $request, $builder);
+
+        if (! $model instanceof Model) {
+            return $this->notFoundResponse();
+        }
+
+        $result = RowTriggerEngine::resolveInstance()->testTrigger(
+            table: $table,
+            config: $config,
+            trigger: $trigger,
+            row: $model,
+            rowKey: $rowKey,
+            request: $request,
+        );
+
+        return response()->json($result);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<int|string, array<string, mixed>>  $items
+     * @param  array<string, Model>  $modelsById
+     * @return array<string, array<string, mixed>>
+     */
+    private function captureTriggerBeforeSnapshots(AbstractTable $table, array $items, array $modelsById): array
+    {
+        if ($table->rowTriggers() === null || $this->isCustomDataSource($table)) {
+            return [];
+        }
+
+        $snapshots = [];
+
+        foreach ($items as $item) {
+            $interaction = $item['interaction'] ?? null;
+
+            if ($interaction instanceof ComponentInteraction && $interaction->getName() === 'reveal') {
+                continue;
+            }
+
+            $idKey = (string) $item['decoded_id'];
+
+            if (isset($snapshots[$idKey]) || ! isset($modelsById[$idKey])) {
+                continue;
+            }
+
+            $snapshots[$idKey] = $modelsById[$idKey]->getAttributes();
+        }
+
+        return $snapshots;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, array<string, mixed>>  $triggerBeforeSnapshots
+     * @param  array<string, string|int>  $touchedIds
+     * @param  array<string, Model>  $modelsById
+     * @param  array<string, Model>  $freshModelsById
+     */
+    private function dispatchBatchRowTriggers(
+        AbstractTable $table,
+        TableConfig $config,
+        array $triggerBeforeSnapshots,
+        array $touchedIds,
+        array $modelsById,
+        array $freshModelsById,
+        Request $request,
+    ): void {
+        if ($triggerBeforeSnapshots === [] || $touchedIds === [] || $table->rowTriggers() === null || $this->isCustomDataSource($table)) {
+            return;
+        }
+
+        $missingIds = [];
+        $firstFallbackModel = null;
+
+        foreach ($touchedIds as $idKey => $decodedId) {
+            if (! isset($triggerBeforeSnapshots[$idKey]) || ($freshModelsById[$idKey] ?? null) instanceof Model) {
+                continue;
+            }
+
+            $baseModel = $modelsById[$idKey] ?? null;
+
+            if ($baseModel instanceof Model) {
+                $firstFallbackModel ??= $baseModel;
+                $missingIds[$idKey] = $decodedId;
+            }
+        }
+
+        $fallbackById = [];
+
+        if ($missingIds !== [] && $firstFallbackModel instanceof Model) {
+            $rowKey = $config->getRowKey();
+            $qualifiedKey = $firstFallbackModel->qualifyColumn($rowKey);
+
+            foreach (array_chunk(array_values($missingIds), 500) as $idChunk) {
+                $rows = $firstFallbackModel->newQueryWithoutScopes()->useWritePdo()->whereIn($qualifiedKey, $idChunk)->get();
+
+                foreach ($rows as $row) {
+                    $fallbackById[(string) $row->getAttribute($rowKey)] = $row;
+                }
+            }
+        }
+
+        $engine = RowTriggerEngine::resolveInstance();
+
+        foreach ($touchedIds as $idKey => $_) {
+            $before = $triggerBeforeSnapshots[$idKey] ?? null;
+            $afterModel = $freshModelsById[$idKey] ?? $fallbackById[$idKey] ?? $modelsById[$idKey] ?? null;
+
+            if ($before === null || ! $afterModel instanceof Model) {
+                continue;
+            }
+
+            if (! $this->triggerAttributesDiffer($before, $afterModel->getAttributes())) {
+                continue;
+            }
+
+            $engine->dispatchMutation(
+                table: $table,
+                config: $config,
+                row: $afterModel,
+                event: RowTriggerEvent::Updated,
+                request: $request,
+                before: $before,
+            );
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $before
+     * @param  array<string, mixed>  $after
+     */
+    private function triggerAttributesDiffer(array $before, array $after): bool
+    {
+        $allKeys = array_unique(array_merge(array_keys($before), array_keys($after)));
+
+        foreach ($allKeys as $key) {
+            $hasBefore = array_key_exists($key, $before);
+            $hasAfter = array_key_exists($key, $after);
+
+            if ($hasBefore !== $hasAfter) {
+                return true;
+            }
+
+            $a = $before[$key];
+            $b = $after[$key];
+
+            if ($a !== $b && (! is_scalar($a) || ! is_scalar($b) || (string) $a !== (string) $b)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  Builder<Model>  $query
+     * @param  array<string, list<mixed>>  $summaryDefinitions
+     * @param  array<string, Column<mixed>>  $columnsByKey
+     */
+    private function resolveSelectionSummaryFxContext(
+        TableConfig $config,
+        Request $request,
+        TableQueryState $state,
+        Builder $query,
+        array $summaryDefinitions,
+        array $columnsByKey,
+        bool $isEmpty,
+    ): ?FxExecutionContext {
+        $fxConfig = $config->getFxConfig();
+
+        if ($fxConfig === null || ! $fxConfig->isAuthorized($request)) {
+            return null;
+        }
+
+        $activeCurrency = $state->currency ?? $fxConfig->getReportingCurrency();
+
+        if ($activeCurrency === null || trim($activeCurrency) === '' || strtolower(trim($activeCurrency)) === 'native') {
+            return FxExecutionContext::inactive($fxConfig->getRateMode(), $fxConfig->getFallbackBehavior());
+        }
+
+        if ($isEmpty || $summaryDefinitions === []) {
+            return FxExecutionContext::fromConfig($fxConfig, $activeCurrency);
+        }
+
+        $currencyColumns = [];
+        $fixedCurrencies = [];
+        $moneyTargets = [];
+
+        if ($fxConfig->getFxColumn() !== null) {
+            $currencyColumns[] = $fxConfig->getFxColumn();
+        }
+
+        foreach (array_keys($summaryDefinitions) as $colKey) {
+            $col = $columnsByKey[$colKey] ?? null;
+
+            if ($col === null) {
+                continue;
+            }
+
+            $component = $col->getComponent();
+
+            if (! $component instanceof MoneyCell) {
+                continue;
+            }
+
+            $amountAttr = $col->hasJsonPath() ? (string) $col->getJsonPath() : $col->getAttribute();
+            $currCol = $component->getCurrencyColumn();
+
+            if ($currCol !== null) {
+                $currencyColumns[] = $currCol;
+                $moneyTargets[] = ['amount' => $amountAttr, 'currency' => $currCol];
+            } else {
+                $fixedCurrencies[] = $component->getCurrency();
+            }
+        }
+
+        if ($currencyColumns === [] && $fixedCurrencies === []) {
+            return FxExecutionContext::fromConfig($fxConfig, $activeCurrency);
+        }
+
+        $container = Container::getInstance();
+        $fxManager = $container->bound(FxManager::class) ? $container->make(FxManager::class) : new FxManager;
+        $provider = $fxManager->resolveForTable($config, $request);
+
+        return $this->engine->resolveFxContextFromBuilder(
+            query: clone $query,
+            fxConfig: $fxConfig,
+            provider: $provider,
+            activeCurrency: $activeCurrency,
+            currencyColumns: array_values(array_unique($currencyColumns)),
+            fixedCurrencies: array_values(array_unique($fixedCurrencies)),
+            moneyTargets: $moneyTargets,
+        );
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function enforcePartnerPortalRequest(
+        PartnerPortalContext $portalContext,
+        string $operation,
+        AbstractTable $table,
+        TableConfig $config,
+        TableBuilder $builder,
+        Request $request,
+    ): ?Response {
+        $portalConfig = $portalContext->config ?? $config->getPartnerPortalConfig();
+
+        if ($portalConfig === null) {
+            return $this->portalForbiddenResponse('operation_forbidden');
+        }
+
+        $allowedOperations = [
+            'component_interaction',
+            'batch_component_interaction',
+            'create_comment',
+            'mark_comments_read',
+        ];
+
+        if (! in_array($operation, $allowedOperations, true)) {
+            return $this->portalForbiddenResponse('operation_forbidden');
+        }
+
+        if ($operation === 'component_interaction') {
+            $interactionName = $request->input('interaction');
+
+            if (is_string($interactionName) && $interactionName === 'reveal') {
+                return $this->portalForbiddenResponse('operation_forbidden');
+            }
+
+            $columnKey = $request->input('column');
+
+            if (! is_string($columnKey) || $columnKey === '') {
+                return $this->portalForbiddenResponse('column_forbidden');
+            }
+
+            $columnError = $this->assertPortalColumnAllowed($portalContext, $portalConfig, $builder, $columnKey, requireEditable: true);
+
+            if ($columnError !== null) {
+                return $columnError;
+            }
+
+            $rowKey = $request->input('row_key');
+
+            if (is_string($rowKey) && $rowKey !== '') {
+                return $this->assertPortalRowInScope($table, $config, $request, $rowKey, $portalContext, $portalConfig);
+            }
+
+            return null;
+        }
+
+        if ($operation === 'batch_component_interaction') {
+            $changes = $request->input('changes');
+
+            if (! is_array($changes) || $changes === []) {
+                return null;
+            }
+
+            foreach ($changes as $change) {
+                if (! is_array($change)) {
+                    continue;
+                }
+
+                $interactionName = $change['interaction'] ?? null;
+
+                if (is_string($interactionName) && $interactionName === 'reveal') {
+                    return $this->portalForbiddenResponse('operation_forbidden');
+                }
+
+                $columnKey = $change['column'] ?? null;
+
+                if (! is_string($columnKey) || $columnKey === '') {
+                    return $this->portalForbiddenResponse('column_forbidden');
+                }
+
+                $columnError = $this->assertPortalColumnAllowed($portalContext, $portalConfig, $builder, $columnKey, requireEditable: true);
+
+                if ($columnError !== null) {
+                    return $columnError;
+                }
+
+                $rowKey = $change['row_key'] ?? null;
+
+                if (is_string($rowKey) && $rowKey !== '') {
+                    $rowError = $this->assertPortalRowInScope($table, $config, $request, $rowKey, $portalContext, $portalConfig);
+
+                    if ($rowError !== null) {
+                        return $rowError;
+                    }
+                }
+            }
+
+            return null;
+        }
+
+        if ($operation === 'create_comment' && ! $portalContext->allowsCommentsCreate()) {
+            return $this->portalForbiddenResponse('comment_forbidden');
+        }
+
+        if ($operation === 'mark_comments_read' && ! $portalContext->allowsCommentsView() && ! $portalContext->allowsCommentsCreate()) {
+            return $this->portalForbiddenResponse('comment_forbidden');
+        }
+
+        foreach (['mentions', 'mention_ids'] as $mentionField) {
+            if ($request->has($mentionField) && ! in_array($request->input($mentionField), [null, [], ''], true)) {
+                return $this->portalForbiddenResponse('comment_forbidden');
+            }
+        }
+
+        $columnKey = $request->input('column_key');
+
+        if (is_string($columnKey) && $columnKey !== '') {
+            $columnError = $this->assertPortalColumnAllowed($portalContext, $portalConfig, $builder, $columnKey, requireEditable: false);
+
+            if ($columnError !== null) {
+                return $columnError;
+            }
+        }
+
+        $rowKey = $request->input('row_key');
+
+        if (is_string($rowKey) && $rowKey !== '') {
+            return $this->assertPortalRowInScope($table, $config, $request, $rowKey, $portalContext, $portalConfig);
+        }
+
+        return null;
+    }
+
+    private function assertPortalColumnAllowed(
+        PartnerPortalContext $portalContext,
+        PartnerPortalConfig $portalConfig,
+        TableBuilder $builder,
+        string $columnKey,
+        bool $requireEditable,
+    ): ?JsonResponse {
+        $allowed = $requireEditable
+            ? ($portalContext->allowsEditableColumn($columnKey) && in_array($columnKey, $portalConfig->getAllowedEditableColumns(), true))
+            : ($portalContext->allowsColumn($columnKey) && in_array($columnKey, $portalConfig->getAllowedColumns(), true));
+
+        if (! $allowed) {
+            return $this->portalForbiddenResponse('column_forbidden');
+        }
+
+        $sensitiveTargets = TableQueryEngine::resolveSensitiveColumnTargets($builder, true);
+
+        if (isset($sensitiveTargets['keys'][$columnKey]) || TableQueryEngine::matchesSensitiveTarget($columnKey, $sensitiveTargets['attributes'])) {
+            return $this->portalForbiddenResponse('column_forbidden');
+        }
+
+        foreach ($builder->columns() as $col) {
+            if ($col->getKey() === $columnKey && (
+                $col->isSensitive()
+                || $col->getComponent() instanceof MaskedTextCell
+                || TableQueryEngine::matchesSensitiveTarget($col->getAttribute(), $sensitiveTargets['attributes'])
+                || TableQueryEngine::matchesSensitiveTarget($col->getJsonPath(), $sensitiveTargets['attributes'])
+            )) {
+                return $this->portalForbiddenResponse('column_forbidden');
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function assertPortalRowInScope(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        string $rowKey,
+        PartnerPortalContext $portalContext,
+        PartnerPortalConfig $portalConfig,
+    ): ?JsonResponse {
+        try {
+            $decodedId = $this->decodeRowKey($table, $config, $request, $rowKey);
+        } catch (InvalidRowKeyException) {
+            return $this->portalForbiddenResponse('operation_forbidden');
+        }
+
+        $row = $this->findAuthorizedTableRow($table, $config, $request, $decodedId, 'portal');
+
+        if ($row === null || ! (new PartnerPortalScopeEnforcer)->rowMatchesScope($row, $portalContext->grant, $portalConfig)) {
+            return response()->json([
+                'ok' => false,
+                'message' => trans('tabula::tabula.errors.not_found'),
+                'code' => 'portal_not_found',
+            ], 404);
+        }
+
+        return null;
+    }
+
+    private function portalForbiddenResponse(string $errorKey): JsonResponse
+    {
+        return response()->json([
+            'ok' => false,
+            'message' => trans("tabula::tabula.portal.errors.{$errorKey}"),
+            'code' => "portal_{$errorKey}",
+        ], 403);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function isCustomDataSource(AbstractTable $table): bool
+    {
+        $dataSource = $table->dataSource();
+
+        return $dataSource !== null && ! $dataSource instanceof EloquentDataSource;
+    }
+
+    private function unsupportedDataSourceResponse(): JsonResponse
+    {
+        return response()->json([
+            'message' => trans('tabula::tabula.errors.unsupported_datasource_operation'),
+            'code' => 'unsupported_datasource_operation',
+        ], 422);
     }
 
     private static function interactionActionLabel(ComponentInteraction $interaction): string

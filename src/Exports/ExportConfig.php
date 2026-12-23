@@ -13,6 +13,7 @@ use ReflectionNamedType;
 use Tabula\Enums\ExecutionMode;
 use Tabula\Enums\XlsxMultiSelectMode;
 use Tabula\Exports\Governance\ExportGovernanceConfig;
+use Tabula\Exports\Pdf\PdfBrandConfig;
 use Tabula\Support\ContainerConfig;
 
 /**
@@ -81,6 +82,10 @@ class ExportConfig
     protected string $onMatrixOverflow = 'fallback';
 
     protected bool $includePeriodComparison = false;
+
+    protected PdfBrandConfig|Closure|null $pdfBrandConfig = null;
+
+    protected string $fxExportMode = 'both';
 
     final protected function __construct()
     {
@@ -519,6 +524,89 @@ class ExportConfig
         return $this->includePeriodComparison;
     }
 
+    /**
+     * @param  bool|Closure(PdfBrandConfig): (PdfBrandConfig|void)|Closure(Request): (?PdfBrandConfig)|PdfBrandConfig  $config
+     */
+    public function pdf(bool|Closure|PdfBrandConfig $config = true): static
+    {
+        if ($config === false) {
+            $this->pdfBrandConfig = null;
+
+            return $this;
+        }
+
+        if ($config === true) {
+            if (! $this->pdfBrandConfig instanceof PdfBrandConfig) {
+                $this->pdfBrandConfig = PdfBrandConfig::fromConfig();
+            }
+
+            return $this;
+        }
+
+        if ($config instanceof Closure) {
+            $reflection = new ReflectionFunction($config);
+            $params = $reflection->getParameters();
+            $firstType = $params[0]?->getType() ?? null;
+
+            if ($firstType instanceof ReflectionNamedType && is_a($firstType->getName(), PdfBrandConfig::class, true)) {
+                $instance = $this->pdfBrandConfig instanceof PdfBrandConfig
+                    ? clone $this->pdfBrandConfig
+                    : PdfBrandConfig::fromConfig();
+                $returned = $config($instance);
+                $this->pdfBrandConfig = $returned instanceof PdfBrandConfig ? $returned : $instance;
+
+                return $this;
+            }
+
+            $this->pdfBrandConfig = $config;
+
+            return $this;
+        }
+
+        $this->pdfBrandConfig = $config;
+
+        return $this;
+    }
+
+    public function getPdfBrandConfig(): PdfBrandConfig|Closure|null
+    {
+        return $this->pdfBrandConfig;
+    }
+
+    public function resolvePdfBrandConfig(Request $request): ?PdfBrandConfig
+    {
+        if ($this->pdfBrandConfig instanceof Closure) {
+            $resolved = ($this->pdfBrandConfig)($request);
+
+            return $resolved instanceof PdfBrandConfig ? $resolved : null;
+        }
+
+        return $this->pdfBrandConfig;
+    }
+
+    /**
+     * @param  'both'|'converted_only'|'native_only'  $mode
+     */
+    public function fxExportMode(string $mode = 'both'): static
+    {
+        $normalized = strtolower(trim($mode));
+
+        if (! in_array($normalized, ['both', 'converted_only', 'native_only'], true)) {
+            throw new InvalidArgumentException(
+                "ExportConfig fxExportMode must be 'both', 'converted_only', or 'native_only'; [{$mode}] given.",
+            );
+        }
+
+        $this->fxExportMode = $normalized;
+
+        return $this;
+    }
+
+    public function getFxExportMode(): string
+    {
+        return $this->fxExportMode;
+    }
+
     public function getMultiSelectMode(): XlsxMultiSelectMode
     {
         return $this->multiSelectMode;
@@ -692,6 +780,7 @@ class ExportConfig
      *     governance?: array<string, mixed>,
      *     xlsx_layouts?: list<array{key: string, label: string, description: string}>,
      *     default_xlsx_layout?: string,
+     *     pdf?: array{default_paper: string, default_orientation: string, allow_orientation_selection: bool, max_rows: int},
      * }
      */
     public function toSchema(?Request $request = null, ?array $governanceSchema = null): array
@@ -724,6 +813,17 @@ class ExportConfig
             $schema['default_xlsx_layout'] = $this->multiSelectMode->value;
         }
 
+        if (array_key_exists('pdf', $this->formats)) {
+            $resolvedPdf = $request !== null
+                ? $this->resolvePdfBrandConfig($request)
+                : ($this->pdfBrandConfig instanceof PdfBrandConfig ? $this->pdfBrandConfig : null);
+            $pdfBrand = $resolvedPdf ?? PdfBrandConfig::fromConfig();
+            $hardMaxRows = ContainerConfig::int('tabula.exports.drivers.pdf.hard_max_rows', 25000, min: 1);
+            $pdfSchema = $pdfBrand->toSchema();
+            $pdfSchema['max_rows'] = min($pdfSchema['max_rows'], $hardMaxRows);
+            $schema['pdf'] = $pdfSchema;
+        }
+
         return $schema;
     }
 
@@ -732,6 +832,7 @@ class ExportConfig
         return match ($key) {
             'csv' => 'CSV (.csv)',
             'xlsx' => 'Excel (.xlsx)',
+            'pdf' => 'PDF (.pdf)',
             default => Str::upper($key),
         };
     }

@@ -27,6 +27,7 @@ use Tabula\Filters\DateRangeFilter;
 use Tabula\Filters\Filter;
 use Tabula\Filters\FilterPreset;
 use Tabula\Filters\SelectFilter;
+use Tabula\Fx\FxRateKey;
 use Tabula\Grouping\RowGroup;
 use Tabula\Snapshots\SnapshotManager;
 use Tabula\Sorting\SortClause;
@@ -35,6 +36,7 @@ use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\Tabs\TableTab;
 use Tabula\Views\Modes\GridView;
+use Tabula\Views\Modes\PivotView;
 use Tabula\Views\Modes\TableViewMode;
 use Tabula\Views\SavedViewData;
 
@@ -68,6 +70,7 @@ final class TableRequestValidator
         'compare',
         'compare_start',
         'compare_end',
+        'currency',
     ];
 
     public function __construct(
@@ -104,11 +107,12 @@ final class TableRequestValidator
             allowedGroups: $groupConfig['allowed'],
             allowedPresets: $allowedPresets,
         );
-        $rawInput = $this->normalizeRawInput($rawInput, $visibleFilters, $config->isVirtualized());
+        $rawInput = $this->normalizeRawInput($rawInput, $visibleFilters, $config->isVirtualized(), preserveViewOptionEmptyStrings: true);
 
         $targetMode = $this->resolveTargetViewMode($rawInput, $authorizedTabs, $modeConfig);
         $perPageConfig = TableViewMode::resolvePerPageConfig($config, $targetMode);
         $modeOptionRules = $targetMode?->viewOptionValidationRules($builder, $request) ?? [];
+        $this->coerceViewOptionArrays($rawInput, $modeOptionRules);
 
         if (
             ! array_key_exists('per_page', $explicitInput)
@@ -214,11 +218,12 @@ final class TableRequestValidator
         $modeConfig = TableViewMode::resolveModeConfig($builder, $request);
         $groupConfig = $this->resolveGroupConfig($builder, $request);
         $allowedPresets = $this->resolveAllowedFilterPresetKeys($builder, $request);
-        $rawInput = $this->normalizeRawInput($queryInput, $visibleFilters, $config->isVirtualized());
+        $rawInput = $this->normalizeRawInput($queryInput, $visibleFilters, $config->isVirtualized(), preserveViewOptionEmptyStrings: true);
 
         $targetMode = $this->resolveTargetViewMode($rawInput, $authorizedTabs, $modeConfig);
         $perPageConfig = TableViewMode::resolvePerPageConfig($config, $targetMode);
         $modeOptionRules = $targetMode?->viewOptionValidationRules($builder, $request) ?? [];
+        $this->coerceViewOptionArrays($rawInput, $modeOptionRules);
 
         $rules = $this->buildRules($table, $config, $request, $visibleColumns, $visibleFilters, $authorizedTabs, $rawInput, $modeConfig['allowed'], $groupConfig['allowed'], $allowedPresets, $perPageConfig['options'], $targetMode, $modeOptionRules);
         $rules['now'] = ['nullable', 'date'];
@@ -310,6 +315,7 @@ final class TableRequestValidator
             compare: $state->compare,
             compareStart: $state->compareStart,
             compareEnd: $state->compareEnd,
+            currency: $state->currency,
         );
     }
 
@@ -685,8 +691,12 @@ final class TableRequestValidator
             $sanitized['mode'] = $normalized['mode'];
         }
 
-        if (isset($normalized['group_by']) && is_string($normalized['group_by']) && mb_strlen($normalized['group_by']) <= 128 && in_array($normalized['group_by'], $allowedGroups, true)) {
-            $sanitized['group_by'] = $normalized['group_by'];
+        if (isset($normalized['group_by'])) {
+            $prefillLevels = $this->filterAllowedGroupLevels($normalized['group_by'], $allowedGroups, $config->getMaxGroupLevels());
+
+            if ($prefillLevels !== []) {
+                $sanitized['group_by'] = implode(',', $prefillLevels);
+            }
         }
 
         if (isset($normalized['filter_presets']) && is_array($normalized['filter_presets'])) {
@@ -755,6 +765,18 @@ final class TableRequestValidator
                     $sanitized['compare_start'] = $parsedCStart->toDateString();
                     $sanitized['compare_end'] = $parsedCEnd->toDateString();
                 }
+            }
+        }
+
+        $fxConfig = $config->getFxConfig();
+
+        if ($fxConfig !== null && $fxConfig->isAuthorized($request) && isset($normalized['currency']) && is_string($normalized['currency'])) {
+            $allowedCurrency = $fxConfig->allowsUserToggle()
+                ? $fxConfig->allowsCurrency($normalized['currency'])
+                : ($normalized['currency'] === $fxConfig->getReportingCurrency());
+
+            if ($allowedCurrency) {
+                $sanitized['currency'] = $normalized['currency'];
             }
         }
 
@@ -953,8 +975,35 @@ final class TableRequestValidator
             unset($sanitized['mode']);
         }
 
-        if (isset($sanitized['group_by']) && is_string($sanitized['group_by']) && ! in_array($sanitized['group_by'], $groupKeys, true)) {
-            unset($sanitized['group_by']);
+        if (isset($sanitized['group_by'])) {
+            $inheritedLevels = $this->filterAllowedGroupLevels($sanitized['group_by'], $groupKeys, $config->getMaxGroupLevels());
+
+            if ($inheritedLevels === []) {
+                unset($sanitized['group_by']);
+            } else {
+                $sanitized['group_by'] = implode(',', $inheritedLevels);
+            }
+        }
+
+        $fxConfig = $config->getFxConfig();
+
+        if (isset($sanitized['currency'])) {
+            if ($fxConfig === null || ! $fxConfig->isAuthorized($request) || ! is_string($sanitized['currency'])) {
+                unset($sanitized['currency']);
+            } else {
+                $normalizedCurrency = strtolower(trim($sanitized['currency'])) === 'native'
+                    ? 'native'
+                    : FxRateKey::normalizeCurrency($sanitized['currency']);
+                $isAllowed = $fxConfig->allowsUserToggle()
+                    ? $fxConfig->allowsCurrency($normalizedCurrency)
+                    : ($normalizedCurrency === $fxConfig->getReportingCurrency());
+
+                if (! $isAllowed) {
+                    unset($sanitized['currency']);
+                } else {
+                    $sanitized['currency'] = $normalizedCurrency;
+                }
+            }
         }
 
         if (isset($sanitized['filter_presets']) && is_array($sanitized['filter_presets'])) {
@@ -1060,23 +1109,98 @@ final class TableRequestValidator
             /** @var array<string, mixed> $query */
             $query = $request->query();
 
-            return $query;
+            return $this->restoreEmptyViewOptionStrings($query, $request, null);
         }
 
         $scoped = $request->query($prefix);
 
         if (is_array($scoped)) {
-            return $scoped;
+            return $this->restoreEmptyViewOptionStrings($scoped, $request, $prefix);
         }
 
         if (! $isWebPageVisit) {
             /** @var array<string, mixed> $query */
             $query = $request->query();
 
-            return $query;
+            return $this->restoreEmptyViewOptionStrings($query, $request, null);
         }
 
         return [];
+    }
+
+    /**
+     * Restore explicit empty query-string entries under `view_options` that ConvertEmptyStringsToNull turned into null.
+     *
+     * @param  array<string, mixed>  $query
+     * @return array<string, mixed>
+     */
+    private function restoreEmptyViewOptionStrings(array $query, Request $request, ?string $prefix): array
+    {
+        if (! isset($query['view_options']) || ! is_array($query['view_options'])) {
+            return $query;
+        }
+
+        if (! $this->containsNullValue($query['view_options'])) {
+            return $query;
+        }
+
+        $rawQueryString = $request->server->get('QUERY_STRING');
+
+        if (! is_string($rawQueryString) || $rawQueryString === '') {
+            return $query;
+        }
+
+        parse_str($rawQueryString, $rawParsed);
+        $rawScope = ($prefix !== null && $prefix !== '')
+            ? ($rawParsed[$prefix] ?? null)
+            : $rawParsed;
+        $rawViewOptions = is_array($rawScope) ? ($rawScope['view_options'] ?? null) : null;
+
+        if (! is_array($rawViewOptions)) {
+            return $query;
+        }
+
+        foreach ($query['view_options'] as $optKey => $optValue) {
+            if (self::isPrototypePollutionKey($optKey) || ! array_key_exists($optKey, $rawViewOptions)) {
+                continue;
+            }
+
+            $rawValue = $rawViewOptions[$optKey];
+
+            if ($optValue === null && is_string($rawValue) && trim($rawValue) === '') {
+                $query['view_options'][$optKey] = '';
+
+                continue;
+            }
+
+            if (is_array($optValue) && is_array($rawValue) && ! self::hasPrototypePollutionKeys($optValue)) {
+                foreach ($optValue as $idx => $item) {
+                    if ($item === null && array_key_exists($idx, $rawValue) && is_string($rawValue[$idx]) && trim($rawValue[$idx]) === '') {
+                        $query['view_options'][$optKey][$idx] = '';
+                    }
+                }
+            }
+        }
+
+        return $query;
+    }
+
+    /**
+     * @param  array<mixed>  $values
+     */
+    private function containsNullValue(array $values): bool
+    {
+        foreach ($values as $value) {
+            if ($value === null) {
+                return true;
+            }
+
+            if (is_array($value) && in_array(null, $value, true)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -1084,9 +1208,13 @@ final class TableRequestValidator
      * @param  list<Filter<Model>>  $visibleFilters
      * @return array<string, mixed>
      */
-    private function normalizeRawInput(array $input, array $visibleFilters, bool $isVirtualized = false): array
-    {
-        $scalarKeys = ['page', 'cursor', 'per_page', 'tab', 'group_by', 'view', 'mode', 'date_start', 'calendar_start', 'date_end', 'calendar_end', 'date_period', 'compare', 'compare_start', 'compare_end'];
+    private function normalizeRawInput(
+        array $input,
+        array $visibleFilters,
+        bool $isVirtualized = false,
+        bool $preserveViewOptionEmptyStrings = false,
+    ): array {
+        $scalarKeys = ['page', 'cursor', 'per_page', 'tab', 'group_by', 'view', 'mode', 'date_start', 'calendar_start', 'date_end', 'calendar_end', 'date_period', 'compare', 'compare_start', 'compare_end', 'currency'];
 
         if ($isVirtualized) {
             $scalarKeys[] = 'range_offset';
@@ -1096,6 +1224,51 @@ final class TableRequestValidator
         foreach ($scalarKeys as $scalarKey) {
             if (array_key_exists($scalarKey, $input) && $input[$scalarKey] === '') {
                 $input[$scalarKey] = null;
+            }
+        }
+
+        if (array_key_exists('currency', $input) && is_string($input['currency'])) {
+            $trimmedCurrency = trim($input['currency']);
+            $input['currency'] = $trimmedCurrency === ''
+                ? null
+                : (strtolower($trimmedCurrency) === 'native' ? 'native' : FxRateKey::normalizeCurrency($trimmedCurrency));
+        }
+
+        if (array_key_exists('group_by', $input)) {
+            $rawGroupBy = $input['group_by'];
+
+            if ($rawGroupBy === null || $rawGroupBy === '' || $rawGroupBy === []) {
+                $input['group_by'] = null;
+            } elseif (is_string($rawGroupBy)) {
+                $levels = array_values(array_filter(
+                    array_map('trim', explode(',', $rawGroupBy)),
+                    static fn (string $segment): bool => $segment !== '',
+                ));
+                $input['group_by'] = $levels === [] ? null : $levels;
+            } elseif (is_array($rawGroupBy)) {
+                $normalizedLevels = [];
+
+                foreach ($rawGroupBy as $gKey => $gValue) {
+                    if (self::isPrototypePollutionKey($gKey)) {
+                        $normalizedLevels[$gKey] = $gValue;
+
+                        continue;
+                    }
+
+                    if (is_string($gValue)) {
+                        $trimmedLevel = trim($gValue);
+
+                        if ($trimmedLevel !== '') {
+                            $normalizedLevels[] = $trimmedLevel;
+                        }
+
+                        continue;
+                    }
+
+                    $normalizedLevels[] = $gValue;
+                }
+
+                $input['group_by'] = $normalizedLevels === [] ? null : $normalizedLevels;
             }
         }
 
@@ -1226,7 +1399,7 @@ final class TableRequestValidator
         if (array_key_exists('view_options', $input)) {
             if ($input['view_options'] === '') {
                 $input['view_options'] = null;
-            } elseif (is_array($input['view_options'])) {
+            } elseif (is_array($input['view_options']) && ! $preserveViewOptionEmptyStrings) {
                 $input['view_options'] = $this->coerceEmptyStringsToNull($input['view_options']);
             }
         }
@@ -1320,8 +1493,9 @@ final class TableRequestValidator
             'filter_presets' => ['nullable', 'array'],
             'filter_presets.*' => ['string', 'max:128', Rule::in($allowedPresets)],
             'group_by' => $allowedGroups !== []
-                ? ['nullable', 'string', 'max:128', Rule::in($allowedGroups)]
+                ? ['nullable', 'array', 'max:'.max(1, $config->getMaxGroupLevels())]
                 : ['nullable', 'prohibited'],
+            'group_by.*' => ['string', 'max:128', 'distinct', Rule::in($allowedGroups)],
             'view' => ['nullable', 'string', 'max:128'],
             'mode' => ['nullable', 'string', 'max:64', Rule::in($allowedModes)],
             'date_start' => ['nullable', 'date'],
@@ -1389,7 +1563,138 @@ final class TableRequestValidator
             $rules['compare_end'] = $compareEndRules;
         }
 
+        $fxConfig = $config->getFxConfig();
+        $fxAuthorized = $fxConfig !== null && $fxConfig->isAuthorized($request);
+
+        if (! $fxAuthorized) {
+            $rules['currency'] = $config->usesStrictApiValidation()
+                ? ['nullable', 'prohibited']
+                : ['nullable'];
+        } elseif (! $fxConfig->allowsUserToggle()) {
+            $lockedValues = $fxConfig->getReportingCurrency() !== null
+                ? [$fxConfig->getReportingCurrency()]
+                : ($fxConfig->allowsNative() ? ['native'] : []);
+            $rules['currency'] = $lockedValues !== []
+                ? ['nullable', 'string', Rule::in($lockedValues)]
+                : ['nullable', 'prohibited'];
+        } else {
+            $allowedCurrencyValues = $fxConfig->getAllowedCurrencyValues();
+            $rules['currency'] = $allowedCurrencyValues !== []
+                ? ['nullable', 'string', Rule::in($allowedCurrencyValues)]
+                : ['nullable', 'prohibited'];
+        }
+
         return $rules;
+    }
+
+    /**
+     * Coerce CSV strings and empty sentinels for array-typed view_options entries,
+     * and normalize remaining empty strings to null once active mode rules are known.
+     *
+     * @param  array<string, mixed>  $rawInput
+     * @param  array<string, list<mixed>>  $modeOptionRules
+     */
+    private function coerceViewOptionArrays(array &$rawInput, array $modeOptionRules): void
+    {
+        if (! isset($rawInput['view_options']) || ! is_array($rawInput['view_options'])) {
+            return;
+        }
+
+        $arrayOptionKeys = [];
+
+        foreach ($modeOptionRules as $optKey => $optRules) {
+            if (str_ends_with($optKey, '.*')) {
+                $baseKey = substr($optKey, 0, -2);
+
+                if ($baseKey !== '' && ! str_contains($baseKey, '.')) {
+                    $arrayOptionKeys[$baseKey] = true;
+                }
+
+                continue;
+            }
+
+            if (! str_contains($optKey, '.') && in_array('array', $optRules, true)) {
+                $arrayOptionKeys[$optKey] = true;
+            }
+        }
+
+        foreach ($rawInput['view_options'] as $optKey => $rawValue) {
+            $strKey = (string) $optKey;
+
+            if (isset($arrayOptionKeys[$strKey])) {
+                if (is_string($rawValue)) {
+                    $rawInput['view_options'][$optKey] = PivotView::extractRequestKeyList($rawValue);
+
+                    continue;
+                }
+
+                if (
+                    is_array($rawValue)
+                    && ! self::hasPrototypePollutionKeys($rawValue)
+                    && $this->isEmptyStringSentinelList($rawValue)
+                ) {
+                    $rawInput['view_options'][$optKey] = [];
+
+                    continue;
+                }
+            }
+
+            $rawInput['view_options'][$optKey] = $this->coerceEmptyStringsToNull($rawValue);
+        }
+    }
+
+    /**
+     * @param  array<mixed>  $values
+     */
+    private function isEmptyStringSentinelList(array $values): bool
+    {
+        if ($values === [] || ! array_is_list($values)) {
+            return false;
+        }
+
+        foreach ($values as $item) {
+            if (! is_string($item) || trim($item) !== '') {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param  list<string>  $allowedGroups
+     * @return list<string>
+     */
+    private function filterAllowedGroupLevels(mixed $rawGroupBy, array $allowedGroups, int $maxLevels): array
+    {
+        $rawList = is_array($rawGroupBy)
+            ? $rawGroupBy
+            : (is_string($rawGroupBy) ? explode(',', $rawGroupBy) : []);
+        $allowedSet = array_flip($allowedGroups);
+        $clean = [];
+        $seen = [];
+        $limit = max(1, $maxLevels);
+
+        foreach ($rawList as $item) {
+            if (! is_string($item)) {
+                continue;
+            }
+
+            $trimmed = trim($item);
+
+            if ($trimmed === '' || mb_strlen($trimmed) > 128 || ! isset($allowedSet[$trimmed]) || isset($seen[$trimmed])) {
+                continue;
+            }
+
+            $seen[$trimmed] = true;
+            $clean[] = $trimmed;
+
+            if (count($clean) >= $limit) {
+                break;
+            }
+        }
+
+        return $clean;
     }
 
     /**
@@ -1558,7 +1863,7 @@ final class TableRequestValidator
                 }
             }
 
-            foreach (['filters', 'sort', 'filter_presets', 'view_options'] as $targetKey) {
+            foreach (['filters', 'sort', 'filter_presets', 'view_options', 'group_by'] as $targetKey) {
                 if (isset($rawInput[$targetKey]) && is_array($rawInput[$targetKey]) && self::hasPrototypePollutionKeys($rawInput[$targetKey])) {
                     $v->errors()->add($targetKey, 'Invalid prototype key in request payload.');
                 }
@@ -1808,6 +2113,12 @@ final class TableRequestValidator
                 continue;
             }
 
+            if (str_starts_with($failedKey, 'group_by')) {
+                Arr::forget($queryParams, $prefix !== null ? "{$prefix}.group_by" : 'group_by');
+
+                continue;
+            }
+
             if ($failedKey === 'date_start') {
                 Arr::forget($queryParams, $prefix !== null ? "{$prefix}.date_start" : 'date_start');
                 Arr::forget($queryParams, $prefix !== null ? "{$prefix}.calendar_start" : 'calendar_start');
@@ -1856,6 +2167,12 @@ final class TableRequestValidator
 
             if ($collapseFilters && preg_match('/^filters\.([^.]+)/', $failedKey, $matches) === 1) {
                 unset($input['filters'][$matches[1]]);
+
+                continue;
+            }
+
+            if ($failedKey === 'group_by' || str_starts_with($failedKey, 'group_by.')) {
+                unset($input['group_by']);
 
                 continue;
             }
@@ -1990,12 +2307,12 @@ final class TableRequestValidator
             : [];
 
         if (array_key_exists('group_by', $rawInput)) {
-            $groupBy = isset($validated['group_by']) && is_string($validated['group_by']) && $validated['group_by'] !== ''
-                ? $validated['group_by']
-                : null;
+            $groupByLevels = $this->extractValidatedGroupLevels($validated['group_by'] ?? null);
+            $groupBy = $groupByLevels !== [] ? implode(',', $groupByLevels) : null;
         } else {
-            $groupBy = isset($validated['group_by']) && is_string($validated['group_by']) && $validated['group_by'] !== ''
-                ? $validated['group_by']
+            $groupByLevels = $this->extractValidatedGroupLevels($validated['group_by'] ?? null);
+            $groupBy = $groupByLevels !== []
+                ? implode(',', $groupByLevels)
                 : ($groupConfig['default'] ?? null);
         }
         $view = isset($validated['view']) && is_string($validated['view']) && $validated['view'] !== ''
@@ -2097,6 +2414,17 @@ final class TableRequestValidator
             }
         }
 
+        $fxConfig = $config->getFxConfig();
+        $currency = null;
+
+        if ($fxConfig !== null && $fxConfig->isAuthorized($request)) {
+            if (isset($validated['currency']) && is_string($validated['currency']) && $validated['currency'] !== '') {
+                $currency = $validated['currency'];
+            } else {
+                $currency = $fxConfig->getReportingCurrency();
+            }
+        }
+
         return new TableQueryState(
             page: $page,
             cursor: $cursor,
@@ -2120,7 +2448,35 @@ final class TableRequestValidator
             compare: $compare,
             compareStart: $compareStart,
             compareEnd: $compareEnd,
+            currency: $currency,
         );
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function extractValidatedGroupLevels(mixed $raw): array
+    {
+        if (is_string($raw) && $raw !== '') {
+            return array_values(array_filter(
+                array_map('trim', explode(',', $raw)),
+                static fn (string $k): bool => $k !== '',
+            ));
+        }
+
+        if (! is_array($raw)) {
+            return [];
+        }
+
+        $levels = [];
+
+        foreach ($raw as $item) {
+            if (is_string($item) && trim($item) !== '') {
+                $levels[] = trim($item);
+            }
+        }
+
+        return $levels;
     }
 
     /**

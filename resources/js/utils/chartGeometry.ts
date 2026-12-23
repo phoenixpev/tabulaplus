@@ -2,6 +2,12 @@ import { formatMoney, formatNumber } from '../formatters'
 import type { SemanticTone } from '../types/schema'
 import type { TableChartPoint, TableChartSeries } from '../types/wire'
 
+/**
+ * Default categorical chart palette.
+ * Contrast note (WCAG 1.4.11 non-text graphical objects >= 3:1 on `#ffffff`):
+ * `#10b981`, `#f59e0b`, and `#06b6d4` fall below 3:1 on pure white when rendered
+ * without accompanying text labels, borders, or darker stroke/outline tokens.
+ */
 export const DEFAULT_PALETTE = [
     '#2563eb',
     '#10b981',
@@ -11,6 +17,12 @@ export const DEFAULT_PALETTE = [
     '#06b6d4',
 ] as const
 
+/**
+ * Semantic tone chart colors.
+ * Contrast note (WCAG 1.4.11 non-text graphical objects >= 3:1 on `#ffffff`):
+ * `success` (`#10b981`), `warning` (`#f59e0b`), and `muted` (`#94a3b8`) fall below
+ * 3:1 on pure white; pair chart marks with labels, patterns, or high-contrast borders.
+ */
 export const TONE_COLORS: Record<SemanticTone, string> = {
     neutral: '#64748b',
     info: '#0284c7',
@@ -18,6 +30,35 @@ export const TONE_COLORS: Record<SemanticTone, string> = {
     warning: '#f59e0b',
     danger: '#ef4444',
     muted: '#94a3b8',
+}
+
+/** Minimum interactive hit-target dimension in CSS pixels (WCAG 2.2 SC 2.5.8). */
+export const CHART_MIN_HIT_TARGET_PX = 24
+
+export interface ChartHitTargetRect {
+    x: number
+    y: number
+    width: number
+    height: number
+}
+
+/**
+ * Expands a chart element's bounding box around its center so interactive SVG
+ * hit areas meet the minimum target size (`CHART_MIN_HIT_TARGET_PX`, default 24px).
+ */
+export function expandHitTargetBounds(
+    rect: ChartHitTargetRect,
+    minSize = CHART_MIN_HIT_TARGET_PX,
+): ChartHitTargetRect {
+    const target = Math.max(0, minSize)
+    const width = Math.max(rect.width, target)
+    const height = Math.max(rect.height, target)
+    return {
+        x: rect.x - (width - rect.width) / 2,
+        y: rect.y - (height - rect.height) / 2,
+        width,
+        height,
+    }
 }
 
 export const DONUT_RADIUS = 40

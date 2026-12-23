@@ -154,7 +154,20 @@ final class FrozenSnapshotSecurityAndExportTest extends TestCase
         $xlsxBytes = (string) ob_get_clean();
         $this->assertStringStartsWith('PK', $xlsxBytes); // Valid ZIP/XLSX container.
 
+        // Built-in default PdfExportDriver streams valid %PDF-1.4 when enabled by default.
+        $defaultPdfRes = $this->actingAs($user)->post("/sec-unmasked/frozen-snapshots/{$id}/export", [
+            'format' => 'pdf',
+        ], self::CONTRACT_HEADERS)->assertOk();
+        $this->assertStringContainsString('application/pdf', (string) $defaultPdfRes->headers->get('Content-Type'));
+        ob_start();
+        $defaultPdfRes->sendContent();
+        $defaultPdfBytes = (string) ob_get_clean();
+        $this->assertStringStartsWith('%PDF-1.4', $defaultPdfBytes);
+        $this->assertStringContainsString('%%EOF', $defaultPdfBytes);
+        $this->assertStringContainsString('FROZEN SNAPSHOT VERIFICATION CERTIFICATE', $defaultPdfBytes);
+
         // Missing PDF driver + no html_print fallback -> 422 frozen_snapshot_unsupported_export_format.
+        Config::set('tabula.exports.drivers.pdf.driver', null);
         Config::set('tabula.frozen_snapshots.pdf_fallback', null);
         $this->actingAs($user)->postJson("/sec-unmasked/frozen-snapshots/{$id}/export", [
             'format' => 'pdf',

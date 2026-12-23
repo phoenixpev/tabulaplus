@@ -33,13 +33,16 @@ use Tabula\Enums\PaginationMode;
 use Tabula\Enums\TabCountMode;
 use Tabula\Enums\TableDensity;
 use Tabula\Enums\TransportMode;
+use Tabula\Feeds\FeedConfig;
 use Tabula\Formatting\ConditionalFormattingConfig;
 use Tabula\Formulas\FormulaColumnsConfig;
 use Tabula\FrozenSnapshots\FrozenSnapshotConfig;
+use Tabula\Fx\FxConfig;
 use Tabula\History\ChangeHistoryConfig;
 use Tabula\History\ChangeHistoryManager;
 use Tabula\Plugins\CustomFieldsPlugin;
 use Tabula\Plugins\FormulaColumnsPlugin;
+use Tabula\Portals\PartnerPortalConfig;
 use Tabula\Security\TableGuardrails;
 use Tabula\Summaries\Summarizer;
 use Tabula\Support\ContainerConfig;
@@ -332,6 +335,24 @@ class TableConfig
 
     private ?CommentsConfig $commentsConfig = null;
 
+    private int $maxGroupLevels;
+
+    private ?FxConfig $fxConfig = null;
+
+    private ?FeedConfig $feedConfig = null;
+
+    private ?PartnerPortalConfig $partnerPortalConfig = null;
+
+    private bool $rangeSelection = false;
+
+    private bool $fillHandle = false;
+
+    private bool $multiCellPaste = false;
+
+    private bool $findAndReplace = false;
+
+    private bool $findReplaceEdit = false;
+
     public function __construct()
     {
         $config = ContainerConfig::config();
@@ -384,6 +405,9 @@ class TableConfig
 
         $configuredMaxCompare = $this->configInt($config, 'tabula.ai.max_compare_rows', 4);
         $this->compareMaxRows = max($this->compareMinRows, min(AiConfig::HARD_MAX_COMPARE_ROWS, $configuredMaxCompare));
+
+        $hardMaxGroupLevels = max(1, $this->configInt($config, 'tabula.grouping.hard_max_levels', 5));
+        $this->maxGroupLevels = max(1, min($hardMaxGroupLevels, $this->configInt($config, 'tabula.grouping.max_levels', 3)));
     }
 
     public static function make(): self
@@ -2103,6 +2127,187 @@ class TableConfig
     public function getCommentsConfig(): ?CommentsConfig
     {
         return $this->commentsConfig;
+    }
+
+    public function maxGroupLevels(int $levels = 3): self
+    {
+        $hardMax = ContainerConfig::int('tabula.grouping.hard_max_levels', 5, min: 1);
+        $this->maxGroupLevels = max(1, min($hardMax, $levels));
+
+        return $this;
+    }
+
+    public function getMaxGroupLevels(): int
+    {
+        return $this->maxGroupLevels;
+    }
+
+    public function fx(bool|Closure|FxConfig $config = true): self
+    {
+        if ($config === false) {
+            $this->fxConfig = null;
+
+            return $this;
+        }
+
+        if ($config === true) {
+            $this->fxConfig = $this->fxConfig ?? FxConfig::make();
+
+            return $this;
+        }
+
+        if ($config instanceof Closure) {
+            $instance = $this->fxConfig ?? FxConfig::make();
+            $returned = $config($instance);
+            $this->fxConfig = $returned instanceof FxConfig ? $returned : $instance;
+
+            return $this;
+        }
+
+        $this->fxConfig = $config;
+
+        return $this;
+    }
+
+    public function getFxConfig(): ?FxConfig
+    {
+        return $this->fxConfig;
+    }
+
+    public function allowsFx(): bool
+    {
+        return $this->fxConfig !== null;
+    }
+
+    public function feeds(bool|Closure|FeedConfig $config = true): self
+    {
+        if ($config === false) {
+            $this->feedConfig = null;
+
+            return $this;
+        }
+
+        if ($config === true) {
+            $this->feedConfig = $this->feedConfig ?? FeedConfig::make();
+
+            return $this;
+        }
+
+        if ($config instanceof Closure) {
+            $instance = $this->feedConfig ?? FeedConfig::make();
+            $returned = $config($instance);
+            $this->feedConfig = $returned instanceof FeedConfig ? $returned : $instance;
+
+            return $this;
+        }
+
+        $this->feedConfig = $config;
+
+        return $this;
+    }
+
+    public function getFeedConfig(): ?FeedConfig
+    {
+        return $this->feedConfig;
+    }
+
+    public function allowsFeeds(): bool
+    {
+        return $this->feedConfig !== null;
+    }
+
+    public function partnerPortal(bool|Closure|PartnerPortalConfig $config = true): self
+    {
+        if ($config === false) {
+            $this->partnerPortalConfig = null;
+
+            return $this;
+        }
+
+        if ($config === true) {
+            $this->partnerPortalConfig = $this->partnerPortalConfig ?? PartnerPortalConfig::make();
+
+            return $this;
+        }
+
+        if ($config instanceof Closure) {
+            $instance = $this->partnerPortalConfig ?? PartnerPortalConfig::make();
+            $returned = $config($instance);
+            $this->partnerPortalConfig = $returned instanceof PartnerPortalConfig ? $returned : $instance;
+
+            return $this;
+        }
+
+        $this->partnerPortalConfig = $config;
+
+        return $this;
+    }
+
+    public function getPartnerPortalConfig(): ?PartnerPortalConfig
+    {
+        return $this->partnerPortalConfig;
+    }
+
+    public function allowsPartnerPortal(): bool
+    {
+        return $this->partnerPortalConfig !== null;
+    }
+
+    public function allowRangeSelection(bool $allow = true): self
+    {
+        $this->rangeSelection = $allow;
+
+        return $this;
+    }
+
+    public function allowsRangeSelection(): bool
+    {
+        return $this->rangeSelection;
+    }
+
+    public function allowsFillHandle(): bool
+    {
+        return $this->rangeSelection && $this->batchCellEditing && $this->fillHandle;
+    }
+
+    public function allowsMultiCellPaste(): bool
+    {
+        return $this->rangeSelection && $this->batchCellEditing && $this->multiCellPaste;
+    }
+
+    public function allowFindAndReplace(bool $allow = true, bool $allowReplace = true): self
+    {
+        $this->findAndReplace = $allow;
+        $this->findReplaceEdit = $allow && $allowReplace;
+
+        return $this;
+    }
+
+    public function allowsFindAndReplace(): bool
+    {
+        return $this->findAndReplace;
+    }
+
+    public function allowsFindReplaceEdit(): bool
+    {
+        return $this->findAndReplace && $this->findReplaceEdit && $this->batchCellEditing;
+    }
+
+    public function allowSpreadsheetEditing(
+        bool $allow = true,
+        bool $fillHandle = true,
+        bool $multiCellPaste = true,
+        bool $findReplace = true,
+        bool $transactional = true,
+        int $maxChangesPerBatch = 200,
+    ): self {
+        $this->allowBatchCellEditing($allow, $transactional, $maxChangesPerBatch);
+        $this->allowRangeSelection($allow);
+        $this->fillHandle = $allow && $fillHandle;
+        $this->multiCellPaste = $allow && $multiCellPaste;
+        $this->allowFindAndReplace($allow && $findReplace, $allow && $findReplace);
+
+        return $this;
     }
 
     private function configString(?ConfigRepository $config, string $key, string $default): string

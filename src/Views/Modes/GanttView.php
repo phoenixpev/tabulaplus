@@ -198,11 +198,21 @@ class GanttView extends TableViewMode
         return $this;
     }
 
+    public function getTitleColumn(): ?string
+    {
+        return $this->titleColumn;
+    }
+
     public function subtitleColumn(?string $column): static
     {
         $this->subtitleColumn = $column;
 
         return $this;
+    }
+
+    public function getSubtitleColumn(): ?string
+    {
+        return $this->subtitleColumn;
     }
 
     public function toneColumn(?string $column): static
@@ -212,11 +222,21 @@ class GanttView extends TableViewMode
         return $this;
     }
 
+    public function getToneColumn(): ?string
+    {
+        return $this->toneColumn;
+    }
+
     public function progressColumn(?string $column): static
     {
         $this->progressColumn = $column;
 
         return $this;
+    }
+
+    public function getProgressColumn(): ?string
+    {
+        return $this->progressColumn;
     }
 
     public function milestoneWhen(bool|Closure $condition = true): static

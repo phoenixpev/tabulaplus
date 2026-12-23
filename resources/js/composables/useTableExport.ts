@@ -345,6 +345,12 @@ export function useTableExport(options: UseTableExportOptions): UseTableExportRe
             ...(exportOptions.format === 'xlsx' && resolvedXlsxLayout !== undefined
                 ? { xlsx_layout: resolvedXlsxLayout }
                 : {}),
+            ...(exportOptions.format === 'pdf' && exportOptions.pdfPaper !== undefined
+                ? { pdf_paper: exportOptions.pdfPaper }
+                : {}),
+            ...(exportOptions.format === 'pdf' && exportOptions.pdfOrientation !== undefined
+                ? { pdf_orientation: exportOptions.pdfOrientation }
+                : {}),
             query,
             ...(hasReasonGovernance && exportOptions.reasonCode !== undefined
                 ? {

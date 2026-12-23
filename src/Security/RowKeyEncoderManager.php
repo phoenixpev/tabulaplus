@@ -10,6 +10,8 @@ use Illuminate\Http\Request;
 use InvalidArgumentException;
 use Tabula\AbstractTable;
 use Tabula\Contracts\RowKeyEncoder;
+use Tabula\Portals\DTO\PartnerPortalGrantRecord;
+use Tabula\Portals\PartnerPortalContext;
 use Tabula\Support\AbstractDriverManager;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TabulaManager;
@@ -80,6 +82,18 @@ final class RowKeyEncoderManager extends AbstractDriverManager
 
     public function actorScope(?Request $request): ?string
     {
+        $portalScope = $request?->attributes->get(PartnerPortalContext::ATTR_SCOPE);
+
+        if (is_string($portalScope) && trim($portalScope) !== '') {
+            return trim($portalScope);
+        }
+
+        $portalGrant = $request?->attributes->get(PartnerPortalContext::ATTR_GRANT);
+
+        if ($portalGrant instanceof PartnerPortalGrantRecord) {
+            return PartnerPortalContext::portalScopeForGrant($portalGrant->id);
+        }
+
         if ($this->resolveTabulaManager()->config('security.bind_row_keys_to_user', false) !== true) {
             return null;
         }

@@ -8,6 +8,7 @@ use Illuminate\Http\Request;
 use Tabula\Columns\Column;
 use Tabula\Columns\FormulaColumn;
 use Tabula\Components\Cells\MaskedTextCell;
+use Tabula\Portals\PartnerPortalContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\TableBuilder;
 use Throwable;
@@ -31,6 +32,7 @@ final class CommentColumnGuard
             return [];
         }
 
+        $portal = PartnerPortalContext::fromRequest($request);
         $sensitiveAttributes = self::collectSensitiveTargets($builder, $request);
         $excluded = array_flip($config->getExcludedColumns());
         $only = $config->getOnlyColumns();
@@ -47,6 +49,10 @@ final class CommentColumnGuard
             }
 
             $key = $column->getKey();
+
+            if ($portal !== null && ! $portal->allowsColumn($key)) {
+                continue;
+            }
 
             if (
                 TableQueryEngine::matchesSensitiveTarget($key, $sensitiveAttributes)

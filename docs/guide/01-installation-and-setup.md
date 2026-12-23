@@ -11,13 +11,17 @@ Shipping an interactive server table usually splits UI components into an npm ta
 - **Frontend:** `vue` `^3.5`, `@tanstack/vue-table` `^9.3`
 - **Transport peers:** `@tanstack/vue-query` `^5.108` *(default transport)* and/or `@inertiajs/vue3` `^2.0 | ^3.0` *(required for `Route::table()->withPage()` and Inertia transport)*
 - **Styling:** Tailwind CSS `v4` (`@tailwindcss/vite`)
-- **Optional XLSX export & multi-sheet templates:** `openspout/openspout` `^4.0 | ^5.0`
+- **Optional Composer `suggest` dependencies** *(none required by default)*:
+  - `openspout/openspout` `^4.0 | ^5.0` — built-in `.xlsx` exports and multi-sheet import templates
+  - `dompdf/dompdf` — optional `dompdf` renderer for [branded PDF exports](06-views-drivers-exports-and-imports.md#branded-pdf-report-export-driver-pdfexportdriver) *(the default `pure_php` renderer has zero extra dependencies)*
+  - `ext-bcmath` — hardware-accelerated exact decimal math for [multi-currency FX normalization](10-fx-feeds-portals-triggers-and-hygiene.md#1-multi-currency-fx-normalization-tableconfigfx) *(an exact pure-PHP fallback is built in)*
+  - `spatie/browsershot` — optional Chromium-based HTML-to-PDF rendering when registering a custom PDF renderer via `Tabula::extendPdfRenderer()`
 
 ---
 
 ## 1. Install the Composer Package from GitHub
 
-`resurgencebird/tabulaplus` is hosted on GitHub (`https://github.com/phoenixpev/tabulaplus.git`) with default branch `master`. Add the VCS repository entry and require `dev-master` so Composer tracks `master` without relaxing `"minimum-stability": "stable"` across your project:
+`resurgencebird/tabulaplus` is hosted on GitHub (`https://github.com/phoenixpev/tabulaplus.git`) with default branch `master`. Add the VCS repository entry and require `"^0.1.0"` to install the tagged `v0.1.0` release (and compatible `0.1.x` patch updates) while preserving `"minimum-stability": "stable"` across your project. If you want to track unreleased commits on `master`, require `"dev-master"` instead.
 
 ### HTTPS (`composer.json`)
 
@@ -30,7 +34,7 @@ Shipping an interactive server table usually splits UI components into an npm ta
         }
     ],
     "require": {
-        "resurgencebird/tabulaplus": "dev-master"
+        "resurgencebird/tabulaplus": "^0.1.0"
     },
     "minimum-stability": "stable",
     "prefer-stable": true
@@ -53,7 +57,7 @@ Shipping an interactive server table usually splits UI components into an npm ta
 Then install via Composer:
 
 ```bash
-composer require resurgencebird/tabulaplus:dev-master
+composer require "resurgencebird/tabulaplus:^0.1.0"
 ```
 
 If your application does not have Inertia installed yet, also require the server-side adapter:
@@ -247,12 +251,21 @@ Publish individual asset groups with `php artisan vendor:publish --tag=<tag>`:
 | `tabula-ai-prompt-library-migrations` | Optional `create_tabula_ai_prompt_templates_table.php.stub` *(for `database` prompt library driver only)* | `database/migrations/YYYY_MM_DD_HHMMSS_create_tabula_ai_prompt_templates_table.php` |
 | `tabula-ai-token-budgets-migration` | `create_tabula_ai_token_usage_table.php.stub` *(optional; only when using the `'database'` token budget store)* | `database/migrations/YYYY_MM_DD_HHMMSS_create_tabula_ai_token_usage_table.php` |
 | `tabula-change-history-migrations` | Optional `create_tabula_change_history_table.php.stub` *(only when using the `'database'` change history driver)* | `database/migrations/YYYY_MM_DD_HHMMSS_create_tabula_change_history_table.php` |
+| `tabula-frozen-snapshots-migrations` | Optional `create_tabula_frozen_snapshots_table.php.stub` *(only when using `TABULA_FROZEN_SNAPSHOTS_DRIVER=database`)* | `database/migrations/YYYY_MM_DD_HHMMSS_create_tabula_frozen_snapshots_table.php` |
+| `tabula-break-glass-migrations` | Optional `create_tabula_pii_reveal_audits_table.php.stub` *(only when using `TABULA_BREAK_GLASS_AUDIT_STORE=database`)* | `database/migrations/YYYY_MM_DD_HHMMSS_create_tabula_pii_reveal_audits_table.php` |
+| `tabula-comments-migrations` | 3 optional `.php.stub` migrations (`tabula_comments`, `tabula_comment_mentions`, `tabula_comment_reads`; only when using `TABULA_COMMENTS_DRIVER=database`) | `database/migrations/YYYY_MM_DD_HHMMSS_create_tabula_comment*.php` |
 | `tabula-import-profiles-migrations` | `create_tabula_import_mapping_profiles_table.php.stub` *(optional; only when using the `'database'` import mapping profile store)* | `database/migrations/YYYY_MM_DD_HHMMSS_create_tabula_import_mapping_profiles_table.php` |
+| `tabula-feeds-migrations` | `create_tabula_data_feeds_table.php.stub` *(optional; defaults to `'cache'`, needed only for `TABULA_FEEDS_DRIVER=database`)* | `database/migrations/YYYY_MM_DD_HHMMSS_create_tabula_data_feeds_table.php` |
+| `tabula-partner-portals-migrations` | `create_tabula_partner_portals_table.php.stub` *(optional; creates `tabula_partner_portals` & `tabula_partner_portal_sessions`; defaults to `'cache'`, needed only for `TABULA_PARTNER_PORTALS_DRIVER=database`)* | `database/migrations/YYYY_MM_DD_HHMMSS_create_tabula_partner_portals_table.php` |
+| `tabula-triggers-migrations` | `create_tabula_trigger_runs_table.php.stub` *(optional; defaults to `'cache'`, needed only for `TABULA_ROW_TRIGGERS_STORE=database`)* | `database/migrations/YYYY_MM_DD_HHMMSS_create_tabula_trigger_runs_table.php` |
+| `tabula-hygiene-migrations` | 2 optional `.php.stub` migrations (`tabula_hygiene_issues` & `tabula_duplicate_clusters`; defaults to `'cache'`, needed only for `TABULA_HYGIENE_STORE=database`) | `database/migrations/YYYY_MM_DD_HHMMSS_create_tabula_{hygiene_issues,duplicate_clusters}_table.php` |
 | `tabula-components` | `resources/js/components` | `resources/js/vendor/tabula/components` |
 | `tabula-lang` | `lang/` | `lang/vendor/tabula` |
 | `tabula-stubs` | `stubs/` | `stubs/tabula` |
 
-The 4 core, 3 optional export governance, 3 optional automation, 2 optional custom-field / formula-column, 2 optional multi-stage approval, 2 optional AI (prompt library and token budget rollup), 1 optional change-history (`tabula_change_history`), and 1 optional import mapping profile (`tabula_import_mapping_profiles`) database migration schemas are documented in [Database Driver Migrations](06-views-drivers-exports-and-imports.md#database-driver-migrations).
+> **Cache-by-default opt-in persistence:** Live data feeds (`tabula-feeds-migrations`), partner portals (`tabula-partner-portals-migrations`), row triggers (`tabula-triggers-migrations`), and data hygiene & duplicate detection (`tabula-hygiene-migrations`) all default to `'cache'` storage and work with zero migrations. Publish and migrate their tags only when switching those features to `'database'` drivers for durable production persistence — see [Operational Quick Reference & Upgrade Notes](10-fx-feeds-portals-triggers-and-hygiene.md#operational-quick-reference--upgrade-notes).
+
+All 4 core and 24 optional database migration stubs (across export governance, automations, custom fields & formulas, approvals, AI prompt library & token budgets, change history, frozen snapshots, break-glass PII audits, comments, import mapping profiles, live feeds, partner portals, row triggers, and data hygiene) are documented in [Database Driver Migrations](06-views-drivers-exports-and-imports.md#database-driver-migrations).
 
 ---
 

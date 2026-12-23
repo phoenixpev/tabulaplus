@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tabula;
 
+use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Support\Facades\Facade;
 use Tabula\Ai\Drivers\ArrayFakeAiDriver;
@@ -12,13 +13,19 @@ use Tabula\Ai\TokenBudgets\ArrayAiTokenBudgetStore;
 use Tabula\Alerts\TableAlert;
 use Tabula\Attachments\Providers\ArrayAttachmentProvider;
 use Tabula\Attachments\Scanners\ArrayFakeAttachmentScanner;
+use Tabula\Automations\RowTriggers\Stores\ArrayRowTriggerStore;
 use Tabula\Comments\Stores\ArrayCommentStore;
+use Tabula\Contracts\PartnerPortalOtpSender;
 use Tabula\Exports\ScheduledExport;
+use Tabula\Feeds\Stores\ArrayFeedTokenStore;
 use Tabula\FrozenSnapshots\Storage\ArrayFrozenSnapshotBlobStorage;
 use Tabula\FrozenSnapshots\Stores\ArrayFrozenSnapshotStore;
+use Tabula\Fx\Providers\StaticFxRateProvider;
 use Tabula\History\Drivers\ArrayChangeHistoryDriver;
+use Tabula\Hygiene\Stores\ArrayHygieneStore;
 use Tabula\Imports\Ingestion\ImportIngestionPipeline;
 use Tabula\Imports\Profiles\Stores\ArrayImportMappingProfileStore;
+use Tabula\Portals\Stores\ArrayPartnerPortalStore;
 
 /**
  * @method static TabulaManager extendPreferenceDriver(string $driver, Closure $callback)
@@ -97,6 +104,38 @@ use Tabula\Imports\Profiles\Stores\ArrayImportMappingProfileStore;
  * @method static array<string, Closure> attachmentScannerExtensions()
  * @method static ArrayFakeAttachmentScanner fakeAttachmentScanner(?ArrayFakeAttachmentScanner $fake = null)
  * @method static ArrayAttachmentProvider fakeAttachments(?ArrayAttachmentProvider $fake = null)
+ * @method static TabulaManager extendFxRateProvider(string $driver, Closure $callback)
+ * @method static array<string, Closure> fxRateProviderExtensions()
+ * @method static StaticFxRateProvider fakeFx(array|StaticFxRateProvider $rates = [], ?string $baseCurrency = null, string $source = 'fake', bool $allowInverse = true, CarbonImmutable|string|null $asOf = null)
+ * @method static StaticFxRateProvider|null fakeFxProvider()
+ * @method static TabulaManager clearFakeFx()
+ * @method static TabulaManager extendDataSource(string $driver, Closure $callback)
+ * @method static array<string, Closure> dataSourceExtensions()
+ * @method static TabulaManager extendPdfRenderer(string $name, Closure $callback)
+ * @method static array<string, Closure> pdfRendererExtensions()
+ * @method static TabulaManager extendFeedTokenStore(string $driver, Closure $callback)
+ * @method static array<string, Closure> feedTokenStoreExtensions()
+ * @method static ArrayFeedTokenStore fakeFeeds(?ArrayFeedTokenStore $store = null)
+ * @method static ArrayFeedTokenStore|null fakeFeedTokenStore()
+ * @method static TabulaManager clearFakeFeeds()
+ * @method static TabulaManager extendPartnerPortalStore(string $driver, Closure $callback)
+ * @method static array<string, Closure> partnerPortalStoreExtensions()
+ * @method static ArrayPartnerPortalStore fakePartnerPortals(?ArrayPartnerPortalStore $store = null)
+ * @method static ArrayPartnerPortalStore|null fakePartnerPortalStore()
+ * @method static TabulaManager clearFakePartnerPortals()
+ * @method static TabulaManager sendPortalOtpUsing(Closure|PartnerPortalOtpSender|string|null $resolver)
+ * @method static Closure|PartnerPortalOtpSender|string|null portalOtpSenderResolver()
+ * @method static TabulaManager clearPortalOtpSenderResolver()
+ * @method static TabulaManager extendRowTriggerStore(string $driver, Closure $callback)
+ * @method static array<string, Closure> rowTriggerStoreExtensions()
+ * @method static ArrayRowTriggerStore fakeRowTriggers(?ArrayRowTriggerStore $store = null)
+ * @method static ArrayRowTriggerStore|null fakeRowTriggerStore()
+ * @method static TabulaManager clearFakeRowTriggers()
+ * @method static TabulaManager extendHygieneStore(string $driver, Closure $callback)
+ * @method static array<string, Closure> hygieneStoreExtensions()
+ * @method static ArrayHygieneStore fakeHygiene(?ArrayHygieneStore $store = null)
+ * @method static ArrayHygieneStore|null fakeHygieneStore()
+ * @method static TabulaManager clearFakeHygiene()
  * @method static int contractVersion()
  * @method static mixed config(?string $key = null, mixed $default = null)
  *

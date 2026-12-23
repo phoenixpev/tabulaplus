@@ -1,10 +1,11 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
+import { computed, nextTick, onScopeDispose, shallowRef, useId, useTemplateRef, watch } from 'vue'
 import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import { flattenActions } from '../utils/actionFields'
+import { escapeSelectorAttr } from '../utils/dom'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 
 interface CommandItem {
@@ -27,6 +28,8 @@ const emit = defineEmits<{
     'open-export': []
     'open-import': []
     'open-formatting': []
+    'open-find': []
+    'open-find-replace': []
     'open-ai-query': [prompt?: string]
     'open-ai-action': []
     'open-ai-summary': []
@@ -49,6 +52,9 @@ const closeIcon = computed(() => resolveIcon('x', plugin.icons))
 const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
 
 const panelRef = useTemplateRef<HTMLElement>('panelEl')
+const listboxRef = useTemplateRef<HTMLElement>('listboxEl')
+const listboxId = useId()
+const optionIdPrefix = useId()
 const searchQuery = shallowRef('')
 const activeIndex = shallowRef(0)
 
@@ -233,6 +239,57 @@ const allCommands = computed<CommandItem[]>(() => {
             keywords: 'batch edit spreadsheet cells',
             execute: () => props.table.toggleBatchEditMode(),
         })
+    }
+
+    if (schema.capabilities.find_replace === true) {
+        list.push({
+            id: 'utility:find',
+            category: 'Search',
+            label: 'Find in table',
+            keywords: 'find search ctrl+f loaded rows',
+            execute: () => emit('open-find'),
+        })
+    }
+
+    if (
+        schema.capabilities.find_replace === true &&
+        schema.capabilities.find_replace_edit === true
+    ) {
+        list.push({
+            id: 'utility:find-replace',
+            category: 'Edit',
+            label: 'Find and replace',
+            keywords: 'find replace search edit ctrl+h spreadsheet',
+            execute: () => emit('open-find-replace'),
+        })
+    }
+
+    if (
+        schema.capabilities.data_hygiene === true ||
+        schema.capabilities.duplicate_detection === true
+    ) {
+        list.push({
+            id: 'hygiene:open',
+            category: 'Data Hygiene',
+            label: 'Open Data Hygiene & Duplicates',
+            keywords: 'hygiene duplicates data quality issues clusters',
+            execute: async () => {
+                await props.table.hygiene.openDrawer()
+            },
+        })
+
+        if (schema.hygiene?.can_scan !== false) {
+            list.push({
+                id: 'hygiene:scan',
+                category: 'Data Hygiene',
+                label: 'Scan for duplicates & hygiene issues',
+                keywords: 'hygiene scan duplicates detect check data quality',
+                execute: async () => {
+                    await props.table.hygiene.openDrawer()
+                    await props.table.hygiene.triggerScan()
+                },
+            })
+        }
     }
 
     if (schema.charts_enabled) {
@@ -467,6 +524,22 @@ const canAiAskFallback = computed<boolean>(
         filteredCommands.value.length === 0,
 )
 
+const aiFallbackOptionId = computed(() => `${optionIdPrefix}-ai-fallback`)
+
+function getOptionId(index: number): string {
+    return `${optionIdPrefix}-opt-${index}`
+}
+
+const activeOptionId = computed<string | undefined>(() => {
+    if (canAiAskFallback.value) {
+        return aiFallbackOptionId.value
+    }
+    if (filteredCommands.value[activeIndex.value]) {
+        return getOptionId(activeIndex.value)
+    }
+    return undefined
+})
+
 watch(filteredCommands, (next) => {
     if (next.length === 0) {
         activeIndex.value = 0
@@ -474,6 +547,25 @@ watch(filteredCommands, (next) => {
         activeIndex.value = 0
     }
 })
+
+watch(
+    [activeIndex, activeOptionId, () => props.open],
+    async ([, optionId, isOpen]) => {
+        if (!isOpen || !optionId) {
+            return
+        }
+        await nextTick()
+        const listboxEl = listboxRef.value
+        if (!listboxEl) {
+            return
+        }
+        const activeEl = listboxEl.querySelector<HTMLElement>(`#${escapeSelectorAttr(optionId)}`)
+        if (activeEl && typeof activeEl.scrollIntoView === 'function') {
+            activeEl.scrollIntoView({ block: 'nearest' })
+        }
+    },
+    { flush: 'post' },
+)
 
 async function runCommand(item: CommandItem): Promise<void> {
     emit('close')
@@ -546,11 +638,16 @@ function onSearchInput(event: Event): void {
             class="w-full max-w-lg overflow-hidden rounded-tabula border border-tabula-border bg-tabula-surface text-tabula-text shadow-2xl"
             :class="props.ui?.commandPalette"
         >
-            <div class="flex items-center gap-2 border-b border-tabula-border px-3.5 py-2.5">
+            <div class="flex items-center gap-2 border-b border-tabula-border px-3.5 py-2.5 focus-within:ring-2 focus-within:ring-inset focus-within:ring-tabula-accent">
                 <component :is="searchIcon" class="h-4 w-4 shrink-0 text-tabula-muted" />
                 <input
                     data-tabula-command-palette-input
                     type="search"
+                    role="combobox"
+                    aria-autocomplete="list"
+                    aria-expanded="true"
+                    :aria-controls="listboxId"
+                    :aria-activedescendant="activeOptionId"
                     :value="searchQuery"
                     :placeholder="
                         translate(props.table.schema.value, plugin.t, 'command_palette.placeholder')
@@ -558,7 +655,7 @@ function onSearchInput(event: Event): void {
                     :aria-label="
                         translate(props.table.schema.value, plugin.t, 'command_palette.placeholder')
                     "
-                    class="w-full bg-transparent text-sm text-tabula-text placeholder:text-tabula-muted focus:outline-none"
+                    class="w-full bg-transparent text-sm text-tabula-text placeholder:text-tabula-muted focus:outline-transparent"
                     @input="onSearchInput"
                     @keydown="onInputKeydown"
                 />
@@ -566,7 +663,7 @@ function onSearchInput(event: Event): void {
                     type="button"
                     data-tabula-command-palette-close
                     :aria-label="translate(props.table.schema.value, plugin.t, 'actions.close')"
-                    class="inline-flex min-h-7 min-w-7 items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text"
+                    class="inline-flex min-h-7 min-w-7 items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
                     @click="emit('close')"
                 >
                     <component :is="closeIcon" class="h-4 w-4" />
@@ -574,17 +671,20 @@ function onSearchInput(event: Event): void {
             </div>
 
             <div
+                :id="listboxId"
+                ref="listboxEl"
                 role="listbox"
                 aria-label="Commands"
-                class="max-h-72 overflow-y-auto p-1.5"
+                class="max-h-72 overflow-y-auto overscroll-contain p-1.5"
             >
                 <button
                     v-if="canAiAskFallback"
+                    :id="aiFallbackOptionId"
                     type="button"
                     role="option"
                     aria-selected="true"
                     data-tabula-command-item="ai:ask-fallback"
-                    class="flex w-full items-center justify-between gap-3 rounded-md bg-tabula-accent/15 px-3 py-2 text-start text-xs text-tabula-accent transition-colors"
+                    class="flex w-full items-center justify-between gap-3 rounded-md bg-tabula-accent/15 px-3 py-2 text-start text-xs text-tabula-accent transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-tabula-accent"
                     @click="runAiFallback"
                 >
                     <span class="flex min-w-0 items-center gap-2 font-medium">
@@ -605,12 +705,13 @@ function onSearchInput(event: Event): void {
 
                 <button
                     v-for="(item, index) in filteredCommands"
+                    :id="getOptionId(index)"
                     :key="item.id"
                     type="button"
                     role="option"
                     :aria-selected="index === activeIndex"
                     :data-tabula-command-item="item.id"
-                    class="flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-start text-xs transition-colors"
+                    class="flex w-full items-center justify-between gap-3 rounded-md px-3 py-2 text-start text-xs transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-tabula-accent"
                     :class="
                         index === activeIndex
                             ? 'bg-tabula-accent/15 text-tabula-accent'

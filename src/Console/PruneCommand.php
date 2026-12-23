@@ -7,37 +7,51 @@ namespace Tabula\Console;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
 use Illuminate\Container\Container;
+use Illuminate\Database\Query\Builder;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 use Tabula\Ai\TokenBudgets\AiTokenBudgetManager;
 use Tabula\Alerts\AlertManager;
 use Tabula\Approvals\ApprovalManager;
 use Tabula\Approvals\Stores\DatabaseApprovalStore;
+use Tabula\Automations\RowTriggers\RowTriggerManager;
+use Tabula\Automations\RowTriggers\Stores\DatabaseRowTriggerStore;
 use Tabula\Comments\CommentManager;
 use Tabula\Comments\Stores\DatabaseCommentStore;
 use Tabula\Exports\ExportStatusManager;
 use Tabula\Exports\Governance\ExportApprovalManager;
 use Tabula\Exports\Governance\ExportAuditLogger;
 use Tabula\Exports\Governance\ExportQuotaManager;
+use Tabula\Feeds\FeedTokenManager;
+use Tabula\Feeds\Stores\DatabaseFeedTokenStore;
 use Tabula\FrozenSnapshots\FrozenSnapshotManager;
 use Tabula\History\ChangeHistoryManager;
+use Tabula\Hygiene\HygieneManager;
+use Tabula\Hygiene\Stores\DatabaseHygieneStore;
 use Tabula\Imports\ImportPreviewService;
 use Tabula\Imports\Ingestion\FilesystemDiskIngestionSource;
 use Tabula\Imports\Ingestion\ImportIngestionManager;
 use Tabula\Imports\Profiles\ImportMappingProfileManager;
 use Tabula\Imports\Profiles\Stores\CacheImportMappingProfileStore;
 use Tabula\Jobs\RunBulkActionJob;
+use Tabula\Portals\PartnerPortalManager;
+use Tabula\Portals\Stores\DatabasePartnerPortalStore;
 use Tabula\Security\BreakGlass\PiiRevealAuditManager;
 use Tabula\Snapshots\SnapshotManager;
 use Tabula\Support\ContainerConfig;
 use Throwable;
 
 /**
- * Cleans up expired exports, temporary import uploads/error reports, expired shareable snapshots, completed/expired bulk batches, aged alert run logs, export governance artifacts, aged terminal approval requests, and expired AI token usage rows.
+ * Cleans up expired exports, temporary import uploads/error reports, expired shareable snapshots, completed/expired bulk batches, aged alert run logs, export governance artifacts, aged terminal approval requests, expired AI token usage rows, feeds, partner portals/sessions, trigger runs, and hygiene records.
  */
 final class PruneCommand extends Command
 {
-    protected $signature = 'tabula:prune';
+    protected $signature = 'tabula:prune {--dry-run : Report how many records would be pruned without deleting them}';
 
-    protected $description = 'Prune expired Tabula exports, temporary import files, shareable snapshots, completed/expired bulk batches, aged alert runs, export governance artifacts, aged approval requests, and expired AI token usage rows.';
+    protected $description = 'Prune expired Tabula exports, temporary import files, shareable snapshots, completed/expired bulk batches, aged alert runs, export governance artifacts, aged approval requests, expired AI token usage rows, feeds, partner portals, trigger runs, and hygiene records.';
+
+    /** @var array<string, string> */
+    private array $dryRunSkippedTargets = [];
 
     public function handle(
         ExportStatusManager $exports,
@@ -55,7 +69,52 @@ final class PruneCommand extends Command
         ?CommentManager $comments = null,
         ?ImportMappingProfileManager $profileManager = null,
         ?ImportIngestionManager $ingestionManager = null,
+        ?FeedTokenManager $feeds = null,
+        ?PartnerPortalManager $portals = null,
+        ?RowTriggerManager $rowTriggers = null,
+        ?HygieneManager $hygiene = null,
     ): int {
+        $dryRun = (bool) $this->option('dry-run');
+        $this->dryRunSkippedTargets = [];
+
+        if ($dryRun) {
+            $prunedFeeds = $this->pruneFeeds($feeds, dryRun: true);
+            $prunedPortals = $this->prunePortals($portals, dryRun: true);
+            $prunedTriggerRuns = $this->pruneRowTriggers($rowTriggers, dryRun: true);
+            $prunedHygiene = $this->pruneHygiene($hygiene, dryRun: true);
+
+            if ($this->dryRunSkippedTargets !== []) {
+                $this->warn(sprintf(
+                    'Dry run skipped non-database store counting for: %s (counts reflect database tables only).',
+                    implode(', ', array_values($this->dryRunSkippedTargets)),
+                ));
+            }
+
+            $feedSkipped = isset($this->dryRunSkippedTargets['feeds']);
+            $portalsSkipped = isset($this->dryRunSkippedTargets['portals']);
+
+            $feedsSummary = $feedSkipped && $prunedFeeds === 0
+                ? 'feeds skipped (non-database store)'
+                : ($feedSkipped ? "{$prunedFeeds} feed(s) (non-database store skipped)" : "{$prunedFeeds} feed(s)");
+            $portalGrantsSummary = $portalsSkipped && $prunedPortals['grants'] === 0
+                ? 'portal grants skipped (non-database store)'
+                : ($portalsSkipped ? "{$prunedPortals['grants']} portal grant(s) (non-database store skipped)" : "{$prunedPortals['grants']} portal grant(s)");
+            $portalSessionsSummary = $portalsSkipped && $prunedPortals['sessions'] === 0
+                ? 'portal sessions skipped (non-database store)'
+                : ($portalsSkipped ? "{$prunedPortals['sessions']} portal session(s) (non-database store skipped)" : "{$prunedPortals['sessions']} portal session(s)");
+
+            $this->info(sprintf(
+                'Dry run: would prune %s, %s, %s, %d trigger run(s), and %d hygiene record(s) (legacy prune targets skipped in dry-run mode).',
+                $feedsSummary,
+                $portalGrantsSummary,
+                $portalSessionsSummary,
+                $prunedTriggerRuns,
+                $prunedHygiene,
+            ));
+
+            return self::SUCCESS;
+        }
+
         $prunedExportApprovals = $exportApprovals->pruneExpired();
         $prunedExports = $exports->pruneExpired();
         $prunedImports = $imports->pruneExpired();
@@ -78,6 +137,10 @@ final class PruneCommand extends Command
         $prunedFrozenSnapshots = $this->pruneFrozenSnapshots($frozenSnapshots);
         $prunedImportProfiles = $this->pruneImportProfiles($profileManager);
         $prunedIngestionArtifacts = $this->pruneIngestionArtifacts($ingestionManager);
+        $prunedFeeds = $this->pruneFeeds($feeds, dryRun: false);
+        $prunedPortals = $this->prunePortals($portals, dryRun: false);
+        $prunedTriggerRuns = $this->pruneRowTriggers($rowTriggers, dryRun: false);
+        $prunedHygiene = $this->pruneHygiene($hygiene, dryRun: false);
 
         $message = sprintf(
             'Pruned %d export(s), %d import artifact(s), %d snapshot(s), %d bulk batch(es), %d alert run(s), %d approval request(s), and %d AI token usage row(s).',
@@ -123,9 +186,278 @@ final class PruneCommand extends Command
             );
         }
 
+        if ($prunedFeeds > 0 || $prunedPortals['grants'] > 0 || $prunedPortals['sessions'] > 0) {
+            $message .= sprintf(
+                ' External access: %d feed(s), %d portal grant(s), %d portal session(s).',
+                $prunedFeeds,
+                $prunedPortals['grants'],
+                $prunedPortals['sessions'],
+            );
+        }
+
+        if ($prunedTriggerRuns > 0 || $prunedHygiene > 0) {
+            $message .= sprintf(
+                ' Automations & hygiene: %d trigger run(s), %d hygiene record(s).',
+                $prunedTriggerRuns,
+                $prunedHygiene,
+            );
+        }
+
         $this->info($message);
 
         return self::SUCCESS;
+    }
+
+    private function pruneFeeds(?FeedTokenManager $feeds, bool $dryRun): int
+    {
+        if ($feeds === null) {
+            return 0;
+        }
+
+        $pruneAfterDays = ContainerConfig::int('tabula.feeds.prune_after_days', 30, 1);
+        $cutoff = CarbonImmutable::now('UTC')->subDays($pruneAfterDays);
+        $store = $feeds->driver();
+        $pruned = 0;
+
+        if ($store instanceof DatabaseFeedTokenStore) {
+            $connection = ContainerConfig::nullableString('tabula.feeds.drivers.database.connection');
+            $table = ContainerConfig::string('tabula.feeds.drivers.database.table', 'tabula_data_feeds');
+
+            if (! Schema::connection($connection)->hasTable($table)) {
+                return 0;
+            }
+
+            return $dryRun
+                ? $this->countExpiredFeeds($connection, $table, $cutoff)
+                : $store->pruneExpired($cutoff);
+        }
+
+        if ($dryRun && $store->isServerBacked()) {
+            $driver = ContainerConfig::string('tabula.feeds.driver', 'cache');
+            $this->dryRunSkippedTargets['feeds'] = "feeds (store [{$driver}])";
+        } elseif (! $dryRun && $store->isServerBacked()) {
+            $pruned += $store->pruneExpired($cutoff);
+        }
+
+        $databaseStore = $feeds->driver('database');
+
+        if ($databaseStore instanceof DatabaseFeedTokenStore && $databaseStore !== $store) {
+            $connection = ContainerConfig::nullableString('tabula.feeds.drivers.database.connection');
+            $table = ContainerConfig::string('tabula.feeds.drivers.database.table', 'tabula_data_feeds');
+
+            if (Schema::connection($connection)->hasTable($table)) {
+                $pruned += $dryRun
+                    ? $this->countExpiredFeeds($connection, $table, $cutoff)
+                    : $databaseStore->pruneExpired($cutoff);
+            }
+        }
+
+        return $pruned;
+    }
+
+    private function countExpiredFeeds(?string $connection, string $table, CarbonImmutable $cutoff): int
+    {
+        $cutoffSql = $cutoff->utc()->toDateTimeString();
+
+        return DB::connection($connection)->table($table)
+            ->where(static function (Builder $query) use ($cutoffSql): void {
+                $query->where(static function (Builder $revoked) use ($cutoffSql): void {
+                    $revoked->whereNotNull('revoked_at')->where('revoked_at', '<=', $cutoffSql);
+                })->orWhere('expires_at', '<=', $cutoffSql);
+            })
+            ->count();
+    }
+
+    /**
+     * @return array{grants: int, sessions: int}
+     */
+    private function prunePortals(?PartnerPortalManager $portals, bool $dryRun): array
+    {
+        if ($portals === null) {
+            return ['grants' => 0, 'sessions' => 0];
+        }
+
+        $now = CarbonImmutable::now('UTC');
+        $pruneAfterDays = ContainerConfig::int('tabula.partner_portals.prune_after_days', 30, 1);
+        $grantCutoff = $now->subDays($pruneAfterDays);
+        $sessionCutoff = $now;
+        $store = $portals->driver();
+
+        if ($store instanceof DatabasePartnerPortalStore) {
+            return $this->pruneDatabasePortals($store, $grantCutoff, $sessionCutoff, $dryRun);
+        }
+
+        $result = ['grants' => 0, 'sessions' => 0];
+
+        if ($dryRun && $store->isServerBacked()) {
+            $driver = ContainerConfig::string('tabula.partner_portals.driver', 'cache');
+            $this->dryRunSkippedTargets['portals'] = "partner portals (store [{$driver}])";
+        } elseif (! $dryRun && $store->isServerBacked()) {
+            $result = $store->prune($grantCutoff, $sessionCutoff);
+        }
+
+        $databaseStore = $portals->driver('database');
+
+        if ($databaseStore instanceof DatabasePartnerPortalStore && $databaseStore !== $store) {
+            $dbResult = $this->pruneDatabasePortals($databaseStore, $grantCutoff, $sessionCutoff, $dryRun);
+            $result['grants'] += $dbResult['grants'];
+            $result['sessions'] += $dbResult['sessions'];
+        }
+
+        return $result;
+    }
+
+    /**
+     * @return array{grants: int, sessions: int}
+     */
+    private function pruneDatabasePortals(
+        DatabasePartnerPortalStore $store,
+        CarbonImmutable $grantCutoff,
+        CarbonImmutable $sessionCutoff,
+        bool $dryRun,
+    ): array {
+        $schema = Schema::connection($store->getConnectionName());
+        $grantsTable = $store->getGrantsTable();
+        $sessionsTable = $store->getSessionsTable();
+
+        if (! $schema->hasTable($grantsTable) || ! $schema->hasTable($sessionsTable)) {
+            return ['grants' => 0, 'sessions' => 0];
+        }
+
+        if (! $dryRun) {
+            return $store->prune($grantCutoff, $sessionCutoff);
+        }
+
+        $db = DB::connection($store->getConnectionName());
+        $grantCutoffSql = $grantCutoff->utc()->format('Y-m-d H:i:s');
+        $sessionCutoffSql = $sessionCutoff->utc()->format('Y-m-d H:i:s');
+
+        $grantIds = array_map(
+            static fn (mixed $id): string => (string) $id,
+            $db->table($grantsTable)
+                ->where(static function (Builder $query) use ($grantCutoffSql): void {
+                    $query->where('expires_at', '<=', $grantCutoffSql)
+                        ->orWhere(static function (Builder $revoked) use ($grantCutoffSql): void {
+                            $revoked->whereNotNull('revoked_at')->where('revoked_at', '<=', $grantCutoffSql);
+                        });
+                })
+                ->pluck('id')
+                ->all(),
+        );
+
+        $sessionCount = $db->table($sessionsTable)
+            ->where(static function (Builder $query) use ($sessionCutoffSql, $grantIds): void {
+                $query->where('expires_at', '<=', $sessionCutoffSql)
+                    ->orWhere(static function (Builder $revoked) use ($sessionCutoffSql): void {
+                        $revoked->whereNotNull('revoked_at')->where('revoked_at', '<=', $sessionCutoffSql);
+                    });
+
+                if ($grantIds !== []) {
+                    $query->orWhereIn('grant_id', $grantIds);
+                }
+            })
+            ->count();
+
+        return [
+            'grants' => count($grantIds),
+            'sessions' => $sessionCount,
+        ];
+    }
+
+    private function pruneRowTriggers(?RowTriggerManager $rowTriggers, bool $dryRun): int
+    {
+        if ($rowTriggers === null) {
+            return 0;
+        }
+
+        $retentionDays = ContainerConfig::int('tabula.row_triggers.run_history_retention_days', 30, 1);
+        $cutoff = CarbonImmutable::now('UTC')->subDays($retentionDays);
+        $store = $rowTriggers->store();
+
+        if ($store instanceof DatabaseRowTriggerStore) {
+            $connection = ContainerConfig::nullableString('tabula.row_triggers.drivers.database.connection');
+            $runsTable = ContainerConfig::string('tabula.row_triggers.drivers.database.runs_table', 'tabula_trigger_runs');
+
+            if (! Schema::connection($connection)->hasTable($runsTable)) {
+                return 0;
+            }
+
+            return $dryRun
+                ? DB::connection($connection)->table($runsTable)->where('executed_at', '<', $cutoff->utc()->toDateTimeString())->count()
+                : $store->pruneRuns($cutoff);
+        }
+
+        $pruned = 0;
+
+        if (! $dryRun && $store->isServerBacked()) {
+            $pruned += $store->pruneRuns($cutoff);
+        }
+
+        $databaseStore = $rowTriggers->store('database');
+
+        if ($databaseStore instanceof DatabaseRowTriggerStore && $databaseStore !== $store) {
+            $connection = ContainerConfig::nullableString('tabula.row_triggers.drivers.database.connection');
+            $runsTable = ContainerConfig::string('tabula.row_triggers.drivers.database.runs_table', 'tabula_trigger_runs');
+
+            if (Schema::connection($connection)->hasTable($runsTable)) {
+                $pruned += $dryRun
+                    ? DB::connection($connection)->table($runsTable)->where('executed_at', '<', $cutoff->utc()->toDateTimeString())->count()
+                    : $databaseStore->pruneRuns($cutoff);
+            }
+        }
+
+        return $pruned;
+    }
+
+    private function pruneHygiene(?HygieneManager $hygiene, bool $dryRun): int
+    {
+        if ($hygiene === null) {
+            return 0;
+        }
+
+        $retentionDays = ContainerConfig::int('tabula.hygiene.retention_days', 30, 1);
+        $cutoff = CarbonImmutable::now('UTC')->subDays($retentionDays);
+        $store = $hygiene->store();
+
+        if ($store instanceof DatabaseHygieneStore) {
+            return $dryRun
+                ? $this->countAgedHygiene($store, $cutoff)
+                : $store->prune($cutoff);
+        }
+
+        $pruned = 0;
+
+        if (! $dryRun && $store->isServerBacked()) {
+            $pruned += $store->prune($cutoff);
+        }
+
+        $databaseStore = $hygiene->store('database');
+
+        if ($databaseStore instanceof DatabaseHygieneStore && $databaseStore !== $store) {
+            $pruned += $dryRun
+                ? $this->countAgedHygiene($databaseStore, $cutoff)
+                : $databaseStore->prune($cutoff);
+        }
+
+        return $pruned;
+    }
+
+    private function countAgedHygiene(DatabaseHygieneStore $store, CarbonImmutable $cutoff): int
+    {
+        $cutoffSql = $cutoff->utc()->toDateTimeString();
+        $schema = Schema::connection($store->getConnectionName());
+        $db = DB::connection($store->getConnectionName());
+        $count = 0;
+
+        if ($schema->hasTable($store->getIssuesTable())) {
+            $count += $db->table($store->getIssuesTable())->where('scanned_at', '<', $cutoffSql)->count();
+        }
+
+        if ($schema->hasTable($store->getClustersTable())) {
+            $count += $db->table($store->getClustersTable())->where('scanned_at', '<', $cutoffSql)->count();
+        }
+
+        return $count;
     }
 
     private function pruneImportProfiles(?ImportMappingProfileManager $profileManager): int

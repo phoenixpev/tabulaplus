@@ -1,0 +1,99 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        $connection = config('tabula.partner_portals.drivers.database.connection');
+        $conn = is_string($connection) && $connection !== '' ? $connection : null;
+        $configuredGrantsTable = config('tabula.partner_portals.drivers.database.grants_table', 'tabula_partner_portals');
+        $grantsTable = is_string($configuredGrantsTable) && $configuredGrantsTable !== ''
+            ? $configuredGrantsTable
+            : 'tabula_partner_portals';
+        $configuredSessionsTable = config('tabula.partner_portals.drivers.database.sessions_table', 'tabula_partner_portal_sessions');
+        $sessionsTable = is_string($configuredSessionsTable) && $configuredSessionsTable !== ''
+            ? $configuredSessionsTable
+            : 'tabula_partner_portal_sessions';
+
+        $schema = Schema::connection($conn);
+
+        $schema->create($grantsTable, static function (Blueprint $table): void {
+            $table->ulid('id')->primary();
+            $table->string('table_name', 128);
+            $table->string('table_class', 255);
+            $table->string('route_name_prefix', 128);
+            $table->json('route_params')->nullable();
+            $table->string('tenant_scope', 128)->nullable();
+            $table->string('label', 160);
+            $table->string('recipient_email', 255)->nullable();
+            $table->string('token_hash', 64);
+            $table->string('token_prefix', 20);
+            $table->json('scope_values');
+            $table->json('allowed_columns');
+            $table->json('allowed_editable_columns')->nullable();
+            $table->json('allowed_actions')->nullable();
+            $table->boolean('allow_attachments_view')->default(false);
+            $table->boolean('allow_attachments_upload')->default(false);
+            $table->boolean('allow_attachments_delete')->default(false);
+            $table->boolean('allow_comments_view')->default(false);
+            $table->boolean('allow_comments_create')->default(false);
+            $table->boolean('allow_exports')->default(false);
+            $table->json('allowed_export_formats')->nullable();
+            $table->boolean('require_otp')->default(false);
+            $table->unsignedInteger('max_uses')->nullable();
+            $table->unsignedInteger('use_count')->default(0);
+            $table->unsignedSmallInteger('rate_limit_per_minute')->nullable();
+            $table->string('created_by_actor_id', 128)->nullable();
+            $table->timestamp('expires_at');
+            $table->timestamp('revoked_at')->nullable();
+            $table->timestamp('last_accessed_at')->nullable();
+            $table->json('metadata')->nullable();
+            $table->timestamps();
+
+            $table->unique('token_hash', 'tabula_portals_token_hash_uniq');
+            $table->index(['table_name', 'tenant_scope', 'revoked_at'], 'tabula_portals_table_tenant_revoked_idx');
+            $table->index(['expires_at', 'revoked_at'], 'tabula_portals_expiry_revoked_idx');
+        });
+
+        $schema->create($sessionsTable, static function (Blueprint $table): void {
+            $table->ulid('id')->primary();
+            $table->ulid('grant_id');
+            $table->string('session_token_hash', 64);
+            $table->string('ip_hash', 64)->nullable();
+            $table->string('user_agent_hash', 64)->nullable();
+            $table->timestamp('expires_at');
+            $table->timestamp('revoked_at')->nullable();
+            $table->timestamp('last_seen_at')->nullable();
+            $table->timestamps();
+
+            $table->unique('session_token_hash', 'tabula_portal_sessions_token_hash_uniq');
+            $table->index(['grant_id', 'revoked_at'], 'tabula_portal_sessions_grant_idx');
+            $table->index(['expires_at', 'revoked_at'], 'tabula_portal_sessions_expiry_idx');
+        });
+    }
+
+    public function down(): void
+    {
+        $connection = config('tabula.partner_portals.drivers.database.connection');
+        $conn = is_string($connection) && $connection !== '' ? $connection : null;
+        $configuredGrantsTable = config('tabula.partner_portals.drivers.database.grants_table', 'tabula_partner_portals');
+        $grantsTable = is_string($configuredGrantsTable) && $configuredGrantsTable !== ''
+            ? $configuredGrantsTable
+            : 'tabula_partner_portals';
+        $configuredSessionsTable = config('tabula.partner_portals.drivers.database.sessions_table', 'tabula_partner_portal_sessions');
+        $sessionsTable = is_string($configuredSessionsTable) && $configuredSessionsTable !== ''
+            ? $configuredSessionsTable
+            : 'tabula_partner_portal_sessions';
+
+        $schema = Schema::connection($conn);
+
+        $schema->dropIfExists($sessionsTable);
+        $schema->dropIfExists($grantsTable);
+    }
+};

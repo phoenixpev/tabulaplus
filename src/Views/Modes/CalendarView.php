@@ -98,6 +98,11 @@ class CalendarView extends TableViewMode
         return $this;
     }
 
+    public function getEndDateColumn(): ?string
+    {
+        return $this->endDateColumn;
+    }
+
     public function titleColumn(?string $column): static
     {
         $this->titleColumn = $column;
@@ -105,11 +110,21 @@ class CalendarView extends TableViewMode
         return $this;
     }
 
+    public function getTitleColumn(): ?string
+    {
+        return $this->titleColumn;
+    }
+
     public function toneColumn(?string $column): static
     {
         $this->toneColumn = $column;
 
         return $this;
+    }
+
+    public function getToneColumn(): ?string
+    {
+        return $this->toneColumn;
     }
 
     public function defaultGranularity(string $granularity): static

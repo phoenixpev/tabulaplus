@@ -7,9 +7,12 @@ import {
     onScopeDispose,
     onUpdated,
     shallowRef,
+    useId,
     useTemplateRef,
     watch,
     type Component,
+    type ComputedRef,
+    type Ref,
 } from 'vue'
 import type { Cell, Column, Header, Row } from '@tanstack/vue-table'
 import { formatSummaryItem, isMinimalTheme, translate } from '../formatters'
@@ -60,6 +63,24 @@ import {
 import type { ResolvedFormattingStyle } from '../utils/conditionalFormatting'
 import { useOutsideDismiss } from '../composables/useOutsideDismiss'
 import { useVirtualMeasurement } from '../composables/useVirtualMeasurement'
+import { useGridRangeSelection } from '../composables/useGridRangeSelection'
+import {
+    useSpreadsheetEditing,
+    type UseSpreadsheetEditingExtendedReturn,
+} from '../composables/useSpreadsheetEditing'
+import {
+    useGridFindReplace,
+    type UseGridFindReplaceExtendedReturn,
+} from '../composables/useGridFindReplace'
+import { getServerTableRuntimeBridge } from '../transports/types'
+import { escapeSelectorAttr, isTypingTarget } from '../utils/dom'
+import {
+    doesRowMatchGroup,
+    encodeGroupPath,
+    flattenGroupTree,
+    type FlattenedGroupNode,
+} from '../utils/grouping'
+import { gridCellCoordKey } from '../utils/spreadsheet'
 import {
     handleMenuKeydown,
     handleMenuTriggerKeydown,
@@ -82,11 +103,21 @@ import type {
     CellSlotProps,
     DataTableUiClasses,
     FilterSlotProps,
+    GridCellCoord,
     HeaderSlotProps,
+    NormalizedGridCellRange,
     ServerTableFeatures,
     TableComponentEntry,
+    UseGridFindReplaceReturn,
+    UseGridRangeSelectionReturn,
     UseServerTableReturn,
+    UseSpreadsheetEditingReturn,
 } from '../types/components'
+import type {
+    HygieneSeverity,
+    HygieneTab,
+    TableRowHygieneMeta,
+} from '../types/hygiene'
 import type {
     ActionSchema,
     ColumnSchema,
@@ -128,12 +159,18 @@ const {
     ui,
     topScrollbar = undefined,
     maxHeight = undefined,
+    rangeSelection = undefined,
+    spreadsheetEditing = undefined,
+    findReplace = undefined,
 } = defineProps<{
     table: UseServerTableReturn<TCells>
     components?: Record<string, TableComponentEntry> | undefined
     ui?: DataTableUiClasses | undefined
     topScrollbar?: boolean | undefined
     maxHeight?: string | number | null | undefined
+    rangeSelection?: UseGridRangeSelectionReturn | undefined
+    spreadsheetEditing?: UseSpreadsheetEditingReturn | undefined
+    findReplace?: UseGridFindReplaceReturn | undefined
 }>()
 
 const emit = defineEmits<{
@@ -191,6 +228,9 @@ const lockIcon = computed(() => resolveIcon('lock', plugin.icons))
 const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
 const clockIcon = computed(() => resolveIcon('clock', plugin.icons))
 const messageSquareIcon = computed(() => resolveIcon('messageSquare', plugin.icons))
+const alertCircleIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
+const gitMergeIcon = computed(() => resolveIcon('gitMerge', plugin.icons))
+const infoIcon = computed(() => resolveIcon('info', plugin.icons))
 
 const isMinimal = computed(() => isMinimalTheme(tableController.schema.value))
 
@@ -303,14 +343,68 @@ interface RenderedRowSection {
     id: string
     sectionType: 'top' | 'center' | 'bottom' | 'group'
     group?: TableGroupItem | undefined
+    depth?: number | undefined
+    path?: string | undefined
+    collapseKey?: string | undefined
+    isCollapsed?: boolean | undefined
     rows: readonly Row<ServerTableFeatures, TableRow<TCells>>[]
 }
 
+const primaryGroupByKey = computed<string>(
+    () => tableController.groupByLevels?.value?.[0] ?? tableController.groupBy.value ?? '',
+)
+
+const activeGroupByLevels = computed<readonly string[]>(() => {
+    const levels = tableController.groupByLevels?.value
+    if (levels && levels.length > 0) {
+        return levels
+    }
+    return primaryGroupByKey.value !== '' ? [primaryGroupByKey.value] : []
+})
+
 const isServerGrouped = computed(
     () =>
-        tableController.groupBy.value !== null &&
+        activeGroupByLevels.value.length > 0 &&
         tableController.groups.value.length > 0,
 )
+
+function getGroupCollapseKey(node: FlattenedGroupNode): string {
+    return node.depth === 0 && node.group.path === undefined ? node.group.key : node.path
+}
+
+function matchesDateBucketPrefix(rawStr: string, bucketKey: string): boolean {
+    if (!DATE_GROUP_KEY_REGEX.test(bucketKey) || !rawStr.startsWith(bucketKey)) {
+        return false
+    }
+    const boundary = rawStr.charAt(bucketKey.length)
+    return boundary === '-' || boundary === 'T' || boundary === ' '
+}
+
+function matchMultiLevelSegments(
+    row: TableRow<TCells>,
+    node: FlattenedGroupNode,
+    levelKeys: readonly string[],
+): boolean {
+    if (node.pathKeys.length === 0 || levelKeys.length < node.pathKeys.length) {
+        return false
+    }
+    for (let i = 0; i < node.pathKeys.length; i++) {
+        const expected = node.pathKeys[i]!
+        const colKey = levelKeys[i]!
+        const rawVal = row.cells[colKey]
+        if (rawVal === null || rawVal === undefined) {
+            if (expected !== '' && expected !== '__null__') {
+                return false
+            }
+            continue
+        }
+        const strVal = String(rawVal)
+        if (strVal !== expected && !matchesDateBucketPrefix(strVal, expected)) {
+            return false
+        }
+    }
+    return true
+}
 
 const DATE_GROUP_KEY_REGEX = /^\d{4}(?:-\d{2}(?:-\d{2})?)?$/
 const DATE_PREFIX_LENGTHS = [4, 7, 10] as const
@@ -325,93 +419,190 @@ const renderedSections = computed<RenderedRowSection[]>(() => {
         })
     }
 
-    if (isServerGrouped.value && tableController.groupBy.value !== null) {
-        const groupKeyCol = tableController.groupBy.value
+    if (isServerGrouped.value && primaryGroupByKey.value !== '') {
+        const groupKeyCol = primaryGroupByKey.value
         const groups = tableController.groups.value
-        const groupCount = groups.length
+        const allNodes = flattenGroupTree(groups)
+        const visibleNodes = flattenGroupTree(groups, collapsedGroupKeys.value)
+        const isMultiLevelTree = allNodes.some((node) => node.depth > 0 || !node.isLeaf)
         const groupedRows: Row<ServerTableFeatures, TableRow<TCells>>[][] = Array.from(
-            { length: groupCount },
+            { length: allNodes.length },
             () => [],
         )
-        const explicitRowToGroup = new Map<string, number>()
-        const keyToGroup = new Map<string, number>()
-        const datePrefixToGroup = new Map<string, number>()
-
-        for (let idx = 0; idx < groupCount; idx++) {
-            const group = groups[idx]!
-            if (!keyToGroup.has(group.key)) {
-                keyToGroup.set(group.key, idx)
-            }
-            if (DATE_GROUP_KEY_REGEX.test(group.key) && !datePrefixToGroup.has(group.key)) {
-                datePrefixToGroup.set(group.key, idx)
-            }
-            if (Array.isArray(group.rows)) {
-                for (const entry of group.rows) {
-                    if (!explicitRowToGroup.has(entry._key)) {
-                        explicitRowToGroup.set(entry._key, idx)
-                    }
-                }
-            }
-        }
-
-        const emptyNullIdx = keyToGroup.get('') ?? Number.POSITIVE_INFINITY
-        const tokenNullIdx = keyToGroup.get('__null__') ?? Number.POSITIVE_INFINITY
-        const nullGroupIdx = Math.min(emptyNullIdx, tokenNullIdx)
-        const hasDatePrefixes = datePrefixToGroup.size > 0
         const leftover: Row<ServerTableFeatures, TableRow<TCells>>[] = []
 
-        for (const row of centerRows.value) {
-            const orig = row.original
-            let bestIdx = explicitRowToGroup.get(orig._key) ?? Number.POSITIVE_INFINITY
+        if (!isMultiLevelTree) {
+            const groupCount = allNodes.length
+            const explicitRowToGroup = new Map<string, number>()
+            const keyToGroup = new Map<string, number>()
+            const datePrefixToGroup = new Map<string, number>()
 
-            const metaGroup = orig.meta['_group_key'] ?? orig.meta['_group']
-            if (typeof metaGroup === 'string') {
-                const metaIdx = keyToGroup.get(metaGroup)
-                if (metaIdx !== undefined && metaIdx < bestIdx) {
-                    bestIdx = metaIdx
+            for (let idx = 0; idx < groupCount; idx++) {
+                const group = allNodes[idx]!.group
+                if (!keyToGroup.has(group.key)) {
+                    keyToGroup.set(group.key, idx)
                 }
-            }
-
-            const rawVal = orig.cells[groupKeyCol]
-            if (rawVal === null || rawVal === undefined) {
-                if (nullGroupIdx < bestIdx) {
-                    bestIdx = nullGroupIdx
+                if (DATE_GROUP_KEY_REGEX.test(group.key) && !datePrefixToGroup.has(group.key)) {
+                    datePrefixToGroup.set(group.key, idx)
                 }
-            } else {
-                const strVal = String(rawVal)
-                const exactIdx = keyToGroup.get(strVal)
-                if (exactIdx !== undefined && exactIdx < bestIdx) {
-                    bestIdx = exactIdx
-                }
-                if (hasDatePrefixes) {
-                    for (const len of DATE_PREFIX_LENGTHS) {
-                        if (strVal.length > len) {
-                            const boundary = strVal.charAt(len)
-                            if (boundary === '-' || boundary === 'T' || boundary === ' ') {
-                                const prefixIdx = datePrefixToGroup.get(strVal.slice(0, len))
-                                if (prefixIdx !== undefined && prefixIdx < bestIdx) {
-                                    bestIdx = prefixIdx
-                                }
-                            }
+                if (Array.isArray(group.rows)) {
+                    for (const entry of group.rows) {
+                        if (!explicitRowToGroup.has(entry._key)) {
+                            explicitRowToGroup.set(entry._key, idx)
                         }
                     }
                 }
             }
 
-            if (bestIdx < groupCount) {
-                groupedRows[bestIdx]!.push(row)
-            } else {
-                leftover.push(row)
+            const emptyNullIdx = keyToGroup.get('') ?? Number.POSITIVE_INFINITY
+            const tokenNullIdx = keyToGroup.get('__null__') ?? Number.POSITIVE_INFINITY
+            const nullGroupIdx = Math.min(emptyNullIdx, tokenNullIdx)
+            const hasDatePrefixes = datePrefixToGroup.size > 0
+
+            for (const row of centerRows.value) {
+                const orig = row.original
+                let bestIdx = explicitRowToGroup.get(orig._key) ?? Number.POSITIVE_INFINITY
+
+                const metaGroup = orig.meta['_group_key'] ?? orig.meta['_group']
+                if (typeof metaGroup === 'string') {
+                    const metaIdx = keyToGroup.get(metaGroup)
+                    if (metaIdx !== undefined && metaIdx < bestIdx) {
+                        bestIdx = metaIdx
+                    }
+                }
+
+                const rawVal = orig.cells[groupKeyCol]
+                if (rawVal === null || rawVal === undefined) {
+                    if (nullGroupIdx < bestIdx) {
+                        bestIdx = nullGroupIdx
+                    }
+                } else {
+                    const strVal = String(rawVal)
+                    const exactIdx = keyToGroup.get(strVal)
+                    if (exactIdx !== undefined && exactIdx < bestIdx) {
+                        bestIdx = exactIdx
+                    }
+                    if (hasDatePrefixes) {
+                        for (const len of DATE_PREFIX_LENGTHS) {
+                            if (strVal.length > len) {
+                                const boundary = strVal.charAt(len)
+                                if (boundary === '-' || boundary === 'T' || boundary === ' ') {
+                                    const prefixIdx = datePrefixToGroup.get(strVal.slice(0, len))
+                                    if (prefixIdx !== undefined && prefixIdx < bestIdx) {
+                                        bestIdx = prefixIdx
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (bestIdx < groupCount) {
+                    groupedRows[bestIdx]!.push(row)
+                } else {
+                    leftover.push(row)
+                }
+            }
+        } else {
+            const pathToNodeIdx = new Map<string, number>()
+            const explicitRowToNodeIdx = new Map<string, number>()
+            const leafIndices: number[] = []
+
+            for (let idx = 0; idx < allNodes.length; idx++) {
+                const node = allNodes[idx]!
+                if (!pathToNodeIdx.has(node.path) || node.isLeaf) {
+                    pathToNodeIdx.set(node.path, idx)
+                }
+                if (node.isLeaf) {
+                    leafIndices.push(idx)
+                }
+                if (Array.isArray(node.group.rows)) {
+                    for (const entry of node.group.rows) {
+                        const existingIdx = explicitRowToNodeIdx.get(entry._key)
+                        if (existingIdx === undefined || node.isLeaf || node.depth > allNodes[existingIdx]!.depth) {
+                            explicitRowToNodeIdx.set(entry._key, idx)
+                        }
+                    }
+                }
+            }
+
+            const levelKeys = activeGroupByLevels.value
+
+            for (const row of centerRows.value) {
+                const orig = row.original
+                let matchedIdx: number | undefined = explicitRowToNodeIdx.get(orig._key)
+
+                if (matchedIdx === undefined) {
+                    const metaPath = orig.meta['_group_path']
+                    if (typeof metaPath === 'string' && metaPath !== '') {
+                        matchedIdx = pathToNodeIdx.get(metaPath)
+                        if (matchedIdx === undefined) {
+                            let cursor = metaPath
+                            while (cursor.includes('/')) {
+                                cursor = cursor.slice(0, cursor.lastIndexOf('/'))
+                                const ancestorIdx = pathToNodeIdx.get(cursor)
+                                if (ancestorIdx !== undefined) {
+                                    matchedIdx = ancestorIdx
+                                    break
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (matchedIdx === undefined && levelKeys.length > 0) {
+                    const rowSegments = levelKeys.map((key) => {
+                        const rawVal = orig.cells[key]
+                        return rawVal === null || rawVal === undefined ? '' : String(rawVal)
+                    })
+                    const encodedRowPath = encodeGroupPath(rowSegments)
+                    matchedIdx = pathToNodeIdx.get(encodedRowPath)
+                }
+
+                if (matchedIdx === undefined) {
+                    for (const leafIdx of leafIndices) {
+                        const leafNode = allNodes[leafIdx]!
+                        if (
+                            matchMultiLevelSegments(orig, leafNode, levelKeys) ||
+                            (levelKeys.length === 1 && doesRowMatchGroup(orig, leafNode.group, groupKeyCol))
+                        ) {
+                            matchedIdx = leafIdx
+                            break
+                        }
+                    }
+                }
+
+                if (matchedIdx !== undefined) {
+                    groupedRows[matchedIdx]!.push(row)
+                } else {
+                    leftover.push(row)
+                }
             }
         }
 
-        for (let idx = 0; idx < groupCount; idx++) {
-            const group = groups[idx]!
+        const allIdxByCollapseKey = new Map<string, number>()
+        for (let idx = 0; idx < allNodes.length; idx++) {
+            const key = getGroupCollapseKey(allNodes[idx]!)
+            if (!allIdxByCollapseKey.has(key)) {
+                allIdxByCollapseKey.set(key, idx)
+            }
+        }
+
+        for (const node of visibleNodes) {
+            const collapseKey = getGroupCollapseKey(node)
+            const allIdx = allIdxByCollapseKey.get(collapseKey)
             sections.push({
-                id: `group:${group.key}`,
+                id: `group:${node.depth}:${node.path}:${node.group.key}`,
                 sectionType: 'group',
-                group,
-                rows: collapsedGroupKeys.value.has(group.key) ? [] : groupedRows[idx]!,
+                group: node.group,
+                depth: node.depth,
+                path: node.path,
+                collapseKey,
+                isCollapsed: node.isCollapsed,
+                rows:
+                    node.isCollapsed || allIdx === undefined
+                        ? []
+                        : groupedRows[allIdx]!,
             })
         }
 
@@ -441,12 +632,26 @@ const renderedSections = computed<RenderedRowSection[]>(() => {
     return sections
 })
 
-function toggleGroupCollapsed(groupKey: string): void {
+const isGroupsTruncated = computed<boolean>(
+    () =>
+        isServerGrouped.value &&
+        tableController.meta.value.groups_truncated === true,
+)
+
+const totalLeafGroupCount = computed<number>(() => {
+    if (!isServerGrouped.value) {
+        return 0
+    }
+    const allNodes = flattenGroupTree(tableController.groups.value)
+    return allNodes.filter((node) => node.isLeaf).length
+})
+
+function toggleGroupCollapsed(collapseKey: string): void {
     const next = new Set(collapsedGroupKeys.value)
-    if (next.has(groupKey)) {
-        next.delete(groupKey)
+    if (next.has(collapseKey)) {
+        next.delete(collapseKey)
     } else {
-        next.add(groupKey)
+        next.add(collapseKey)
     }
     collapsedGroupKeys.value = next
 }
@@ -1130,10 +1335,6 @@ const theadRef = useTemplateRef<HTMLTableSectionElement>('theadEl')
 const tfootRef = useTemplateRef<HTMLTableSectionElement>('tfootEl')
 const topScrollbarRef = useTemplateRef<HTMLDivElement>('topScrollbarEl')
 
-defineExpose({
-    scrollContainerEl: scrollContainerRef,
-})
-
 const virtualBridge = getVirtualGridBridge(tableController)
 const isVirtualMode = computed<boolean>(
     () =>
@@ -1513,6 +1714,10 @@ type DisplayBlock =
           id: string
           kind: 'group-header'
           group: TableGroupItem
+          depth: number
+          path: string
+          collapseKey: string
+          isCollapsed: boolean
       }
     | {
           id: string
@@ -1616,10 +1821,16 @@ const displayBlocks = computed<readonly DisplayBlock[]>(() => {
 
     for (const section of renderedSections.value) {
         if (section.group) {
+            const path = section.path ?? section.group.path ?? section.group.key
+            const collapseKey = section.collapseKey ?? section.group.key
             blocks.push({
-                id: `grp-${section.group.key}`,
+                id: `grp-${section.id}`,
                 kind: 'group-header',
                 group: section.group,
+                depth: section.depth ?? section.group.depth ?? 0,
+                path,
+                collapseKey,
+                isCollapsed: section.isCollapsed ?? collapsedGroupKeys.value.has(collapseKey),
             })
         }
         for (const row of section.rows) {
@@ -1990,15 +2201,957 @@ function runVirtualMeasurePass(): void {
     executeVirtualMeasurePass()
 }
 
+const runtimeBridge = getServerTableRuntimeBridge(tableController)
+
+const isRangeSelectionEnabled = computed<boolean>(
+    () => tableController.schema.value.capabilities.range_selection === true,
+)
+const isFillHandleEnabled = computed<boolean>(
+    () =>
+        tableController.schema.value.capabilities.fill_handle === true &&
+        tableController.schema.value.capabilities.batch_cell_editing === true,
+)
+const isFindReplaceEnabled = computed<boolean>(
+    () => tableController.schema.value.capabilities.find_replace === true,
+)
+const isSpreadsheetEditingEnabled = computed<boolean>(
+    () =>
+        isRangeSelectionEnabled.value ||
+        isFillHandleEnabled.value ||
+        tableController.schema.value.capabilities.multi_cell_paste === true ||
+        tableController.schema.value.capabilities.find_replace_edit === true,
+)
+
+const visibleRenderedRows = computed<readonly TableRow<TCells>[]>(() => {
+    const out: TableRow<TCells>[] = []
+    for (const block of displayBlocks.value) {
+        if (block.kind === 'row') {
+            out.push(block.row.original)
+        }
+    }
+    return out
+})
+
+const visibleRenderedRowKeys = computed<readonly string[]>(() =>
+    visibleRenderedRows.value.map((row) => row._key),
+)
+
+const visibleColumnKeys = computed<readonly string[]>(() =>
+    visibleLeafColumns.value.map((col) => col.id),
+)
+
+const visibleColumnSchemas = computed<readonly ColumnSchema[]>(() =>
+    visibleLeafColumns.value.map(
+        (col) => columnRenderMeta.value.get(col.id)?.schema ?? resolveColumnSchema(col),
+    ),
+)
+
+function isOverlayActive(): boolean {
+    return (
+        tableController.isCommandPaletteOpen.value ||
+        tableController.activeDrawerRowKey.value !== null ||
+        tableController.pendingActionDialog.value !== null ||
+        tableController.pendingInteractionConfirm.value !== null ||
+        tableController.managedModal.value !== null ||
+        tableController.merge?.isOpen.value === true ||
+        tableController.breakGlass.pendingRequest.value !== null ||
+        tableController.changeHistory.activeRowKey.value !== null ||
+        tableController.attachmentDrawer.value !== null ||
+        tableController.hygiene?.isDrawerOpen.value === true ||
+        tableController.ai?.actionProposal.value !== null
+    )
+}
+
+const activeRangeSelection: UseGridRangeSelectionReturn =
+    rangeSelection ??
+    useGridRangeSelection({
+        rowKeys: visibleRenderedRowKeys,
+        colKeys: visibleColumnKeys,
+        enabled: isRangeSelectionEnabled,
+        dir: computed(() => (tableController.schema.value.dir === 'rtl' ? 'rtl' : 'ltr')),
+        isOverlayActive,
+        registerKeydownDelegate: runtimeBridge?.registerKeydownDelegate,
+    })
+
+const activeSpreadsheetEditing: UseSpreadsheetEditingReturn =
+    spreadsheetEditing ??
+    useSpreadsheetEditing({
+        schema: tableController.schema,
+        rows: visibleRenderedRows,
+        columns: visibleColumnSchemas,
+        rangeSelection: activeRangeSelection,
+        dirtyCells: tableController.dirtyCells,
+        lockedByOtherKeys,
+        toggleBatchEditMode: tableController.toggleBatchEditMode,
+        stageCellChange: tableController.stageCellChange,
+        revertCellChange: tableController.revertCellChange,
+        formatters: plugin.formatters,
+        pluginTranslator: plugin.t,
+        onNotify: (message, tone) => {
+            runtimeBridge?.pushActionToast(message, tone)
+        },
+        registerKeydownDelegate: runtimeBridge?.registerKeydownDelegate,
+        isOverlayActive,
+    })
+
+const activeFindReplace: UseGridFindReplaceReturn =
+    findReplace ??
+    useGridFindReplace({
+        schema: tableController.schema,
+        rows: visibleRenderedRows,
+        columns: visibleColumnSchemas,
+        dirtyCells: tableController.dirtyCells,
+        activeRange: activeRangeSelection.activeRange,
+        lockedByOtherKeys,
+        stageSpreadsheetMutations: activeSpreadsheetEditing.stageSpreadsheetMutations,
+        enabled: () => isFindReplaceEnabled.value,
+        formatters: plugin.formatters,
+        pluginTranslator: plugin.t,
+        onNotify: (message, tone) => {
+            runtimeBridge?.pushActionToast(message, tone)
+        },
+        registerKeydownDelegate: runtimeBridge?.registerKeydownDelegate,
+        isOverlayActive,
+    })
+
+defineExpose({
+    scrollContainerEl: scrollContainerRef,
+    rangeSelection: activeRangeSelection,
+    spreadsheetEditing: activeSpreadsheetEditing,
+    findReplace: activeFindReplace,
+    visibleRenderedRows,
+})
+
+const fillPreviewRowSet = computed<ReadonlySet<string>>(() => {
+    const range = activeSpreadsheetEditing.fillPreviewRange.value
+    return range ? new Set(range.rowKeys) : EMPTY_KEY_SET
+})
+
+const fillPreviewColSet = computed<ReadonlySet<string>>(() => {
+    const range = activeSpreadsheetEditing.fillPreviewRange.value
+    return range ? new Set(range.colKeys) : EMPTY_KEY_SET
+})
+
+const findMatchCellKeys = computed<ReadonlySet<string>>(() => {
+    if (!isFindReplaceEnabled.value) {
+        return EMPTY_KEY_SET
+    }
+    const matches = activeFindReplace.matches.value
+    if (matches.length === 0) {
+        return EMPTY_KEY_SET
+    }
+    const set = new Set<string>()
+    for (const match of matches) {
+        set.add(gridCellCoordKey(match.rowKey, match.colKey))
+    }
+    return set
+})
+
+const activeFindMatchKey = computed<string | null>(() => {
+    if (!isFindReplaceEnabled.value) {
+        return null
+    }
+    const match = activeFindReplace.activeMatch.value
+    return match ? gridCellCoordKey(match.rowKey, match.colKey) : null
+})
+
+function isCellSelected(rowKey: string, colKey: string): boolean {
+    return isRangeSelectionEnabled.value && activeRangeSelection.isCellInRange(rowKey, colKey)
+}
+
+function isCellActive(rowKey: string, colKey: string): boolean {
+    if (!isRangeSelectionEnabled.value) {
+        return false
+    }
+    const focus = activeRangeSelection.focus.value
+    if (focus !== null) {
+        return focus.rowKey === rowKey && focus.colKey === colKey
+    }
+    return activeRangeSelection.isAnchorCell(rowKey, colKey)
+}
+
+function isCellFillPreview(rowKey: string, colKey: string): boolean {
+    return fillPreviewRowSet.value.has(rowKey) && fillPreviewColSet.value.has(colKey)
+}
+
+const activeRangeBounds = computed<{
+    rowCount: number
+    colCount: number
+    topRowKey: string
+    bottomRowKey: string
+    startColKey: string
+    endColKey: string
+    isRtl: boolean
+} | null>(() => {
+    if (!isRangeSelectionEnabled.value) {
+        return null
+    }
+    const range = activeRangeSelection.activeRange.value
+    if (!range || range.rowKeys.length === 0 || range.colKeys.length === 0) {
+        return null
+    }
+    const topRowKey = range.rowKeys[0]
+    const bottomRowKey = range.rowKeys[range.rowKeys.length - 1]
+    const startColKey = range.colKeys[0]
+    const endColKey = range.colKeys[range.colKeys.length - 1]
+    if (!topRowKey || !bottomRowKey || !startColKey || !endColKey) {
+        return null
+    }
+    return {
+        rowCount: range.rowKeys.length,
+        colCount: range.colKeys.length,
+        topRowKey,
+        bottomRowKey,
+        startColKey,
+        endColKey,
+        isRtl: tableController.schema.value.dir === 'rtl',
+    }
+})
+
+function getSpreadsheetCellStyle(
+    rowKey: string,
+    colKey: string,
+): Record<string, string> | undefined {
+    const bounds = activeRangeBounds.value
+    if (!bounds || (bounds.rowCount <= 1 && bounds.colCount <= 1)) {
+        return undefined
+    }
+    if (!isCellSelected(rowKey, colKey)) {
+        return undefined
+    }
+    const shadows: string[] = []
+    if (isCellActive(rowKey, colKey)) {
+        shadows.push('inset 0 0 0 2px var(--color-tabula-accent)')
+    } else {
+        if (rowKey === bounds.topRowKey) {
+            shadows.push('inset 0 2px 0 0 var(--color-tabula-accent)')
+        }
+        if (rowKey === bounds.bottomRowKey) {
+            shadows.push('inset 0 -2px 0 0 var(--color-tabula-accent)')
+        }
+        if (colKey === bounds.startColKey) {
+            shadows.push(
+                bounds.isRtl
+                    ? 'inset -2px 0 0 0 var(--color-tabula-accent)'
+                    : 'inset 2px 0 0 0 var(--color-tabula-accent)',
+            )
+        }
+        if (colKey === bounds.endColKey) {
+            shadows.push(
+                bounds.isRtl
+                    ? 'inset 2px 0 0 0 var(--color-tabula-accent)'
+                    : 'inset -2px 0 0 0 var(--color-tabula-accent)',
+            )
+        }
+    }
+    if (shadows.length === 0) {
+        return undefined
+    }
+    return { boxShadow: shadows.join(', ') }
+}
+
+function isCellFindMatch(rowKey: string, colKey: string): boolean {
+    const matches = findMatchCellKeys.value
+    if (matches.size === 0) {
+        return false
+    }
+    return matches.has(gridCellCoordKey(rowKey, colKey))
+}
+
+function isCellFindActive(rowKey: string, colKey: string): boolean {
+    const activeKey = activeFindMatchKey.value
+    if (activeKey === null) {
+        return false
+    }
+    return activeKey === gridCellCoordKey(rowKey, colKey)
+}
+
+function shouldShowFillHandle(rowKey: string, colKey: string): boolean {
+    return (
+        isFillHandleEnabled.value &&
+        isRangeSelectionEnabled.value &&
+        activeRangeSelection.isRangeBottomRight(rowKey, colKey)
+    )
+}
+
+function getSpreadsheetCellClasses(rowKey: string, colKey: string): string {
+    const hasFindActive = activeFindMatchKey.value !== null
+    const hasFindMatches = findMatchCellKeys.value.size > 0
+    const hasRange = isRangeSelectionEnabled.value && activeRangeSelection.activeRange.value !== null
+    const hasFillPreview = activeSpreadsheetEditing.fillPreviewRange.value !== null
+    if (!hasFindActive && !hasFindMatches && !hasRange && !hasFillPreview) {
+        return ''
+    }
+    const parts: string[] = []
+    if (hasFindActive && isCellFindActive(rowKey, colKey)) {
+        parts.push(
+            'bg-amber-200/85 ring-2 ring-inset ring-amber-500 forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight] dark:bg-amber-800/55 dark:ring-amber-400',
+        )
+    } else if (hasFindMatches && isCellFindMatch(rowKey, colKey)) {
+        parts.push('bg-amber-100/70 dark:bg-amber-900/35')
+    } else if (hasRange && isCellActive(rowKey, colKey)) {
+        parts.push(
+            'bg-tabula-accent/15 ring-2 ring-inset ring-tabula-accent forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]',
+        )
+    } else if (hasRange && isCellSelected(rowKey, colKey)) {
+        parts.push(
+            'bg-tabula-accent/15 forced-colors:outline-2 forced-colors:-outline-offset-2 forced-colors:outline-[Highlight]',
+        )
+    }
+    if (hasFillPreview && isCellFillPreview(rowKey, colKey)) {
+        parts.push('bg-tabula-accent/5 outline-1 outline-dashed -outline-offset-1 outline-tabula-accent/75')
+    }
+    return parts.join(' ')
+}
+
+const INTERACTIVE_CELL_TARGET_SELECTOR = [
+    'input',
+    'textarea',
+    'select',
+    'button',
+    'a[href]',
+    '[contenteditable="true"]',
+    '[data-tabula-fill-handle]',
+    '[data-tabula-fill-menu]',
+    '[data-tabula-stop-row-click]',
+    '[data-tabula-resize-handle]',
+    '[data-tabula-drag-handle]',
+    '[data-tabula-column-drag-handle]',
+    '[data-tabula-editable-trigger]',
+    '[role="checkbox"]',
+    '[role="switch"]',
+].join(', ')
+
+const isFillMenuOpen = shallowRef(false)
+let fillDragMoved = false
+
+let pointerEnterRafId: number | null = null
+let pendingPointerEnter: { kind: 'range' | 'fill'; rowKey: string; colKey: string } | null = null
+let pointerEnterCleanupAttached = false
+
+function detachPointerEnterFlushListeners(): void {
+    if (!pointerEnterCleanupAttached || typeof window === 'undefined') {
+        return
+    }
+    window.removeEventListener('pointerup', flushPendingPointerEnter, true)
+    window.removeEventListener('pointercancel', cancelPendingPointerEnter, true)
+    pointerEnterCleanupAttached = false
+}
+
+function applyPointerEnter(kind: 'range' | 'fill', rowKey: string, colKey: string): void {
+    if (kind === 'fill') {
+        if (activeSpreadsheetEditing.isDraggingFill.value) {
+            activeSpreadsheetEditing.onCellFillHover({ rowKey, colKey })
+        }
+    } else if (isRangeSelectionEnabled.value && activeRangeSelection.isDragging.value) {
+        activeRangeSelection.onCellPointerEnter({ rowKey, colKey })
+    }
+}
+
+function flushPendingPointerEnter(): void {
+    if (pointerEnterRafId !== null) {
+        if (typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(pointerEnterRafId)
+        }
+        pointerEnterRafId = null
+    }
+    detachPointerEnterFlushListeners()
+    const pending = pendingPointerEnter
+    pendingPointerEnter = null
+    if (!pending) {
+        return
+    }
+    applyPointerEnter(pending.kind, pending.rowKey, pending.colKey)
+}
+
+function cancelPendingPointerEnter(): void {
+    if (pointerEnterRafId !== null) {
+        if (typeof cancelAnimationFrame === 'function') {
+            cancelAnimationFrame(pointerEnterRafId)
+        }
+        pointerEnterRafId = null
+    }
+    detachPointerEnterFlushListeners()
+    pendingPointerEnter = null
+}
+
+function queuePointerEnter(kind: 'range' | 'fill', rowKey: string, colKey: string): void {
+    if (typeof requestAnimationFrame !== 'function') {
+        applyPointerEnter(kind, rowKey, colKey)
+        return
+    }
+    if (pointerEnterRafId === null) {
+        // Leading-edge update gives instant feedback on the first cell crossed, then throttles subsequent hovers to one per frame.
+        applyPointerEnter(kind, rowKey, colKey)
+        pendingPointerEnter = null
+        if (!pointerEnterCleanupAttached && typeof window !== 'undefined') {
+            // Capture phase runs before composable bubble-phase pointerup so the final hovered cell is never lost.
+            window.addEventListener('pointerup', flushPendingPointerEnter, true)
+            window.addEventListener('pointercancel', cancelPendingPointerEnter, true)
+            pointerEnterCleanupAttached = true
+        }
+        let rafFiredSync = false
+        const scheduledId = requestAnimationFrame(() => {
+            rafFiredSync = true
+            flushPendingPointerEnter()
+        })
+        if (!rafFiredSync) {
+            pointerEnterRafId = scheduledId
+        }
+        return
+    }
+    pendingPointerEnter = { kind, rowKey, colKey }
+}
+
+function invokeFillDirection(direction: 'down' | 'right'): boolean {
+    const candidate = activeSpreadsheetEditing as UseSpreadsheetEditingReturn & {
+        fillDownActiveRange?: (() => unknown) | undefined
+        fillRightActiveRange?: (() => unknown) | undefined
+    }
+    const fn = direction === 'down' ? candidate.fillDownActiveRange : candidate.fillRightActiveRange
+    if (typeof fn === 'function') {
+        fn()
+        return true
+    }
+    return false
+}
+
+function onFillHandlePointerDown(event: PointerEvent): void {
+    cancelPendingPointerEnter()
+    fillDragMoved = false
+    activeSpreadsheetEditing.onFillHandlePointerDown(event)
+}
+
+function focusFillHandleButton(): void {
+    void nextTick(() => {
+        scrollContainerRef.value?.querySelector<HTMLElement>('[data-tabula-fill-handle]')?.focus()
+    })
+}
+
+function onFillHandleClick(): void {
+    if (fillDragMoved) {
+        fillDragMoved = false
+        return
+    }
+    if (!isFillHandleEnabled.value || activeRangeSelection.activeRange.value === null) {
+        isFillMenuOpen.value = false
+        return
+    }
+    isFillMenuOpen.value = !isFillMenuOpen.value
+    if (isFillMenuOpen.value) {
+        void nextTick(() => {
+            scrollContainerRef.value
+                ?.querySelector<HTMLElement>('[data-tabula-fill-menu] [role="menuitem"]')
+                ?.focus()
+        })
+    }
+}
+
+function onFillHandleKeydown(event: KeyboardEvent): void {
+    if (event.key === 'Enter' || event.key === ' ') {
+        fillDragMoved = false
+    }
+    handleMenuTriggerKeydown(event, {
+        isOpen: isFillMenuOpen.value,
+        open: () => {
+            isFillMenuOpen.value = true
+        },
+        close: () => {
+            isFillMenuOpen.value = false
+        },
+        waitForRender: nextTick,
+        stopPropagationOnNav: true,
+    })
+}
+
+function handleFillMenuKeydown(event: KeyboardEvent): void {
+    handleMenuKeydown(event, {
+        closeMenu: () => {
+            isFillMenuOpen.value = false
+        },
+        triggerSelector: '[data-tabula-fill-handle]',
+        stopPropagationOnNav: true,
+    })
+}
+
+function onFillAction(direction: 'down' | 'right'): void {
+    isFillMenuOpen.value = false
+    invokeFillDirection(direction)
+    focusFillHandleButton()
+}
+
+watch(
+    () => activeRangeSelection.activeRange.value,
+    () => {
+        if (isFillMenuOpen.value) {
+            isFillMenuOpen.value = false
+        }
+    },
+)
+
+function resolveFocusedCellCoord(target: EventTarget | null): GridCellCoord | null {
+    if (target instanceof Element) {
+        const cellEl = target.closest<HTMLElement>('td[data-tabula-cell]')
+        const rowEl = cellEl?.closest<HTMLElement>('tr[data-tabula-row]')
+        const colKey = cellEl?.getAttribute('data-tabula-cell')
+        const rowKey = rowEl?.getAttribute('data-tabula-row')
+        if (rowKey && colKey) {
+            return { rowKey, colKey }
+        }
+    }
+    const focusedRowKey = tableController.focusedRowKey.value
+    const firstCol = visibleColumnKeys.value[0]
+    if (focusedRowKey && firstCol && visibleRenderedRowKeys.value.includes(focusedRowKey)) {
+        return { rowKey: focusedRowKey, colKey: firstCol }
+    }
+    const firstRow = visibleRenderedRowKeys.value[0]
+    if (
+        target === scrollContainerRef.value &&
+        firstRow !== undefined &&
+        firstCol !== undefined
+    ) {
+        return { rowKey: firstRow, colKey: firstCol }
+    }
+    return null
+}
+
+const unregisterSpreadsheetKeydown = runtimeBridge?.registerKeydownDelegate(
+    (event) => {
+        if (
+            isOverlayActive() ||
+            isFillMenuOpen.value ||
+            openRowActionsMenuKey.value !== null ||
+            openRowGroupKey.value !== null ||
+            openColMenuKey.value !== null ||
+            isTypingTarget(event.target)
+        ) {
+            return
+        }
+
+        const isMod = event.ctrlKey || event.metaKey
+        if (isMod && !event.shiftKey && !event.altKey) {
+            const lowerKey = event.key.toLowerCase()
+            if (
+                isFillHandleEnabled.value &&
+                activeRangeSelection.activeRange.value !== null &&
+                (lowerKey === 'd' || lowerKey === 'r')
+            ) {
+                event.preventDefault()
+                invokeFillDirection(lowerKey === 'd' ? 'down' : 'right')
+                return true
+            }
+            return
+        }
+
+        if (
+            !isRangeSelectionEnabled.value ||
+            !event.shiftKey ||
+            isMod ||
+            event.altKey ||
+            activeRangeSelection.anchor.value !== null
+        ) {
+            return
+        }
+
+        const isRtl = tableController.schema.value.dir === 'rtl'
+        let dRow = 0
+        let dCol = 0
+        if (event.key === 'ArrowDown') {
+            dRow = 1
+        } else if (event.key === 'ArrowUp') {
+            dRow = -1
+        } else if (event.key === 'ArrowRight') {
+            dCol = isRtl ? -1 : 1
+        } else if (event.key === 'ArrowLeft') {
+            dCol = isRtl ? 1 : -1
+        } else {
+            return
+        }
+
+        const coord = resolveFocusedCellCoord(event.target)
+        if (!coord) {
+            return
+        }
+        event.preventDefault()
+        activeRangeSelection.selectCell(coord)
+        activeRangeSelection.moveFocus(dRow, dCol, true)
+        return true
+    },
+    { priority: 55, allowWithoutKeyboardNav: true },
+)
+
+function onGridCellPointerDown(event: PointerEvent, rowKey: string, colKey: string): void {
+    if (!isRangeSelectionEnabled.value || isResizingAnyColumn.value) {
+        return
+    }
+    cancelPendingPointerEnter()
+    const target = event.target
+    const isInteractiveControl =
+        target instanceof Element &&
+        target.closest(INTERACTIVE_CELL_TARGET_SELECTOR) !== null
+    if (!isInteractiveControl && event.button === 0) {
+        scrollContainerRef.value?.focus({ preventScroll: true })
+    }
+    activeRangeSelection.onCellPointerDown(event, { rowKey, colKey })
+}
+
+function onGridCellPointerEnter(rowKey: string, colKey: string): void {
+    if (activeSpreadsheetEditing.isDraggingFill.value) {
+        fillDragMoved = true
+        isFillMenuOpen.value = false
+        queuePointerEnter('fill', rowKey, colKey)
+        return
+    }
+    if (isRangeSelectionEnabled.value && activeRangeSelection.isDragging.value) {
+        queuePointerEnter('range', rowKey, colKey)
+    }
+}
+
+function onScrollContainerCopy(event: ClipboardEvent): void {
+    if (!isRangeSelectionEnabled.value || event.defaultPrevented || isOverlayActive()) {
+        return
+    }
+    activeSpreadsheetEditing.handleCopyEvent(event)
+}
+
+function onScrollContainerPaste(event: ClipboardEvent): void {
+    if (!isSpreadsheetEditingEnabled.value || event.defaultPrevented || isOverlayActive()) {
+        return
+    }
+    activeSpreadsheetEditing.handlePasteEvent(event)
+}
+
+function shouldHandleDocumentClipboardEvent(event: ClipboardEvent): boolean {
+    if (event.defaultPrevented || isOverlayActive() || isTypingTarget(event.target)) {
+        return false
+    }
+    if (activeRangeSelection.anchor.value === null) {
+        return false
+    }
+    const container = scrollContainerRef.value
+    if (!container) {
+        return false
+    }
+    const target = event.target
+    if (target instanceof Node && container.contains(target)) {
+        return true
+    }
+    const activeEl = typeof document !== 'undefined' ? document.activeElement : null
+    return activeEl instanceof Node && container.contains(activeEl)
+}
+
+function onDocumentPointerDown(event: PointerEvent): void {
+    if (activeRangeSelection.anchor.value === null || isOverlayActive()) {
+        return
+    }
+    const container = scrollContainerRef.value
+    const target = event.target
+    if (!container || !(target instanceof Node)) {
+        return
+    }
+    if (container.contains(target)) {
+        return
+    }
+    if (target instanceof Element) {
+        const sameTableRoot = container.closest('[data-tabula-table]')
+        if (
+            sameTableRoot !== null &&
+            sameTableRoot.contains(target) &&
+            target.closest(
+                '[data-tabula-find-replace-bar], [data-tabula-fill-menu], [data-tabula-toolbar], [data-tabula-bulk-bar]',
+            ) !== null
+        ) {
+            return
+        }
+    }
+    activeRangeSelection.clearRange()
+}
+
+function onDocumentCopy(event: ClipboardEvent): void {
+    if (!isRangeSelectionEnabled.value || !shouldHandleDocumentClipboardEvent(event)) {
+        return
+    }
+    activeSpreadsheetEditing.handleCopyEvent(event)
+}
+
+function onDocumentPaste(event: ClipboardEvent): void {
+    if (!isSpreadsheetEditingEnabled.value || !shouldHandleDocumentClipboardEvent(event)) {
+        return
+    }
+    activeSpreadsheetEditing.handlePasteEvent(event)
+}
+
+const spreadsheetStatusAnnouncement = shallowRef('')
+
+const rangeStatusAnnouncement = computed<string>(() => {
+    const candidate = activeRangeSelection as UseGridRangeSelectionReturn & {
+        rangeStatusText?: ComputedRef<string> | Readonly<Ref<string>> | undefined
+    }
+    if (candidate.rangeStatusText !== undefined) {
+        return candidate.rangeStatusText.value
+    }
+    const range = activeRangeSelection.activeRange.value
+    if (!range || range.cellCount <= 0) {
+        return ''
+    }
+    return `${range.rowKeys.length} × ${range.colKeys.length} cells selected (${range.cellCount})`
+})
+
+watch(rangeStatusAnnouncement, (text) => {
+    if (isRangeSelectionEnabled.value) {
+        spreadsheetStatusAnnouncement.value = text
+    }
+})
+
+if ('statusMessage' in activeSpreadsheetEditing) {
+    watch(
+        (activeSpreadsheetEditing as UseSpreadsheetEditingExtendedReturn).statusMessage,
+        (msg) => {
+            if (msg !== '') {
+                spreadsheetStatusAnnouncement.value = msg
+            }
+        },
+    )
+}
+
+if ('statusMessage' in activeFindReplace) {
+    watch(
+        (activeFindReplace as UseGridFindReplaceExtendedReturn).statusMessage,
+        (msg) => {
+            if (msg !== '') {
+                spreadsheetStatusAnnouncement.value = msg
+            }
+        },
+    )
+}
+
+const largePasteCancelRef = useTemplateRef<HTMLButtonElement>('largePasteCancelEl')
+const largePasteMessageId = useId()
+
+const largePasteConfirmMessage = computed<string>(() => {
+    const pending = activeSpreadsheetEditing.pendingLargePaste.value
+    if (!pending) {
+        return ''
+    }
+    const base = translate(
+        tableController.schema.value,
+        plugin.t,
+        'spreadsheet.large_paste_confirm',
+        { count: pending.cellCount, rows: pending.rowCount },
+    )
+    return pending.skippedCount > 0 ? `${base} (${pending.skippedCount} skipped)` : base
+})
+
+watch(
+    () => activeSpreadsheetEditing.pendingLargePaste.value !== null,
+    async (open) => {
+        if (!open) {
+            return
+        }
+        await nextTick()
+        largePasteCancelRef.value?.focus()
+    },
+)
+
+function onCancelPendingPaste(): void {
+    activeSpreadsheetEditing.cancelPendingPaste()
+    void nextTick(() => {
+        scrollContainerRef.value?.focus({ preventScroll: true })
+    })
+}
+
+function onConfirmPendingPaste(): void {
+    activeSpreadsheetEditing.confirmPendingPaste()
+    void nextTick(() => {
+        scrollContainerRef.value?.focus({ preventScroll: true })
+    })
+}
+
+watch(
+    () =>
+        activeFindReplace.isOpen.value && isFindReplaceEnabled.value
+            ? activeFindReplace.activeMatch.value
+            : null,
+    (match) => {
+        if (!match) {
+            return
+        }
+        const container = scrollContainerRef.value
+        if (!container) {
+            return
+        }
+        const selector = `tr[data-tabula-row="${escapeSelectorAttr(match.rowKey)}"] td[data-tabula-cell="${escapeSelectorAttr(match.colKey)}"]`
+        const cellEl = container.querySelector<HTMLElement>(selector)
+        if (cellEl && typeof cellEl.scrollIntoView === 'function') {
+            cellEl.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+        }
+    },
+    { flush: 'post' },
+)
+
+const showHygieneRowBadges = computed<boolean>(() => {
+    const schema = tableController.schema.value
+    return (
+        schema.hygiene?.show_row_badges === true &&
+        (schema.capabilities.data_hygiene === true ||
+            schema.capabilities.duplicate_detection === true)
+    )
+})
+
+const canOpenHygieneDrawer = computed<boolean>(
+    () => tableController.hygiene?.isEnabled.value === true,
+)
+
+function getRowHygieneBadge(row: TableRow<TCells>): TableRowHygieneMeta | null {
+    if (!showHygieneRowBadges.value) {
+        return null
+    }
+    const meta = row._hygiene
+    if (!meta) {
+        return null
+    }
+    if (meta.issue_count <= 0 && !meta.duplicate_cluster_key) {
+        return null
+    }
+    return meta
+}
+
+function getRowHygieneLabel(meta: TableRowHygieneMeta): string {
+    const parts: string[] = []
+    if (meta.issue_count > 0) {
+        parts.push(`${meta.issue_count} hygiene ${meta.issue_count === 1 ? 'issue' : 'issues'}`)
+    }
+    if (meta.duplicate_cluster_key) {
+        parts.push('duplicate candidate')
+    }
+    return parts.join(', ')
+}
+
+function getRowHygieneTooltip(meta: TableRowHygieneMeta): string {
+    const label = getRowHygieneLabel(meta)
+    const firstIssue = meta.issues[0]?.message
+    return firstIssue ? `${label}: ${firstIssue}` : label
+}
+
+function getRowHygieneClasses(severity: HygieneSeverity): string {
+    if (severity === 'error') {
+        return 'border-red-300 bg-red-50 text-red-700 hover:bg-red-100 dark:border-red-800 dark:bg-red-950/60 dark:text-red-300 dark:hover:bg-red-950/80'
+    }
+    if (severity === 'warning') {
+        return 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-700 dark:bg-amber-950/50 dark:text-amber-200 dark:hover:bg-amber-950/80'
+    }
+    return 'border-sky-300 bg-sky-50 text-sky-700 hover:bg-sky-100 dark:border-sky-800 dark:bg-sky-950/50 dark:text-sky-300 dark:hover:bg-sky-950/80'
+}
+
+function getRowHygieneIcon(meta: TableRowHygieneMeta): Component {
+    if (meta.issue_count === 0 && meta.duplicate_cluster_key) {
+        return gitMergeIcon.value
+    }
+    return meta.severity === 'info' ? infoIcon.value : alertCircleIcon.value
+}
+
+function onOpenRowHygiene(meta: TableRowHygieneMeta): void {
+    if (!canOpenHygieneDrawer.value) {
+        return
+    }
+    const targetTab: HygieneTab =
+        meta.issue_count > 0 ? 'issues' : meta.duplicate_cluster_key ? 'duplicates' : 'all'
+    void tableController.hygiene.openDrawer(targetTab)
+}
+
+interface MeasureInputSnapshot {
+    displayBlocks: typeof displayBlocks.value
+    rows: typeof tableController.rows.value
+    visibleCols: typeof visibleLeafColumns.value
+    dirtyCells: typeof tableController.dirtyCells.value
+    density: typeof tableController.density.value
+    wrapMode: typeof tableController.wrapMode.value
+    columnWrapModes: Readonly<Record<string, unknown>> | undefined
+    refetching: boolean
+    loadingMore: boolean
+    skeletons: boolean
+    renderStart: number
+    renderEnd: number
+    anchor: GridCellCoord | null
+    focus: GridCellCoord | null
+    activeRange: NormalizedGridCellRange | null
+    fillPreview: NormalizedGridCellRange | null
+    findActive: string | null
+    findMatches: ReadonlySet<string>
+}
+
+let prevMeasureInputs: MeasureInputSnapshot | null = null
+
+function snapshotMeasureInputs(): MeasureInputSnapshot {
+    return {
+        displayBlocks: displayBlocks.value,
+        rows: tableController.rows.value,
+        visibleCols: visibleLeafColumns.value,
+        dirtyCells: tableController.dirtyCells.value,
+        density: tableController.density.value,
+        wrapMode: tableController.wrapMode.value,
+        columnWrapModes: tableController.columnWrapModes?.value,
+        refetching: isRefetchingRows.value,
+        loadingMore: tableController.isLoadingMore.value,
+        skeletons: hasVisibleVirtualSkeletons.value,
+        renderStart: virtualMetrics.value.renderStart,
+        renderEnd: virtualMetrics.value.renderEnd,
+        anchor: activeRangeSelection.anchor.value,
+        focus: activeRangeSelection.focus.value,
+        activeRange: activeRangeSelection.activeRange.value,
+        fillPreview: activeSpreadsheetEditing.fillPreviewRange.value,
+        findActive: activeFindMatchKey.value,
+        findMatches: findMatchCellKeys.value,
+    }
+}
+
+function onGridUpdated(): void {
+    const next = snapshotMeasureInputs()
+    const prev = prevMeasureInputs
+    prevMeasureInputs = next
+    if (prev !== null) {
+        const layoutChanged =
+            prev.displayBlocks !== next.displayBlocks ||
+            prev.rows !== next.rows ||
+            prev.visibleCols !== next.visibleCols ||
+            prev.dirtyCells !== next.dirtyCells ||
+            prev.density !== next.density ||
+            prev.wrapMode !== next.wrapMode ||
+            prev.columnWrapModes !== next.columnWrapModes ||
+            prev.refetching !== next.refetching ||
+            prev.loadingMore !== next.loadingMore ||
+            prev.skeletons !== next.skeletons ||
+            prev.renderStart !== next.renderStart ||
+            prev.renderEnd !== next.renderEnd
+        const selectionOnlyChanged =
+            prev.anchor !== next.anchor ||
+            prev.focus !== next.focus ||
+            prev.activeRange !== next.activeRange ||
+            prev.fillPreview !== next.fillPreview ||
+            prev.findActive !== next.findActive ||
+            prev.findMatches !== next.findMatches
+        if (!layoutChanged && selectionOnlyChanged) {
+            return
+        }
+    }
+    runVirtualMeasurePass()
+}
+
 onMounted(() => {
     measureLayoutMetrics()
+    prevMeasureInputs = snapshotMeasureInputs()
     runVirtualMeasurePass()
     if (typeof window !== 'undefined') {
         window.addEventListener('resize', onWindowResize, { passive: true })
     }
+    if (typeof document !== 'undefined') {
+        document.addEventListener('pointerdown', onDocumentPointerDown)
+        document.addEventListener('copy', onDocumentCopy)
+        document.addEventListener('paste', onDocumentPaste)
+    }
 })
 
-onUpdated(runVirtualMeasurePass)
+onUpdated(onGridUpdated)
 
 function onWindowResize(): void {
     measureLayoutMetrics()
@@ -3140,7 +4293,8 @@ useOutsideDismiss(
     () =>
         openRowGroupKey.value !== null ||
         openRowActionsMenuKey.value !== null ||
-        openColMenuKey.value !== null,
+        openColMenuKey.value !== null ||
+        isFillMenuOpen.value,
     {
         isInside: (target) => {
             if (!(target instanceof Element)) {
@@ -3158,12 +4312,20 @@ useOutsideDismiss(
             ) {
                 return false
             }
+            if (
+                isFillMenuOpen.value &&
+                target.closest('[data-tabula-fill-menu]') === null &&
+                target.closest('[data-tabula-fill-handle]') === null
+            ) {
+                return false
+            }
             return true
         },
         onDismiss: (reason, event) => {
             if (reason === 'escape') {
                 closeAllRowActionMenus()
                 openColMenuKey.value = null
+                isFillMenuOpen.value = false
                 return
             }
             const target = event.target
@@ -3173,6 +4335,15 @@ useOutsideDismiss(
             if (!(target instanceof Element && target.closest('[data-tabula-col-menu-root]'))) {
                 openColMenuKey.value = null
             }
+            if (
+                !(
+                    target instanceof Element &&
+                    (target.closest('[data-tabula-fill-menu]') ||
+                        target.closest('[data-tabula-fill-handle]'))
+                )
+            ) {
+                isFillMenuOpen.value = false
+            }
         },
     },
 )
@@ -3181,11 +4352,18 @@ onScopeDispose(() => {
     clearResizeTracking()
     disconnectLayoutObserver()
     cancelVirtualScrollRaf()
+    cancelPendingPointerEnter()
+    unregisterSpreadsheetKeydown?.()
     resetWheelTracking()
     unregisterVirtualScroller?.()
     if (syncRafId !== null && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(syncRafId)
         syncRafId = null
+    }
+    if (typeof document !== 'undefined') {
+        document.removeEventListener('pointerdown', onDocumentPointerDown)
+        document.removeEventListener('copy', onDocumentCopy)
+        document.removeEventListener('paste', onDocumentPaste)
     }
     if (typeof window !== 'undefined') {
         window.removeEventListener('resize', onWindowResize)
@@ -3305,7 +4483,7 @@ function onOpenCellCommentPopover(
         ref="scrollContainerEl"
         data-tabula-scroll-container
         :data-tabula-max-height="effectiveMaxHeight ?? undefined"
-        :tabindex="effectiveMaxHeight ? 0 : undefined"
+        :tabindex="effectiveMaxHeight ? 0 : isRangeSelectionEnabled ? -1 : undefined"
         :role="effectiveMaxHeight ? 'region' : undefined"
         :aria-label="
             effectiveMaxHeight
@@ -3331,6 +4509,8 @@ function onOpenCellCommentPopover(
         "
         @scroll="onScrollContainerScroll"
         @wheel="onScrollContainerWheel"
+        @copy="onScrollContainerCopy"
+        @paste="onScrollContainerPaste"
     >
         <p
             v-if="reorderEnabled"
@@ -3340,6 +4520,46 @@ function onOpenCellCommentPopover(
         >
             {{ tableController.reorderAnnouncement.value }}
         </p>
+
+        <p
+            v-if="isSpreadsheetEditingEnabled || isFindReplaceEnabled"
+            data-tabula-spreadsheet-status
+            class="sr-only"
+            aria-live="polite"
+        >
+            {{ spreadsheetStatusAnnouncement }}
+        </p>
+
+        <div
+            v-if="activeSpreadsheetEditing.pendingLargePaste.value"
+            data-tabula-large-paste-confirm
+            role="alertdialog"
+            aria-label="Confirm large paste"
+            :aria-describedby="largePasteMessageId"
+            class="sticky start-0 z-30 flex flex-wrap items-center justify-between gap-2 border-b border-amber-300 bg-amber-50 px-4 py-2 text-xs text-amber-950 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-100"
+            @keydown.escape.prevent.stop="onCancelPendingPaste"
+        >
+            <span :id="largePasteMessageId">{{ largePasteConfirmMessage }}</span>
+            <div class="flex items-center gap-2">
+                <button
+                    ref="largePasteCancelEl"
+                    type="button"
+                    data-tabula-large-paste-cancel
+                    class="inline-flex min-h-7 items-center rounded-md border border-amber-400/60 bg-tabula-surface px-2.5 py-1 font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    @click="onCancelPendingPaste"
+                >
+                    {{ translate(tableController.schema.value, plugin.t, 'actions.cancel') }}
+                </button>
+                <button
+                    type="button"
+                    data-tabula-large-paste-submit
+                    class="inline-flex min-h-7 items-center rounded-md bg-tabula-accent px-2.5 py-1 font-medium text-white hover:opacity-90 focus-visible:outline-2 focus-visible:outline-tabula-accent dark:bg-indigo-600 dark:text-white"
+                    @click="onConfirmPendingPaste"
+                >
+                    {{ translate(tableController.schema.value, plugin.t, 'actions.confirm') }}
+                </button>
+            </div>
+        </div>
 
         <table
             ref="tableEl"
@@ -3973,9 +5193,15 @@ function onOpenCellCommentPopover(
                         <tr
                             v-else-if="block.kind === 'group-header'"
                             :data-tabula-group-header="block.group.key"
+                            :data-tabula-group-path="block.path"
+                            :data-tabula-group-depth="block.depth"
                             class="text-xs font-semibold text-tabula-text"
                             :class="
-                                isMinimal ? 'bg-transparent' : 'bg-tabula-surface-subtle/80'
+                                isMinimal
+                                    ? 'bg-transparent'
+                                    : block.depth > 0
+                                      ? 'bg-tabula-surface-subtle/50'
+                                      : 'bg-tabula-surface-subtle/80'
                             "
                         >
                             <th
@@ -4031,21 +5257,32 @@ function onOpenCellCommentPopover(
                                     <div
                                         v-if="colIdx === 0"
                                         class="inline-flex flex-wrap items-center gap-1.5"
+                                        :style="
+                                            block.depth > 0
+                                                ? { paddingInlineStart: `${block.depth * 20}px` }
+                                                : undefined
+                                        "
                                     >
                                         <button
                                             type="button"
                                             :data-tabula-group-toggle="block.group.key"
-                                            :aria-expanded="!collapsedGroupKeys.has(block.group.key)"
+                                            :aria-expanded="!block.isCollapsed"
+                                            :aria-label="
+                                                block.depth > 0
+                                                    ? `${block.group.label} (${block.group.count}), level ${block.depth + 1}`
+                                                    : undefined
+                                            "
                                             class="inline-flex items-center gap-2 text-start font-semibold text-tabula-text hover:text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                                            @click="toggleGroupCollapsed(block.group.key)"
+                                            @click="toggleGroupCollapsed(block.collapseKey)"
                                         >
                                             <component
                                                 :is="
-                                                    collapsedGroupKeys.has(block.group.key)
+                                                    block.isCollapsed
                                                         ? chevronRightIcon
                                                         : chevronDownIcon
                                                 "
-                                                class="h-3.5 w-3.5 shrink-0 rtl:rotate-180"
+                                                class="h-3.5 w-3.5 shrink-0"
+                                                :class="block.isCollapsed ? 'rtl:rotate-180' : ''"
                                             />
                                             <span>{{ block.group.label }}</span>
                                             <span
@@ -4475,8 +5712,20 @@ function onOpenCellCommentPopover(
                                     :data-tabula-cell="cell.column.id"
                                     :data-tabula-pin-edge="columnRenderMeta.get(cell.column.id)?.pinEdge"
                                     :data-tabula-cell-format-rules="getCellFormatRulesAttr(block.row.original._key, cell.column.id)"
+                                    :data-tabula-cell-selected="isCellSelected(block.row.original._key, cell.column.id) ? 'true' : undefined"
+                                    :data-tabula-cell-active="isCellActive(block.row.original._key, cell.column.id) ? 'true' : undefined"
+                                    :data-tabula-fill-preview="isCellFillPreview(block.row.original._key, cell.column.id) ? 'true' : undefined"
+                                    :data-tabula-find-match="isCellFindMatch(block.row.original._key, cell.column.id) ? 'true' : undefined"
+                                    :data-tabula-find-active="isCellFindActive(block.row.original._key, cell.column.id) ? 'true' : undefined"
                                     :title="getCellTooltip(block.row.original, cell.column.id)"
-                                    :style="columnRenderMeta.get(cell.column.id)?.leafStyle"
+                                    :style="
+                                        activeRangeBounds && (activeRangeBounds.rowCount > 1 || activeRangeBounds.colCount > 1)
+                                            ? [
+                                                  columnRenderMeta.get(cell.column.id)?.leafStyle,
+                                                  getSpreadsheetCellStyle(block.row.original._key, cell.column.id),
+                                              ]
+                                            : columnRenderMeta.get(cell.column.id)?.leafStyle
+                                    "
                                     class="align-middle"
                                     :class="[
                                         densityCellPadding,
@@ -4484,7 +5733,8 @@ function onOpenCellCommentPopover(
                                         columnRenderMeta.get(cell.column.id)?.alignClass ?? '',
                                         columnRenderMeta.get(cell.column.id)?.tbodyPinClass ?? '',
                                         !(columnRenderMeta.get(cell.column.id)?.isPinned ?? false) &&
-                                        getCellCommentIndicator(block.row.original, cell.column.id) !== null
+                                        (getCellCommentIndicator(block.row.original, cell.column.id) !== null ||
+                                            shouldShowFillHandle(block.row.original._key, cell.column.id))
                                             ? 'relative'
                                             : '',
                                         getUnpinnedDataCellFormattingClass(
@@ -4494,8 +5744,11 @@ function onOpenCellCommentPopover(
                                             columnRenderMeta.get(cell.column.id)?.isPinned ?? false,
                                             firstVisibleRowCellKind === 'data' && cellIndex === 0,
                                         ),
+                                        getSpreadsheetCellClasses(block.row.original._key, cell.column.id),
                                         ui?.td,
                                     ]"
+                                    @pointerdown="onGridCellPointerDown($event, block.row.original._key, cell.column.id)"
+                                    @pointerenter="onGridCellPointerEnter(block.row.original._key, cell.column.id)"
                                 >
                                     <span
                                         v-if="
@@ -4716,6 +5969,53 @@ function onOpenCellCommentPopover(
                                                 />
                                                 <span>{{ getRowCommentsBadge(block.row.original)!.total }}</span>
                                             </button>
+
+                                            <template v-if="cellIndex === 0 && getRowHygieneBadge(block.row.original)">
+                                                <button
+                                                    v-if="canOpenHygieneDrawer"
+                                                    type="button"
+                                                    data-tabula-stop-row-click
+                                                    :data-tabula-hygiene-badge="block.row.original._key"
+                                                    :data-tabula-hygiene-severity="getRowHygieneBadge(block.row.original)!.severity"
+                                                    :aria-label="getRowHygieneLabel(getRowHygieneBadge(block.row.original)!)"
+                                                    :title="getRowHygieneTooltip(getRowHygieneBadge(block.row.original)!)"
+                                                    class="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                                    :class="[
+                                                        getRowHygieneClasses(getRowHygieneBadge(block.row.original)!.severity),
+                                                        ui?.hygieneBadge,
+                                                    ]"
+                                                    @click.stop="onOpenRowHygiene(getRowHygieneBadge(block.row.original)!)"
+                                                >
+                                                    <component
+                                                        :is="getRowHygieneIcon(getRowHygieneBadge(block.row.original)!)"
+                                                        class="h-3 w-3 shrink-0"
+                                                    />
+                                                    <span v-if="getRowHygieneBadge(block.row.original)!.issue_count > 0">
+                                                        {{ getRowHygieneBadge(block.row.original)!.issue_count }}
+                                                    </span>
+                                                </button>
+                                                <span
+                                                    v-else
+                                                    role="img"
+                                                    :data-tabula-hygiene-badge="block.row.original._key"
+                                                    :data-tabula-hygiene-severity="getRowHygieneBadge(block.row.original)!.severity"
+                                                    :aria-label="getRowHygieneLabel(getRowHygieneBadge(block.row.original)!)"
+                                                    :title="getRowHygieneTooltip(getRowHygieneBadge(block.row.original)!)"
+                                                    class="inline-flex min-h-6 min-w-6 shrink-0 items-center justify-center gap-1 rounded-full border px-1.5 py-0.5 text-[11px] font-medium"
+                                                    :class="[
+                                                        getRowHygieneClasses(getRowHygieneBadge(block.row.original)!.severity),
+                                                        ui?.hygieneBadge,
+                                                    ]"
+                                                >
+                                                    <component
+                                                        :is="getRowHygieneIcon(getRowHygieneBadge(block.row.original)!)"
+                                                        class="h-3 w-3 shrink-0"
+                                                    />
+                                                    <span v-if="getRowHygieneBadge(block.row.original)!.issue_count > 0">
+                                                        {{ getRowHygieneBadge(block.row.original)!.issue_count }}
+                                                    </span>
+                                                </span>
+                                            </template>
                                         </div>
                                         <div
                                             v-if="isRefetchingRows"
@@ -4724,6 +6024,58 @@ function onOpenCellCommentPopover(
                                             class="pointer-events-none absolute inset-x-1 top-1/2 h-3.5 -translate-y-1/2 animate-pulse motion-reduce:animate-none rounded bg-slate-200/80 dark:bg-slate-700/70"
                                         />
                                     </div>
+                                    <template v-if="shouldShowFillHandle(block.row.original._key, cell.column.id)">
+                                        <button
+                                            type="button"
+                                            data-tabula-fill-handle
+                                            data-tabula-stop-row-click
+                                            aria-haspopup="menu"
+                                            :aria-expanded="isFillMenuOpen"
+                                            aria-label="Fill handle — drag to fill adjacent cells or open fill menu"
+                                            title="Drag to fill adjacent cells, or press Enter/click for Fill Down / Fill Right"
+                                            class="absolute end-0 bottom-0 z-[3] flex h-6 w-6 cursor-crosshair items-end justify-end rounded-ss-sm bg-transparent focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-tabula-accent"
+                                            @pointerdown.stop="onFillHandlePointerDown($event)"
+                                            @click.stop="onFillHandleClick"
+                                            @keydown="onFillHandleKeydown"
+                                        >
+                                            <span
+                                                aria-hidden="true"
+                                                class="block h-3 w-3 rounded-ss-sm border border-tabula-surface bg-tabula-accent"
+                                            />
+                                        </button>
+                                        <div
+                                            v-if="isFillMenuOpen"
+                                            data-tabula-fill-menu
+                                            data-tabula-stop-row-click
+                                            role="menu"
+                                            aria-label="Fill options"
+                                            class="absolute end-0 bottom-6 z-[4] flex min-w-36 flex-col rounded-md border border-tabula-border bg-tabula-surface py-1 text-xs shadow-lg"
+                                            @click.stop
+                                            @pointerdown.stop
+                                            @keydown="handleFillMenuKeydown"
+                                        >
+                                            <button
+                                                type="button"
+                                                role="menuitem"
+                                                data-tabula-fill-down
+                                                class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-start text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-tabula-accent"
+                                                @click.stop="onFillAction('down')"
+                                            >
+                                                <span>Fill Down</span>
+                                                <kbd class="font-mono text-[10px] text-tabula-muted">Ctrl+D</kbd>
+                                            </button>
+                                            <button
+                                                type="button"
+                                                role="menuitem"
+                                                data-tabula-fill-right
+                                                class="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-start text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-tabula-accent"
+                                                @click.stop="onFillAction('right')"
+                                            >
+                                                <span>Fill Right</span>
+                                                <kbd class="font-mono text-[10px] text-tabula-muted">Ctrl+R</kbd>
+                                            </button>
+                                        </div>
+                                    </template>
                                 </td>
 
                                 <td
@@ -5224,6 +6576,25 @@ function onOpenCellCommentPopover(
                             </td>
                         </tr>
                     </template>
+
+                    <tr
+                        v-if="isGroupsTruncated"
+                        data-tabula-groups-truncated
+                        class="bg-tabula-surface-subtle/40 text-xs text-tabula-muted"
+                    >
+                        <td :colspan="visibleColumnCount" class="px-4 py-2 text-start">
+                            <span role="status">
+                                {{
+                                    translate(
+                                        tableController.schema.value,
+                                        plugin.t,
+                                        'grouping.truncated_notice',
+                                        { count: totalLeafGroupCount },
+                                    )
+                                }}
+                            </span>
+                        </td>
+                    </tr>
                 </template>
             </tbody>
 

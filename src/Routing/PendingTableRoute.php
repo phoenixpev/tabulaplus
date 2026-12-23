@@ -23,13 +23,17 @@ use Tabula\Http\Controllers\TableChangeHistoryController;
 use Tabula\Http\Controllers\TableCommentsController;
 use Tabula\Http\Controllers\TableEmbedController;
 use Tabula\Http\Controllers\TableExportController;
+use Tabula\Http\Controllers\TableFeedController;
 use Tabula\Http\Controllers\TableFilterOptionsController;
 use Tabula\Http\Controllers\TableFrozenSnapshotController;
 use Tabula\Http\Controllers\TableGetController;
+use Tabula\Http\Controllers\TableHygieneController;
 use Tabula\Http\Controllers\TableImportController;
 use Tabula\Http\Controllers\TableImportProfileController;
 use Tabula\Http\Controllers\TableLockController;
 use Tabula\Http\Controllers\TablePageController;
+use Tabula\Http\Controllers\TablePortalAdminController;
+use Tabula\Http\Controllers\TablePortalController;
 use Tabula\Http\Controllers\TableRevealController;
 use Tabula\Http\Controllers\TableRowDetailController;
 use Tabula\Http\Controllers\TableSetController;
@@ -83,6 +87,20 @@ final class PendingTableRoute
     private bool $withAttachmentDelete = true;
 
     private bool $withoutAttachmentsCalled = false;
+
+    private bool $hasPortalPage = false;
+
+    private ?string $portalInertiaComponent = null;
+
+    private ?Closure $portalPageProps = null;
+
+    private ?string $portalInertiaPropKey = null;
+
+    private bool $withoutFeedsCalled = false;
+
+    private bool $withoutPortalsCalled = false;
+
+    private bool $withoutHygieneCalled = false;
 
     private bool $registered = false;
 
@@ -206,6 +224,16 @@ final class PendingTableRoute
         return $this;
     }
 
+    public function withPortalPage(string $component, ?Closure $props = null, ?string $propKey = null): self
+    {
+        $this->hasPortalPage = true;
+        $this->portalInertiaComponent = $component;
+        $this->portalPageProps = $props;
+        $this->portalInertiaPropKey = $propKey;
+
+        return $this;
+    }
+
     public function prefill(TablePrefill|Closure $prefill): self
     {
         $this->prefill = $prefill;
@@ -273,6 +301,27 @@ final class PendingTableRoute
         $this->withoutAttachmentsCalled = true;
 
         return $this->except(['attachments']);
+    }
+
+    public function withoutFeeds(): self
+    {
+        $this->withoutFeedsCalled = true;
+
+        return $this->except(['feeds']);
+    }
+
+    public function withoutPortals(): self
+    {
+        $this->withoutPortalsCalled = true;
+
+        return $this->except(['portals', 'portal']);
+    }
+
+    public function withoutHygiene(): self
+    {
+        $this->withoutHygieneCalled = true;
+
+        return $this->except(['hygiene']);
     }
 
     public function register(): void
@@ -355,6 +404,29 @@ final class PendingTableRoute
         $frozenSnapshotSignOffUri = "{$frozenSnapshotItemUri}/sign-off";
         $frozenSnapshotExportUri = "{$frozenSnapshotItemUri}/export";
         $frozenSnapshotDiffUri = "{$frozenSnapshotItemUri}/diff";
+        $feedsUri = $baseUri === '' ? 'feeds' : "{$baseUri}/feeds";
+        $feedItemUri = "{$feedsUri}/{feedId}";
+        $feedShowUri = "{$feedsUri}/{feedToken}.{format}";
+        $portalsUri = $baseUri === '' ? 'portals' : "{$baseUri}/portals";
+        $portalAdminItemUri = "{$portalsUri}/{portalId}";
+        $portalUri = $baseUri === '' ? 'portal/{portalToken}' : "{$baseUri}/portal/{portalToken}";
+        $portalOtpRequestUri = "{$portalUri}/otp/request";
+        $portalOtpVerifyUri = "{$portalUri}/otp/verify";
+        $portalLogoutUri = "{$portalUri}/logout";
+        $portalDataUri = "{$portalUri}/data";
+        $portalSetUri = "{$portalUri}/set";
+        $portalActionUri = "{$portalUri}/action";
+        $portalActionModalUri = "{$portalActionUri}/{action}/modal";
+        $portalCommentsUri = "{$portalUri}/row/{rowKey}/comments";
+        $portalAttachmentsRowColUri = "{$portalUri}/attachments/{rowKey}/{column}";
+        $portalAttachmentsItemUri = "{$portalAttachmentsRowColUri}/{attachmentId}";
+        $portalAttachmentsPreviewUri = "{$portalAttachmentsItemUri}/preview";
+        $portalAttachmentsDownloadUri = "{$portalAttachmentsItemUri}/download";
+        $portalExportUri = "{$portalUri}/export";
+        $hygieneUri = $baseUri === '' ? 'hygiene' : "{$baseUri}/hygiene";
+        $hygieneScanUri = "{$hygieneUri}/scan";
+        $hygieneScanStatusUri = "{$hygieneScanUri}/{scanId}";
+        $hygieneDuplicateDismissUri = "{$hygieneUri}/duplicates/{clusterKey}/dismiss";
         $scopedUri = $baseUri === '' ? 'scoped/{scope}' : "{$baseUri}/scoped/{scope}";
 
         $enabled = $this->resolveEnabledEndpoints($table, $tableConfig);
@@ -430,6 +502,29 @@ final class PendingTableRoute
             $frozenSnapshotSignOffUri,
             $frozenSnapshotExportUri,
             $frozenSnapshotDiffUri,
+            $feedsUri,
+            $feedItemUri,
+            $feedShowUri,
+            $portalsUri,
+            $portalAdminItemUri,
+            $portalUri,
+            $portalOtpRequestUri,
+            $portalOtpVerifyUri,
+            $portalLogoutUri,
+            $portalDataUri,
+            $portalSetUri,
+            $portalActionUri,
+            $portalActionModalUri,
+            $portalCommentsUri,
+            $portalAttachmentsRowColUri,
+            $portalAttachmentsItemUri,
+            $portalAttachmentsPreviewUri,
+            $portalAttachmentsDownloadUri,
+            $portalExportUri,
+            $hygieneUri,
+            $hygieneScanUri,
+            $hygieneScanStatusUri,
+            $hygieneDuplicateDismissUri,
             $scopedUri,
             $getThrottle,
             $aiThrottle,
@@ -856,6 +951,118 @@ final class PendingTableRoute
                 $endpoints['frozen_snapshots.destroy'] = (string) $fsDestroyRoute->getName();
             }
 
+            if ($enabled['feeds.index']) {
+                $feedsIndexRoute = $this->router->get($feedsUri, [TableFeedController::class, 'index'])->name('feeds.index');
+                $this->applyRouteOptions($feedsIndexRoute, 'feeds.index', $getThrottle, $aiThrottle);
+                $endpoints['feeds.index'] = (string) $feedsIndexRoute->getName();
+            }
+
+            if ($enabled['feeds.store']) {
+                $feedsStoreRoute = $this->router->post($feedsUri, [TableFeedController::class, 'store'])->name('feeds.store');
+                $this->applyRouteOptions($feedsStoreRoute, 'feeds.store', $getThrottle, $aiThrottle);
+                $endpoints['feeds.store'] = (string) $feedsStoreRoute->getName();
+            }
+
+            if ($enabled['feeds.destroy']) {
+                $feedsDestroyRoute = $this->router->delete($feedItemUri, [TableFeedController::class, 'destroy'])->name('feeds.destroy');
+                $this->applyRouteOptions($feedsDestroyRoute, 'feeds.destroy', $getThrottle, $aiThrottle);
+                $feedsDestroyRoute->where('feedId', '[A-Za-z0-9_-]{1,64}');
+                $endpoints['feeds.destroy'] = (string) $feedsDestroyRoute->getName();
+            }
+
+            if ($enabled['feeds.show']) {
+                $feedsShowRoute = $this->router->get($feedShowUri, [TableFeedController::class, 'show'])->name('feeds.show');
+                $this->applyExternalMiddlewareIsolation($feedsShowRoute, 'tabula.feeds.excluded_middleware', 'tabula.feeds.middleware');
+                $this->applyRouteOptions($feedsShowRoute, 'feeds.show', $getThrottle, $aiThrottle);
+                $feedsShowRoute->where([
+                    'feedToken' => 'tb_fd_[a-f0-9]{48}',
+                    'format' => 'ics|csv|json',
+                ]);
+                $endpoints['feeds.show'] = (string) $feedsShowRoute->getName();
+            }
+
+            if ($enabled['portals.index']) {
+                $portalsIndexRoute = $this->router->get($portalsUri, [TablePortalAdminController::class, 'index'])->name('portals.index');
+                $this->applyRouteOptions($portalsIndexRoute, 'portals.index', $getThrottle, $aiThrottle);
+                $endpoints['portals.index'] = (string) $portalsIndexRoute->getName();
+            }
+
+            if ($enabled['portals.store']) {
+                $portalsStoreRoute = $this->router->post($portalsUri, [TablePortalAdminController::class, 'store'])->name('portals.store');
+                $this->applyRouteOptions($portalsStoreRoute, 'portals.store', $getThrottle, $aiThrottle);
+                $endpoints['portals.store'] = (string) $portalsStoreRoute->getName();
+            }
+
+            if ($enabled['portals.destroy']) {
+                $portalsDestroyRoute = $this->router->delete($portalAdminItemUri, [TablePortalAdminController::class, 'destroy'])->name('portals.destroy');
+                $this->applyRouteOptions($portalsDestroyRoute, 'portals.destroy', $getThrottle, $aiThrottle);
+                $portalsDestroyRoute->where('portalId', '[A-Za-z0-9_-]{1,64}');
+                $endpoints['portals.destroy'] = (string) $portalsDestroyRoute->getName();
+            }
+
+            $portalRoutes = [
+                'portal.show' => ['get', $portalUri, 'show'],
+                'portal.otp.request' => ['post', $portalOtpRequestUri, 'requestOtp'],
+                'portal.otp.verify' => ['post', $portalOtpVerifyUri, 'verifyOtp'],
+                'portal.logout' => ['post', $portalLogoutUri, 'logout'],
+                'portal.get' => ['get', $portalDataUri, 'data'],
+                'portal.set' => ['post', $portalSetUri, 'set'],
+                'portal.action' => ['post', $portalActionUri, 'action'],
+                'portal.action.modal' => ['get', $portalActionModalUri, 'actionModal'],
+                'portal.comments.index' => ['get', $portalCommentsUri, 'comments'],
+                'portal.attachment.index' => ['get', $portalAttachmentsRowColUri, 'attachments'],
+                'portal.attachment.upload' => ['post', $portalAttachmentsRowColUri, 'attachmentUpload'],
+                'portal.attachment.preview' => ['get', $portalAttachmentsPreviewUri, 'attachmentPreview'],
+                'portal.attachment.download' => ['get', $portalAttachmentsDownloadUri, 'attachmentDownload'],
+                'portal.attachment.delete' => ['delete', $portalAttachmentsItemUri, 'attachmentDelete'],
+                'portal.export' => ['post', $portalExportUri, 'export'],
+            ];
+
+            foreach ($portalRoutes as $portalKey => [$method, $uri, $actionMethod]) {
+                if (! ($enabled[$portalKey] ?? false)) {
+                    continue;
+                }
+
+                $portalRoute = $this->router->{$method}($uri, [TablePortalController::class, $actionMethod])->name($portalKey);
+                $this->applyExternalMiddlewareIsolation($portalRoute, 'tabula.partner_portals.excluded_middleware', 'tabula.partner_portals.middleware');
+                $this->applyRouteOptions($portalRoute, $portalKey, $getThrottle, $aiThrottle);
+                $portalRoute->where('portalToken', 'tb_pt_[a-f0-9]{48}');
+                $endpoints[$portalKey] = (string) $portalRoute->getName();
+            }
+
+            if ($enabled['hygiene.index']) {
+                $hygieneIndexRoute = $this->router->get($hygieneUri, [TableHygieneController::class, 'index'])->name('hygiene.index');
+                $this->applyRouteOptions($hygieneIndexRoute, 'hygiene.index', $getThrottle, $aiThrottle);
+                $endpoints['hygiene.index'] = (string) $hygieneIndexRoute->getName();
+            }
+
+            if ($enabled['hygiene.scan']) {
+                $hygieneScanRoute = $this->router->post($hygieneScanUri, [TableHygieneController::class, 'scan'])->name('hygiene.scan');
+                $this->applyRouteOptions($hygieneScanRoute, 'hygiene.scan', $getThrottle, $aiThrottle);
+                $endpoints['hygiene.scan'] = (string) $hygieneScanRoute->getName();
+            }
+
+            if ($enabled['hygiene.scan.status']) {
+                $hygieneScanStatusRoute = $this->router->get($hygieneScanStatusUri, [TableHygieneController::class, 'scanStatus'])->name('hygiene.scan.status');
+                $this->applyRouteOptions($hygieneScanStatusRoute, 'hygiene.scan.status', $getThrottle, $aiThrottle);
+                $hygieneScanStatusRoute->where('scanId', '[A-Za-z0-9_-]{1,64}');
+                $endpoints['hygiene.scan.status'] = (string) $hygieneScanStatusRoute->getName();
+            }
+
+            if ($enabled['hygiene.duplicates.dismiss']) {
+                $hygieneDismissRoute = $this->router->post($hygieneDuplicateDismissUri, [TableHygieneController::class, 'dismissDuplicate'])->name('hygiene.duplicates.dismiss');
+                $this->applyRouteOptions($hygieneDismissRoute, 'hygiene.duplicates.dismiss', $getThrottle, $aiThrottle);
+                $hygieneDismissRoute->where('clusterKey', '[a-f0-9]{64}');
+                $endpoints['hygiene.duplicates.dismiss'] = (string) $hygieneDismissRoute->getName();
+            }
+
+            if ($enabled['hygiene.duplicates.restore']) {
+                $hygieneRestoreRoute = $this->router->delete($hygieneDuplicateDismissUri, [TableHygieneController::class, 'restoreDuplicate'])->name('hygiene.duplicates.restore');
+                $this->applyRouteOptions($hygieneRestoreRoute, 'hygiene.duplicates.restore', $getThrottle, $aiThrottle);
+                $hygieneRestoreRoute->where('clusterKey', '[a-f0-9]{64}');
+                $endpoints['hygiene.duplicates.restore'] = (string) $hygieneRestoreRoute->getName();
+            }
+
             $this->registerScopedRoutes($scopedUri, $enabled, $getThrottle, $aiThrottle, $endpoints);
         });
 
@@ -877,6 +1084,10 @@ final class PendingTableRoute
             inertiaPropKey: $this->inertiaPropKey,
             endpoints: $endpoints,
             prefill: $this->prefill,
+            hasPortalPage: $this->hasPortalPage,
+            portalInertiaComponent: $this->portalInertiaComponent,
+            portalInertiaPropKey: $this->portalInertiaPropKey,
+            portalPageProps: $this->portalPageProps,
         ));
     }
 
@@ -959,6 +1170,11 @@ final class PendingTableRoute
             'scoped.frozen_snapshots.export' => ['post', "{$scopedUri}/frozen-snapshots/{snapshotId}/export", 'frozenSnapshotsExport'],
             'scoped.frozen_snapshots.diff' => ['get', "{$scopedUri}/frozen-snapshots/{snapshotId}/diff", 'frozenSnapshotsDiff'],
             'scoped.frozen_snapshots.destroy' => ['delete', "{$scopedUri}/frozen-snapshots/{snapshotId}", 'frozenSnapshotsDestroy'],
+            'scoped.hygiene.index' => ['get', "{$scopedUri}/hygiene", 'hygieneIndex'],
+            'scoped.hygiene.scan' => ['post', "{$scopedUri}/hygiene/scan", 'hygieneScan'],
+            'scoped.hygiene.scan.status' => ['get', "{$scopedUri}/hygiene/scan/{scanId}", 'hygieneScanStatus'],
+            'scoped.hygiene.duplicates.dismiss' => ['post', "{$scopedUri}/hygiene/duplicates/{clusterKey}/dismiss", 'hygieneDuplicatesDismiss'],
+            'scoped.hygiene.duplicates.restore' => ['delete', "{$scopedUri}/hygiene/duplicates/{clusterKey}/dismiss", 'hygieneDuplicatesRestore'],
         ];
 
         foreach ($definitions as $key => [$method, $uri, $actionMethod]) {
@@ -966,14 +1182,22 @@ final class PendingTableRoute
                 continue;
             }
 
+            if (str_starts_with($key, 'scoped.hygiene.') && ! method_exists(TableSubTableController::class, $actionMethod)) {
+                continue;
+            }
+
             $route = $this->router->{$method}($uri, [TableSubTableController::class, $actionMethod])->name($key);
             if ($key === 'scoped.lock.release') {
                 $this->withoutCsrfMiddleware($route);
             }
+            $this->applyRouteOptions($route, $key, $getThrottle, $aiThrottle);
             if ($key === 'scoped.import.profiles.update' || $key === 'scoped.import.profiles.destroy') {
                 $route->where('profileId', '[A-Za-z0-9_-]{1,64}');
+            } elseif ($key === 'scoped.hygiene.scan.status') {
+                $route->where('scanId', '[A-Za-z0-9_-]{1,64}');
+            } elseif ($key === 'scoped.hygiene.duplicates.dismiss' || $key === 'scoped.hygiene.duplicates.restore') {
+                $route->where('clusterKey', '[a-f0-9]{64}');
             }
-            $this->applyRouteOptions($route, $key, $getThrottle, $aiThrottle);
             $endpoints[$key] = (string) $route->getName();
         }
     }
@@ -987,6 +1211,11 @@ final class PendingTableRoute
         $historyDefault = $tableConfig->hasChangeHistory();
         $commentsConfigured = $tableConfig->hasComments();
         $attachmentCaps = $this->resolveAttachmentRouteCapabilities($table, $tableConfig);
+        $feedsConfigured = ! $this->withoutFeedsCalled && $tableConfig->allowsFeeds();
+        $portalsConfigured = ! $this->withoutPortalsCalled && $tableConfig->allowsPartnerPortal();
+        $hygieneCaps = $this->resolveHygieneRouteCapabilities($table);
+        $hygieneConfigured = ! $this->withoutHygieneCalled && ($hygieneCaps['issues'] || $hygieneCaps['duplicates']);
+        $duplicatesConfigured = ! $this->withoutHygieneCalled && $hygieneCaps['duplicates'];
 
         $enabled = [
             'page' => $this->hasPage,
@@ -1058,6 +1287,33 @@ final class PendingTableRoute
             'frozen_snapshots.export' => true,
             'frozen_snapshots.diff' => true,
             'frozen_snapshots.destroy' => true,
+            'feeds.index' => $feedsConfigured,
+            'feeds.store' => $feedsConfigured,
+            'feeds.destroy' => $feedsConfigured,
+            'feeds.show' => $feedsConfigured,
+            'portals.index' => $portalsConfigured,
+            'portals.store' => $portalsConfigured,
+            'portals.destroy' => $portalsConfigured,
+            'portal.show' => $portalsConfigured,
+            'portal.otp.request' => $portalsConfigured,
+            'portal.otp.verify' => $portalsConfigured,
+            'portal.logout' => $portalsConfigured,
+            'portal.get' => $portalsConfigured,
+            'portal.set' => $portalsConfigured,
+            'portal.action' => $portalsConfigured,
+            'portal.action.modal' => $portalsConfigured,
+            'portal.comments.index' => $portalsConfigured,
+            'portal.attachment.index' => $portalsConfigured,
+            'portal.attachment.upload' => $portalsConfigured,
+            'portal.attachment.preview' => $portalsConfigured,
+            'portal.attachment.download' => $portalsConfigured,
+            'portal.attachment.delete' => $portalsConfigured,
+            'portal.export' => $portalsConfigured,
+            'hygiene.index' => $hygieneConfigured,
+            'hygiene.scan' => $hygieneConfigured,
+            'hygiene.scan.status' => $hygieneConfigured,
+            'hygiene.duplicates.dismiss' => $duplicatesConfigured,
+            'hygiene.duplicates.restore' => $duplicatesConfigured,
             'scoped.get' => true,
             'scoped.set' => true,
             'scoped.lock.release' => true,
@@ -1125,6 +1381,11 @@ final class PendingTableRoute
             'scoped.frozen_snapshots.export' => true,
             'scoped.frozen_snapshots.diff' => true,
             'scoped.frozen_snapshots.destroy' => true,
+            'scoped.hygiene.index' => $hygieneConfigured,
+            'scoped.hygiene.scan' => $hygieneConfigured,
+            'scoped.hygiene.scan.status' => $hygieneConfigured,
+            'scoped.hygiene.duplicates.dismiss' => $duplicatesConfigured,
+            'scoped.hygiene.duplicates.restore' => $duplicatesConfigured,
         ];
 
         if ($this->only !== null) {
@@ -1218,8 +1479,49 @@ final class PendingTableRoute
             $enabled['frozen_snapshots.diff'] = $frozenGroupEnabled || in_array('frozen_snapshots.diff', $this->only, true);
             $enabled['frozen_snapshots.destroy'] = $frozenGroupEnabled || in_array('frozen_snapshots.destroy', $this->only, true);
 
+            $feedsGroupEnabled = in_array('feeds', $this->only, true);
+            $enabled['feeds.index'] = $feedsConfigured && ($feedsGroupEnabled || in_array('feeds.index', $this->only, true));
+            $enabled['feeds.store'] = $feedsConfigured && ($feedsGroupEnabled || in_array('feeds.store', $this->only, true));
+            $enabled['feeds.destroy'] = $feedsConfigured && ($feedsGroupEnabled || in_array('feeds.destroy', $this->only, true));
+            $enabled['feeds.show'] = $feedsConfigured && ($feedsGroupEnabled || in_array('feeds.show', $this->only, true));
+
+            $portalsAdminGroupEnabled = in_array('portals', $this->only, true);
+            $enabled['portals.index'] = $portalsConfigured && ($portalsAdminGroupEnabled || in_array('portals.index', $this->only, true));
+            $enabled['portals.store'] = $portalsConfigured && ($portalsAdminGroupEnabled || in_array('portals.store', $this->only, true));
+            $enabled['portals.destroy'] = $portalsConfigured && ($portalsAdminGroupEnabled || in_array('portals.destroy', $this->only, true));
+
+            $portalRuntimeGroupEnabled = in_array('portal', $this->only, true);
+
+            foreach ([
+                'portal.show',
+                'portal.otp.request',
+                'portal.otp.verify',
+                'portal.logout',
+                'portal.get',
+                'portal.set',
+                'portal.action',
+                'portal.action.modal',
+                'portal.comments.index',
+                'portal.attachment.index',
+                'portal.attachment.upload',
+                'portal.attachment.preview',
+                'portal.attachment.download',
+                'portal.attachment.delete',
+                'portal.export',
+            ] as $portalEp) {
+                $enabled[$portalEp] = $portalsConfigured && ($portalRuntimeGroupEnabled || in_array($portalEp, $this->only, true));
+            }
+
+            $hygieneGroupEnabled = in_array('hygiene', $this->only, true);
+            $enabled['hygiene.index'] = $hygieneConfigured && ($hygieneGroupEnabled || in_array('hygiene.index', $this->only, true));
+            $enabled['hygiene.scan'] = $hygieneConfigured && ($hygieneGroupEnabled || in_array('hygiene.scan', $this->only, true));
+            $enabled['hygiene.scan.status'] = $hygieneConfigured && ($hygieneGroupEnabled || in_array('hygiene.scan.status', $this->only, true));
+            $enabled['hygiene.duplicates.dismiss'] = $duplicatesConfigured && ($hygieneGroupEnabled || in_array('hygiene.duplicates.dismiss', $this->only, true));
+            $enabled['hygiene.duplicates.restore'] = $duplicatesConfigured && ($hygieneGroupEnabled || in_array('hygiene.duplicates.restore', $this->only, true));
+
             $scopedEnabled = in_array('scoped', $this->only, true);
             $scopedAiWildcard = in_array('scoped.ai.*', $this->only, true);
+            $scopedHygieneWildcard = in_array('scoped.hygiene.*', $this->only, true);
             $scopedAttachmentWildcard = in_array('scoped.attachments', $this->only, true)
                 || in_array('scoped.attachment.*', $this->only, true);
 
@@ -1227,6 +1529,20 @@ final class PendingTableRoute
                 if (str_starts_with($ep, 'scoped.row.history')) {
                     $baseKey = substr($ep, strlen('scoped.'));
                     $enabled[$ep] = ($scopedEnabled && $enabled[$baseKey]) || in_array($ep, $this->only, true);
+
+                    continue;
+                }
+
+                if (str_starts_with($ep, 'scoped.hygiene.')) {
+                    $baseKey = substr($ep, strlen('scoped.'));
+                    $isDupEp = $ep === 'scoped.hygiene.duplicates.dismiss' || $ep === 'scoped.hygiene.duplicates.restore';
+                    $configured = $isDupEp ? $duplicatesConfigured : $hygieneConfigured;
+                    $enabled[$ep] = $configured && (
+                        ($scopedEnabled && $enabled[$baseKey])
+                        || $scopedHygieneWildcard
+                        || ($hygieneGroupEnabled && $scopedEnabled)
+                        || in_array($ep, $this->only, true)
+                    );
 
                     continue;
                 }
@@ -1448,6 +1764,33 @@ final class PendingTableRoute
             'frozen_snapshots.export',
             'frozen_snapshots.diff',
             'frozen_snapshots.destroy',
+            'feeds.index',
+            'feeds.store',
+            'feeds.destroy',
+            'feeds.show',
+            'portals.index',
+            'portals.store',
+            'portals.destroy',
+            'portal.show',
+            'portal.otp.request',
+            'portal.otp.verify',
+            'portal.logout',
+            'portal.get',
+            'portal.set',
+            'portal.action',
+            'portal.action.modal',
+            'portal.comments.index',
+            'portal.attachment.index',
+            'portal.attachment.upload',
+            'portal.attachment.preview',
+            'portal.attachment.download',
+            'portal.attachment.delete',
+            'portal.export',
+            'hygiene.index',
+            'hygiene.scan',
+            'hygiene.scan.status',
+            'hygiene.duplicates.dismiss',
+            'hygiene.duplicates.restore',
         ] as $sub) {
             if (in_array($sub, $this->except, true)) {
                 $enabled[$sub] = false;
@@ -1568,6 +1911,57 @@ final class PendingTableRoute
             $enabled['scoped.frozen_snapshots.destroy'] = false;
         }
 
+        if (in_array('feeds', $this->except, true)) {
+            $enabled['feeds.index'] = false;
+            $enabled['feeds.store'] = false;
+            $enabled['feeds.destroy'] = false;
+            $enabled['feeds.show'] = false;
+        }
+
+        if (in_array('portals', $this->except, true)) {
+            $enabled['portals.index'] = false;
+            $enabled['portals.store'] = false;
+            $enabled['portals.destroy'] = false;
+        }
+
+        if (in_array('portal', $this->except, true)) {
+            foreach ([
+                'portal.show',
+                'portal.otp.request',
+                'portal.otp.verify',
+                'portal.logout',
+                'portal.get',
+                'portal.set',
+                'portal.action',
+                'portal.action.modal',
+                'portal.comments.index',
+                'portal.attachment.index',
+                'portal.attachment.upload',
+                'portal.attachment.preview',
+                'portal.attachment.download',
+                'portal.attachment.delete',
+                'portal.export',
+            ] as $portalEp) {
+                $enabled[$portalEp] = false;
+            }
+        }
+
+        if (in_array('hygiene', $this->except, true) || in_array('scoped.hygiene.*', $this->except, true)) {
+            $hygieneDisableAll = in_array('hygiene', $this->except, true);
+            foreach ([
+                'hygiene.index',
+                'hygiene.scan',
+                'hygiene.scan.status',
+                'hygiene.duplicates.dismiss',
+                'hygiene.duplicates.restore',
+            ] as $hygieneEp) {
+                if ($hygieneDisableAll) {
+                    $enabled[$hygieneEp] = false;
+                }
+                $enabled['scoped.'.$hygieneEp] = false;
+            }
+        }
+
         if (in_array('scoped', $this->except, true)) {
             foreach (array_keys($enabled) as $ep) {
                 if (str_starts_with($ep, 'scoped.')) {
@@ -1587,6 +1981,62 @@ final class PendingTableRoute
             $enabled['comments.mentions'] = false;
             $enabled['scoped.comments.index'] = false;
             $enabled['scoped.comments.mentions'] = false;
+        }
+
+        if (! $feedsConfigured) {
+            $enabled['feeds.index'] = false;
+            $enabled['feeds.store'] = false;
+            $enabled['feeds.destroy'] = false;
+            $enabled['feeds.show'] = false;
+        }
+
+        if (! $portalsConfigured) {
+            foreach ([
+                'portals.index',
+                'portals.store',
+                'portals.destroy',
+                'portal.show',
+                'portal.otp.request',
+                'portal.otp.verify',
+                'portal.logout',
+                'portal.get',
+                'portal.set',
+                'portal.action',
+                'portal.action.modal',
+                'portal.comments.index',
+                'portal.attachment.index',
+                'portal.attachment.upload',
+                'portal.attachment.preview',
+                'portal.attachment.download',
+                'portal.attachment.delete',
+                'portal.export',
+            ] as $portalEp) {
+                $enabled[$portalEp] = false;
+            }
+        }
+
+        if (! $hygieneConfigured) {
+            foreach ([
+                'hygiene.index',
+                'hygiene.scan',
+                'hygiene.scan.status',
+                'hygiene.duplicates.dismiss',
+                'hygiene.duplicates.restore',
+                'scoped.hygiene.index',
+                'scoped.hygiene.scan',
+                'scoped.hygiene.scan.status',
+                'scoped.hygiene.duplicates.dismiss',
+                'scoped.hygiene.duplicates.restore',
+            ] as $hygieneEp) {
+                $enabled[$hygieneEp] = false;
+            }
+        }
+
+        if (! $duplicatesConfigured) {
+            $enabled['hygiene.duplicates.dismiss'] = false;
+            $enabled['hygiene.duplicates.restore'] = false;
+            $enabled['scoped.hygiene.duplicates.dismiss'] = false;
+            $enabled['scoped.hygiene.duplicates.restore'] = false;
         }
 
         return $enabled;
@@ -1641,8 +2091,61 @@ final class PendingTableRoute
             $route->scopeBindings();
         }
 
-        if (in_array($endpoint, ['get', 'scoped.get', 'tree.children', 'scoped.tree.children', 'comments.index', 'scoped.comments.index', 'attachment.index', 'scoped.attachment.index'], true) && $getThrottle !== null) {
+        if (in_array($endpoint, ['get', 'scoped.get', 'tree.children', 'scoped.tree.children', 'comments.index', 'scoped.comments.index', 'attachment.index', 'scoped.attachment.index', 'feeds.index', 'portals.index'], true) && $getThrottle !== null) {
             $route->middleware("throttle:{$getThrottle}");
+        }
+
+        if ($endpoint === 'feeds.show') {
+            $this->applyThrottleMiddleware($route, 'tabula.routing.feeds_read_throttle', '30,1', 'tabula-feeds-read');
+        }
+
+        if (in_array($endpoint, ['feeds.store', 'feeds.destroy'], true)) {
+            $this->applyThrottleMiddleware($route, 'tabula.routing.feeds_manage_throttle', '20,1', 'tabula-feeds-manage');
+        }
+
+        if (in_array($endpoint, [
+            'portal.show',
+            'portal.get',
+            'portal.action.modal',
+            'portal.comments.index',
+            'portal.attachment.index',
+            'portal.attachment.preview',
+            'portal.attachment.download',
+        ], true)) {
+            $this->applyThrottleMiddleware($route, 'tabula.routing.portal_read_throttle', '60,1', 'tabula-portal-read');
+        }
+
+        if (in_array($endpoint, ['portal.otp.request', 'portal.otp.verify'], true)) {
+            $this->applyThrottleMiddleware($route, 'tabula.routing.portal_otp_throttle', '5,15', 'tabula-portal-otp');
+        }
+
+        if (in_array($endpoint, [
+            'portals.store',
+            'portals.destroy',
+            'portal.logout',
+            'portal.set',
+            'portal.action',
+            'portal.attachment.upload',
+            'portal.attachment.delete',
+        ], true)) {
+            $this->applyThrottleMiddleware($route, 'tabula.routing.portal_write_throttle', '30,1', 'tabula-portal-write');
+        }
+
+        if (in_array($endpoint, [
+            'hygiene.index',
+            'hygiene.scan.status',
+            'hygiene.duplicates.dismiss',
+            'hygiene.duplicates.restore',
+            'scoped.hygiene.index',
+            'scoped.hygiene.scan.status',
+            'scoped.hygiene.duplicates.dismiss',
+            'scoped.hygiene.duplicates.restore',
+        ], true)) {
+            $this->applyThrottleMiddleware($route, 'tabula.routing.hygiene_throttle', '60,1', 'tabula-hygiene');
+        }
+
+        if (in_array($endpoint, ['hygiene.scan', 'scoped.hygiene.scan'], true)) {
+            $this->applyThrottleMiddleware($route, 'tabula.routing.hygiene_scan_throttle', '10,1', 'tabula-hygiene-scan');
         }
 
         if (in_array($endpoint, ['row.history', 'row.history.snapshot', 'scoped.row.history', 'scoped.row.history.snapshot'], true)) {
@@ -1701,12 +2204,13 @@ final class PendingTableRoute
             }
         }
 
-        if (in_array($endpoint, ['export', 'scoped.export', 'frozen_snapshots.export', 'scoped.frozen_snapshots.export'], true)) {
-            $throttle = $this->resolveConfiguredThrottle('tabula.routing.export_throttle', '10,1');
-
-            if ($throttle !== null) {
-                $route->middleware("throttle:{$throttle}");
-            }
+        if (in_array($endpoint, ['export', 'scoped.export', 'frozen_snapshots.export', 'scoped.frozen_snapshots.export', 'portal.export'], true)) {
+            $this->applyThrottleMiddleware(
+                $route,
+                'tabula.routing.export_throttle',
+                '10,1',
+                $endpoint === 'portal.export' ? 'tabula-portal-export' : null,
+            );
         }
 
         if (in_array($endpoint, [
@@ -1853,9 +2357,34 @@ final class PendingTableRoute
         }
     }
 
+    private function applyExternalMiddlewareIsolation(Route $route, string $excludedConfigKey, string $extraConfigKey): void
+    {
+        $configuredExcluded = ContainerConfig::get($excludedConfigKey, []);
+        $excluded = is_array($configuredExcluded)
+            ? array_values(array_filter(array_map('strval', $configuredExcluded)))
+            : [];
+
+        $excluded = array_values(array_unique(array_merge($excluded, $this->middleware)));
+
+        if ($excluded !== []) {
+            $route->withoutMiddleware($excluded);
+        }
+
+        $configuredExtra = ContainerConfig::get($extraConfigKey, []);
+
+        if (is_array($configuredExtra)) {
+            $extra = array_values(array_filter(array_map('strval', $configuredExtra)));
+
+            if ($extra !== []) {
+                $route->middleware($extra);
+            }
+        }
+    }
+
     private function withoutCsrfMiddleware(Route $route): void
     {
         $candidates = [
+            'Illuminate\Foundation\Http\Middleware\PreventRequestForgery',
             'Illuminate\Foundation\Http\Middleware\ValidateCsrfToken',
             'Illuminate\Foundation\Http\Middleware\VerifyCsrfToken',
         ];
@@ -1868,6 +2397,24 @@ final class PendingTableRoute
         if ($toRemove !== []) {
             $route->withoutMiddleware($toRemove);
         }
+    }
+
+    private function applyThrottleMiddleware(Route $route, string $configKey, string $default, ?string $bucketPrefix = null): void
+    {
+        $throttle = $this->resolveConfiguredThrottle($configKey, $default);
+
+        if ($throttle === null) {
+            return;
+        }
+
+        // Append a bucket prefix only to two-part inline limits (e.g. "10,1") so named limiters and explicit 3-part configs stay intact.
+        if ($bucketPrefix !== null && $bucketPrefix !== '' && substr_count($throttle, ',') === 1) {
+            $route->middleware("throttle:{$throttle},{$bucketPrefix}");
+
+            return;
+        }
+
+        $route->middleware("throttle:{$throttle}");
     }
 
     private function resolveConfiguredThrottle(string $configKey, string $default): ?string
@@ -1960,5 +2507,28 @@ final class PendingTableRoute
             'upload' => $upload,
             'delete' => $delete,
         ];
+    }
+
+    /**
+     * Determine whether opt-in hygiene and duplicate-detection routes should be registered for this table.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @return array{issues: bool, duplicates: bool}
+     */
+    private function resolveHygieneRouteCapabilities(AbstractTable $table): array
+    {
+        if ($this->withoutHygieneCalled) {
+            return ['issues' => false, 'duplicates' => false];
+        }
+
+        try {
+            return [
+                'issues' => $table->dataHygiene() !== null,
+                'duplicates' => $table->duplicateDetection() !== null,
+            ];
+        } catch (Throwable) {
+            // Preserve route:cache safety when dynamic table config cannot be evaluated during route registration.
+            return ['issues' => false, 'duplicates' => false];
+        }
     }
 }

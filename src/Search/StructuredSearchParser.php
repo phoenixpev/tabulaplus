@@ -6,6 +6,7 @@ namespace Tabula\Search;
 
 use Tabula\Columns\Column;
 use Tabula\Filters\Filter;
+use Tabula\Filters\QueryBuilderFilter;
 
 /**
  * Safe parser splitting structured search expressions into allowlisted field predicates and free-text fallback terms.
@@ -42,6 +43,10 @@ final class StructuredSearchParser
         $filtersByKey = [];
 
         foreach ($visibleFilters as $filter) {
+            if ($filter instanceof QueryBuilderFilter) {
+                continue;
+            }
+
             $filtersByKey[$filter->getKey()] = $filter;
         }
 

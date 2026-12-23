@@ -866,6 +866,14 @@ final class SearchQueryApplier
                 continue;
             }
 
+            if (
+                $this->isHiddenSearchTarget($column->getKey(), $hiddenLookup)
+                || $this->isHiddenSearchTarget($column->getAttribute(), $hiddenLookup)
+                || ($column->getJsonPath() !== null && $this->isHiddenSearchTarget((string) $column->getJsonPath(), $hiddenLookup))
+            ) {
+                continue;
+            }
+
             $targets[] = [
                 'attribute' => $column->getAttribute(),
                 'jsonPath' => $column->getJsonPath(),

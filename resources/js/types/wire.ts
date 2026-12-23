@@ -16,6 +16,7 @@ import type {
     CuratedPaletteToken,
     DatePeriod,
     DuplicateDisposition,
+    FeedFormat,
     FormattingEmphasis,
     FormattingFontWeight,
     FormattingIndicatorIcon,
@@ -24,10 +25,16 @@ import type {
     FormattingTextDecoration,
     FormulaColumnMetaSchema,
     FormulaOutputFormat,
+    FxFallbackBehavior,
+    FxRateMode,
     ImportMappingProfile,
     ImportMatchMode,
     ImportTransformRule,
     MergeFieldStrategy,
+    PdfOrientation,
+    PdfPaperSize,
+    PivotCalculation,
+    PivotMeasureSchema,
     SemanticTone,
     TableDensity,
     TableSchema,
@@ -41,7 +48,9 @@ import type {
     NonPaginatedTableQueryState,
     SortClause,
     TableQueryState,
+    ViewOptionValue,
 } from './state'
+import type { TableHygieneSummaryPayload, TableRowHygieneMeta } from './hygiene'
 
 export interface DateWindowMeta {
     period: DatePeriod
@@ -133,6 +142,27 @@ export interface ComparisonMeta {
     span_days?: number | null | undefined
 }
 
+export interface FxRateQuoteMeta {
+    from: string
+    to: string
+    rate: string
+    source: string
+    as_of: string
+    stale: boolean
+}
+
+export interface TableFxMeta {
+    active: boolean
+    reporting_currency: string | null
+    rate_mode: FxRateMode
+    fallback_behavior: FxFallbackBehavior
+    rates_used: readonly FxRateQuoteMeta[]
+    rates_used_truncated?: boolean | undefined
+    missing_rates: readonly string[]
+    unconvertible_count: number
+    stale: boolean
+}
+
 export interface OffsetPaginationMeta {
     mode: 'offset'
     current_page: number
@@ -151,6 +181,8 @@ export interface OffsetPaginationMeta {
     grid_pagination?: GridPaginationMeta | null | undefined
     tree?: TreePaginationMeta | null | undefined
     comparison?: ComparisonMeta | null | undefined
+    fx?: TableFxMeta | null | undefined
+    groups_truncated?: boolean | undefined
 }
 
 export interface SimplePaginationMeta {
@@ -171,6 +203,8 @@ export interface SimplePaginationMeta {
     grid_pagination?: GridPaginationMeta | null | undefined
     tree?: TreePaginationMeta | null | undefined
     comparison?: ComparisonMeta | null | undefined
+    fx?: TableFxMeta | null | undefined
+    groups_truncated?: boolean | undefined
 }
 
 export interface CursorPaginationMeta {
@@ -191,6 +225,8 @@ export interface CursorPaginationMeta {
     grid_pagination?: GridPaginationMeta | null | undefined
     tree?: TreePaginationMeta | null | undefined
     comparison?: ComparisonMeta | null | undefined
+    fx?: TableFxMeta | null | undefined
+    groups_truncated?: boolean | undefined
 }
 
 export interface VirtualRangeMeta {
@@ -218,6 +254,8 @@ export interface NonePaginationMeta {
     grid_pagination?: GridPaginationMeta | null | undefined
     tree?: TreePaginationMeta | null | undefined
     comparison?: ComparisonMeta | null | undefined
+    fx?: TableFxMeta | null | undefined
+    groups_truncated?: boolean | undefined
 }
 
 export type PaginationMeta =
@@ -318,6 +356,8 @@ export interface SavedViewStateSchema {
     compare?: ComparisonMode | null | undefined
     compare_start?: string | null | undefined
     compare_end?: string | null | undefined
+    view_options?: Record<string, ViewOptionValue> | undefined
+    currency?: string | null | undefined
 }
 
 export interface SavedViewSchema {
@@ -367,9 +407,10 @@ export interface TableDynamicPayload {
         columns: ColumnPreferencesState
         formatting_rules?: ConditionalFormattingRule[] | undefined
     }
-    client_storage_scope: string
+    client_storage_scope: string | null
     prefill?: TablePrefillPayload | null | undefined
     export_quota?: readonly ExportQuotaBucketStatus[] | null | undefined
+    hygiene?: TableHygieneSummaryPayload | null | undefined
 }
 
 export interface TableEndpoints {
@@ -421,6 +462,12 @@ export interface TableEndpoints {
     frozen_snapshots?: string | null | undefined
     comments?: string | null | undefined
     comment_mentions?: string | null | undefined
+    feeds?: string | null | undefined
+    portals?: string | null | undefined
+    portal_logout?: string | null | undefined
+    hygiene?: string | null | undefined
+    hygiene_scan?: string | null | undefined
+    hygiene_duplicate_dismiss?: string | null | undefined
 }
 
 export interface RowLockInfo {
@@ -440,10 +487,24 @@ export interface RowActionMeta {
     disabled_reason?: string | null | undefined
 }
 
+export interface CellFxMeta {
+    converted: number | null
+    currency: string
+    in_cents: boolean
+    native_amount: number | string | null
+    native_currency: string
+    rate: string | null
+    source: string | null
+    as_of: string | null
+    stale: boolean
+    unconvertible: boolean
+}
+
 export interface CellMetaEntry {
     tone?: SemanticTone | null | undefined
     tooltip?: string | null | undefined
     comparison?: ComparisonMetricPayload | null | undefined
+    fx?: CellFxMeta | null | undefined
 }
 
 export interface GanttRowMeta {
@@ -520,6 +581,7 @@ export interface TableRow<TCells extends Record<string, unknown> = Record<string
     _cell_meta?: Record<string, CellMetaEntry> | undefined
     _tree?: TreeRowMeta | undefined
     _comments?: RowCommentsSummary | null | undefined
+    _hygiene?: TableRowHygieneMeta | null | undefined
     cells: TCells
     meta: Record<string, unknown>
 }
@@ -531,6 +593,9 @@ export interface TableSummaryItem {
     formatted?: string | null | undefined
     scope: 'filtered' | 'page'
     comparison?: SummaryComparisonPayload | null | undefined
+    currency?: string | null | undefined
+    fx_normalized?: boolean | undefined
+    unconvertible_count?: number | undefined
 }
 
 export type TableSummaries = Record<string, TableSummaryItem[]>
@@ -543,14 +608,103 @@ export interface TableGroupItem {
     summaries?: TableSummaries | undefined
     rows?: TableRow[] | undefined
     comparison?: { count?: ComparisonMetricPayload | null | undefined } | null | undefined
+    depth?: number | undefined
+    path?: string | undefined
+    path_keys?: readonly string[] | undefined
+    group_by_key?: string | undefined
+    children?: readonly TableGroupItem[] | undefined
+}
+
+export type PivotCellRawValue = number | Record<string, number> | null
+
+export interface PivotCellValue {
+    value: PivotCellRawValue
+    display_value: number | null
+    count?: number | undefined
+    unconvertible_count?: number | undefined
+}
+
+export interface PivotColumnNode {
+    key: string
+    path: string
+    path_keys: readonly string[]
+    label: string
+    depth: number
+    dimension_key: string
+    col_span: number
+    children?: readonly PivotColumnNode[] | undefined
+}
+
+export interface PivotLeafColumn {
+    path: string
+    path_keys: readonly string[]
+    label: string
+}
+
+export interface PivotRowNode {
+    key: string
+    path: string
+    path_keys: readonly string[]
+    label: string
+    depth: number
+    dimension_key: string
+    row_count: number
+    cells: Record<string, Record<string, PivotCellValue>>
+    totals?: Record<string, PivotCellValue> | undefined
+    children?: readonly PivotRowNode[] | undefined
+}
+
+export interface PivotPayload {
+    active_rows: readonly string[]
+    active_cols: readonly string[]
+    active_measures: readonly string[]
+    calculation: PivotCalculation
+    sort_by: string | null
+    sort_dir: 'asc' | 'desc'
+    measures: readonly PivotMeasureSchema[]
+    column_headers: readonly PivotColumnNode[]
+    leaf_columns: readonly PivotLeafColumn[]
+    rows: readonly PivotRowNode[]
+    column_totals?: Record<string, Record<string, PivotCellValue>> | undefined
+    grand_total?: Record<string, PivotCellValue> | undefined
+    matched_rows: number
+    truncated_rows: boolean
+    truncated_columns: boolean
+    truncated_cells: boolean
+    unsupported_reason?: 'unsupported_datasource' | null | undefined
+}
+
+export interface ChartCrossFilterMeta {
+    enabled: true
+    filter_key: string
+    filter_type: 'select' | 'multi_select' | 'boolean' | 'date_range'
+    date_bucket?: 'day' | 'week' | 'month' | 'quarter' | 'year' | null | undefined
+    multi?: boolean | undefined
+    has_transform?: boolean | undefined
+}
+
+export interface ChartSeriesCrossFilterMeta {
+    enabled: true
+    filter_key: string
+    filter_type: 'select' | 'multi_select' | 'boolean'
+    series_value: string
+}
+
+export interface TableChartSeriesMeta {
+    cross_filter?: ChartCrossFilterMeta | null | undefined
+    series_cross_filter?: ChartSeriesCrossFilterMeta | null | undefined
+    fx_normalized?: boolean | undefined
+    [key: string]: unknown
 }
 
 export interface TableChartPoint {
+    key?: string | undefined
     label: string
     value: number
     tone?: SemanticTone | undefined
     formatted?: string | undefined
     currency?: string | undefined
+    filter_value?: unknown
 }
 
 export interface TableChartSeries {
@@ -561,7 +715,7 @@ export interface TableChartSeries {
     labels?: readonly string[] | undefined
     values?: readonly number[] | undefined
     tones?: readonly SemanticTone[] | undefined
-    meta?: Record<string, unknown> | undefined
+    meta?: TableChartSeriesMeta | undefined
 }
 
 export interface TableDebugTelemetry {
@@ -584,6 +738,7 @@ export interface TableRefreshPayload<
     summaries: TableSummaries
     groups: TableGroupItem[]
     charts: Record<string, TableChartSeries>
+    pivot?: PivotPayload | null | undefined
     meta: PaginationMeta
     state: TableQueryState
     endpoints: TableEndpoints
@@ -910,6 +1065,11 @@ export type SetOperationPayload =
           operation: 'mark_comments_read'
           row_key: string
       }
+    | {
+          operation: 'test_row_trigger'
+          trigger_key: string
+          row_key: string
+      }
 
 export interface UndoTokenSchema {
     token: string
@@ -1224,6 +1384,8 @@ export interface SavePreferencesResponse {
     compare?: ComparisonMode | null | undefined
     compare_start?: string | null | undefined
     compare_end?: string | null | undefined
+    view_options?: Record<string, ViewOptionValue> | undefined
+    currency?: string | null | undefined
 }
 
 export interface SaveViewResponse {
@@ -1302,6 +1464,8 @@ export interface ExportRequestPayload {
     excluded_keys: string[]
     expected_count?: number | undefined
     xlsx_layout?: XlsxMultiSelectMode | undefined
+    pdf_paper?: PdfPaperSize | undefined
+    pdf_orientation?: PdfOrientation | undefined
     query: NonPaginatedTableQueryState & {
         sort?: SortClause[] | undefined
         page?: number | undefined
@@ -3289,6 +3453,7 @@ export interface TabulaErrorPayload {
     locks?: MergeRecordsPreviewResponse['locks'] | undefined
     ambiguities?: string[] | undefined
     dropped_fields?: string[] | undefined
+    missing_pairs?: readonly string[] | undefined
 }
 
 export type AiRoutedCapabilityToken =
@@ -3773,4 +3938,167 @@ export interface AttachmentDeleteResponse {
     row_key: string
     column: string
     cell_value: AttachmentCellValue
+}
+
+export type FeedStatus = 'active' | 'expired' | 'revoked'
+
+export interface FeedSubscriptionItem {
+    id: string
+    name: string
+    format: FeedFormat
+    token_prefix: string
+    columns: readonly string[]
+    expires_at: string
+    revoked_at: string | null
+    last_accessed_at: string | null
+    access_count: number
+    created_at: string
+    status: FeedStatus
+}
+
+export interface FeedListResponse {
+    feeds: readonly FeedSubscriptionItem[]
+}
+
+export interface FeedCreateQueryPayload {
+    filters?: Record<string, FilterValue> | undefined
+    search?: string | undefined
+    sort?: SortClause[] | undefined
+    tab?: string | null | undefined
+    timezone?: string | undefined
+}
+
+export interface FeedCreatePayload {
+    name: string
+    format: FeedFormat
+    ttl_days?: number | undefined
+    columns?: readonly string[] | undefined
+    query?: FeedCreateQueryPayload | undefined
+}
+
+export interface FeedCreateResponse {
+    feed: FeedSubscriptionItem
+    feed_url: string
+    webcal_url?: string | undefined
+}
+
+export interface FeedRevokeResponse {
+    ok: true
+    id: string
+    revoked_at: string
+}
+
+export interface PortalOtpChallengeMeta {
+    grant_id: string
+    label: string
+    masked_email: string
+    expires_at: string
+    otp_ttl_seconds: number
+    resend_cooldown_seconds: number
+}
+
+export interface PortalBootstrapOtpRequiredResponse {
+    mode: 'otp_required'
+    portal: PortalOtpChallengeMeta
+    endpoints: {
+        otp_request: string
+        otp_verify: string
+    }
+}
+
+export interface PortalSessionMeta {
+    grant_id: string
+    label: string
+    scope_summary: string | null
+    expires_at: string
+    session_expires_at: string
+    require_otp: boolean
+    csrf_token: string
+    logout_url: string
+}
+
+export interface PortalBootstrapReadyResponse<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+    TRow extends TableRow<TCells> = TableRow<TCells>,
+> {
+    mode: 'ready'
+    portal: PortalSessionMeta
+    table: TableInitialPayload<TCells, TRow>
+}
+
+export type PortalBootstrapResponse<
+    TCells extends Record<string, unknown> = Record<string, unknown>,
+    TRow extends TableRow<TCells> = TableRow<TCells>,
+> = PortalBootstrapOtpRequiredResponse | PortalBootstrapReadyResponse<TCells, TRow>
+
+export interface PortalOtpRequestResponse {
+    ok: boolean
+    masked_email?: string | undefined
+    expires_at?: string | undefined
+    otp_ttl_seconds?: number | undefined
+    resend_cooldown_seconds?: number | undefined
+    retry_after?: number | undefined
+    message?: string | null | undefined
+}
+
+export interface PortalOtpVerifyPayload {
+    code: string
+}
+
+export interface PortalOtpVerifyResponse {
+    ok: true
+    csrf_token: string
+    session_expires_at: string
+}
+
+export type PortalGrantStatus = 'active' | 'expired' | 'revoked'
+
+export interface PortalGrantSummary {
+    id: string
+    label: string
+    recipient_email: string | null
+    token_prefix: string
+    scope_values: Record<string, unknown>
+    allowed_columns: readonly string[]
+    allowed_editable_columns: readonly string[]
+    allowed_actions: readonly string[]
+    allow_attachments_view: boolean
+    allow_attachments_upload: boolean
+    allow_attachments_delete: boolean
+    allow_comments_view: boolean
+    allow_comments_create: boolean
+    allow_exports: boolean
+    allowed_export_formats: readonly string[]
+    require_otp: boolean
+    max_uses: number | null
+    use_count: number
+    expires_at: string
+    revoked_at: string | null
+    last_accessed_at: string | null
+    created_at: string
+    status: PortalGrantStatus
+}
+
+export interface PortalGrantCreatePayload {
+    label: string
+    recipient_email?: string | null | undefined
+    scope_values: Record<string, unknown>
+    allowed_columns?: readonly string[] | undefined
+    allowed_editable_columns?: readonly string[] | undefined
+    allowed_actions?: readonly string[] | undefined
+    allow_attachments_view?: boolean | undefined
+    allow_attachments_upload?: boolean | undefined
+    allow_attachments_delete?: boolean | undefined
+    allow_comments_view?: boolean | undefined
+    allow_comments_create?: boolean | undefined
+    allow_exports?: boolean | undefined
+    allowed_export_formats?: readonly string[] | undefined
+    require_otp?: boolean | undefined
+    ttl_days?: number | undefined
+    max_uses?: number | null | undefined
+}
+
+export interface PortalGrantCreateResponse {
+    portal: PortalGrantSummary
+    portal_url: string
 }

@@ -16,6 +16,7 @@ use Illuminate\Validation\ValidationException;
 use InvalidArgumentException;
 use ReflectionFunction;
 use ReflectionNamedType;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tabula\Ai\DTO\AiColumnProfileSpec;
 use Tabula\Ai\DTO\AiDistributionProfile;
 use Tabula\Charts\ChartDataResolver;
@@ -36,8 +37,11 @@ use Tabula\Filters\Filter;
 use Tabula\Filters\NumberRangeFilter;
 use Tabula\Filters\QueryBuilderFilter;
 use Tabula\Filters\SelectFilter;
+use Tabula\Fx\FxExecutionContext;
 use Tabula\Grouping\GroupSummaryResolver;
 use Tabula\Grouping\RowGroup;
+use Tabula\Portals\PartnerPortalContext;
+use Tabula\Portals\PartnerPortalScopeEnforcer;
 use Tabula\Query\QueryCacheBuffer;
 use Tabula\Query\SqlOutlierProfileCompiler;
 use Tabula\Query\SqlQueryHelpers;
@@ -262,7 +266,7 @@ class QueryBuilderDataSource implements DataSource, SupportsOutlierProfiling
      * @param  array<int|string, mixed>  $summaries
      * @return array<string, mixed>
      */
-    public function summarize(object $context, array $summaries): array
+    public function summarize(object $context, array $summaries, ?FxExecutionContext $fxContext = null): array
     {
         $queryContext = $this->assertQueryContext($context);
 
@@ -281,14 +285,14 @@ class QueryBuilderDataSource implements DataSource, SupportsOutlierProfiling
             $columnsByKey[$col->getKey()] = $col;
         }
 
-        return SqlSummaryCompiler::executeDataSourceSummaries($query, $summaries, 'tabula_qb_sum_', $columnsByKey);
+        return SqlSummaryCompiler::executeDataSourceSummaries($query, $summaries, 'tabula_qb_sum_', $columnsByKey, $fxContext);
     }
 
     /**
      * @param  array<int|string, mixed>  $summaries
      * @return list<array<string, mixed>>
      */
-    public function groupCounts(object $context, object $group, array $summaries): array
+    public function groupCounts(object $context, object $group, array $summaries, ?FxExecutionContext $fxContext = null): array
     {
         $queryContext = $this->assertQueryContext($context);
 
@@ -302,7 +306,27 @@ class QueryBuilderDataSource implements DataSource, SupportsOutlierProfiling
             static fn (mixed $col): bool => $col instanceof Column && $col->hasSummarizers(),
         ));
 
-        return (new GroupSummaryResolver)->resolveFromQueryBuilder($query, $group, $summaryColumns);
+        return (new GroupSummaryResolver)->resolveFromQueryBuilder($query, $group, $summaryColumns, $fxContext);
+    }
+
+    /**
+     * @param  list<RowGroup>  $groups
+     * @param  list<Column<mixed>>  $summaryColumns
+     * @return array{groups: list<array<string, mixed>>, truncated: bool}
+     */
+    public function groupCountsMulti(
+        TableQueryContext $context,
+        array $groups,
+        array $summaryColumns,
+        ?FxExecutionContext $fxContext = null,
+    ): array {
+        if ($groups === []) {
+            return ['groups' => [], 'truncated' => false];
+        }
+
+        $query = $this->buildScopedQuery($context, forListing: false);
+
+        return (new GroupSummaryResolver)->resolveMultiFromBuilder($query, $groups, $summaryColumns, $fxContext);
     }
 
     /**
@@ -432,7 +456,7 @@ class QueryBuilderDataSource implements DataSource, SupportsOutlierProfiling
      * @param  list<mixed>  $charts
      * @return array<string, mixed>
      */
-    public function chartSeries(object $context, array $charts): array
+    public function chartSeries(object $context, array $charts, ?FxExecutionContext $fxContext = null): array
     {
         $queryContext = $this->assertQueryContext($context);
         $validCharts = array_values(array_filter(
@@ -445,8 +469,25 @@ class QueryBuilderDataSource implements DataSource, SupportsOutlierProfiling
         }
 
         $query = $this->buildScopedQuery($queryContext, forListing: false);
+        $stripSensitiveForEmbed = $queryContext->endpoint === 'embed'
+            && $queryContext->config->shouldEmbedStripSensitiveColumns();
+        $sensitiveAttributes = [];
 
-        return (new ChartDataResolver)->resolveFromQueryBuilder($query, $validCharts);
+        if ($stripSensitiveForEmbed) {
+            $builder = TableBuilder::resolve($queryContext->table, $queryContext->config, $queryContext->request);
+            $sensitiveAttributes = TableQueryEngine::resolveSensitiveColumnTargets($builder)['attributes'];
+        }
+
+        return (new ChartDataResolver)->resolveFromQueryBuilder(
+            query: $query,
+            charts: $validCharts,
+            fxContext: $fxContext,
+            visibleColumns: $queryContext->visibleColumns,
+            visibleFilters: $queryContext->visibleFilters,
+            stripSensitiveForEmbed: $stripSensitiveForEmbed,
+            sensitiveAttributes: $sensitiveAttributes,
+            request: $queryContext->request,
+        );
     }
 
     public function buildScopedQueryForCharts(TableQueryContext $context): Builder
@@ -527,6 +568,20 @@ class QueryBuilderDataSource implements DataSource, SupportsOutlierProfiling
         $state = $context->state;
         $builder = TableBuilder::resolve($table, $config, $context->request);
 
+        $portalContext = PartnerPortalContext::fromRequest($context->request);
+
+        if ($portalContext !== null) {
+            $portalConfig = $portalContext->config ?? $config->getPartnerPortalConfig();
+
+            if ($portalConfig === null) {
+                throw new HttpException(403, 'Partner portal is not configured on this table.');
+            }
+
+            $scopeEnforcer = new PartnerPortalScopeEnforcer;
+            $scopeEnforcer->assertScopeFiltersUnmodified($state->filters, $portalContext->grant, $portalConfig);
+            $scopeEnforcer->applyToQuery($raw, $portalContext->grant, $portalConfig, $context->request);
+        }
+
         if ($applyTab && $state->tab !== null && $state->tab !== '') {
             foreach ($builder->tabs() as $tab) {
                 if ($tab->getKey() === $state->tab && $tab->isAuthorized($context->request)) {
@@ -572,7 +627,7 @@ class QueryBuilderDataSource implements DataSource, SupportsOutlierProfiling
             $this->applyFilter($raw, $filter, $value, $context);
         }
 
-        if ($state->filterPresets !== []) {
+        if ($portalContext === null && $state->filterPresets !== []) {
             $presetMap = [];
 
             foreach ($builder->filterPresets() as $preset) {
@@ -784,9 +839,11 @@ class QueryBuilderDataSource implements DataSource, SupportsOutlierProfiling
 
     private function applySorting(Builder $query, TableQueryContext $context): void
     {
-        $activeGroup = TableQueryEngine::resolveActiveGroup($context);
+        $activeGroups = TableQueryEngine::resolveActiveGroups($context);
+        $groupCount = count($activeGroups);
+        $isCursorMode = in_array($context->config->getPaginationMode(), [PaginationMode::Cursor, PaginationMode::LoadMore], true);
 
-        if ($activeGroup !== null) {
+        foreach ($activeGroups as $gIdx => $activeGroup) {
             $dir = strtoupper($activeGroup->getDirection());
 
             if ($activeGroup->getDateBucket() !== null || $activeGroup->getJsonPath() !== null) {
@@ -795,7 +852,15 @@ class QueryBuilderDataSource implements DataSource, SupportsOutlierProfiling
                     $query->getConnection()->getDriverName(),
                     $activeGroup,
                 );
-                $query->orderByRaw("({$groupSql}) {$dir}");
+
+                if ($isCursorMode) {
+                    $alias = $groupCount === 1 ? '__tabula_group' : "__tabula_group_{$gIdx}";
+                    SqlQueryHelpers::ensureBaseStarSelect($query);
+                    $query->selectRaw("({$groupSql}) AS ".$query->getGrammar()->wrap($alias));
+                    $query->orderBy($alias, $activeGroup->getDirection());
+                } else {
+                    $query->orderByRaw("({$groupSql}) {$dir}");
+                }
             } else {
                 $query->orderBy($activeGroup->getColumn(), $activeGroup->getDirection());
             }
@@ -811,7 +876,6 @@ class QueryBuilderDataSource implements DataSource, SupportsOutlierProfiling
 
         $lastDirection = null;
         $lastCol = null;
-        $isCursorMode = in_array($context->config->getPaginationMode(), [PaginationMode::Cursor, PaginationMode::LoadMore], true);
 
         foreach ($context->state->sort as $clause) {
             $column = $sortableByKey[$clause->column] ?? null;

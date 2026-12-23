@@ -28,7 +28,9 @@ import TableClipboardMenu from '@tabula/components/TableClipboardMenu.vue'
 
 const TableColumnCustomizer = defineAsyncComponent(() => import('@tabula/components/TableColumnCustomizer.vue'))
 const TableComparisonControl = defineAsyncComponent(() => import('@tabula/components/TableComparisonControl.vue'))
+const TableCurrencyControl = defineAsyncComponent(() => import('@tabula/components/TableCurrencyControl.vue'))
 const TableFilters = defineAsyncComponent(() => import('@tabula/components/TableFilters.vue'))
+const TableGroupByControl = defineAsyncComponent(() => import('@tabula/components/TableGroupByControl.vue'))
 
 const {
     table: tableState,
@@ -91,8 +93,68 @@ const summarizeIcon = computed(() => resolveIcon('barChart', plugin.icons))
 const pencilIcon = computed(() => resolveIcon('pencil', plugin.icons))
 const whatIfIcon = computed(() => resolveIcon('sliders', plugin.icons))
 const triageIcon = computed(() => resolveIcon('inbox', plugin.icons))
+const shieldCheckIcon = computed(() => resolveIcon('shieldCheck', plugin.icons))
+const alertCircleIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
 
 const isMinimal = computed(() => isMinimalTheme(tableState.schema.value))
+
+const showCurrencyControl = computed<boolean>(
+    () =>
+        tableState.schema.value.capabilities.fx_normalization === true &&
+        tableState.schema.value.fx?.enabled === true,
+)
+
+const hasExportsTrigger = computed<boolean>(
+    () =>
+        tableState.schema.value.capabilities.exports === true &&
+        tableState.schema.value.exports !== null,
+)
+
+const hasFeedsTrigger = computed<boolean>(
+    () =>
+        tableState.schema.value.capabilities.feeds === true &&
+        tableState.schema.value.feeds != null,
+)
+
+const showExportOrFeedsTrigger = computed<boolean>(
+    () => hasExportsTrigger.value || hasFeedsTrigger.value,
+)
+
+const exportOrFeedsLabel = computed<string>(() =>
+    hasExportsTrigger.value
+        ? translate(tableState.schema.value, plugin.t, 'exports.label')
+        : translate(tableState.schema.value, plugin.t, 'feeds.tab_label'),
+)
+
+const showHygieneTrigger = computed<boolean>(
+    () =>
+        tableState.schema.value.capabilities.data_hygiene === true ||
+        tableState.schema.value.capabilities.duplicate_detection === true,
+)
+
+const hygieneSummary = computed(() => tableState.hygiene.summary.value)
+const hygieneIssuesCount = computed<number>(() => hygieneSummary.value?.issues_count ?? 0)
+const hygieneDuplicatesCount = computed<number>(
+    () => hygieneSummary.value?.duplicate_clusters_count ?? 0,
+)
+const hygieneHasErrors = computed<boolean>(() => (hygieneSummary.value?.errors_count ?? 0) > 0)
+const hygieneTitle = computed<string>(() =>
+    translate(tableState.schema.value, plugin.t, 'hygiene.title'),
+)
+const hygieneButtonAriaLabel = computed<string>(() => {
+    const parts: string[] = []
+    if (hygieneIssuesCount.value > 0) {
+        parts.push(
+            `${hygieneIssuesCount.value} ${translate(tableState.schema.value, plugin.t, 'hygiene.tab_issues')}`,
+        )
+    }
+    if (hygieneDuplicatesCount.value > 0) {
+        parts.push(
+            `${hygieneDuplicatesCount.value} ${translate(tableState.schema.value, plugin.t, 'hygiene.tab_duplicates')}`,
+        )
+    }
+    return parts.length > 0 ? `${hygieneTitle.value} (${parts.join(', ')})` : hygieneTitle.value
+})
 
 const canOpenQueryMode = computed<boolean>(() => {
     const ai = tableState.ai
@@ -285,14 +347,6 @@ function onPrint(): void {
     }
 }
 
-function onGroupByChange(event: Event): void {
-    const target = event.target
-    if (!(target instanceof HTMLSelectElement)) {
-        return
-    }
-    tableState.setGroupBy(target.value === '' ? null : target.value)
-}
-
 async function onCopyFormat(format: ClipboardFormat): Promise<void> {
     isClipboardMenuOpen.value = false
     await tableState.copyRowsToClipboard(format)
@@ -340,7 +394,7 @@ defineExpose({
                     v-if="tableState.searchInput.value !== ''"
                     type="button"
                     :aria-label="translate(tableState.schema.value, plugin.t, 'search.clear')"
-                    class="absolute inset-y-0 end-0 flex min-w-9 items-center justify-center text-tabula-muted hover:text-tabula-text"
+                    class="absolute inset-y-0 end-0 flex min-w-9 items-center justify-center rounded-e-md text-tabula-muted hover:text-tabula-text focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-tabula-accent"
                     @click="clearSearchInput"
                 >
                     <component :is="clearIcon" class="h-3.5 w-3.5" />
@@ -476,7 +530,7 @@ defineExpose({
                         type="button"
                         :data-tabula-view-mode="mode.key"
                         :aria-pressed="tableState.viewMode.value === mode.key"
-                        class="inline-flex min-h-8 items-center gap-1 rounded px-2 text-xs font-medium transition-colors"
+                        class="inline-flex min-h-8 items-center gap-1 rounded px-2 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
                         :class="
                             tableState.viewMode.value === mode.key
                                 ? 'bg-tabula-surface text-tabula-text shadow-2xs'
@@ -493,30 +547,17 @@ defineExpose({
                     </button>
                 </div>
 
-                <label
+                <TableGroupByControl
                     v-if="tableState.schema.value.group_by_options.length > 0"
-                    class="inline-flex items-center gap-1.5 text-xs text-tabula-muted"
-                >
-                    <span class="sr-only">{{ translate(tableState.schema.value, plugin.t, 'group_by.label') }}</span>
-                    <select
-                        data-tabula-group-by
-                        :aria-label="translate(tableState.schema.value, plugin.t, 'group_by.label')"
-                        :value="tableState.groupBy.value ?? ''"
-                        class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-xs font-medium text-tabula-text shadow-2xs"
-                        @change="onGroupByChange"
-                    >
-                        <option value="">
-                            {{ translate(tableState.schema.value, plugin.t, 'group_by.none') }}
-                        </option>
-                        <option
-                            v-for="opt in tableState.schema.value.group_by_options"
-                            :key="opt.key"
-                            :value="opt.key"
-                        >
-                            {{ opt.label }}
-                        </option>
-                    </select>
-                </label>
+                    :table="tableState"
+                    :ui="ui"
+                />
+
+                <TableCurrencyControl
+                    v-if="showCurrencyControl"
+                    :table="tableState"
+                    :ui="ui"
+                />
 
                 <button
                     v-if="tableState.schema.value.capabilities.batch_cell_editing"
@@ -678,7 +719,7 @@ defineExpose({
                         :key="mode"
                         type="button"
                         :aria-pressed="tableState.density.value === mode"
-                        class="min-h-8 rounded px-2 text-xs font-medium capitalize transition-colors"
+                        class="min-h-8 rounded px-2 text-xs font-medium capitalize transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
                         :class="
                             tableState.density.value === mode
                                 ? 'bg-tabula-surface text-tabula-text shadow-2xs'
@@ -691,14 +732,14 @@ defineExpose({
                 </div>
 
                 <button
-                    v-if="tableState.schema.value.capabilities.exports && tableState.schema.value.exports !== null"
+                    v-if="showExportOrFeedsTrigger"
                     type="button"
                     data-tabula-export-trigger
                     class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
                     @click="emit('open-export')"
                 >
                     <component :is="exportIcon" class="h-3.5 w-3.5 text-tabula-muted" />
-                    <span>{{ translate(tableState.schema.value, plugin.t, 'exports.label') }}</span>
+                    <span>{{ exportOrFeedsLabel }}</span>
                 </button>
 
                 <button
@@ -735,6 +776,50 @@ defineExpose({
                 </button>
 
                 <button
+                    v-if="showHygieneTrigger"
+                    type="button"
+                    data-tabula-hygiene-trigger
+                    :aria-label="hygieneButtonAriaLabel"
+                    :title="hygieneButtonAriaLabel"
+                    class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    :class="ui?.hygieneBadge"
+                    @click="tableState.hygiene.openDrawer()"
+                >
+                    <component
+                        :is="hygieneHasErrors ? alertCircleIcon : shieldCheckIcon"
+                        class="h-3.5 w-3.5 shrink-0"
+                        :class="
+                            hygieneHasErrors
+                                ? 'text-rose-600 dark:text-rose-400'
+                                : hygieneIssuesCount > 0
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : 'text-tabula-muted'
+                        "
+                        aria-hidden="true"
+                    />
+                    <span>{{ hygieneTitle }}</span>
+                    <span
+                        v-if="hygieneIssuesCount > 0"
+                        data-tabula-hygiene-issues-count
+                        class="inline-flex h-4 min-w-4 items-center justify-center rounded-full px-1.5 text-[10px] font-bold"
+                        :class="
+                            hygieneHasErrors
+                                ? 'bg-rose-100 text-rose-800 dark:bg-rose-950/60 dark:text-rose-200'
+                                : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-200'
+                        "
+                    >
+                        {{ hygieneIssuesCount }} {{ hygieneIssuesCount === 1 ? 'issue' : 'issues' }}
+                    </span>
+                    <span
+                        v-if="hygieneDuplicatesCount > 0"
+                        data-tabula-hygiene-duplicates-count
+                        class="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-tabula-accent/15 px-1.5 text-[10px] font-bold text-tabula-accent"
+                    >
+                        {{ hygieneDuplicatesCount }} {{ hygieneDuplicatesCount === 1 ? 'duplicate' : 'duplicates' }}
+                    </span>
+                </button>
+
+                <button
                     v-if="tableState.schema.value.capabilities.printable"
                     type="button"
                     data-tabula-print-btn
@@ -755,7 +840,7 @@ defineExpose({
                 <button
                     v-if="tableState.hasActiveFilters.value"
                     type="button"
-                    class="inline-flex min-h-9 items-center rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle"
+                    class="inline-flex min-h-9 items-center rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
                     @click="onClearAll"
                 >
                     {{ translate(tableState.schema.value, plugin.t, 'empty.clear_filters') }}
@@ -878,7 +963,7 @@ defineExpose({
                 type="button"
                 :data-tabula-filter-preset="preset.key"
                 :aria-pressed="tableState.activeFilterPresets.value.includes(preset.key)"
-                class="inline-flex min-h-7 items-center rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors"
+                class="inline-flex min-h-7 items-center rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
                 :class="
                     tableState.activeFilterPresets.value.includes(preset.key)
                         ? 'border-tabula-accent bg-tabula-accent/15 text-tabula-accent'

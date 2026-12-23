@@ -9,6 +9,7 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Tabula\AbstractTable;
+use Tabula\Exceptions\FxRateUnavailableException;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Query\TablePayloadSerializer;
@@ -78,6 +79,8 @@ final class TableGetController
                 $execution = $this->engine->execute($table, $config, $state, $request, ['endpoint' => 'get']);
                 $payload = $this->serializer->serialize($table, $config, $state, $execution, $request, $includeSchema);
             }
+        } catch (FxRateUnavailableException $e) {
+            return $e->render($request);
         } catch (InvalidRowKeyException) {
             return $this->unauthorizedResponse($request, 'view this table');
         }

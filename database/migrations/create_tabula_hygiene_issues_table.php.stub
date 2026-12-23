@@ -1,0 +1,45 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        $connection = config('tabula.hygiene.drivers.database.connection');
+        $conn = is_string($connection) && $connection !== '' ? $connection : null;
+        $configuredTable = config('tabula.hygiene.drivers.database.issues_table', 'tabula_hygiene_issues');
+        $tableName = is_string($configuredTable) && $configuredTable !== '' ? $configuredTable : 'tabula_hygiene_issues';
+
+        Schema::connection($conn)->create($tableName, static function (Blueprint $table): void {
+            $table->ulid('id')->primary();
+            $table->string('table_name', 128);
+            // MySQL treats NULL as distinct in UNIQUE indexes; DatabaseHygieneStore must normalize/query null tenant_scope explicitly.
+            $table->string('tenant_scope', 128)->nullable();
+            $table->string('row_id', 64);
+            $table->string('rule_key', 128);
+            $table->string('severity', 16); // info | warning | error
+            $table->string('column_key', 128)->nullable();
+            $table->string('message', 500);
+            $table->timestamp('scanned_at');
+
+            $table->unique(['table_name', 'tenant_scope', 'row_id', 'rule_key'], 'tabula_hygiene_issue_uniq');
+            $table->index(['table_name', 'tenant_scope', 'severity'], 'tabula_hygiene_sev_idx');
+            $table->index('scanned_at', 'tabula_hygiene_prune_idx');
+        });
+    }
+
+    public function down(): void
+    {
+        $connection = config('tabula.hygiene.drivers.database.connection');
+        $conn = is_string($connection) && $connection !== '' ? $connection : null;
+        $configuredTable = config('tabula.hygiene.drivers.database.issues_table', 'tabula_hygiene_issues');
+        $tableName = is_string($configuredTable) && $configuredTable !== '' ? $configuredTable : 'tabula_hygiene_issues';
+
+        Schema::connection($conn)->dropIfExists($tableName);
+    }
+};

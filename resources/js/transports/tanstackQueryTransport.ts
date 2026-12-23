@@ -14,7 +14,12 @@ import type {
     TableRefreshPayload,
     TableRow,
 } from '../types/wire'
-import { isEmptyFilterValue, sanitizeViewOptions } from '../utils/queryState'
+import {
+    isEmptyFilterValue,
+    normalizeCurrencyParam,
+    normalizeGroupByLevels,
+    sanitizeViewOptions,
+} from '../utils/queryState'
 import { createDefaultHttpClient } from './httpClient'
 import {
     buildTableGetUrl,
@@ -35,6 +40,12 @@ export function normalizeQueryStateForKey(state: TableQueryState): TableQuerySta
     }
 
     const viewOptions = sanitizeViewOptions(state.view_options)
+    const normalizedGroupLevels =
+        state.group_by !== null && state.group_by !== ''
+            ? normalizeGroupByLevels(state.group_by)
+            : normalizeGroupByLevels(state.group_by_levels)
+    const groupBy = normalizedGroupLevels.length > 0 ? normalizedGroupLevels.join(',') : null
+    const currency = normalizeCurrencyParam(state.currency)
     const compare =
         typeof state.compare === 'string' && state.compare.length > 0 ? state.compare : undefined
     const compareStart =
@@ -62,7 +73,8 @@ export function normalizeQueryStateForKey(state: TableQueryState): TableQuerySta
         filters: sortedFilters,
         tab: state.tab,
         filter_presets: [...state.filter_presets],
-        group_by: state.group_by,
+        group_by: groupBy,
+        ...(normalizedGroupLevels.length > 1 ? { group_by_levels: normalizedGroupLevels } : {}),
         view: state.view,
         mode: state.mode,
         now: state.now,
@@ -73,6 +85,7 @@ export function normalizeQueryStateForKey(state: TableQueryState): TableQuerySta
         ...(compare !== undefined ? { compare } : {}),
         ...(compareStart !== undefined ? { compare_start: compareStart } : {}),
         ...(compareEnd !== undefined ? { compare_end: compareEnd } : {}),
+        ...(currency !== undefined ? { currency } : {}),
         ...(viewOptions !== undefined ? { view_options: viewOptions } : {}),
     }
 }

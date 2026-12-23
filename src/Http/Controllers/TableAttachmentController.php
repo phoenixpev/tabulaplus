@@ -19,9 +19,12 @@ use Tabula\AbstractTable;
 use Tabula\Attachments\AttachmentService;
 use Tabula\Columns\Column;
 use Tabula\Components\Cells\AttachmentCell;
+use Tabula\DataSources\EloquentDataSource;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Exports\ExportValueExtractor;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
+use Tabula\Portals\PartnerPortalContext;
+use Tabula\Portals\PartnerPortalScopeEnforcer;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
@@ -109,6 +112,18 @@ final class TableAttachmentController
             request: $request,
         );
 
+        if (PartnerPortalContext::isPortalRequest($request) && is_array($payload['items'] ?? null)) {
+            $payload['items'] = $this->rewriteAttachmentItemsForPortal(
+                items: $payload['items'],
+                table: $table,
+                config: $config,
+                column: $column,
+                cell: $cell,
+                encodedRowKey: $encodedKey,
+                request: $request,
+            );
+        }
+
         return response()->json($payload);
     }
 
@@ -173,12 +188,25 @@ final class TableAttachmentController
 
             TableQueryEngine::markFreshWriteSession($request, $table, $config);
 
+            $uploaded = $result['uploaded'];
+            $cellValue = $result['cell_value'];
+
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                if (is_array($uploaded)) {
+                    $uploaded = $this->rewriteAttachmentItemsForPortal($uploaded, $table, $config, $column, $cell, $encodedKey, $request);
+                }
+
+                if (is_array($cellValue['items'] ?? null)) {
+                    $cellValue['items'] = $this->rewriteAttachmentItemsForPortal($cellValue['items'], $table, $config, $column, $cell, $encodedKey, $request);
+                }
+            }
+
             return response()->json([
                 'ok' => true,
                 'row_key' => $encodedKey,
                 'column' => $column->getKey(),
-                'uploaded' => $result['uploaded'],
-                'cell_value' => $result['cell_value'],
+                'uploaded' => $uploaded,
+                'cell_value' => $cellValue,
             ], 201);
         });
     }
@@ -240,6 +268,10 @@ final class TableAttachmentController
 
             TableQueryEngine::markFreshWriteSession($request, $table, $config);
 
+            if (PartnerPortalContext::isPortalRequest($request) && is_array($cellValue['items'] ?? null)) {
+                $cellValue['items'] = $this->rewriteAttachmentItemsForPortal($cellValue['items'], $table, $config, $column, $cell, $encodedKey, $request);
+            }
+
             return response()->json([
                 'ok' => true,
                 'deleted_id' => $attachmentId,
@@ -288,6 +320,11 @@ final class TableAttachmentController
         }
 
         $isEmbed = $request->query('embed') === '1';
+
+        if ($isEmbed && PartnerPortalContext::isPortalRequest($request)) {
+            return $this->unauthorizedResponse($request, 'view attachments');
+        }
+
         $mode = $forcedMode === 'download'
             ? 'download'
             : ($request->query('thumbnail') === '1' ? 'thumbnail' : 'preview');
@@ -435,6 +472,21 @@ final class TableAttachmentController
             return $this->unauthorizedResponse($request, 'view attachments', $e);
         }
 
+        $portal = PartnerPortalContext::fromRequest($request);
+
+        if ($portal !== null && $portal->config !== null) {
+            if (! (new PartnerPortalScopeEnforcer)->rowMatchesScope($row, $portal->grant, $portal->config)) {
+                return $this->notFoundResponse();
+            }
+
+            if (! $portal->allowsColumn($matchedColumn->getKey())) {
+                return response()->json([
+                    'message' => trans('tabula::tabula.portal.errors.column_forbidden'),
+                    'code' => 'portal_column_forbidden',
+                ], 403);
+            }
+        }
+
         return [
             'config' => $config,
             'column' => $matchedColumn,
@@ -469,7 +521,7 @@ final class TableAttachmentController
 
         $customDs = $table->dataSource();
 
-        if ($customDs !== null) {
+        if ($customDs !== null && ! $customDs instanceof EloquentDataSource) {
             return $customDs->findRow((string) $rawId, $context);
         }
 
@@ -538,5 +590,65 @@ final class TableAttachmentController
         return $container->bound(IdempotencyStore::class)
             ? $container->make(IdempotencyStore::class)
             : new IdempotencyStore;
+    }
+
+    /**
+     * Rewrite attachment URLs to portal-scoped actor-bound signed routes (failing closed to null).
+     *
+     * @param  list<mixed>  $items
+     * @param  AbstractTable<mixed>  $table
+     * @param  Column<mixed>  $column
+     * @param  AttachmentCell<mixed>  $cell
+     * @return list<mixed>
+     */
+    private function rewriteAttachmentItemsForPortal(
+        array $items,
+        AbstractTable $table,
+        TableConfig $config,
+        Column $column,
+        AttachmentCell $cell,
+        string $encodedRowKey,
+        Request $request,
+    ): array {
+        $ttl = $cell->getSignedUrlTtlSeconds($config->getAttachmentConfig());
+        $columnKey = $column->getKey();
+        $rewritten = [];
+
+        foreach ($items as $item) {
+            if (! is_array($item)) {
+                $rewritten[] = $item;
+
+                continue;
+            }
+
+            $attachmentId = is_string($item['id'] ?? null) ? $item['id'] : '';
+
+            foreach ([
+                'thumbnail_url' => 'thumbnail',
+                'preview_url' => 'preview',
+                'download_url' => 'download',
+            ] as $field => $mode) {
+                if (! array_key_exists($field, $item) || $item[$field] === null) {
+                    continue;
+                }
+
+                $item[$field] = $attachmentId !== ''
+                    ? $this->registry->buildSignedAttachmentUrl(
+                        table: $table,
+                        config: $config,
+                        request: $request,
+                        columnKey: $columnKey,
+                        encodedRowKey: $encodedRowKey,
+                        attachmentId: $attachmentId,
+                        mode: $mode,
+                        ttlSeconds: $ttl,
+                    )
+                    : null;
+            }
+
+            $rewritten[] = $item;
+        }
+
+        return $rewritten;
     }
 }

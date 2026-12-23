@@ -1,5 +1,13 @@
 import type { FilterValue, SortClause } from './state'
 import type { ScheduledReportsSchema, TableAlertsSchema } from './automations'
+import type { TableHygieneSchema } from './hygiene'
+
+export type {
+    HygieneRuleType,
+    HygieneSeverity,
+    TableHygieneRuleSchema,
+    TableHygieneSchema,
+} from './hygiene'
 
 export type PaginationMode = 'offset' | 'simple' | 'cursor' | 'load_more' | 'none'
 
@@ -122,6 +130,21 @@ export interface TableCapabilities {
     break_glass_reveal?: boolean | undefined
     comments?: boolean | undefined
     period_comparison?: boolean | undefined
+    multi_level_grouping?: boolean | undefined
+    pivot_view?: boolean | undefined
+    chart_cross_filter?: boolean | undefined
+    fx_normalization?: boolean | undefined
+    public_embed?: boolean | undefined
+    embed_read_only?: boolean | undefined
+    feeds?: boolean | undefined
+    partner_portal?: boolean | undefined
+    range_selection?: boolean | undefined
+    fill_handle?: boolean | undefined
+    multi_cell_paste?: boolean | undefined
+    find_replace?: boolean | undefined
+    find_replace_edit?: boolean | undefined
+    data_hygiene?: boolean | undefined
+    duplicate_detection?: boolean | undefined
 }
 
 export interface ActionConfirmSchema {
@@ -354,7 +377,14 @@ export interface AttachmentCellSchemaProps {
     empty_text?: string | null | undefined
 }
 
-export type IncludeSection = 'schema' | 'counts' | 'summaries' | 'groups' | 'charts' | 'rows'
+export type IncludeSection =
+    | 'schema'
+    | 'counts'
+    | 'summaries'
+    | 'groups'
+    | 'charts'
+    | 'rows'
+    | 'pivot'
 
 export interface VirtualizationSchema {
     enabled: boolean
@@ -686,13 +716,117 @@ export interface ExportGovernanceSchema {
     approval?: ExportApprovalHintsSchema | null | undefined
 }
 
+export type PdfPaperSize = 'a4' | 'letter' | 'legal'
+
+export type PdfOrientation = 'auto' | 'portrait' | 'landscape'
+
+export interface PdfExportSchema {
+    default_paper: PdfPaperSize
+    default_orientation: PdfOrientation
+    allow_orientation_selection: boolean
+    max_rows: number
+}
+
 export interface ExportSchema {
     formats: ExportFormatSchema[]
     allow_column_selection: boolean
     allow_scope_selection: boolean
     xlsx_layouts?: ExportXlsxLayoutOption[] | undefined
     default_xlsx_layout?: XlsxMultiSelectMode | undefined
+    pdf?: PdfExportSchema | null | undefined
     governance?: ExportGovernanceSchema | ExportGovernanceHintSchema | null | undefined
+}
+
+export type FeedFormat = 'ics' | 'csv' | 'json'
+
+export interface TableFeedsSchema {
+    enabled: true
+    formats: readonly FeedFormat[]
+    can_create: boolean
+    default_ttl_days: number
+    max_ttl_days: number
+    max_rows: number
+    has_calendar_source: boolean
+}
+
+export interface TablePartnerPortalSchema {
+    enabled: true
+    label: string
+    expires_at: string
+    scope_summary: string | null
+    require_otp: boolean
+    allow_comments: boolean
+    allow_attachments: boolean
+    allow_exports: boolean
+}
+
+export interface BatchEditingSchema {
+    max_changes_per_batch: number
+    transactional: boolean
+}
+
+export type PivotCalculation = 'value' | 'pct_row' | 'pct_col' | 'pct_grand_total'
+
+export type PivotDateBucket = 'day' | 'week' | 'month' | 'quarter' | 'year'
+
+export interface PivotDrillThroughBinding {
+    filter_key: string
+    filter_type: 'select' | 'multi_select' | 'boolean' | 'date_range'
+    date_bucket?: PivotDateBucket | null | undefined
+}
+
+export interface PivotDimensionSchema {
+    key: string
+    label: string
+    axes: readonly ('row' | 'col')[]
+    date_bucket?: PivotDateBucket | null | undefined
+    drill_through?: PivotDrillThroughBinding | null | undefined
+}
+
+export interface PivotMeasureSchema {
+    key: string
+    label: string
+    aggregate: 'sum' | 'avg' | 'min' | 'max' | 'count'
+    format: 'number' | 'money' | 'percent'
+    currency?: string | null | undefined
+    in_cents?: boolean | undefined
+    decimals?: number | undefined
+}
+
+export interface PivotViewModeProps {
+    dimensions: readonly PivotDimensionSchema[]
+    measures: readonly PivotMeasureSchema[]
+    default_rows: readonly string[]
+    default_cols: readonly string[]
+    default_measures: readonly string[]
+    allowed_calculations: readonly PivotCalculation[]
+    default_calculation: PivotCalculation
+    show_row_totals: boolean
+    show_col_totals: boolean
+    show_grand_total: boolean
+    allow_drill_through: boolean
+    max_row_dimensions: number
+    max_col_dimensions: number
+    max_measures: number
+    max_rows: number
+    max_columns: number
+    max_cells: number
+}
+
+export type FxRateMode = 'spot' | 'transaction_date'
+
+export type FxFallbackBehavior = 'omit_unconvertible' | 'keep_native' | 'fail'
+
+export interface TableFxSchema {
+    enabled: true
+    default_currency: string | null
+    active_currency?: string | undefined
+    allowed_currencies: readonly string[]
+    allow_native: boolean
+    allow_user_toggle: boolean
+    rate_mode: FxRateMode
+    fallback_behavior: FxFallbackBehavior
+    show_native_subtitle: boolean
 }
 
 export interface ImportColumnSchema {
@@ -1220,4 +1354,10 @@ export interface TableSchema {
     change_history?: TableChangeHistorySchema | null | undefined
     comments?: TableCommentsSchema | null | undefined
     period_comparison?: PeriodComparisonSchema | null | undefined
+    max_group_levels?: number | undefined
+    fx?: TableFxSchema | null | undefined
+    feeds?: TableFeedsSchema | null | undefined
+    partner_portal?: TablePartnerPortalSchema | null | undefined
+    batch_editing?: BatchEditingSchema | null | undefined
+    hygiene?: TableHygieneSchema | null | undefined
 }

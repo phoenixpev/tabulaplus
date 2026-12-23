@@ -48,7 +48,7 @@ Row details can also include custom registered Vue panels via `->component('app:
 
 ---
 
-## All 11 View Modes & Chronological Date-Window Pagination
+## All 12 View Modes & Chronological Date-Window Pagination
 
 Declare alternate presentations via `AbstractTable::viewModes()`. Tabula lazy-loads every view component via `defineAsyncComponent`:
 
@@ -56,6 +56,7 @@ Declare alternate presentations via `AbstractTable::viewModes()`. Tabula lazy-lo
 | --- | --- |
 | `TableView` | Standard data table grid (`default()`) |
 | `TreeGridView` | Hierarchical parent-child tree-grid (`lazy`, `eager`, `parentColumn`, `materializedPath`, `nestedSet`, `includeAncestorsOnMatch`, `rollups`, `rollupUsing`, `reparentable`) |
+| `PivotView` | Interactive cross-tab / pivot matrix (`dimensions`, `rowDimensions`, `columnDimensions`, `measures`, `defaultRows`, `defaultColumns`, `defaultMeasures`, `allowCalculations`, `defaultCalculation`, `showRowTotals`, `showColumnTotals`, `showGrandTotal`, `allowDrillThrough`, `allowInEmbeds`) |
 | `ListView` | Compact media list (`titleColumn`, `subtitleColumn`, `avatarColumn`, `badgeColumns`, `timestampColumn`, `metaColumns`) |
 | `SplitInboxView` | Split master list + live right-hand detail pane (`listWidth`, `titleColumn`, `subtitleColumn`, `badgeColumns`, `timestampColumn`) |
 | `GridView` | Responsive card layout (`columns(sm: 1, md: 2, lg: 3)`, `itemsPerRow()`, `rowsPerPageOptions()`, `defaultRowsPerPage()`, `titleColumn`, `subtitleColumn`, `badgeColumn`, `coverColumn`, `metaColumns`) |
@@ -145,21 +146,73 @@ Or configure concisely inside `configure(TableConfig $config)` via `$config->tre
   - Renders with WAI-ARIA `role="treegrid"` (`aria-level`, `aria-setsize`, `aria-posinset`, `aria-expanded`), RTL-aware CSS logical indentation (`padding-inline-start`), drag-and-drop 3-zone drops (`before` / `inside` / `after`), an accessible Move dialog (`data-tabula-tree-move-btn`), and keyboard navigation (`ArrowUp`/`ArrowDown`/`Home`/`End`, RTL-aware `ArrowRight`/`ArrowLeft` expand/collapse, `*` expand siblings, `Space`/`x` select, and `Alt+ArrowUp`/`Alt+ArrowDown` sibling reordering when `orderColumn()` is set). Suppresses active `RowGroup` grouping while remaining compatible with `ExpandableRow` row details, inline cell editing, and column pinning.
   - Recommended composite database indexes: `(tenant_id, parent_id, sort_order)` for Adjacency List, `(tenant_id, path)` for Materialized Path, and `(tenant_id, _lft, _rgt)` for Nested Set.
 
+### Interactive Pivot / Cross-Tab View (`PivotView`)
+
+Add `PivotView` to `viewModes()` to render a server-aggregated cross-tab matrix (`tabula:view-pivot`, lazy-loaded via `TablePivotView.vue`) over Eloquent, `QueryBuilderDataSource`, or `CollectionDataSource` tables:
+
+```php
+use Tabula\Enums\DateBucket;
+use Tabula\Enums\PivotCalculation;
+use Tabula\Pivot\PivotDimension;
+use Tabula\Pivot\PivotMeasure;
+use Tabula\Views\Modes\PivotView;
+
+public function viewModes(): array
+{
+    return [
+        TableView::make()->default(),
+        PivotView::make()
+            ->dimensions([
+                PivotDimension::make('region', 'Region'),
+                PivotDimension::make('status', 'Status')->enum(OrderStatus::class),
+                PivotDimension::date('ordered_at', 'Order Month', DateBucket::Month),
+            ])
+            ->defaultRows(['region'])
+            ->defaultColumns(['status'])
+            ->measures([
+                PivotMeasure::sum('revenue', 'amount_cents', 'Revenue')->format('money')->currency('USD')->inCents(),
+                PivotMeasure::count('orders', label: 'Orders'),
+            ])
+            ->defaultMeasures(['revenue', 'orders'])
+            ->allowCalculations([
+                PivotCalculation::Value,
+                PivotCalculation::PercentOfRow,
+                PivotCalculation::PercentOfColumn,
+                PivotCalculation::PercentOfGrandTotal,
+            ])
+            ->allowDrillThrough(true)
+            ->allowInEmbeds(false), // Default false; strips PivotView from publicEmbed() unless opted in
+    ];
+}
+```
+
+- **Dimensions, measures & reuse:** `PivotDimension` accepts `make()`, `date()`, or `fromRowGroup(RowGroup)` (rejecting empty or comma-containing keys), plus optional `jsonPath()`, `enum()`, `labelResolver()`, `direction()`, `filterKey()`, and `authorize()`. `PivotMeasure` supports `sum()`, `avg()`, `min()`, `max()`, and `count()`, formatting as `'number'`, `'money'` (`currency()`, `currencyColumn()`, `inCents()`, `decimals()`), or `'percent'`, and automatically integrates with [Multi-Currency FX Normalization](10-fx-feeds-portals-triggers-and-hygiene.md#1-multi-currency-fx-normalization-tableconfigfx) when active. Sensitive / `MaskedTextCell` columns are automatically excluded.
+- **Explicit empty-axis overrides:** `PivotQueryResolver` distinguishes omitted `view_options.rows` / `view_options.cols` (which fall back to `defaultRows()` / `defaultColumns()`) from explicit empty arrays (`rows: []` or `cols: []`), allowing users to clear an entire axis down to a grand-total or single-axis summary without snapping back to defaults. Row and column dimensions must remain disjoint (`viewOptionValidationRules()` rejects overlap), and sorting supports `'label'`, `'total:<measure>'`, or `'col:<colPath>:<measure>'`.
+- **Bounded queries & row windowing:** `PivotQueryResolver` runs at most 3 bounded SQL queries (distinct column tuples, distinct row tuples, cell aggregation) capped by `tabula.pivot.*` (`max_row_dimensions: 3`, `max_col_dimensions: 2`, `max_measures: 4` / hard `6`, `max_rows: 200` / hard `500`, `max_columns: 50` / hard `100`, `max_cells: 10000` / hard `25000`) and flags `truncated_rows` / `truncated_columns` / `truncated_cells` (`[data-tabula-pivot-truncated]`). On the frontend, `TablePivotView` automatically switches to virtual row windowing once flattened visible rows exceed **80 rows** (`PIVOT_WINDOW_THRESHOLD = 80`, overscan `12`).
+- **Drill-through & embed policy:** When `allowDrillThrough(true)` is enabled, `PivotView` resolves fail-closed filter bindings through `ChartCrossFilterResolver::resolveBindingForTarget()`; clicking a pivot cell switches back to table mode with the cell's row + column dimension filters applied. `allowInEmbeds()` defaults to `false`, stripping `PivotView` from signed `publicEmbed()` payloads unless explicitly opted in.
+
 ---
 
 ## Row Grouping (`RowGroup`) & Chart Strip (`ChartSeries`)
 
-### Server-Side `RowGroup`
+### Server-Side Multi-Level `RowGroup`
 
-Offer collapsible grouped tables with optional SQL group subtotals via `groupByOptions()`:
+Offer single- or multi-level collapsible grouped tables with exact weighted SQL group rollups via `groupByOptions()` and `$config->maxGroupLevels(...)`:
 
 ```php
 use Tabula\Enums\DateBucket;
 use Tabula\Grouping\RowGroup;
+use Tabula\TableConfig;
+
+public function configure(TableConfig $config): void
+{
+    $config->maxGroupLevels(3); // Defaults to config('tabula.grouping.max_levels', 3); clamped to hard_max_levels (5)
+}
 
 public function groupByOptions(): array
 {
     return [
+        RowGroup::make('region', 'Region'),
         RowGroup::make('status', 'Status')->enum(OrderStatus::class),
         RowGroup::date('ordered_at', 'Order Month', DateBucket::Month),
         RowGroup::make('priority', 'Priority Tier')->jsonPath('priority_tier'),
@@ -167,9 +220,12 @@ public function groupByOptions(): array
 }
 ```
 
-### Reactive `ChartSeries` (`charts()`)
+- **Key rules & state serialization:** `RowGroup` keys cannot contain commas (`InvalidArgumentException` on `make()`/`key()`) because multi-level grouping encodes ordered levels as a comma-delimited string in `state.group_by` (for example `'region,status'`). When more than one level is active, `TableQueryState::toArray()` also emits the parsed `state.group_by_levels` list (`['region', 'status']`), and `schema.max_group_levels` exposes the active cap (`1` when multi-level grouping is inactive or fewer than two options exist).
+- **Weighted rollups & truncation banner:** `GroupSummaryResolver::resolveMulti()` computes leaf groups in a single bounded `GROUP BY` query (`tabula.grouping.max_groups`, default `500`), folds leaves into nested ancestor trees with collision-free URL-encoded paths (`encodePath()`) and exact weighted `AVG` rollups (`SUM` / `COUNT`), and bounds `CustomSummary` callbacks to `tabula.grouping.max_custom_summary_nodes` (default `50`). When matched leaf groups exceed `max_groups`, the payload sets `meta.groups_truncated = true` so the UI displays a truncation banner alongside `<TableGroupByControl>`.
 
-Declare up to `config('tabula.charts.max_buckets', 60)` server-computed chart buckets rendered lazily in `<TableChartStrip>` (with optional `#chart-{key}` Vue slots for Chart.js/ECharts):
+### Reactive `ChartSeries` (`charts()`) & Click-to-Cross-Filter (`ChartCrossFilterResolver`)
+
+Declare up to `config('tabula.charts.max_buckets', 60)` server-computed chart buckets rendered lazily in `<TableChartStrip>` (with optional `#chart-{key}` Vue slots for Chart.js/ECharts). Opt into interactive click-to-cross-filter on any series with `crossFilterable()` or `filterBy()`:
 
 ```php
 use Tabula\Charts\ChartSeries;
@@ -180,14 +236,26 @@ use Tabula\Enums\DateBucket;
 public function charts(): array
 {
     return [
+        ChartSeries::make('revenue_by_status', 'Revenue by Status')
+            ->type(ChartType::Donut) // Bar, Line, Area, Donut
+            ->groupByEnum('status', OrderStatus::class)
+            ->aggregate(Aggregate::Sum, 'amount_cents')
+            ->formatAsMoney('USD')
+            ->crossFilterable(), // Auto-matches visible Select/MultiSelect/Boolean/DateRange filter on 'status'
+
         ChartSeries::make('revenue_trend', 'Daily Revenue')
-            ->type(ChartType::Bar) // Bar, Line, Area, Donut
+            ->type(ChartType::Bar)
             ->groupByDate('ordered_at', DateBucket::Day)
             ->aggregate(Aggregate::Sum, 'amount_cents')
-            ->formatAsMoney('USD'),
+            ->formatAsMoney('USD')
+            ->filterBy('ordered_at'), // Explicit filter key + optional fn ($rawKey, $req) => ... transform
     ];
 }
 ```
+
+- **Fail-closed binding (`ChartCrossFilterResolver`):** Only visible `SelectFilter` (`select` / `multi_select`), `BooleanFilter` (`boolean`), and `DateRangeFilter` (`date_range`, requiring a `DateBucket` or explicit transform) filters are allowlisted. Auto-matching fails closed (emits no cross-filter metadata) if zero or multiple candidate filters match a column, or if the column/filter is sensitive under a stripped embed.
+- **Toggle semantics:** Clicking a bar, point, donut slice, or legend entry computes an atomic filter patch (`resources/js/utils/chartCrossFilter.ts`): scalar filters (`select`, `boolean`, `date_range`) toggle on/off; `multi_select` filters toggle membership in the selected array; multi-series composite points toggle both bucket and series filters together while keeping the series filter active if other buckets remain selected.
+- **Keyboard & ARIA accessibility:** In `<TableChartRenderer>`, SVGs with interactive cross-filter points switch from `role="img"` to `role="group"` so assistive tech can reach child interactive elements (`role="button"`, `tabindex="0"`, `:aria-pressed`, `Enter`/`Space` activation), mirrored by keyboard-accessible legend buttons. `<TableChartStrip>` announces every filter apply/clear action via a polite `aria-live="polite"` region (`[data-tabula-charts-announcement]`).
 
 ---
 
@@ -200,6 +268,29 @@ $config->allowBatchCellEditing(enabled: true, transactional: true, maxChangesPer
 ```
 
 Users stage multiple inline cell edits offline or across cells without immediate HTTP round trips, guarded by `beforeunload` + Inertia router navigation guards when `hasUnsavedChanges` is true. Clicking **Save changes** in `<TableBatchEditBar>` sends `POST {uri}/set` (`operation: 'batch_component_interaction'`), authorizing **every** targeted row before checking `_version` or executing updates.
+
+> [!IMPORTANT]
+> **Upgrade note — `tabula.security.strict_batch_cell_editing_gate` (default `false`):** For backwards compatibility with tables that call `batch_component_interaction` directly without opting into `$config->allowBatchCellEditing(true)`, `TableSetController` allows `batch_component_interaction` unless the table explicitly disabled batch editing (`allowBatchCellEditing(false)`) OR `config('tabula.security.strict_batch_cell_editing_gate')` (`TABULA_STRICT_BATCH_CELL_EDITING_GATE`) is set to `true`. In strict mode (`true`), any table that has not explicitly enabled `allowBatchCellEditing(true)` (or `allowSpreadsheetEditing(true)`) rejects `batch_component_interaction` with `403`. Enable `TABULA_STRICT_BATCH_CELL_EDITING_GATE=true` in new deployments after confirming all batch-editing tables opt in explicitly.
+
+### Spreadsheet UX (`allowSpreadsheetEditing()`, Range Selection, Fill-Handle, Paste & Find/Replace)
+
+Enable spreadsheet-grade grid editing in one call — or toggle capabilities individually via `allowRangeSelection()` and `allowFindAndReplace()`:
+
+```php
+$config->allowSpreadsheetEditing(
+    allow: true,
+    fillHandle: true,         // Requires rangeSelection + batchCellEditing
+    multiCellPaste: true,     // Requires rangeSelection + batchCellEditing
+    findReplace: true,        // Ctrl+F find; Ctrl+H replace requires batchCellEditing
+    transactional: true,
+    maxChangesPerBatch: 200,
+);
+```
+
+- **Range Selection (`useGridRangeSelection`):** Click, `Shift+Click`, pointer drag, and RTL-aware `Shift+Arrow` keyboard anchoring select rectangular cell ranges across editable and read-only cells, with `Ctrl+C` / `Cmd+C` copying RFC-4180 TSV (`serializeRangeToTsv()`) while preserving the `MaskedTextCell` zero-leak invariant (masked cells copy masked text only, never revealed or dirty values).
+- **Drag Fill-Handle (`useSpreadsheetEditing`):** Renders an accessible `24×24px` (`h-6 w-6`) corner hit target at the bottom-right of the active selection. Pointer-dragging extends values or auto-detected linear numeric/date series (`detectFillSeries()`); clicking or pressing `Enter`/`Space` opens a keyboard menu for **Fill Down (`Ctrl+D` / `Cmd+D`)** and **Fill Right (`Ctrl+R` / `Cmd+R`)**. All fill changes stage exclusively through `useBatchCellEditing` and respect `maxChangesPerBatch` and single-step undo.
+- **Multi-Cell Excel/TSV Paste:** `streamTsvClipboard()` parses clipboard payloads in a single linear pass, coercing pasted text into target column types (`EditableTextCell`, `EditableNumberCell`, `EditableMoneyCell` with ISO-4217 minor-unit exponents, `EditableDateCell`, `SelectCell`, `ToggleCell`/`CheckboxCell`) while skipping masked, locked, unauthorized, non-editable, and uncoercible cells with categorized skip counts. Exceeding `maxChangesPerBatch` short-circuits and refuses the entire paste **before** staging any cell; valid pastes exceeding **25 cells** (`DEFAULT_LARGE_PASTE_CONFIRM_THRESHOLD = 25`) pause for explicit confirmation in an accessible `role="alertdialog"` banner (`[data-tabula-large-paste-confirm]`).
+- **Find & Replace (`Ctrl+F` / `Ctrl+H`, `<TableFindReplaceBar>`, `useGridFindReplace`):** Searches loaded rows across all cells or the active selection with case-sensitive, whole-cell, and optional regex modes, cycling matches via `Enter`/`Shift+Enter` and closing with `Escape`. Regex input is bounded client-side by `validateSafeRegex()` (`MAX_SAFE_REGEX_LENGTH = 128` chars, `MAX_SAFE_REGEX_QUANTIFIERS = 6`, `MAX_SAFE_REGEX_INPUT_LENGTH = 1024`, quantifier upper bound `<= 100`, and nested-quantifier ReDoS rejection). Replace / Replace All stages changes through `useBatchCellEditing` and never modifies masked, locked, or unauthorized cells.
 
 ### Row Pinning
 
@@ -406,7 +497,9 @@ $config->publicEmbed(
 $url = OrdersTable::signedEmbedUrl(params: ['tab' => 'completed'], ttlMinutes: 30);
 ```
 
-`TableEmbedController` (`GET {uri}/embed`) validates Laravel URL signatures and delegates to `TablePayloadSerializer::stripPayloadForEmbed()`, stripping all row/header/bulk actions, quick-create, exports, imports, AI & formula surfaces (`endpoints.ai_*`, `schema.ai`, `schema.formulas`, `capabilities.ai_*`, `capabilities.formula_columns_manage`), and mutation endpoints while enforcing `stripSensitiveColumns` on `MaskedTextCell` columns.
+`TableEmbedController` (`GET {uri}/embed`) validates Laravel URL signatures and delegates to `TablePayloadSerializer::stripPayloadForEmbed()`, stripping all row/header/bulk actions, quick-create, exports, imports, AI & formula surfaces (`endpoints.ai_*`, `schema.ai`, `schema.formulas`, `capabilities.ai_*`, `capabilities.formula_columns_manage`), and mutation endpoints while enforcing `stripSensitiveColumns` on `MaskedTextCell` columns. `PivotView` (`allowInEmbeds(false)`) and FX normalization (`FxConfig::allowInEmbeds(false)`) are also stripped unless explicitly opted in.
+
+> **Need external stakeholders to edit rows, comment, or upload documents?** Keep `publicEmbed()` strictly read-only and use [Scoped Interactive Partner Portals (`TableConfig::partnerPortal()`)](10-fx-feeds-portals-triggers-and-hygiene.md#3-scoped-interactive-partner-portals-tableconfigpartnerportal), which run on isolated `/portal/{portalToken}/*` routes with revocable sessions, optional email OTP, and dedicated `X-Tabula-Portal-Csrf` protection.
 
 ### Full-Payload Response Cache (`TableConfig::cache()`)
 

@@ -22,6 +22,8 @@ use ReflectionType;
 use ReflectionUnionType;
 use Tabula\AbstractTable;
 use Tabula\Actions\Action;
+use Tabula\Actions\ArtisanAction;
+use Tabula\Actions\BulkAction;
 use Tabula\Actions\Merge\DuplicateDisposition;
 use Tabula\Actions\MergeRecordsAction;
 use Tabula\Actions\QuickCreateConfig;
@@ -35,6 +37,7 @@ use Tabula\Ai\Prompts\AiPromptLibraryManager;
 use Tabula\Ai\Prompts\AiPromptTemplateData;
 use Tabula\Alerts\AlertConfig;
 use Tabula\Attachments\AttachmentRecord;
+use Tabula\Automations\RowTriggers\RowTriggerConfig;
 use Tabula\Columns\Column;
 use Tabula\Comments\CommentsConfig;
 use Tabula\Comments\DTO\CommentData;
@@ -46,9 +49,14 @@ use Tabula\Exports\ScheduledReportConfig;
 use Tabula\FrozenSnapshots\DTO\FrozenSnapshotRecord;
 use Tabula\FrozenSnapshots\FrozenSnapshotConfig;
 use Tabula\History\ChangeHistoryConfig;
+use Tabula\Hygiene\DataHygieneConfig;
+use Tabula\Hygiene\DuplicateDetectionConfig;
 use Tabula\Imports\ImportConfig;
 use Tabula\Imports\Profiles\ImportMappingProfileManager;
 use Tabula\Imports\Profiles\Stores\DatabaseImportMappingProfileStore;
+use Tabula\Portals\PartnerPortalConfig;
+use Tabula\Portals\PartnerPortalContext;
+use Tabula\Portals\PartnerPortalScopeEnforcer;
 use Tabula\Security\BreakGlass\BreakGlassRevealConfig;
 use Tabula\Support\ContainerConfig;
 use Tabula\TableConfig;
@@ -288,6 +296,12 @@ final class PolicyResolver
         Request $request,
     ): bool {
         return self::withDenialScope($request, static function () use ($action, $table, $config, $request): bool {
+            $portal = PartnerPortalContext::fromRequest($request);
+
+            if ($portal !== null && ! self::authorizePortalAction($portal, $action, null, $request)) {
+                return false;
+            }
+
             if (! $action->isAuthorizedForSchema($request)) {
                 return false;
             }
@@ -322,6 +336,12 @@ final class PolicyResolver
         mixed $row = null,
     ): bool {
         return self::withDenialScope($request, static function () use ($action, $table, $config, $request, $row): bool {
+            $portal = PartnerPortalContext::fromRequest($request);
+
+            if ($portal !== null && ! self::authorizePortalAction($portal, $action, $row, $request)) {
+                return false;
+            }
+
             if (! $action->isAuthorized($request, $row)) {
                 return false;
             }
@@ -464,6 +484,12 @@ final class PolicyResolver
             $skipTransitionFromStates,
             $skipAuthorizeMany,
         ): array {
+            $portal = PartnerPortalContext::fromRequest($request);
+
+            if ($portal !== null && ! self::authorizePortalAction($portal, $action, $row, $request)) {
+                return ['allowed' => false, 'message' => null];
+            }
+
             if ($skipAuthorizeMany) {
                 $hasBoolAuthorize = (bool) Closure::bind(
                     fn (): bool => is_bool($this->authorize),
@@ -582,6 +608,12 @@ final class PolicyResolver
         ?Column $column = null,
     ): bool {
         return self::withDenialScope($request, static function () use ($interaction, $table, $config, $request, $row, $column): bool {
+            $portal = PartnerPortalContext::fromRequest($request);
+
+            if ($portal !== null && ($column === null || ! self::authorizePortalColumnEdit($portal, $column->getKey(), $row, $request))) {
+                return false;
+            }
+
             if (! $interaction->isAuthorized($request, $row)) {
                 return false;
             }
@@ -725,6 +757,10 @@ final class PolicyResolver
         Column $column,
     ): bool {
         return self::withDenialScope($request, static function () use ($breakGlass, $table, $config, $request, $column): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if ($breakGlass->hasExplicitAuthorize()) {
                 return $breakGlass->isAuthorizedForSchema($request, $column);
             }
@@ -769,6 +805,10 @@ final class PolicyResolver
         Column $column,
     ): bool {
         return self::withDenialScope($request, static function () use ($breakGlass, $table, $config, $request, $row, $column): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if ($breakGlass->hasExplicitAuthorize()) {
                 return $breakGlass->isAuthorized($request, $row, $column);
             }
@@ -918,6 +958,12 @@ final class PolicyResolver
         ?AttachmentRecord $record = null,
     ): array {
         if (! in_array($action, ['view', 'preview', 'download', 'upload', 'delete'], true)) {
+            return ['allowed' => false, 'message' => null];
+        }
+
+        $portal = PartnerPortalContext::fromRequest($request);
+
+        if ($portal !== null && ! self::authorizePortalAttachment($portal, $action, $row, $request)) {
             return ['allowed' => false, 'message' => null];
         }
 
@@ -1105,6 +1151,10 @@ final class PolicyResolver
         Request $request,
     ): bool {
         return self::withDenialScope($request, static function () use ($quickCreate, $table, $config, $request): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if ($quickCreate->hasExplicitAuthorize()) {
                 return $quickCreate->isAuthorized($request);
             }
@@ -1124,6 +1174,12 @@ final class PolicyResolver
         Request $request,
     ): bool {
         return self::withDenialScope($request, static function () use ($exportConfig, $table, $config, $request): bool {
+            $portal = PartnerPortalContext::fromRequest($request);
+
+            if ($portal !== null && ! self::authorizePortalExport($portal)) {
+                return false;
+            }
+
             if ($exportConfig->hasExplicitAuthorize()) {
                 return $exportConfig->isAuthorized($request);
             }
@@ -1143,6 +1199,10 @@ final class PolicyResolver
         Request $request,
     ): bool {
         return self::withDenialScope($request, static function () use ($importConfig, $table, $config, $request): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if ($importConfig->hasExplicitAuthorize()) {
                 return $importConfig->isAuthorized($request);
             }
@@ -1259,6 +1319,10 @@ final class PolicyResolver
         Request $request,
     ): bool {
         return self::withDenialScope($request, static function () use ($scheduleConfig, $table, $config, $request): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             $exportConfig = $table->export();
 
             if ($exportConfig === null || ! self::authorizeExport($exportConfig, $table, $config, $request)) {
@@ -1284,6 +1348,10 @@ final class PolicyResolver
         Request $request,
     ): bool {
         return self::withDenialScope($request, static function () use ($alertConfig, $table, $config, $request): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if ($alertConfig->hasExplicitAuthorize()) {
                 return $alertConfig->isAuthorized($request);
             }
@@ -1304,6 +1372,10 @@ final class PolicyResolver
         Request $request,
     ): bool {
         return self::withDenialScope($request, static function () use ($aiConfig, $capability, $table, $config, $request): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if ($capability === 'pin_rows' && ! $config->allowsRowPinning()) {
                 return false;
             }
@@ -1648,19 +1720,27 @@ final class PolicyResolver
         Request $request,
         mixed $row = null,
     ): bool {
-        return self::withDenialScope($request, static fn (): bool => self::recordAccessResult(
-            $request,
-            self::inspectCommentAbility(
-                ability: 'viewComments',
-                override: $commentsConfig->getAuthorizeView(),
-                commentsConfig: $commentsConfig,
-                table: $table,
-                config: $config,
-                request: $request,
-                row: $row,
-                comment: null,
-            ),
-        ));
+        return self::withDenialScope($request, static function () use ($commentsConfig, $table, $config, $request, $row): bool {
+            $portal = PartnerPortalContext::fromRequest($request);
+
+            if ($portal !== null && ! self::authorizePortalComment($portal, 'view', $row, $request)) {
+                return false;
+            }
+
+            return self::recordAccessResult(
+                $request,
+                self::inspectCommentAbility(
+                    ability: 'viewComments',
+                    override: $commentsConfig->getAuthorizeView(),
+                    commentsConfig: $commentsConfig,
+                    table: $table,
+                    config: $config,
+                    request: $request,
+                    row: $row,
+                    comment: null,
+                ),
+            );
+        });
     }
 
     public static function authorizeCreateComment(
@@ -1670,19 +1750,27 @@ final class PolicyResolver
         Request $request,
         mixed $row = null,
     ): bool {
-        return self::withDenialScope($request, static fn (): bool => self::recordAccessResult(
-            $request,
-            self::inspectCommentAbility(
-                ability: 'createComment',
-                override: $commentsConfig->getAuthorizeCreate(),
-                commentsConfig: $commentsConfig,
-                table: $table,
-                config: $config,
-                request: $request,
-                row: $row,
-                comment: null,
-            ),
-        ));
+        return self::withDenialScope($request, static function () use ($commentsConfig, $table, $config, $request, $row): bool {
+            $portal = PartnerPortalContext::fromRequest($request);
+
+            if ($portal !== null && ! self::authorizePortalComment($portal, 'create', $row, $request)) {
+                return false;
+            }
+
+            return self::recordAccessResult(
+                $request,
+                self::inspectCommentAbility(
+                    ability: 'createComment',
+                    override: $commentsConfig->getAuthorizeCreate(),
+                    commentsConfig: $commentsConfig,
+                    table: $table,
+                    config: $config,
+                    request: $request,
+                    row: $row,
+                    comment: null,
+                ),
+            );
+        });
     }
 
     public static function authorizeModerateComment(
@@ -1692,19 +1780,25 @@ final class PolicyResolver
         Request $request,
         mixed $row = null,
     ): bool {
-        return self::withDenialScope($request, static fn (): bool => self::recordAccessResult(
-            $request,
-            self::inspectCommentAbility(
-                ability: 'moderateComment',
-                override: $commentsConfig->getAuthorizeModerate(),
-                commentsConfig: $commentsConfig,
-                table: $table,
-                config: $config,
-                request: $request,
-                row: $row,
-                comment: null,
-            ),
-        ));
+        return self::withDenialScope($request, static function () use ($commentsConfig, $table, $config, $request, $row): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
+            return self::recordAccessResult(
+                $request,
+                self::inspectCommentAbility(
+                    ability: 'moderateComment',
+                    override: $commentsConfig->getAuthorizeModerate(),
+                    commentsConfig: $commentsConfig,
+                    table: $table,
+                    config: $config,
+                    request: $request,
+                    row: $row,
+                    comment: null,
+                ),
+            );
+        });
     }
 
     public static function authorizeResolveComment(
@@ -1716,6 +1810,10 @@ final class PolicyResolver
         ?CommentData $comment = null,
     ): bool {
         return self::withDenialScope($request, static function () use ($commentsConfig, $table, $config, $request, $row, $comment): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if (! $commentsConfig->allowsResolve()) {
                 return false;
             }
@@ -1901,6 +1999,10 @@ final class PolicyResolver
         Request $request,
     ): bool {
         return self::withDenialScope($request, static function () use ($table, $config, $request): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             $auth = $config->getReorderAuthorize();
 
             if ($auth !== null) {
@@ -1921,6 +2023,10 @@ final class PolicyResolver
         Request $request,
     ): bool {
         return self::withDenialScope($request, static function () use ($table, $config, $request): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if (! $config->allowsShareableSnapshots()) {
                 return false;
             }
@@ -1947,6 +2053,10 @@ final class PolicyResolver
         mixed $row = null,
     ): bool {
         return self::withDenialScope($request, static function () use ($history, $table, $config, $request, $row): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if ($history->hasExplicitViewAuthorize()) {
                 return $history->isViewAuthorized($request, $row);
             }
@@ -1976,6 +2086,10 @@ final class PolicyResolver
         ?string $columnKey = null,
     ): bool {
         return self::withDenialScope($request, static function () use ($history, $table, $config, $request, $row, $columnKey): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if (! $history->allowsFieldRevert() && ! $history->allowsVersionRestore()) {
                 return false;
             }
@@ -2057,6 +2171,10 @@ final class PolicyResolver
         Request $request,
     ): bool {
         return self::withDenialScope($request, static function () use ($frozenConfig, $table, $config, $request): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if ($frozenConfig->hasExplicitAuthorizeCreate()) {
                 return $frozenConfig->isCreateAuthorized($request);
             }
@@ -2077,6 +2195,10 @@ final class PolicyResolver
         ?FrozenSnapshotRecord $snapshot = null,
     ): bool {
         return self::withDenialScope($request, static function () use ($frozenConfig, $table, $config, $request, $snapshot): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if ($frozenConfig->hasExplicitAuthorizeView()) {
                 return $frozenConfig->isViewAuthorized($request, $snapshot);
             }
@@ -2097,6 +2219,10 @@ final class PolicyResolver
         ?FrozenSnapshotRecord $snapshot = null,
     ): bool {
         return self::withDenialScope($request, static function () use ($frozenConfig, $table, $config, $request, $snapshot): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if ($frozenConfig->hasExplicitAuthorizeSignOff()) {
                 return $frozenConfig->isSignOffAuthorized($request, $snapshot);
             }
@@ -2117,6 +2243,10 @@ final class PolicyResolver
         ?FrozenSnapshotRecord $snapshot = null,
     ): bool {
         return self::withDenialScope($request, static function () use ($frozenConfig, $table, $config, $request, $snapshot): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if ($frozenConfig->hasExplicitAuthorizeDelete()) {
                 return $frozenConfig->isDeleteAuthorized($request, $snapshot);
             }
@@ -2136,6 +2266,10 @@ final class PolicyResolver
         Request $request,
     ): bool {
         return self::withDenialScope($request, static function () use ($view, $table, $config, $request): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if (! $view->isMoveAuthorized($request)) {
                 return false;
             }
@@ -2156,6 +2290,10 @@ final class PolicyResolver
         mixed $row,
     ): bool {
         return self::withDenialScope($request, static function () use ($view, $table, $config, $request, $row): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if (! $view->isMoveAuthorized($request, $row)) {
                 return false;
             }
@@ -2175,6 +2313,10 @@ final class PolicyResolver
         Request $request,
     ): bool {
         return self::withDenialScope($request, static function () use ($view, $table, $config, $request): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if (! $view->isRescheduleAuthorized($request)) {
                 return false;
             }
@@ -2195,6 +2337,10 @@ final class PolicyResolver
         mixed $row,
     ): bool {
         return self::withDenialScope($request, static function () use ($view, $table, $config, $request, $row): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if (! $view->isRescheduleAuthorized($request, $row)) {
                 return false;
             }
@@ -2214,6 +2360,10 @@ final class PolicyResolver
         Request $request,
     ): bool {
         return self::withDenialScope($request, static function () use ($view, $table, $config, $request): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if (! $view->isReparentable() || ! $view->isAuthorized($request)) {
                 return false;
             }
@@ -2238,6 +2388,10 @@ final class PolicyResolver
         mixed $source,
     ): bool {
         return self::withDenialScope($request, static function () use ($view, $table, $config, $request, $source): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if (! $view->isReparentable()) {
                 return false;
             }
@@ -2263,6 +2417,10 @@ final class PolicyResolver
         mixed $targetParent = null,
     ): bool {
         return self::withDenialScope($request, static function () use ($view, $table, $config, $request, $source, $targetParent): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if (! $view->isReparentable()) {
                 return false;
             }
@@ -2298,6 +2456,10 @@ final class PolicyResolver
         Request $request,
     ): bool {
         return self::withDenialScope($request, static function () use ($view, $table, $config, $request): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if (! $view->isRescheduleAuthorized($request)) {
                 return false;
             }
@@ -2318,6 +2480,10 @@ final class PolicyResolver
         mixed $row,
     ): bool {
         return self::withDenialScope($request, static function () use ($view, $table, $config, $request, $row): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if (! $view->isRescheduleAuthorized($request, $row)) {
                 return false;
             }
@@ -2337,6 +2503,10 @@ final class PolicyResolver
         Request $request,
     ): bool {
         return self::withDenialScope($request, static function () use ($view, $table, $config, $request): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if (! $view->isResizeAuthorized($request)) {
                 return false;
             }
@@ -2357,6 +2527,10 @@ final class PolicyResolver
         mixed $row,
     ): bool {
         return self::withDenialScope($request, static function () use ($view, $table, $config, $request, $row): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if (! $view->isResizeAuthorized($request, $row)) {
                 return false;
             }
@@ -2376,6 +2550,10 @@ final class PolicyResolver
         Request $request,
     ): bool {
         return self::withDenialScope($request, static function () use ($view, $table, $config, $request): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if (! $view->isReassignAuthorized($request)) {
                 return false;
             }
@@ -2396,6 +2574,10 @@ final class PolicyResolver
         mixed $row,
     ): bool {
         return self::withDenialScope($request, static function () use ($view, $table, $config, $request, $row): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
             if (! $view->isReassignAuthorized($request, $row)) {
                 return false;
             }
@@ -2406,6 +2588,597 @@ final class PolicyResolver
 
             return self::allows($request, $config, $table, 'update', $row);
         });
+    }
+
+    /**
+     * Authorize partner portal grant management (list/create/revoke) on host routes only.
+     *
+     * @param  AbstractTable<mixed>  $table
+     */
+    public static function authorizePartnerPortalManage(
+        PartnerPortalConfig $portalConfig,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        return self::withDenialScope($request, static function () use ($portalConfig, $table, $config, $request): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
+            if (! $portalConfig->canManage($request)) {
+                return false;
+            }
+
+            if (! $config->usesPolicy()) {
+                return true;
+            }
+
+            $userId = self::resolveMemoUserId($request);
+            $cacheKey = 'portal_manage|'.spl_object_id($portalConfig).'|'.spl_object_id($table)."|{$userId}";
+
+            $result = self::memoizedInspect(
+                $request,
+                $cacheKey,
+                static fn (): array => self::inspectOptionalPolicyAbility(
+                    request: $request,
+                    config: $config,
+                    table: $table,
+                    primaryAbility: 'managePartnerPortals',
+                    fallback: static fn (): array => self::inspectSchemaLevel($request, $config, $table, 'update'),
+                ),
+            );
+
+            return self::recordAccessResult($request, $result);
+        });
+    }
+
+    public static function authorizePortalColumn(PartnerPortalContext $portal, string $columnKey): bool
+    {
+        return $portal->config !== null && $portal->allowsColumn($columnKey);
+    }
+
+    public static function authorizePortalColumnEdit(
+        PartnerPortalContext $portal,
+        string $columnKey,
+        mixed $row,
+        Request $request,
+    ): bool {
+        if ($portal->config === null || ! $portal->allowsEditableColumn($columnKey)) {
+            return false;
+        }
+
+        if ($row !== null) {
+            if (! (new PartnerPortalScopeEnforcer)->rowMatchesScope($row, $portal->grant, $portal->config)) {
+                return false;
+            }
+
+            if (! $portal->config->canEditRow($row, $portal->grant, $request)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * @param  Action<mixed>  $action
+     */
+    public static function authorizePortalAction(
+        PartnerPortalContext $portal,
+        Action $action,
+        mixed $row,
+        Request $request,
+    ): bool {
+        if ($portal->config === null) {
+            return false;
+        }
+
+        if ($action instanceof MergeRecordsAction || $action instanceof ArtisanAction) {
+            return false;
+        }
+
+        if ($action instanceof BulkAction && ! $portal->allowsBulkActions()) {
+            return false;
+        }
+
+        if (! $portal->allowsAction($action->getKey())) {
+            return false;
+        }
+
+        if ($row !== null) {
+            if (! (new PartnerPortalScopeEnforcer)->rowMatchesScope($row, $portal->grant, $portal->config)) {
+                return false;
+            }
+
+            if (! $portal->config->canRunActionOnRow($row, $portal->grant, $request)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public static function authorizePortalAttachment(
+        PartnerPortalContext $portal,
+        string $action,
+        mixed $row,
+        Request $request,
+    ): bool {
+        if ($portal->config === null) {
+            return false;
+        }
+
+        $allowed = match ($action) {
+            'view', 'preview', 'download' => $portal->allowsAttachmentsView(),
+            'upload' => $portal->allowsAttachmentsUpload(),
+            'delete' => $portal->allowsAttachmentsDelete(),
+            default => false,
+        };
+
+        if (! $allowed) {
+            return false;
+        }
+
+        if ($row !== null) {
+            if (! (new PartnerPortalScopeEnforcer)->rowMatchesScope($row, $portal->grant, $portal->config)) {
+                return false;
+            }
+
+            if (! $portal->config->canAccessAttachment($row, $portal->grant, $request)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public static function authorizePortalComment(
+        PartnerPortalContext $portal,
+        string $action,
+        mixed $row,
+        Request $request,
+    ): bool {
+        if ($portal->config === null) {
+            return false;
+        }
+
+        $allowed = match ($action) {
+            'view' => $portal->allowsCommentsView(),
+            'create' => $portal->allowsCommentsCreate(),
+            default => false,
+        };
+
+        if (! $allowed) {
+            return false;
+        }
+
+        if ($row !== null) {
+            if (! (new PartnerPortalScopeEnforcer)->rowMatchesScope($row, $portal->grant, $portal->config)) {
+                return false;
+            }
+
+            if (! $portal->config->canAccessComment($row, $portal->grant, $request)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    public static function authorizePortalExport(PartnerPortalContext $portal, ?string $format = null): bool
+    {
+        return $portal->config !== null && $portal->allowsExports($format);
+    }
+
+    /**
+     * Authorize row-trigger dry-run / management operations (never allowed inside partner portals).
+     *
+     * @param  AbstractTable<mixed>  $table
+     */
+    public static function authorizeRowTriggers(
+        RowTriggerConfig $triggerConfig,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        return self::withDenialScope($request, static function () use ($triggerConfig, $table, $config, $request): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
+            if ($triggerConfig->hasExplicitAuthorize()) {
+                return $triggerConfig->isAuthorized($request);
+            }
+
+            if (! $config->usesPolicy()) {
+                return $triggerConfig->isAuthorized($request);
+            }
+
+            $userId = self::resolveMemoUserId($request);
+            $cacheKey = 'row_triggers|'.spl_object_id($triggerConfig).'|'.spl_object_id($table)."|{$userId}";
+
+            $result = self::memoizedInspect(
+                $request,
+                $cacheKey,
+                static fn (): array => self::inspectOptionalPolicyAbility(
+                    request: $request,
+                    config: $config,
+                    table: $table,
+                    primaryAbility: 'manageRowTriggers',
+                    fallback: static fn (): array => self::inspectSchemaLevel($request, $config, $table, 'update'),
+                ),
+            );
+
+            return self::recordAccessResult($request, $result);
+        });
+    }
+
+    /**
+     * Authorize viewing data-hygiene issues and/or duplicate candidate clusters (never allowed in portals).
+     *
+     * @param  AbstractTable<mixed>  $table
+     */
+    public static function authorizeHygiene(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        ?string $scope = null,
+    ): bool {
+        return self::withDenialScope($request, static function () use ($table, $config, $request, $scope): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
+            if ($scope !== null && ! in_array($scope, ['issues', 'duplicates'], true)) {
+                return false;
+            }
+
+            $hygiene = $table->dataHygiene();
+            $duplicates = $table->duplicateDetection();
+
+            if ($scope === 'issues' && $hygiene === null) {
+                return false;
+            }
+
+            if ($scope === 'duplicates' && $duplicates === null) {
+                return false;
+            }
+
+            if ($hygiene === null && $duplicates === null) {
+                return false;
+            }
+
+            $userId = self::resolveMemoUserId($request);
+            $cacheKey = 'hygiene|'.spl_object_id($table).'|'.spl_object_id($config)."|{$userId}|view|".($scope ?? 'any');
+
+            $result = self::memoizedInspect(
+                $request,
+                $cacheKey,
+                static function () use ($hygiene, $duplicates, $table, $config, $request, $scope): array {
+                    $issuesAllowed = false;
+                    $issuesMessage = null;
+
+                    if ($hygiene !== null && $scope !== 'duplicates') {
+                        $issuesCheck = self::inspectHygieneConfigView($hygiene, $table, $config, $request);
+                        $issuesAllowed = $issuesCheck['allowed'];
+                        $issuesMessage = $issuesCheck['message'];
+                    }
+
+                    $duplicatesAllowed = false;
+                    $duplicatesMessage = null;
+
+                    if ($duplicates !== null && $scope !== 'issues') {
+                        $dupCheck = self::inspectDuplicateConfigView($duplicates, $table, $config, $request);
+                        $duplicatesAllowed = $dupCheck['allowed'];
+                        $duplicatesMessage = $dupCheck['message'];
+                    }
+
+                    if ($scope === 'issues') {
+                        return ['allowed' => $issuesAllowed, 'message' => $issuesMessage];
+                    }
+
+                    if ($scope === 'duplicates') {
+                        return ['allowed' => $duplicatesAllowed, 'message' => $duplicatesMessage];
+                    }
+
+                    return $issuesAllowed || $duplicatesAllowed
+                        ? ['allowed' => true, 'message' => null]
+                        : ['allowed' => false, 'message' => $issuesMessage ?? $duplicatesMessage];
+                },
+            );
+
+            return self::recordAccessResult($request, $result);
+        });
+    }
+
+    /**
+     * Authorize triggering a manual data-hygiene or duplicate scan (never allowed in portals).
+     *
+     * @param  AbstractTable<mixed>  $table
+     */
+    public static function authorizeHygieneScan(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        string $scope = 'all',
+    ): bool {
+        return self::withDenialScope($request, static function () use ($table, $config, $request, $scope): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
+            if (! in_array($scope, ['all', 'issues', 'duplicates'], true)) {
+                return false;
+            }
+
+            $hygiene = $table->dataHygiene();
+            $duplicates = $table->duplicateDetection();
+
+            if ($scope === 'issues' && $hygiene === null) {
+                return false;
+            }
+
+            if ($scope === 'duplicates' && $duplicates === null) {
+                return false;
+            }
+
+            if ($hygiene === null && $duplicates === null) {
+                return false;
+            }
+
+            $userId = self::resolveMemoUserId($request);
+            $cacheKey = 'hygiene|'.spl_object_id($table).'|'.spl_object_id($config)."|{$userId}|scan|{$scope}";
+
+            $result = self::memoizedInspect(
+                $request,
+                $cacheKey,
+                static function () use ($hygiene, $duplicates, $table, $config, $request, $scope): array {
+                    $issuesCheck = null;
+                    $dupCheck = null;
+
+                    if ($hygiene !== null && $scope !== 'duplicates') {
+                        $issuesCheck = self::inspectHygieneConfigScan($hygiene, $table, $config, $request);
+                    }
+
+                    if ($duplicates !== null && $scope !== 'issues') {
+                        $dupCheck = self::inspectDuplicateConfigScan($duplicates, $table, $config, $request);
+                    }
+
+                    if ($scope === 'issues') {
+                        return $issuesCheck ?? ['allowed' => false, 'message' => null];
+                    }
+
+                    if ($scope === 'duplicates') {
+                        return $dupCheck ?? ['allowed' => false, 'message' => null];
+                    }
+
+                    if ($issuesCheck !== null && ! $issuesCheck['allowed']) {
+                        return $issuesCheck;
+                    }
+
+                    if ($dupCheck !== null && ! $dupCheck['allowed']) {
+                        return $dupCheck;
+                    }
+
+                    return ['allowed' => true, 'message' => null];
+                },
+            );
+
+            return self::recordAccessResult($request, $result);
+        });
+    }
+
+    /**
+     * Authorize dismissing or restoring a duplicate candidate cluster (never allowed in portals).
+     *
+     * @param  AbstractTable<mixed>  $table
+     */
+    public static function authorizeDuplicateDismiss(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): bool {
+        return self::withDenialScope($request, static function () use ($table, $config, $request): bool {
+            if (PartnerPortalContext::isPortalRequest($request)) {
+                return false;
+            }
+
+            $duplicates = $table->duplicateDetection();
+
+            if ($duplicates === null) {
+                return false;
+            }
+
+            $userId = self::resolveMemoUserId($request);
+            $cacheKey = 'hygiene|'.spl_object_id($table).'|'.spl_object_id($config)."|{$userId}|dismiss";
+
+            $result = self::memoizedInspect(
+                $request,
+                $cacheKey,
+                static function () use ($duplicates, $table, $config, $request): array {
+                    if ($duplicates->hasExplicitAuthorizeDismiss() || $duplicates->hasExplicitAuthorize()) {
+                        return ['allowed' => $duplicates->isDismissAuthorized($request), 'message' => null];
+                    }
+
+                    if (! $config->usesPolicy()) {
+                        return ['allowed' => $duplicates->isDismissAuthorized($request), 'message' => null];
+                    }
+
+                    return self::inspectOptionalPolicyAbility(
+                        request: $request,
+                        config: $config,
+                        table: $table,
+                        primaryAbility: 'dismissDuplicateCluster',
+                        fallback: static fn (): array => self::inspectSchemaLevel($request, $config, $table, 'update'),
+                    );
+                },
+            );
+
+            return self::recordAccessResult($request, $result);
+        });
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @return array{allowed: bool, message: ?string}
+     */
+    private static function inspectHygieneConfigView(
+        DataHygieneConfig $hygiene,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): array {
+        if ($hygiene->hasExplicitAuthorize()) {
+            return ['allowed' => $hygiene->isAuthorized($request), 'message' => null];
+        }
+
+        if (! $config->usesPolicy()) {
+            return ['allowed' => $hygiene->isAuthorized($request), 'message' => null];
+        }
+
+        return self::inspectOptionalPolicyAbility(
+            request: $request,
+            config: $config,
+            table: $table,
+            primaryAbility: 'viewHygiene',
+            fallback: static fn (): array => self::inspectAbility($request, $config, $table, 'viewAny'),
+        );
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @return array{allowed: bool, message: ?string}
+     */
+    private static function inspectDuplicateConfigView(
+        DuplicateDetectionConfig $duplicates,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): array {
+        if ($duplicates->hasExplicitAuthorize()) {
+            return ['allowed' => $duplicates->isAuthorized($request), 'message' => null];
+        }
+
+        if (! $config->usesPolicy()) {
+            return ['allowed' => $duplicates->isAuthorized($request), 'message' => null];
+        }
+
+        return self::inspectOptionalPolicyAbility(
+            request: $request,
+            config: $config,
+            table: $table,
+            primaryAbility: 'viewHygiene',
+            fallback: static fn (): array => self::inspectAbility($request, $config, $table, 'viewAny'),
+        );
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @return array{allowed: bool, message: ?string}
+     */
+    private static function inspectHygieneConfigScan(
+        DataHygieneConfig $hygiene,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): array {
+        if ($hygiene->hasExplicitAuthorizeScan() || $hygiene->hasExplicitAuthorize()) {
+            return ['allowed' => $hygiene->isScanAuthorized($request), 'message' => null];
+        }
+
+        if (! $config->usesPolicy()) {
+            return ['allowed' => $hygiene->isScanAuthorized($request), 'message' => null];
+        }
+
+        return self::inspectOptionalPolicyAbility(
+            request: $request,
+            config: $config,
+            table: $table,
+            primaryAbility: 'scanHygiene',
+            fallback: static fn (): array => self::inspectSchemaLevel($request, $config, $table, 'update'),
+        );
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @return array{allowed: bool, message: ?string}
+     */
+    private static function inspectDuplicateConfigScan(
+        DuplicateDetectionConfig $duplicates,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): array {
+        if ($duplicates->hasExplicitAuthorize()) {
+            return ['allowed' => $duplicates->isAuthorized($request), 'message' => null];
+        }
+
+        if (! $config->usesPolicy()) {
+            return ['allowed' => $duplicates->isAuthorized($request), 'message' => null];
+        }
+
+        return self::inspectOptionalPolicyAbility(
+            request: $request,
+            config: $config,
+            table: $table,
+            primaryAbility: 'scanHygiene',
+            fallback: static fn (): array => self::inspectSchemaLevel($request, $config, $table, 'update'),
+        );
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  Closure(): array{allowed: bool, message: ?string}  $fallback
+     * @return array{allowed: bool, message: ?string}
+     */
+    private static function inspectOptionalPolicyAbility(
+        Request $request,
+        TableConfig $config,
+        AbstractTable $table,
+        string $primaryAbility,
+        Closure $fallback,
+    ): array {
+        [$modelClass, $failed] = self::resolveModelClass($table);
+
+        if ($failed) {
+            return ['allowed' => false, 'message' => null];
+        }
+
+        $policy = self::resolvePolicyInstance($request, $config, $modelClass);
+
+        if ($policy !== null) {
+            if (self::resolvePolicyBeforeMeta($policy::class)['exists']) {
+                $before = self::invokePolicyBefore($policy, $request->user(), $primaryAbility);
+
+                if (is_bool($before)) {
+                    return ['allowed' => $before, 'message' => null];
+                }
+
+                if ($before instanceof AccessResponse) {
+                    return self::normalizeAccessResponse($before);
+                }
+            }
+
+            if (self::resolvePolicyMethodMeta($policy::class, $primaryAbility)['exists']) {
+                return self::inspectSchemaLevel($request, $config, $table, $primaryAbility);
+            }
+        }
+
+        if (Gate::has($primaryAbility)) {
+            return self::inspectAbility($request, $config, $table, $primaryAbility);
+        }
+
+        return $fallback();
+    }
+
+    private static function resolveMemoUserId(Request $request): string
+    {
+        $user = $request->user();
+
+        return $user !== null && method_exists($user, 'getAuthIdentifier')
+            ? (string) $user->getAuthIdentifier()
+            : 'guest';
     }
 
     public static function allows(

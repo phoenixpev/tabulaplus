@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tabula;
 
+use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
@@ -15,6 +16,7 @@ use Tabula\Ai\TokenBudgets\ArrayAiTokenBudgetStore;
 use Tabula\Alerts\TableAlert;
 use Tabula\Attachments\Providers\ArrayAttachmentProvider;
 use Tabula\Attachments\Scanners\ArrayFakeAttachmentScanner;
+use Tabula\Automations\RowTriggers\Stores\ArrayRowTriggerStore;
 use Tabula\Comments\CommentManager;
 use Tabula\Comments\CommentService;
 use Tabula\Comments\Stores\ArrayCommentStore;
@@ -22,18 +24,28 @@ use Tabula\Contracts\AiPromptLibraryStore;
 use Tabula\Contracts\AiTokenBudgetStore;
 use Tabula\Contracts\AttachmentProvider;
 use Tabula\Contracts\AttachmentScanner;
+use Tabula\Contracts\FeedTokenStore;
 use Tabula\Contracts\FrozenSnapshotBlobStorage;
 use Tabula\Contracts\FrozenSnapshotStore;
+use Tabula\Contracts\FxRateProvider;
+use Tabula\Contracts\HygieneStore;
+use Tabula\Contracts\PartnerPortalOtpSender;
+use Tabula\Contracts\PartnerPortalStore;
+use Tabula\Contracts\RowTriggerStore;
 use Tabula\Contracts\TableAiDriver;
 use Tabula\Exports\ScheduledExport;
+use Tabula\Feeds\Stores\ArrayFeedTokenStore;
 use Tabula\FrozenSnapshots\Storage\ArrayFrozenSnapshotBlobStorage;
 use Tabula\FrozenSnapshots\Stores\ArrayFrozenSnapshotStore;
+use Tabula\Fx\Providers\StaticFxRateProvider;
 use Tabula\History\ChangeHistoryManager;
 use Tabula\History\Drivers\ArrayChangeHistoryDriver;
+use Tabula\Hygiene\Stores\ArrayHygieneStore;
 use Tabula\Imports\Ingestion\ImportIngestionPipeline;
 use Tabula\Imports\Profiles\ImportMappingProfileData;
 use Tabula\Imports\Profiles\ImportMappingProfileManager;
 use Tabula\Imports\Profiles\Stores\ArrayImportMappingProfileStore;
+use Tabula\Portals\Stores\ArrayPartnerPortalStore;
 
 /**
  * Central package manager for contract versioning, configuration lookup, and custom driver extensions.
@@ -131,6 +143,49 @@ class TabulaManager
 
     /** @var array<string, ImportIngestionPipeline> */
     private array $registeredImportIngestions = [];
+
+    /** @var array<string, Closure> */
+    private array $fxRateProviderExtensions = [];
+
+    private ?StaticFxRateProvider $fakeFxProvider = null;
+
+    private ?string $previousFxDriver = null;
+
+    /** @var array<string, Closure> */
+    private array $dataSourceExtensions = [];
+
+    /** @var array<string, Closure> */
+    private array $pdfRendererExtensions = [];
+
+    /** @var array<string, Closure> */
+    private array $feedTokenStoreExtensions = [];
+
+    private ?ArrayFeedTokenStore $fakeFeedTokenStore = null;
+
+    private ?string $previousFeedDriver = null;
+
+    /** @var array<string, Closure> */
+    private array $partnerPortalStoreExtensions = [];
+
+    private ?ArrayPartnerPortalStore $fakePartnerPortalStore = null;
+
+    private ?string $previousPartnerPortalDriver = null;
+
+    private Closure|PartnerPortalOtpSender|string|null $portalOtpSenderResolver = null;
+
+    /** @var array<string, Closure> */
+    private array $rowTriggerStoreExtensions = [];
+
+    private ?ArrayRowTriggerStore $fakeRowTriggerStore = null;
+
+    private ?string $previousRowTriggerStore = null;
+
+    /** @var array<string, Closure> */
+    private array $hygieneStoreExtensions = [];
+
+    private ?ArrayHygieneStore $fakeHygieneStore = null;
+
+    private ?string $previousHygieneStore = null;
 
     public function __construct(
         private readonly Container $app,
@@ -793,6 +848,367 @@ class TabulaManager
     public function clearRegisteredImportIngestions(): static
     {
         $this->registeredImportIngestions = [];
+
+        return $this;
+    }
+
+    public function extendFxRateProvider(string $driver, Closure $callback): static
+    {
+        $this->fxRateProviderExtensions[strtolower(trim($driver))] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function fxRateProviderExtensions(): array
+    {
+        return $this->fxRateProviderExtensions;
+    }
+
+    /**
+     * @param  array<string, mixed>|StaticFxRateProvider  $rates
+     */
+    public function fakeFx(
+        array|StaticFxRateProvider $rates = [],
+        ?string $baseCurrency = null,
+        string $source = 'fake',
+        bool $allowInverse = true,
+        CarbonImmutable|string|null $asOf = null,
+    ): StaticFxRateProvider {
+        $instance = $rates instanceof StaticFxRateProvider
+            ? $rates
+            : new StaticFxRateProvider(
+                rates: $rates,
+                baseCurrency: $baseCurrency,
+                allowInverse: $allowInverse,
+                source: $source,
+                asOf: $asOf,
+            );
+
+        if ($this->app->bound('config')) {
+            /** @var ConfigRepository $repository */
+            $repository = $this->app->make('config');
+            $current = $repository->get('tabula.fx.driver');
+
+            if ($this->fakeFxProvider === null && is_string($current) && $current !== 'fake') {
+                $this->previousFxDriver = $current;
+            }
+
+            $repository->set('tabula.fx.driver', 'fake');
+        }
+
+        $this->fakeFxProvider = $instance;
+        $this->extendFxRateProvider('fake', static fn (): FxRateProvider => $instance);
+
+        return $instance;
+    }
+
+    public function fakeFxProvider(): ?StaticFxRateProvider
+    {
+        return $this->fakeFxProvider;
+    }
+
+    public function clearFakeFx(): static
+    {
+        $this->fakeFxProvider = null;
+        unset($this->fxRateProviderExtensions['fake']);
+
+        if ($this->app->bound('config') && $this->config('fx.driver') === 'fake') {
+            /** @var ConfigRepository $repository */
+            $repository = $this->app->make('config');
+            $repository->set('tabula.fx.driver', $this->previousFxDriver ?? 'null');
+        }
+
+        $this->previousFxDriver = null;
+
+        return $this;
+    }
+
+    public function extendDataSource(string $driver, Closure $callback): static
+    {
+        $this->dataSourceExtensions[strtolower(trim($driver))] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function dataSourceExtensions(): array
+    {
+        return $this->dataSourceExtensions;
+    }
+
+    public function extendPdfRenderer(string $name, Closure $callback): static
+    {
+        $this->pdfRendererExtensions[strtolower(trim($name))] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function pdfRendererExtensions(): array
+    {
+        return $this->pdfRendererExtensions;
+    }
+
+    public function extendFeedTokenStore(string $driver, Closure $callback): static
+    {
+        $this->feedTokenStoreExtensions[strtolower(trim($driver))] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function feedTokenStoreExtensions(): array
+    {
+        return $this->feedTokenStoreExtensions;
+    }
+
+    public function fakeFeeds(?ArrayFeedTokenStore $store = null): ArrayFeedTokenStore
+    {
+        $instance = $store ?? new ArrayFeedTokenStore;
+
+        if ($this->app->bound('config')) {
+            /** @var ConfigRepository $repository */
+            $repository = $this->app->make('config');
+            $current = $repository->get('tabula.feeds.driver');
+
+            if ($this->fakeFeedTokenStore === null && is_string($current) && $current !== 'array') {
+                $this->previousFeedDriver = $current;
+            }
+
+            $repository->set('tabula.feeds.driver', 'array');
+        }
+
+        $this->fakeFeedTokenStore = $instance;
+        $this->extendFeedTokenStore('array', static fn (): FeedTokenStore => $instance);
+
+        return $instance;
+    }
+
+    public function fakeFeedTokenStore(): ?ArrayFeedTokenStore
+    {
+        return $this->fakeFeedTokenStore;
+    }
+
+    public function clearFakeFeeds(): static
+    {
+        $this->fakeFeedTokenStore?->flush();
+        $this->fakeFeedTokenStore = null;
+        unset($this->feedTokenStoreExtensions['array']);
+
+        if ($this->app->bound('config') && $this->config('feeds.driver') === 'array') {
+            /** @var ConfigRepository $repository */
+            $repository = $this->app->make('config');
+            $repository->set('tabula.feeds.driver', $this->previousFeedDriver ?? 'cache');
+        }
+
+        $this->previousFeedDriver = null;
+
+        return $this;
+    }
+
+    public function extendPartnerPortalStore(string $driver, Closure $callback): static
+    {
+        $this->partnerPortalStoreExtensions[strtolower(trim($driver))] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function partnerPortalStoreExtensions(): array
+    {
+        return $this->partnerPortalStoreExtensions;
+    }
+
+    public function fakePartnerPortals(?ArrayPartnerPortalStore $store = null): ArrayPartnerPortalStore
+    {
+        $instance = $store ?? new ArrayPartnerPortalStore;
+
+        if ($this->app->bound('config')) {
+            /** @var ConfigRepository $repository */
+            $repository = $this->app->make('config');
+            $current = $repository->get('tabula.partner_portals.driver');
+
+            if ($this->fakePartnerPortalStore === null && is_string($current) && $current !== 'array') {
+                $this->previousPartnerPortalDriver = $current;
+            }
+
+            $repository->set('tabula.partner_portals.driver', 'array');
+        }
+
+        $this->fakePartnerPortalStore = $instance;
+        $this->extendPartnerPortalStore('array', static fn (): PartnerPortalStore => $instance);
+
+        return $instance;
+    }
+
+    public function fakePartnerPortalStore(): ?ArrayPartnerPortalStore
+    {
+        return $this->fakePartnerPortalStore;
+    }
+
+    public function clearFakePartnerPortals(): static
+    {
+        $this->fakePartnerPortalStore?->reset();
+        $this->fakePartnerPortalStore = null;
+        unset($this->partnerPortalStoreExtensions['array']);
+
+        if ($this->app->bound('config') && $this->config('partner_portals.driver') === 'array') {
+            /** @var ConfigRepository $repository */
+            $repository = $this->app->make('config');
+            $repository->set('tabula.partner_portals.driver', $this->previousPartnerPortalDriver ?? 'cache');
+        }
+
+        $this->previousPartnerPortalDriver = null;
+
+        return $this;
+    }
+
+    public function sendPortalOtpUsing(Closure|PartnerPortalOtpSender|string|null $resolver): static
+    {
+        $this->portalOtpSenderResolver = is_string($resolver)
+            ? (trim($resolver) !== '' ? trim($resolver) : null)
+            : $resolver;
+
+        return $this;
+    }
+
+    public function portalOtpSenderResolver(): Closure|PartnerPortalOtpSender|string|null
+    {
+        return $this->portalOtpSenderResolver;
+    }
+
+    public function clearPortalOtpSenderResolver(): static
+    {
+        $this->portalOtpSenderResolver = null;
+
+        return $this;
+    }
+
+    public function extendRowTriggerStore(string $driver, Closure $callback): static
+    {
+        $this->rowTriggerStoreExtensions[strtolower(trim($driver))] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function rowTriggerStoreExtensions(): array
+    {
+        return $this->rowTriggerStoreExtensions;
+    }
+
+    public function fakeRowTriggers(?ArrayRowTriggerStore $store = null): ArrayRowTriggerStore
+    {
+        $instance = $store ?? new ArrayRowTriggerStore;
+
+        if ($this->app->bound('config')) {
+            /** @var ConfigRepository $repository */
+            $repository = $this->app->make('config');
+            $current = $repository->get('tabula.row_triggers.store');
+
+            if ($this->fakeRowTriggerStore === null && is_string($current) && $current !== 'array') {
+                $this->previousRowTriggerStore = $current;
+            }
+
+            $repository->set('tabula.row_triggers.store', 'array');
+        }
+
+        $this->fakeRowTriggerStore = $instance;
+        $this->extendRowTriggerStore('array', static fn (): RowTriggerStore => $instance);
+
+        return $instance;
+    }
+
+    public function fakeRowTriggerStore(): ?ArrayRowTriggerStore
+    {
+        return $this->fakeRowTriggerStore;
+    }
+
+    public function clearFakeRowTriggers(): static
+    {
+        $this->fakeRowTriggerStore?->flush();
+        $this->fakeRowTriggerStore = null;
+        unset($this->rowTriggerStoreExtensions['array']);
+
+        if ($this->app->bound('config') && $this->config('row_triggers.store') === 'array') {
+            /** @var ConfigRepository $repository */
+            $repository = $this->app->make('config');
+            $repository->set('tabula.row_triggers.store', $this->previousRowTriggerStore ?? 'cache');
+        }
+
+        $this->previousRowTriggerStore = null;
+
+        return $this;
+    }
+
+    public function extendHygieneStore(string $driver, Closure $callback): static
+    {
+        $this->hygieneStoreExtensions[strtolower(trim($driver))] = $callback;
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function hygieneStoreExtensions(): array
+    {
+        return $this->hygieneStoreExtensions;
+    }
+
+    public function fakeHygiene(?ArrayHygieneStore $store = null): ArrayHygieneStore
+    {
+        $instance = $store ?? new ArrayHygieneStore;
+
+        if ($this->app->bound('config')) {
+            /** @var ConfigRepository $repository */
+            $repository = $this->app->make('config');
+            $current = $repository->get('tabula.hygiene.store');
+
+            if ($this->fakeHygieneStore === null && is_string($current) && $current !== 'array') {
+                $this->previousHygieneStore = $current;
+            }
+
+            $repository->set('tabula.hygiene.store', 'array');
+        }
+
+        $this->fakeHygieneStore = $instance;
+        $this->extendHygieneStore('array', static fn (): HygieneStore => $instance);
+
+        return $instance;
+    }
+
+    public function fakeHygieneStore(): ?ArrayHygieneStore
+    {
+        return $this->fakeHygieneStore;
+    }
+
+    public function clearFakeHygiene(): static
+    {
+        $this->fakeHygieneStore?->clear();
+        $this->fakeHygieneStore = null;
+        unset($this->hygieneStoreExtensions['array']);
+
+        if ($this->app->bound('config') && $this->config('hygiene.store') === 'array') {
+            /** @var ConfigRepository $repository */
+            $repository = $this->app->make('config');
+            $repository->set('tabula.hygiene.store', $this->previousHygieneStore ?? 'cache');
+        }
+
+        $this->previousHygieneStore = null;
 
         return $this;
     }

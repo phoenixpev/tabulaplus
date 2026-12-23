@@ -42,6 +42,8 @@ import type {
     ImportTransformRule,
     IncludeSection,
     ModalActionSchema,
+    PdfOrientation,
+    PdfPaperSize,
     PinPosition,
     QuickCreateSchema,
     TableCommentsSchema,
@@ -60,7 +62,19 @@ import type {
     NonPaginatedTableQueryState,
     SortClause,
     TableQueryState,
+    ViewOptionValue,
 } from './state'
+import type {
+    DuplicateClusterItem,
+    HygieneIssueItem,
+    HygieneIssuesPagePayload,
+    HygieneRuleSummaryItem,
+    HygieneScanScope,
+    HygieneScanStatus,
+    HygieneTab,
+    TableHygieneListParams,
+    TableHygieneSummaryPayload,
+} from './hygiene'
 import type { TableHttpClient, TableTransport, WriteRequestOptions } from './transport'
 import type {
     EvaluatedRowFormatting,
@@ -162,6 +176,7 @@ import type {
     MergeRecordsPreviewResponse,
     OffsetPaginationMeta,
     PaginationMeta,
+    PivotPayload,
     RowDetailPayload,
     RowLockInfo,
     SaveFormulaColumnResponse,
@@ -171,10 +186,12 @@ import type {
     SelectionDriftConflict,
     SetOperationPayload,
     SnapshotCreateSource,
+    TableChartPoint,
     TableChartSeries,
     TableDebugTelemetry,
     TableDynamicPayload,
     TableEndpoints,
+    TableFxMeta,
     TableGroupItem,
     TableInitialPayload,
     TablePrefillDraftEdit,
@@ -270,6 +287,9 @@ export type TableIconName =
     | 'file'
     | 'gitMerge'
     | 'git-merge'
+    | 'pivot'
+    | 'table-2'
+    | 'coins'
     | (string & {})
 
 export type TabulaIconEntry = Component
@@ -379,6 +399,14 @@ export interface DataTableUiClasses {
     attachmentDropzone?: string | undefined
     comparisonControl?: string | undefined
     varianceBadge?: string | undefined
+    pivotView?: string | undefined
+    currencyControl?: string | undefined
+    groupByControl?: string | undefined
+    portalShell?: string | undefined
+    findReplaceBar?: string | undefined
+    hygieneDrawer?: string | undefined
+    duplicateClustersPanel?: string | undefined
+    hygieneBadge?: string | undefined
 }
 
 export interface MapPinItem<TCells extends Record<string, unknown> = Record<string, unknown>> {
@@ -634,6 +662,8 @@ export interface StartExportOptions {
     reasonNote?: string | null | undefined
     xlsxLayout?: XlsxMultiSelectMode | undefined
     xlsx_layout?: XlsxMultiSelectMode | undefined
+    pdfPaper?: PdfPaperSize | undefined
+    pdfOrientation?: PdfOrientation | undefined
 }
 
 export interface TableExportState {
@@ -1900,16 +1930,35 @@ export interface UseServerTableReturn<
     activeViewMode: ComputedRef<TableViewModeSchema | null>
     viewMode: ComputedRef<string>
     setViewMode: (key: string) => void
+    setViewOptions: (options: Record<string, ViewOptionValue> | undefined) => void
     resolveViewModeComponent: (modeKey?: string) => Component | null
     groupBy: ComputedRef<string | null>
-    setGroupBy: (key: string | null) => void
+    groupByLevels: ComputedRef<readonly string[]>
+    setGroupBy: (key: string | readonly string[] | null) => void
+    addGroupByLevel: (key: string) => void
+    removeGroupByLevel: (key: string) => void
+    reorderGroupByLevels: (levels: readonly string[]) => void
     groups: ComputedRef<readonly TableGroupItem[]>
+    pivot: ComputedRef<PivotPayload | null>
+    drillThroughPivotCell: (
+        payload: PivotDrillThroughPayload | Record<string, FilterValue | undefined>,
+    ) => void
     charts: ComputedRef<Record<string, TableChartSeries>>
     composedCharts: Readonly<Ref<readonly ComposedAiChartEntry[]>>
     isChartsExpanded: Readonly<Ref<boolean>>
     toggleCharts: (expanded?: boolean) => Promise<void>
     removeComposedChart: (key: string) => void
     updateComposedChartType: (key: string, nextType: AiChartType | 'pie') => Promise<void>
+    toggleChartCrossFilter: (series: TableChartSeries, point: TableChartPoint) => void
+    clearChartCrossFilter: (
+        seriesOrList?: TableChartSeries | readonly TableChartSeries[],
+    ) => void
+    getActiveChartBucketKeys: (series: TableChartSeries) => string[]
+    isChartCrossFilterActive: (series: TableChartSeries) => boolean
+    currency: ComputedRef<string | null>
+    fxMeta: ComputedRef<TableFxMeta | null>
+    setCurrency: (currency: string | null) => void
+    canToggleCurrency: ComputedRef<boolean>
     activeFilterPresets: ComputedRef<readonly string[]>
     toggleFilterPreset: (key: string) => void
     isBatchEditMode: Readonly<Ref<boolean>>
@@ -2024,6 +2073,15 @@ export interface UseServerTableReturn<
     frozenSnapshots?: UseFrozenSnapshotsReturn<TCells> | undefined
     breakGlass: UseBreakGlassRevealReturn
     comments: UseTableCommentsReturn
+    hygiene: UseTableHygieneReturn
+}
+
+export interface PivotDrillThroughPayload {
+    filters: Record<string, FilterValue>
+    queryParams?: Record<string, string | string[]> | undefined
+    rowKeys?: readonly string[] | undefined
+    colKeys?: readonly string[] | undefined
+    measureKey?: string | undefined
 }
 
 export interface FrozenSnapshotArchiveQuery {
@@ -2270,7 +2328,8 @@ export interface ViewModeComponentProps<
     schema: TableSchema
     meta: PaginationMeta
     viewProps: TProps
-    viewOptions?: Record<string, string | number | boolean | null> | undefined
+    viewOptions?: Record<string, ViewOptionValue> | undefined
+    pivot?: PivotPayload | null | undefined
     isFetching: boolean
     isPlaceholderData: boolean
     resolveCellComponent: (col: ColumnSchema) => Component | null
@@ -2509,8 +2568,155 @@ export type DataTableNamedSlots<
               close: () => void
           }) => unknown)
         | undefined
+    'hygiene-drawer'?:
+        | ((props: {
+              table: UseServerTableReturn<TCells>
+              hygiene: UseTableHygieneReturn
+              close: () => void
+          }) => unknown)
+        | undefined
 }
 
 export type DataTableSlots<
     TCells extends Record<string, unknown> = Record<string, unknown>,
 > = DataTableDynamicSlots<TCells> & DataTableNamedSlots<TCells>
+
+export interface GridCellCoord {
+    rowKey: string
+    colKey: string
+}
+
+export interface NormalizedGridCellRange {
+    startRowIdx: number
+    endRowIdx: number
+    startColIdx: number
+    endColIdx: number
+    rowKeys: readonly string[]
+    colKeys: readonly string[]
+    cellCount: number
+}
+
+export type SkippedCellReason =
+    | 'locked'
+    | 'masked'
+    | 'unauthorized'
+    | 'non_editable'
+    | 'invalid_coercion'
+    | 'out_of_bounds'
+
+export interface SpreadsheetBatchSummary {
+    stagedCount: number
+    skippedCount: number
+    skippedByReason: Record<SkippedCellReason, number>
+}
+
+export interface PendingLargePasteState {
+    cellCount: number
+    rowCount: number
+    skippedCount: number
+    skippedByReason: Record<SkippedCellReason, number>
+}
+
+export interface UseGridRangeSelectionReturn {
+    anchor: Readonly<Ref<GridCellCoord | null>>
+    focus: Readonly<Ref<GridCellCoord | null>>
+    activeRange: ComputedRef<NormalizedGridCellRange | null>
+    isDragging: Readonly<Ref<boolean>>
+    isCellInRange: (rowKey: string, colKey: string) => boolean
+    isAnchorCell: (rowKey: string, colKey: string) => boolean
+    isRangeBottomRight: (rowKey: string, colKey: string) => boolean
+    selectCell: (coord: GridCellCoord) => void
+    extendToCell: (coord: GridCellCoord) => void
+    moveFocus: (dRow: number, dCol: number, extend?: boolean) => void
+    clearRange: () => void
+    onCellPointerDown: (event: PointerEvent, coord: GridCellCoord) => void
+    onCellPointerEnter: (coord: GridCellCoord) => void
+}
+
+export interface UseSpreadsheetEditingReturn {
+    fillPreviewRange: Readonly<Ref<NormalizedGridCellRange | null>>
+    isDraggingFill: Readonly<Ref<boolean>>
+    pendingLargePaste: Readonly<Ref<PendingLargePasteState | null>>
+    canUndoSpreadsheet: ComputedRef<boolean>
+    onFillHandlePointerDown: (event: PointerEvent) => void
+    onCellFillHover: (coord: GridCellCoord) => void
+    handleCopyEvent: (event: ClipboardEvent) => boolean
+    handlePasteEvent: (event: ClipboardEvent) => boolean
+    confirmPendingPaste: () => SpreadsheetBatchSummary | null
+    cancelPendingPaste: () => void
+    undoLastSpreadsheetOp: () => boolean
+    stageSpreadsheetMutations: (
+        entries: readonly {
+            rowKey: string
+            colKey: string
+            value: unknown
+            interaction?: string | undefined
+            payload?: Record<string, unknown> | undefined
+        }[],
+        label?: string,
+    ) => SpreadsheetBatchSummary
+}
+
+export type GridFindReplaceMode = 'find' | 'replace'
+
+export type GridFindScope = 'all_visible' | 'selection'
+
+export interface GridFindMatch {
+    rowKey: string
+    colKey: string
+    rowIdx: number
+    colIdx: number
+    text: string
+}
+
+export interface UseGridFindReplaceReturn {
+    isOpen: Readonly<Ref<boolean>>
+    mode: Readonly<Ref<GridFindReplaceMode>>
+    query: Ref<string>
+    replacement: Ref<string>
+    matchCase: Ref<boolean>
+    wholeCell: Ref<boolean>
+    useRegex: Ref<boolean>
+    regexError: ComputedRef<string | null>
+    scope: Ref<GridFindScope>
+    matches: ComputedRef<readonly GridFindMatch[]>
+    activeMatchIndex: Readonly<Ref<number>>
+    activeMatch: ComputedRef<GridFindMatch | null>
+    open: (mode?: GridFindReplaceMode) => void
+    close: () => void
+    nextMatch: () => void
+    prevMatch: () => void
+    replaceCurrent: () => boolean
+    replaceAll: () => SpreadsheetBatchSummary
+}
+
+export interface TableHygieneScanProgress {
+    scanId: string
+    status: HygieneScanStatus
+    processedRows: number
+    totalRows: number
+    error: string | null
+}
+
+export interface UseTableHygieneReturn {
+    isEnabled: ComputedRef<boolean>
+    isDrawerOpen: Readonly<Ref<boolean>>
+    activeTab: Ref<HygieneTab>
+    summary: ComputedRef<TableHygieneSummaryPayload | null>
+    rules: Readonly<Ref<readonly HygieneRuleSummaryItem[]>>
+    issues: Readonly<Ref<readonly HygieneIssueItem[]>>
+    issuesMeta: Readonly<Ref<Omit<HygieneIssuesPagePayload, 'data'> | null>>
+    clusters: Readonly<Ref<readonly DuplicateClusterItem[]>>
+    isLoading: Readonly<Ref<boolean>>
+    isScanning: Readonly<Ref<boolean>>
+    scanProgress: Readonly<Ref<TableHygieneScanProgress | null>>
+    error: Readonly<Ref<string | null>>
+    openDrawer: (tab?: HygieneTab) => Promise<void>
+    closeDrawer: () => void
+    fetchHygiene: (params?: TableHygieneListParams) => Promise<void>
+    refresh: () => Promise<void>
+    triggerScan: (scope?: HygieneScanScope) => Promise<void>
+    dismissCluster: (clusterKey: string, reason?: string) => Promise<boolean>
+    restoreCluster: (clusterKey: string) => Promise<boolean>
+    clearError: () => void
+}

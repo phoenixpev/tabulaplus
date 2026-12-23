@@ -102,7 +102,9 @@ export const defaultIcons: Record<
     | 'music'
     | 'fileArchive'
     | 'file'
-    | 'gitMerge',
+    | 'gitMerge'
+    | 'pivot'
+    | 'coins',
     Component
 > = {
     sortAsc: /*#__PURE__*/ createSvgIcon('SortAsc', [{ tag: 'path', attrs: { d: 'M10 15V5m0 0l-4 4m4-4l4 4' } }]),
@@ -380,10 +382,20 @@ export const defaultIcons: Record<
         { tag: 'path', attrs: { d: 'M6 7.25v5.5' } },
         { tag: 'path', attrs: { d: 'M6 7.25c0 2 2 2.75 6.75 2.75' } },
     ]),
+    pivot: /*#__PURE__*/ createSvgIcon('Pivot', [
+        { tag: 'rect', attrs: { x: '3', y: '3.5', width: '14', height: '13', rx: '1.5' } },
+        { tag: 'path', attrs: { d: 'M3 8h14M8 3.5v13M12.5 8v8.5M8 12.25h9' } },
+    ]),
+    coins: /*#__PURE__*/ createSvgIcon('Coins', [
+        { tag: 'circle', attrs: { cx: '8', cy: '11', r: '4.5' } },
+        { tag: 'path', attrs: { d: 'M11.6 7.6A4.5 4.5 0 1112 13.4' } },
+        { tag: 'path', attrs: { d: 'M8 9v4M6.75 10.25h2.5' } },
+    ]),
 }
 
 const ICON_ALIASES: Record<string, keyof typeof defaultIcons> = {
     'git-merge': 'gitMerge',
+    'table-2': 'pivot',
 }
 
 export function resolveIcon(

@@ -23,6 +23,7 @@ use Tabula\Actions\ActionGroup;
 use Tabula\Actions\EmptyState;
 use Tabula\Actions\QuickCreateConfig;
 use Tabula\Alerts\AlertConfig;
+use Tabula\Automations\RowTriggers\RowTriggerConfig;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
 use Tabula\Columns\ColumnGroup;
@@ -34,7 +35,11 @@ use Tabula\Exports\ExportConfig;
 use Tabula\Filters\Filter;
 use Tabula\Filters\FilterPreset;
 use Tabula\Grouping\RowGroup;
+use Tabula\Hygiene\DataHygieneConfig;
+use Tabula\Hygiene\DuplicateDetectionConfig;
 use Tabula\Imports\ImportConfig;
+use Tabula\Portals\DTO\PartnerPortalGrantRecord;
+use Tabula\Portals\PartnerPortalService;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TablePrefill;
 use Tabula\Query\TableQueryContext;
@@ -289,6 +294,21 @@ abstract class AbstractTable
     }
 
     public function alerts(): ?AlertConfig
+    {
+        return null;
+    }
+
+    public function rowTriggers(): ?RowTriggerConfig
+    {
+        return null;
+    }
+
+    public function duplicateDetection(): ?DuplicateDetectionConfig
+    {
+        return null;
+    }
+
+    public function dataHygiene(): ?DataHygieneConfig
     {
         return null;
     }
@@ -674,6 +694,95 @@ abstract class AbstractTable
         }
 
         return $url;
+    }
+
+    /**
+     * Create a scoped interactive partner portal grant and return its record and one-time URL.
+     *
+     * @param  array<string, mixed>  $scopeValues
+     * @param  list<string>|null  $allowedColumns
+     * @param  list<string>|null  $allowedEditableColumns
+     * @param  list<string>|null  $allowedActions
+     * @param  list<string>|null  $allowedExportFormats
+     * @param  array<string, mixed>  $routeParams
+     * @param  array<string, mixed>  $metadata
+     * @return array{grant: PartnerPortalGrantRecord, url: string}
+     */
+    public static function createPartnerPortal(
+        array $scopeValues,
+        string $label,
+        ?string $recipientEmail = null,
+        ?array $allowedColumns = null,
+        ?array $allowedEditableColumns = null,
+        ?array $allowedActions = null,
+        bool $allowAttachmentsView = false,
+        bool $allowAttachmentsUpload = false,
+        bool $allowAttachmentsDelete = false,
+        bool $allowCommentsView = false,
+        bool $allowCommentsCreate = false,
+        bool $allowExports = false,
+        ?array $allowedExportFormats = null,
+        ?bool $requireOtp = null,
+        ?int $ttlDays = null,
+        ?int $maxUses = null,
+        ?int $rateLimitPerMinute = null,
+        array $routeParams = [],
+        ?string $routePrefix = null,
+        ?string $tenantScope = null,
+        ?string $createdByActorId = null,
+        array $metadata = [],
+        ?Request $request = null,
+    ): array {
+        $container = Container::getInstance();
+
+        /** @var static $table */
+        $table = $container->make(static::class);
+
+        if ($routePrefix !== null) {
+            $table = $table->forRoutePrefix($routePrefix);
+        }
+
+        if ($routeParams !== []) {
+            $table = $table->withRouteParams($routeParams);
+        }
+
+        $config = $table->resolveConfig();
+
+        if (! $config->allowsPartnerPortal()) {
+            throw new AuthorizationException(sprintf('Partner portals are not enabled on table [%s].', static::class));
+        }
+
+        /** @var PartnerPortalService $service */
+        $service = $container->make(PartnerPortalService::class);
+
+        return $service->createGrant(
+            table: $table,
+            config: $config,
+            scopeValues: $scopeValues,
+            label: $label,
+            options: [
+                'recipient_email' => $recipientEmail,
+                'allowed_columns' => $allowedColumns,
+                'allowed_editable_columns' => $allowedEditableColumns,
+                'allowed_actions' => $allowedActions,
+                'allow_attachments_view' => $allowAttachmentsView,
+                'allow_attachments_upload' => $allowAttachmentsUpload,
+                'allow_attachments_delete' => $allowAttachmentsDelete,
+                'allow_comments_view' => $allowCommentsView,
+                'allow_comments_create' => $allowCommentsCreate,
+                'allow_exports' => $allowExports,
+                'allowed_export_formats' => $allowedExportFormats,
+                'require_otp' => $requireOtp,
+                'ttl_days' => $ttlDays,
+                'max_uses' => $maxUses,
+                'rate_limit_per_minute' => $rateLimitPerMinute,
+                'route_params' => $routeParams,
+                'tenant_scope' => $tenantScope,
+                'created_by_actor_id' => $createdByActorId,
+                'metadata' => $metadata,
+            ],
+            request: $request,
+        );
     }
 
     /**

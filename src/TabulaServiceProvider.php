@@ -88,6 +88,9 @@ use Tabula\Attachments\AttachmentService;
 use Tabula\Attachments\AttachmentStreamResponder;
 use Tabula\Attachments\AttachmentThumbnailGenerator;
 use Tabula\Automations\DeliveryChannelManager;
+use Tabula\Automations\RowTriggers\RowTriggerEngine;
+use Tabula\Automations\RowTriggers\RowTriggerManager;
+use Tabula\Automations\RowTriggers\RowTriggerRecursionGuard;
 use Tabula\Charts\ChartDataResolver;
 use Tabula\Comments\CommentManager;
 use Tabula\Comments\CommentService;
@@ -108,7 +111,11 @@ use Tabula\Console\PruneCommand;
 use Tabula\Console\RunAlertsCommand;
 use Tabula\Console\RunImportIngestionCommand;
 use Tabula\Console\RunScheduledExportsCommand;
+use Tabula\Console\RunTriggersCommand;
+use Tabula\Console\ScanHygieneCommand;
 use Tabula\Console\TableDiscoverer;
+use Tabula\Contracts\DnsResolver;
+use Tabula\DataSources\DataSourceManager;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Drivers\State\StateManager;
 use Tabula\Events\ApprovalBreakGlassUsed;
@@ -123,7 +130,10 @@ use Tabula\Exports\Governance\ExportApprovalManager;
 use Tabula\Exports\Governance\ExportAuditLogger;
 use Tabula\Exports\Governance\ExportGovernanceEvaluator;
 use Tabula\Exports\Governance\ExportQuotaManager;
+use Tabula\Exports\Pdf\PdfRendererManager;
 use Tabula\Exports\ScheduledExportManager;
+use Tabula\Feeds\FeedService;
+use Tabula\Feeds\FeedTokenManager;
 use Tabula\Formulas\FormulaEvaluator;
 use Tabula\Formulas\FormulaParser;
 use Tabula\Formulas\FormulaSqlCompiler;
@@ -133,6 +143,7 @@ use Tabula\FrozenSnapshots\FrozenSnapshotExporter;
 use Tabula\FrozenSnapshots\FrozenSnapshotManager;
 use Tabula\FrozenSnapshots\FrozenSnapshotReader;
 use Tabula\FrozenSnapshots\FrozenSnapshotSigner;
+use Tabula\Fx\FxManager;
 use Tabula\History\ApplyApprovedRevertListener;
 use Tabula\History\ApprovalLifecycleHistoryListener;
 use Tabula\History\ChangeHistoryContext;
@@ -141,6 +152,9 @@ use Tabula\History\ChangeHistoryRecorder;
 use Tabula\History\ChangeHistoryRevertService;
 use Tabula\History\ChangeHistorySerializer;
 use Tabula\History\PointInTimeSnapshotReconstructor;
+use Tabula\Hygiene\DuplicateDetector;
+use Tabula\Hygiene\HygieneManager;
+use Tabula\Hygiene\HygieneScanner;
 use Tabula\Imports\DryRun\ImportDryRunAnalyzer;
 use Tabula\Imports\ImportExecutor;
 use Tabula\Imports\ImportPreviewService;
@@ -154,6 +168,10 @@ use Tabula\Imports\Transforms\ImportTransformPipeline;
 use Tabula\Imports\Transforms\ImportTransformValidator;
 use Tabula\Observability\Pulse\TablePerformanceRecorder;
 use Tabula\Observability\SlowTableLogger;
+use Tabula\Pivot\PivotQueryResolver;
+use Tabula\Portals\PartnerPortalGuard;
+use Tabula\Portals\PartnerPortalManager;
+use Tabula\Portals\PartnerPortalService;
 use Tabula\Query\DebugTelemetryCollector;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryEngine;
@@ -170,6 +188,8 @@ use Tabula\Security\BreakGlass\PiiRevealRateLimiterManager;
 use Tabula\Security\BreakGlass\StepUpAuthEvaluator;
 use Tabula\Security\DeterministicEncryptedRowKeyEncoder;
 use Tabula\Security\IdempotencyStore;
+use Tabula\Security\Outbound\NativeDnsResolver;
+use Tabula\Security\Outbound\OutboundUrlGuard;
 use Tabula\Security\PlainRowKeyEncoder;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
@@ -1116,6 +1136,89 @@ final class TabulaServiceProvider extends ServiceProvider
                 aiManager: $app->make(AiManager::class),
             ),
         );
+
+        $this->app->singleton(DnsResolver::class, NativeDnsResolver::class);
+        $this->app->singleton(
+            OutboundUrlGuard::class,
+            static fn (Container $app): OutboundUrlGuard => new OutboundUrlGuard(
+                dnsResolver: $app->make(DnsResolver::class),
+            ),
+        );
+
+        $this->app->singleton(
+            FxManager::class,
+            static fn (Container $app): FxManager => new FxManager($app->make(TabulaManager::class)),
+        );
+        $this->app->singleton(PivotQueryResolver::class);
+        $this->app->singleton(
+            DataSourceManager::class,
+            static fn (Container $app): DataSourceManager => new DataSourceManager($app->make(TabulaManager::class)),
+        );
+        $this->app->singleton(
+            PdfRendererManager::class,
+            static fn (Container $app): PdfRendererManager => new PdfRendererManager(
+                tabula: $app->make(TabulaManager::class),
+                urlGuard: $app->make(OutboundUrlGuard::class),
+            ),
+        );
+        $this->app->singleton(
+            FeedTokenManager::class,
+            static fn (Container $app): FeedTokenManager => new FeedTokenManager(
+                tabula: $app->make(TabulaManager::class),
+                preferenceManager: $app->make(PreferenceManager::class),
+            ),
+        );
+        $this->app->singleton(
+            FeedService::class,
+            static fn (Container $app): FeedService => new FeedService(
+                tokenManager: $app->make(FeedTokenManager::class),
+                actorResolver: $app->make(ActorResolver::class),
+                requestValidator: $app->make(TableRequestValidator::class),
+                queryEngine: $app->make(TableQueryEngine::class),
+            ),
+        );
+        $this->app->singleton(
+            PartnerPortalManager::class,
+            static fn (Container $app): PartnerPortalManager => new PartnerPortalManager(
+                tabula: $app->make(TabulaManager::class),
+                preferenceManager: $app->make(PreferenceManager::class),
+            ),
+        );
+        $this->app->singleton(
+            PartnerPortalService::class,
+            static fn (Container $app): PartnerPortalService => new PartnerPortalService(
+                manager: $app->make(PartnerPortalManager::class),
+                routeRegistry: $app->make(TableRouteRegistry::class),
+                actorResolver: $app->make(ActorResolver::class),
+            ),
+        );
+        $this->app->singleton(
+            PartnerPortalGuard::class,
+            static fn (Container $app): PartnerPortalGuard => new PartnerPortalGuard(
+                manager: $app->make(PartnerPortalManager::class),
+                service: $app->make(PartnerPortalService::class),
+                routeRegistry: $app->make(TableRouteRegistry::class),
+            ),
+        );
+        $this->app->singleton(
+            RowTriggerManager::class,
+            static fn (Container $app): RowTriggerManager => new RowTriggerManager($app->make(TabulaManager::class)),
+        );
+        $this->app->singleton(
+            RowTriggerEngine::class,
+            static fn (Container $app): RowTriggerEngine => new RowTriggerEngine(
+                triggerManager: $app->make(RowTriggerManager::class),
+                channelManager: $app->make(DeliveryChannelManager::class),
+                rowKeyEncoders: $app->make(RowKeyEncoderManager::class),
+                approvalEngine: $app->make(ApprovalEngine::class),
+            ),
+        );
+        $this->app->singleton(
+            HygieneManager::class,
+            static fn (Container $app): HygieneManager => new HygieneManager($app->make(TabulaManager::class)),
+        );
+        $this->app->singleton(DuplicateDetector::class);
+        $this->app->singleton(HygieneScanner::class);
     }
 
     public function boot(): void
@@ -1163,6 +1266,8 @@ final class TabulaServiceProvider extends ServiceProvider
                     CommentService::flushRequestCache($request);
                     ImportMappingProfileResolver::flushRequestCache($request);
                     DatabaseImportMappingProfileStore::flushRequestCache($request);
+                    RowTriggerRecursionGuard::flush($request);
+                    TableBuilder::flushRequestCache($request);
                 });
             }
         }
@@ -1198,6 +1303,8 @@ final class TabulaServiceProvider extends ServiceProvider
                 CheckApprovalSlaCommand::class,
                 AiEvalCommand::class,
                 RunImportIngestionCommand::class,
+                RunTriggersCommand::class,
+                ScanHygieneCommand::class,
             ]);
             $this->registerPublishables();
         }
@@ -1416,6 +1523,61 @@ final class TabulaServiceProvider extends ServiceProvider
         self::$publishGroups['tabula-import-profiles-migrations'] = $importProfilesPublishes;
 
         foreach ($importProfilesPublishes as $from => $to) {
+            self::$publishes[self::class][$from] = $to;
+        }
+
+        $feedsStub = 'create_tabula_data_feeds_table.php.stub';
+        $feedsTimestamp = date('Y_m_d_His', $baseTimestamp + $offset + 9);
+        $feedsTarget = str_replace('.php.stub', '.php', $feedsStub);
+        $feedsPublishes = [
+            __DIR__."/../database/migrations/{$feedsStub}" => $this->app->databasePath("migrations/{$feedsTimestamp}_{$feedsTarget}"),
+        ];
+        self::$publishGroups['tabula-feeds-migrations'] = $feedsPublishes;
+
+        foreach ($feedsPublishes as $from => $to) {
+            self::$publishes[self::class][$from] = $to;
+        }
+
+        $portalsStub = 'create_tabula_partner_portals_table.php.stub';
+        $portalsTimestamp = date('Y_m_d_His', $baseTimestamp + $offset + 10);
+        $portalsTarget = str_replace('.php.stub', '.php', $portalsStub);
+        $portalsPublishes = [
+            __DIR__."/../database/migrations/{$portalsStub}" => $this->app->databasePath("migrations/{$portalsTimestamp}_{$portalsTarget}"),
+        ];
+        self::$publishGroups['tabula-partner-portals-migrations'] = $portalsPublishes;
+
+        foreach ($portalsPublishes as $from => $to) {
+            self::$publishes[self::class][$from] = $to;
+        }
+
+        $triggersStub = 'create_tabula_trigger_runs_table.php.stub';
+        $triggersTimestamp = date('Y_m_d_His', $baseTimestamp + $offset + 11);
+        $triggersTarget = str_replace('.php.stub', '.php', $triggersStub);
+        $triggersPublishes = [
+            __DIR__."/../database/migrations/{$triggersStub}" => $this->app->databasePath("migrations/{$triggersTimestamp}_{$triggersTarget}"),
+        ];
+        self::$publishGroups['tabula-triggers-migrations'] = $triggersPublishes;
+
+        foreach ($triggersPublishes as $from => $to) {
+            self::$publishes[self::class][$from] = $to;
+        }
+
+        $hygieneOffset = $offset + 12;
+        $hygieneStubs = [
+            'create_tabula_hygiene_issues_table.php.stub',
+            'create_tabula_duplicate_clusters_table.php.stub',
+        ];
+        $hygienePublishes = [];
+
+        foreach ($hygieneStubs as $index => $stub) {
+            $timestamp = date('Y_m_d_His', $baseTimestamp + $hygieneOffset + $index);
+            $targetFilename = str_replace('.php.stub', '.php', $stub);
+            $hygienePublishes[__DIR__."/../database/migrations/{$stub}"] = $this->app->databasePath("migrations/{$timestamp}_{$targetFilename}");
+        }
+
+        self::$publishGroups['tabula-hygiene-migrations'] = $hygienePublishes;
+
+        foreach ($hygienePublishes as $from => $to) {
             self::$publishes[self::class][$from] = $to;
         }
 

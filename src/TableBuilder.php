@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tabula;
 
 use Illuminate\Container\Container;
+use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use InvalidArgumentException;
@@ -29,9 +30,12 @@ use Tabula\Formulas\FormulaReferenceContext;
 use Tabula\Formulas\FormulaReferenceResolver;
 use Tabula\Formulas\FormulaSqlCompiler;
 use Tabula\Grouping\RowGroup;
+use Tabula\Hygiene\HygieneManager;
 use Tabula\Imports\ImportColumn;
 use Tabula\Imports\ImportConfig;
 use Tabula\Plugins\FormulaColumnsPlugin;
+use Tabula\Query\TableQueryContext;
+use Tabula\Security\PolicyResolver;
 use Tabula\Support\ContainerConfig;
 use Tabula\Tabs\TableTab;
 use Tabula\Views\Modes\TableViewMode;
@@ -45,6 +49,9 @@ final class TableBuilder
 {
     /** @var WeakMap<Request, array<string, self>>|null */
     private static ?WeakMap $requestCache = null;
+
+    /** @var WeakMap<Request, array<string, array<string, true>>>|null */
+    private static ?WeakMap $hygieneRowIdCache = null;
 
     /** @var list<Column<mixed>> */
     private array $columns = [];
@@ -157,6 +164,7 @@ final class TableBuilder
         $this->groupByOptions = array_values($table->groupByOptions());
         $this->charts = array_values($table->charts());
         $this->filterPresets = array_values($table->filterPresets());
+        $this->appendHygieneFilterPresets();
     }
 
     /**
@@ -236,17 +244,21 @@ final class TableBuilder
 
     public static function flushRequestCache(?Request $request = null): void
     {
-        if (self::$requestCache === null) {
-            return;
+        if (self::$requestCache !== null) {
+            if ($request === null) {
+                self::$requestCache = null;
+            } else {
+                unset(self::$requestCache[$request]);
+            }
         }
 
-        if ($request === null) {
-            self::$requestCache = null;
-
-            return;
+        if (self::$hygieneRowIdCache !== null) {
+            if ($request === null) {
+                self::$hygieneRowIdCache = null;
+            } else {
+                unset(self::$hygieneRowIdCache[$request]);
+            }
         }
-
-        unset(self::$requestCache[$request]);
     }
 
     public function config(): TableConfig
@@ -1099,5 +1111,182 @@ final class TableBuilder
         }
 
         return $plugins;
+    }
+
+    private function appendHygieneFilterPresets(): void
+    {
+        $hygiene = $this->table->dataHygiene();
+        $duplicates = $this->table->duplicateDetection();
+
+        if ($hygiene === null && $duplicates === null) {
+            return;
+        }
+
+        $table = $this->table;
+        $config = $this->config;
+        $tableName = $table->name();
+        $rowKey = $config->getRowKey();
+
+        if ($hygiene !== null
+            && ! $this->hasFilterPreset('_hygiene_issues')
+            && PolicyResolver::authorizeHygiene($table, $config, $this->request, 'issues')
+        ) {
+            $this->filterPresets[] = $this->makeHygienePreset(
+                key: '_hygiene_issues',
+                label: $this->translateHygieneLabel('tabula::tabula.hygiene.preset_issues', 'Only hygiene issues'),
+                icon: 'alertCircle',
+                scope: 'issues',
+                table: $table,
+                config: $config,
+                tableName: $tableName,
+                rowKey: $rowKey,
+            );
+        }
+
+        if ($duplicates !== null
+            && ! $this->hasFilterPreset('_hygiene_duplicates')
+            && PolicyResolver::authorizeHygiene($table, $config, $this->request, 'duplicates')
+        ) {
+            $this->filterPresets[] = $this->makeHygienePreset(
+                key: '_hygiene_duplicates',
+                label: $this->translateHygieneLabel('tabula::tabula.hygiene.preset_duplicates', 'Duplicate candidates'),
+                icon: 'gitMerge',
+                scope: 'duplicates',
+                table: $table,
+                config: $config,
+                tableName: $tableName,
+                rowKey: $rowKey,
+            );
+        }
+    }
+
+    private function hasFilterPreset(string $key): bool
+    {
+        foreach ($this->filterPresets as $existing) {
+            if ($existing->getKey() === $key) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function makeHygienePreset(
+        string $key,
+        string $label,
+        string $icon,
+        string $scope,
+        AbstractTable $table,
+        TableConfig $config,
+        string $tableName,
+        string $rowKey,
+    ): FilterPreset {
+        return FilterPreset::make($key, $label)
+            ->icon($icon)
+            ->authorize(static fn (Request $req): bool => PolicyResolver::authorizeHygiene($table, $config, $req, $scope))
+            ->query(static function (object $query, TableQueryContext $context) use ($scope, $tableName, $rowKey): void {
+                $ids = array_keys(self::resolveHygieneRowIdSet($context->request, $tableName, $scope));
+
+                if ($ids === []) {
+                    $query->whereRaw('1 = 0');
+
+                    return;
+                }
+
+                $column = $query instanceof EloquentBuilder
+                    ? $query->getModel()->qualifyColumn($rowKey)
+                    : $rowKey;
+
+                if (count($ids) <= 900) {
+                    $query->whereIn($column, $ids);
+
+                    return;
+                }
+
+                $chunks = array_chunk($ids, 900);
+                $query->where(static function (object $sub) use ($column, $chunks): void {
+                    foreach ($chunks as $index => $chunk) {
+                        if ($index === 0) {
+                            $sub->whereIn($column, $chunk);
+                        } else {
+                            $sub->orWhereIn($column, $chunk);
+                        }
+                    }
+                });
+            })
+            ->matches(static function (mixed $row, TableQueryContext $context) use ($scope, $tableName, $rowKey): bool {
+                $idSet = self::resolveHygieneRowIdSet($context->request, $tableName, $scope);
+
+                if ($idSet === []) {
+                    return false;
+                }
+
+                $id = data_get($row, $rowKey);
+
+                return is_scalar($id) && isset($idSet[(string) $id]);
+            });
+    }
+
+    /**
+     * @return array<string, true>
+     */
+    private static function resolveHygieneRowIdSet(Request $request, string $tableName, string $scope): array
+    {
+        $manager = self::resolveHygieneManager();
+        $tenantScope = $manager->resolveTenantScope($request);
+        $cacheKey = $tableName."\0".($tenantScope ?? '')."\0".$scope;
+
+        self::$hygieneRowIdCache ??= new WeakMap;
+        $bucket = self::$hygieneRowIdCache[$request] ?? [];
+
+        if (isset($bucket[$cacheKey])) {
+            return $bucket[$cacheKey];
+        }
+
+        $store = $manager->store();
+        $ids = [];
+
+        if ($store->isServerBacked()) {
+            $rawIds = $scope === 'duplicates'
+                ? $store->listDuplicateRowIds($tableName, $tenantScope)
+                : $store->listIssueRowIds($tableName, $tenantScope);
+
+            foreach ($rawIds as $id) {
+                $ids[(string) $id] = true;
+            }
+        }
+
+        $bucket = self::$hygieneRowIdCache[$request] ?? [];
+        $bucket[$cacheKey] = $ids;
+        self::$hygieneRowIdCache[$request] = $bucket;
+
+        return $ids;
+    }
+
+    private static function resolveHygieneManager(): HygieneManager
+    {
+        $container = Container::getInstance();
+
+        return $container->bound(HygieneManager::class)
+            ? $container->make(HygieneManager::class)
+            : new HygieneManager($container->bound(TabulaManager::class) ? $container->make(TabulaManager::class) : null);
+    }
+
+    private function translateHygieneLabel(string $key, string $fallback): string
+    {
+        $container = Container::getInstance();
+
+        if (! $container->bound('translator')) {
+            return $fallback;
+        }
+
+        $translated = trans($key);
+
+        return is_string($translated) && $translated !== '' && $translated !== $key
+            ? $translated
+            : $fallback;
     }
 }

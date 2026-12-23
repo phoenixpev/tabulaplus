@@ -22,6 +22,7 @@ use Tabula\Events\TableActionExecuted;
 use Tabula\Filters\Filter;
 use Tabula\History\ChangeHistoryContext;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
+use Tabula\Portals\PartnerPortalContext;
 use Tabula\Query\TableExecutionContext;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
@@ -72,6 +73,16 @@ final class RunBulkActionJob implements ShouldQueue
     ): void {
         try {
             ['table' => $table, 'request' => $request, 'state' => $state, 'config' => $config] = $this->executionContext->rehydrate();
+
+            $hasPortalIndicator = str_starts_with($this->executionContext->actorId, 'portal:')
+                || array_key_exists('portalToken', $this->executionContext->routeParams)
+                || ($this->actionMeta['portal'] ?? false) === true
+                || isset($this->actionMeta['portal_grant_id'])
+                || PartnerPortalContext::isPortalRequest($request);
+
+            if ($hasPortalIndicator) {
+                throw UnauthorizedMessageResolver::exception($request, 'execute this action');
+            }
 
             if (! PolicyResolver::authorizeTable($table, $config, $request)) {
                 throw UnauthorizedMessageResolver::exception($request, 'view this table');

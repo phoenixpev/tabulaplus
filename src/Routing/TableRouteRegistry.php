@@ -33,6 +33,7 @@ use Tabula\FrozenSnapshots\FrozenSnapshotConfig;
 use Tabula\FrozenSnapshots\FrozenSnapshotManager;
 use Tabula\History\ChangeHistoryConfig;
 use Tabula\Imports\ImportConfig;
+use Tabula\Portals\PartnerPortalContext;
 use Tabula\Query\TablePrefill;
 use Tabula\Security\ActorResolver;
 use Tabula\Security\PolicyResolver;
@@ -201,7 +202,14 @@ final class TableRouteRegistry
                 'frozen_snapshots.export',
                 'frozen_snapshots.diff',
                 'frozen_snapshots.destroy',
-            ], true)) {
+                'feeds.store',
+                'feeds.destroy',
+                'feeds.show',
+                'portals.store',
+                'portals.destroy',
+                'hygiene.scan.status',
+                'hygiene.duplicates.restore',
+            ], true) || str_starts_with($capability, 'portal.')) {
                 continue;
             }
 
@@ -256,6 +264,11 @@ final class TableRouteRegistry
                 'ai.prompts.update' => 'ai_prompt_item',
                 'ai.feedback' => 'ai_feedback',
                 'frozen_snapshots.index' => 'frozen_snapshots',
+                'feeds.index' => 'feeds',
+                'portals.index' => 'portals',
+                'hygiene.index' => 'hygiene',
+                'hygiene.scan' => 'hygiene_scan',
+                'hygiene.duplicates.dismiss' => 'hygiene_duplicate_dismiss',
                 'scoped.get' => 'scoped',
                 default => $capability,
             };
@@ -270,6 +283,20 @@ final class TableRouteRegistry
         $importProfilesUrl = $this->resolveImportProfilesEndpointUrl($table, $config, $request, $urls['import_profiles'] ?? null);
         $aiUrls = $this->resolveAiEndpointUrls($table, $config, $request, $urls);
         $historyUrls = $this->resolveChangeHistoryEndpointUrls($table, $config, $request, $urls);
+        $hygieneUrls = $this->resolveHygieneEndpointUrls($table, $config, $request, $urls);
+        $feedsUrl = ($config->allowsFeeds() && ($config->getFeedConfig()?->isAuthorizedToCreate($request) ?? false))
+            ? ($urls['feeds'] ?? null)
+            : null;
+        $portalConfig = $config->getPartnerPortalConfig();
+        $portalsUrl = ($config->allowsPartnerPortal()
+            && $portalConfig !== null
+            && PolicyResolver::authorizePartnerPortalManage($portalConfig, $table, $config, $request))
+            ? ($urls['portals'] ?? null)
+            : null;
+        $portalToken = $request->route('portalToken');
+        $portalLogoutUrl = (PartnerPortalContext::isPortalRequest($request) && is_string($portalToken) && $portalToken !== '')
+            ? $this->buildPortalEndpointUrl($table, $config, 'portal.logout', $portalToken)
+            : null;
 
         return [
             'page' => $urls['page'] ?? null,
@@ -320,6 +347,12 @@ final class TableRouteRegistry
             'row_history_snapshot' => $historyUrls['row_history_snapshot'],
             'row_history_revert' => $historyUrls['row_history_revert'],
             'frozen_snapshots' => $this->resolveFrozenSnapshotsEndpointUrl($table, $config, $request, $urls),
+            'feeds' => $feedsUrl,
+            'portals' => $portalsUrl,
+            'portal_logout' => $portalLogoutUrl,
+            'hygiene' => $hygieneUrls['hygiene'],
+            'hygiene_scan' => $hygieneUrls['hygiene_scan'],
+            'hygiene_duplicate_dismiss' => $hygieneUrls['hygiene_duplicate_dismiss'],
         ];
     }
 
@@ -364,6 +397,8 @@ final class TableRouteRegistry
                 'scoped.frozen_snapshots.export',
                 'scoped.frozen_snapshots.diff',
                 'scoped.frozen_snapshots.destroy',
+                'scoped.hygiene.scan.status',
+                'scoped.hygiene.duplicates.restore',
             ], true)) {
                 continue;
             }
@@ -416,6 +451,9 @@ final class TableRouteRegistry
                 'ai.prompts.update' => 'ai_prompt_item',
                 'ai.feedback' => 'ai_feedback',
                 'frozen_snapshots.index' => 'frozen_snapshots',
+                'hygiene.index' => 'hygiene',
+                'hygiene.scan' => 'hygiene_scan',
+                'hygiene.duplicates.dismiss' => 'hygiene_duplicate_dismiss',
                 default => $short,
             };
 
@@ -432,6 +470,7 @@ final class TableRouteRegistry
         $importProfilesUrl = $this->resolveImportProfilesEndpointUrl($table, $config, $request, $urls['import_profiles'] ?? null);
         $aiUrls = $this->resolveAiEndpointUrls($table, $config, $request, $urls);
         $historyUrls = $this->resolveChangeHistoryEndpointUrls($table, $config, $request, $urls);
+        $hygieneUrls = $this->resolveHygieneEndpointUrls($table, $config, $request, $urls);
 
         return [
             'page' => null,
@@ -482,6 +521,12 @@ final class TableRouteRegistry
             'row_history_snapshot' => $historyUrls['row_history_snapshot'],
             'row_history_revert' => $historyUrls['row_history_revert'],
             'frozen_snapshots' => $this->resolveFrozenSnapshotsEndpointUrl($table, $config, $request, $urls),
+            'feeds' => null,
+            'portals' => null,
+            'portal_logout' => null,
+            'hygiene' => $hygieneUrls['hygiene'],
+            'hygiene_scan' => $hygieneUrls['hygiene_scan'],
+            'hygiene_duplicate_dismiss' => $hygieneUrls['hygiene_duplicate_dismiss'],
         ];
     }
 
@@ -906,6 +951,39 @@ final class TableRouteRegistry
     }
 
     /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, string>  $urls
+     * @return array{hygiene: string|null, hygiene_scan: string|null, hygiene_duplicate_dismiss: string|null}
+     */
+    private function resolveHygieneEndpointUrls(
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+        array $urls,
+    ): array {
+        $hasIssues = $table->dataHygiene() !== null;
+        $hasDuplicates = $table->duplicateDetection() !== null;
+
+        if (! $hasIssues && ! $hasDuplicates) {
+            return [
+                'hygiene' => null,
+                'hygiene_scan' => null,
+                'hygiene_duplicate_dismiss' => null,
+            ];
+        }
+
+        $canView = PolicyResolver::authorizeHygiene($table, $config, $request);
+        $canScan = PolicyResolver::authorizeHygieneScan($table, $config, $request);
+        $canDismiss = $hasDuplicates && PolicyResolver::authorizeDuplicateDismiss($table, $config, $request);
+
+        return [
+            'hygiene' => $canView ? ($urls['hygiene'] ?? null) : null,
+            'hygiene_scan' => $canScan ? ($urls['hygiene_scan'] ?? null) : null,
+            'hygiene_duplicate_dismiss' => $canDismiss ? ($urls['hygiene_duplicate_dismiss'] ?? null) : null,
+        ];
+    }
+
+    /**
      * @param  array<string, mixed>  $normalizedParams
      */
     private function generateEndpointUrl(string $routeName, array $normalizedParams): ?string
@@ -922,6 +1000,7 @@ final class TableRouteRegistry
             'action' => 'tabulaphaction',
             'attachmentId' => 'tabulaphattachmentid',
             'batchId' => 'tabulaphbatchid',
+            'clusterKey' => 'tabulaphclusterkey',
             'column' => 'tabulaphcolumn',
             'filter' => 'tabulaphfilter',
             'promptId' => 'tabulaphpromptid',
@@ -998,6 +1077,77 @@ final class TableRouteRegistry
         return $this->buildCapabilityUrl($table, $config, 'frozen_snapshots.status', ['snapshotId' => $snapshotId]);
     }
 
+    public function hygieneScanStatusUrl(AbstractTable $table, TableConfig $config, string $scanId): ?string
+    {
+        return $this->buildCapabilityUrl($table, $config, 'hygiene.scan.status', ['scanId' => $scanId]);
+    }
+
+    /**
+     * Build a partner portal runtime endpoint URL (or placeholder template) bound to the given portalToken.
+     *
+     * @param  AbstractTable<mixed>  $table
+     * @param  array<string, string>  $capabilityParams
+     */
+    public function buildPortalEndpointUrl(
+        AbstractTable $table,
+        TableConfig $config,
+        string $capability,
+        string $portalToken,
+        array $capabilityParams = [],
+    ): ?string {
+        $definition = $this->resolveForTable($table::class, $config->getRouteNamePrefix());
+        $routeName = $definition?->endpoints[$capability] ?? null;
+
+        if (! is_string($routeName) || $routeName === '') {
+            return null;
+        }
+
+        $route = $this->router->getRoutes()->getByName($routeName);
+
+        if ($route === null) {
+            return null;
+        }
+
+        $normalizedParams = $this->normalizeRouteParameters($table->context()->routeParameters());
+        $capabilityParams['portalToken'] = $portalToken;
+        $sentinels = [
+            'action' => 'tabulaphaction',
+            'attachmentId' => 'tabulaphattachmentid',
+            'column' => 'tabulaphcolumn',
+            'rowKey' => 'tabulaphrowkey',
+        ];
+        $routeParams = [];
+        $placeholders = [];
+
+        foreach ($route->parameterNames() as $paramName) {
+            if (array_key_exists($paramName, $capabilityParams)) {
+                $routeParams[$paramName] = $capabilityParams[$paramName];
+
+                continue;
+            }
+
+            if (array_key_exists($paramName, $normalizedParams)) {
+                $routeParams[$paramName] = $normalizedParams[$paramName];
+
+                continue;
+            }
+
+            if (isset($sentinels[$paramName])) {
+                $sentinel = $sentinels[$paramName];
+                $routeParams[$paramName] = $sentinel;
+                $placeholders[$sentinel] = "{{$paramName}}";
+            }
+        }
+
+        $url = route($routeName, $routeParams, $route->getDomain() !== null);
+
+        foreach ($placeholders as $sentinel => $template) {
+            $url = str_replace($sentinel, $template, $url);
+        }
+
+        return $url;
+    }
+
     /**
      * Build a temporary actor-bound signed URL for previewing, thumbnailing, or downloading an attachment.
      *
@@ -1023,8 +1173,23 @@ final class TableRouteRegistry
         ];
 
         $scopeToken = $table->context()->scopeToken();
+        $isPortal = PartnerPortalContext::isPortalRequest($request);
 
-        if ($scopeToken !== null && $scopeToken !== '') {
+        if ($isPortal) {
+            if ($isEmbed) {
+                return null;
+            }
+
+            $portalToken = $request->route('portalToken');
+
+            if (! is_string($portalToken) || $portalToken === '') {
+                return null;
+            }
+
+            $definition = $this->resolveForTable($table::class, $config->getRouteNamePrefix());
+            $resolvedCapability = 'portal.'.$capability;
+            $capabilityParams['portalToken'] = $portalToken;
+        } elseif ($scopeToken !== null && $scopeToken !== '') {
             $definition = $this->resolveForTable(
                 $table->context()->rootTableClass() ?? $table::class,
                 $table->context()->rootRoutePrefix() ?? $config->getRouteNamePrefix(),
@@ -1361,9 +1526,14 @@ final class TableRouteRegistry
             $stripParams[] = 'scope';
         }
 
+        if (str_starts_with((string) $routeName, $definition->routeNamePrefix.'.portal.')) {
+            $stripParams[] = 'portalToken';
+        }
+
         if (in_array($routeName, [
             $definition->endpoints['action.modal'] ?? null,
             $definition->endpoints['scoped.action.modal'] ?? null,
+            $definition->endpoints['portal.action.modal'] ?? null,
         ], true)) {
             $stripParams[] = 'action';
         } elseif (in_array($routeName, [
@@ -1412,6 +1582,7 @@ final class TableRouteRegistry
             $definition->endpoints['scoped.row.history.revert'] ?? null,
             $definition->endpoints['comments.index'] ?? null,
             $definition->endpoints['scoped.comments.index'] ?? null,
+            $definition->endpoints['portal.comments.index'] ?? null,
             $definition->endpoints['tree.children'] ?? null,
             $definition->endpoints['scoped.tree.children'] ?? null,
         ], true)) {
@@ -1421,6 +1592,8 @@ final class TableRouteRegistry
             $definition->endpoints['attachment.upload'] ?? null,
             $definition->endpoints['scoped.attachment.index'] ?? null,
             $definition->endpoints['scoped.attachment.upload'] ?? null,
+            $definition->endpoints['portal.attachment.index'] ?? null,
+            $definition->endpoints['portal.attachment.upload'] ?? null,
         ], true)) {
             $stripParams[] = 'rowKey';
             $stripParams[] = 'column';
@@ -1431,6 +1604,9 @@ final class TableRouteRegistry
             $definition->endpoints['scoped.attachment.preview'] ?? null,
             $definition->endpoints['scoped.attachment.download'] ?? null,
             $definition->endpoints['scoped.attachment.delete'] ?? null,
+            $definition->endpoints['portal.attachment.preview'] ?? null,
+            $definition->endpoints['portal.attachment.download'] ?? null,
+            $definition->endpoints['portal.attachment.delete'] ?? null,
         ], true)) {
             $stripParams[] = 'rowKey';
             $stripParams[] = 'column';
@@ -1457,6 +1633,25 @@ final class TableRouteRegistry
             $definition->endpoints['scoped.frozen_snapshots.destroy'] ?? null,
         ], true)) {
             $stripParams[] = 'snapshotId';
+        } elseif ($routeName === ($definition->endpoints['feeds.destroy'] ?? null)) {
+            $stripParams[] = 'feedId';
+        } elseif ($routeName === ($definition->endpoints['feeds.show'] ?? null)) {
+            $stripParams[] = 'feedToken';
+            $stripParams[] = 'format';
+        } elseif ($routeName === ($definition->endpoints['portals.destroy'] ?? null)) {
+            $stripParams[] = 'portalId';
+        } elseif (in_array($routeName, [
+            $definition->endpoints['hygiene.scan.status'] ?? null,
+            $definition->endpoints['scoped.hygiene.scan.status'] ?? null,
+        ], true)) {
+            $stripParams[] = 'scanId';
+        } elseif (in_array($routeName, [
+            $definition->endpoints['hygiene.duplicates.dismiss'] ?? null,
+            $definition->endpoints['hygiene.duplicates.restore'] ?? null,
+            $definition->endpoints['scoped.hygiene.duplicates.dismiss'] ?? null,
+            $definition->endpoints['scoped.hygiene.duplicates.restore'] ?? null,
+        ], true)) {
+            $stripParams[] = 'clusterKey';
         }
 
         if ($stripParams !== []) {

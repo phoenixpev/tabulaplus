@@ -8,6 +8,7 @@ use Closure;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use Illuminate\Support\Traits\Macroable;
+use InvalidArgumentException;
 use Tabula\Enums\DateBucket;
 use Tabula\Support\JsonPathSql;
 use Tabula\Support\ScalarNormalizer;
@@ -43,6 +44,8 @@ class RowGroup
 
     final protected function __construct(string $key, ?string $label = null, ?string $column = null)
     {
+        self::assertValidKey($key);
+
         $this->key = $key;
         $this->label = $label ?? Str::headline($key);
         $this->column = $column ?? $key;
@@ -67,9 +70,18 @@ class RowGroup
 
     public function key(string $key): static
     {
+        self::assertValidKey($key);
+
         $this->key = $key;
 
         return $this;
+    }
+
+    private static function assertValidKey(string $key): void
+    {
+        if (str_contains($key, ',')) {
+            throw new InvalidArgumentException("RowGroup key [{$key}] cannot contain commas.");
+        }
     }
 
     public function label(string $label): static

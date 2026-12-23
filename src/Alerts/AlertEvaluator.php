@@ -7,6 +7,7 @@ namespace Tabula\Alerts;
 use Carbon\CarbonImmutable;
 use Illuminate\Container\Container;
 use Illuminate\Contracts\Auth\Authenticatable;
+use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
@@ -14,20 +15,31 @@ use ReflectionFunction;
 use ReflectionNamedType;
 use Tabula\AbstractTable;
 use Tabula\Automations\AlertDeliveryPayload;
-use Tabula\Automations\Channels\MailDeliveryChannel;
-use Tabula\Automations\Channels\NotificationDeliveryChannel;
 use Tabula\Automations\DeliveryChannelManager;
 use Tabula\Automations\OwnerAuthorizationGuard;
 use Tabula\Columns\Column;
+use Tabula\Columns\ComputedColumn;
+use Tabula\Columns\FormulaColumn;
+use Tabula\Components\Cells\MoneyCell;
 use Tabula\Contracts\AlertStore;
+use Tabula\Contracts\DataSource;
+use Tabula\Contracts\PolicyAwareDeliveryChannel;
+use Tabula\DataSources\CollectionDataSource;
+use Tabula\DataSources\QueryBuilderDataSource;
 use Tabula\Enums\AutomationStatus;
+use Tabula\Enums\FxFallbackBehavior;
+use Tabula\Enums\FxRateMode;
 use Tabula\Events\TableAlertAutoPaused;
 use Tabula\Events\TableAlertEvaluated;
 use Tabula\Events\TableAlertFailed;
 use Tabula\Events\TableAlertResolved;
 use Tabula\Events\TableAlertTriggered;
+use Tabula\Exceptions\FxRateUnavailableException;
 use Tabula\Exports\ExportRunner;
 use Tabula\Filters\Filter;
+use Tabula\Fx\FxExecutionContext;
+use Tabula\Fx\FxManager;
+use Tabula\Fx\FxSqlCompiler;
 use Tabula\Query\SqlQueryHelpers;
 use Tabula\Query\SqlSummaryCompiler;
 use Tabula\Query\TableQueryContext;
@@ -336,8 +348,63 @@ final class AlertEvaluator
         }
 
         $customDataSource = $table->dataSource();
+        $fxContext = $this->resolveMetricFxContext($table, $config, $state, $request, $alertContext, $metric, $customDataSource);
 
         if ($customDataSource !== null) {
+            if ($fxContext !== null && $fxContext->active && $customDataSource instanceof CollectionDataSource) {
+                $colObj = $this->findMetricColumn($alertContext->visibleColumns, $metric);
+
+                if ($colObj !== null) {
+                    $rows = $customDataSource->resolveScopedCollectionExcludingFilter($alertContext);
+                    $agg = $metric->aggregate === 'average' ? 'avg' : strtolower($metric->aggregate);
+                    $res = $customDataSource->summarizeCollectionColumnsWithFx($rows, [$colObj], $alertContext, $fxContext, $agg);
+                    $fxVal = $res[$colObj->getKey()] ?? null;
+
+                    if (is_array($fxVal) || $fxContext->hasMissingRates() && $fxContext->fallbackBehavior === FxFallbackBehavior::KeepNative) {
+                        throw new FxRateUnavailableException(
+                            missingPairs: $fxContext->getMissingPairs(),
+                            reportingCurrency: $fxContext->reportingCurrency,
+                        );
+                    }
+
+                    return SqlSummaryCompiler::normalizeNumeric($fxVal);
+                }
+            }
+
+            if ($fxContext !== null && $fxContext->active && $customDataSource instanceof QueryBuilderDataSource) {
+                if ($fxContext->fallbackBehavior === FxFallbackBehavior::KeepNative && $fxContext->hasMissingRates()) {
+                    throw new FxRateUnavailableException(
+                        missingPairs: $fxContext->getMissingPairs(),
+                        reportingCurrency: $fxContext->reportingCurrency,
+                    );
+                }
+
+                $colObj = $this->findMetricColumn($alertContext->visibleColumns, $metric);
+                $comp = $colObj?->getComponent();
+                $currCol = ($comp instanceof MoneyCell ? $comp->getCurrencyColumn() : null) ?? $fxContext->fxColumn;
+                $targetKey = $colObj?->getKey() ?? ($metric->column ?? '*');
+                $spec = [
+                    'column' => $targetKey,
+                    'aggregate' => $metric->aggregate,
+                ];
+
+                if ($colObj === null && $currCol !== null) {
+                    $spec['currency_column'] = $currCol;
+                }
+
+                $results = $customDataSource->summarize($alertContext, [$metric->key => $spec], $fxContext);
+                $rawResult = $results[$metric->key] ?? null;
+
+                if (is_array($rawResult)) {
+                    throw new FxRateUnavailableException(
+                        missingPairs: $fxContext->getMissingPairs(),
+                        reportingCurrency: $fxContext->reportingCurrency,
+                    );
+                }
+
+                return SqlSummaryCompiler::normalizeNumeric($rawResult);
+            }
+
             $summaryDef = [
                 $metric->key => [
                     'column' => $metric->column ?? '*',
@@ -366,11 +433,61 @@ final class AlertEvaluator
 
         return $guardrails->runWithTimeout(
             $query->getConnection(),
-            function () use ($query, $metric): int|float|null {
+            function () use ($query, $metric, $alertContext, $fxContext): int|float|null {
                 if ($metric->aggregate === 'count' && ($metric->column === null || $metric->column === '*')) {
                     $base = SqlQueryHelpers::stripOrderingAndSelects($query);
 
                     return (int) $base->getCountForPagination();
+                }
+
+                $columnsByKey = [];
+
+                foreach ($alertContext->visibleColumns as $col) {
+                    $columnsByKey[$col->getKey()] = $col;
+                }
+
+                $activeFx = $fxContext;
+
+                if ($activeFx !== null && $activeFx->active) {
+                    $colObj = $this->findMetricColumn($alertContext->visibleColumns, $metric);
+                    $comp = $colObj?->getComponent();
+                    $currCol = ($comp instanceof MoneyCell ? $comp->getCurrencyColumn() : null) ?? $activeFx->fxColumn;
+
+                    if ($activeFx->fallbackBehavior === FxFallbackBehavior::KeepNative && $activeFx->hasMissingRates()) {
+                        throw new FxRateUnavailableException(
+                            missingPairs: $activeFx->getMissingPairs(),
+                            reportingCurrency: $activeFx->reportingCurrency,
+                        );
+                    }
+
+                    $targetKey = $colObj?->getKey() ?? ($metric->column ?? '*');
+                    $spec = [
+                        'column' => $targetKey,
+                        'aggregate' => $metric->aggregate,
+                    ];
+
+                    if ($colObj === null && $currCol !== null) {
+                        $spec['currency_column'] = $currCol;
+                    }
+
+                    $results = SqlSummaryCompiler::executeDataSourceSummaries(
+                        $query,
+                        [$metric->key => $spec],
+                        'tabula_alert_',
+                        $columnsByKey,
+                        $activeFx,
+                    );
+
+                    $rawResult = $results[$metric->key] ?? null;
+
+                    if (is_array($rawResult)) {
+                        throw new FxRateUnavailableException(
+                            missingPairs: $activeFx->getMissingPairs(),
+                            reportingCurrency: $activeFx->reportingCurrency,
+                        );
+                    }
+
+                    return SqlSummaryCompiler::normalizeNumeric($rawResult);
                 }
 
                 $results = SqlSummaryCompiler::executeDataSourceSummaries($query, [
@@ -378,12 +495,157 @@ final class AlertEvaluator
                         'column' => $metric->column ?? '*',
                         'aggregate' => $metric->aggregate,
                     ],
-                ], 'tabula_alert_');
+                ], 'tabula_alert_', $columnsByKey);
 
                 return SqlSummaryCompiler::normalizeNumeric($results[$metric->key] ?? null);
             },
             $table::class,
         );
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     * @param  DataSource<mixed>|null  $customDataSource
+     */
+    private function resolveMetricFxContext(
+        AbstractTable $table,
+        TableConfig $config,
+        TableQueryState $state,
+        Request $request,
+        TableQueryContext $alertContext,
+        AlertMetric $metric,
+        ?DataSource $customDataSource,
+    ): ?FxExecutionContext {
+        $fxConfig = $config->getFxConfig();
+
+        if ($fxConfig === null || ! $fxConfig->isAuthorized($request)) {
+            return null;
+        }
+
+        if (strtolower($metric->aggregate) === 'count' || $metric->column === null || $metric->column === '*') {
+            return null;
+        }
+
+        $activeCurrency = $state->currency ?? $fxConfig->getReportingCurrency();
+
+        if ($activeCurrency === null || $activeCurrency === '' || strtolower($activeCurrency) === 'native') {
+            return null;
+        }
+
+        $colObj = $this->findMetricColumn($alertContext->visibleColumns, $metric);
+        $comp = $colObj?->getComponent();
+        $metricFormatType = strtolower((string) ($metric->getFormat()['type'] ?? ''));
+        $isMoney = $comp instanceof MoneyCell || $metricFormatType === 'money';
+
+        if (! $isMoney) {
+            return null;
+        }
+
+        $currencyCol = ($comp instanceof MoneyCell ? $comp->getCurrencyColumn() : null) ?? $fxConfig->getFxColumn();
+        $fixedCurrency = ($comp instanceof MoneyCell && $comp->getCurrencyColumn() === null) ? $comp->getCurrency() : null;
+
+        $container = Container::getInstance();
+        $fxManager = $container->bound(FxManager::class)
+            ? $container->make(FxManager::class)
+            : new FxManager;
+        $provider = $fxManager->resolveForTable($config, $request);
+
+        if ($customDataSource instanceof CollectionDataSource) {
+            $rows = $customDataSource->resolveScopedCollectionExcludingFilter($alertContext);
+
+            return $this->engine->resolveFxContextFromCollection(
+                $rows,
+                $fxConfig,
+                $provider,
+                $activeCurrency,
+                $currencyCol !== null ? [$currencyCol] : [],
+                $fixedCurrency !== null ? [$fixedCurrency] : [],
+                $alertContext,
+            );
+        }
+
+        if ($customDataSource instanceof QueryBuilderDataSource) {
+            $query = $customDataSource->buildScopedQueryForComparison($alertContext);
+        } elseif ($customDataSource !== null) {
+            return null;
+        } else {
+            $query = $this->engine->buildScopedQuery($alertContext, forListing: false);
+        }
+
+        $currencies = $fixedCurrency !== null ? [$fixedCurrency] : [];
+        $datedPairs = [];
+        $dateCol = $fxConfig->getDateColumn();
+
+        if ($currencyCol !== null) {
+            if ($fxConfig->getRateMode() === FxRateMode::TransactionDate && $dateCol !== null) {
+                $maxPairs = ContainerConfig::int('tabula.fx.max_distinct_rate_pairs', 500, 1);
+                $discovered = FxSqlCompiler::discoverDistinctCurrencyDatePairs($query, $currencyCol, $dateCol, $maxPairs);
+                $datedPairs = $discovered['pairs'];
+
+                if ($discovered['truncated'] && $fxConfig->getFallbackBehavior() === FxFallbackBehavior::Fail) {
+                    throw FxRateUnavailableException::pairLimitExceeded($maxPairs + 1, $maxPairs, strtoupper(trim($activeCurrency)));
+                }
+            } else {
+                $maxCurrencies = ContainerConfig::int('tabula.fx.max_distinct_currencies', 200, 1);
+                $discovered = FxSqlCompiler::discoverDistinctCurrencies($query, $currencyCol, $maxCurrencies);
+                $currencies = array_merge($currencies, $discovered['currencies']);
+            }
+        }
+
+        $fxContext = FxExecutionContext::resolveBatch($provider, $fxConfig, $activeCurrency, $currencies, $datedPairs);
+
+        $hasAmountTarget = $colObj !== null || ($metric->column !== null && $metric->column !== '');
+
+        if ($currencyCol !== null && $hasAmountTarget && $fxContext->active) {
+            if (! FxSqlCompiler::shouldUseChunkedFallback($fxContext, count($fxContext->datedMultipliers()))) {
+                if ($colObj instanceof FormulaColumn) {
+                    $colObj->activateRequest($alertContext->request);
+                    $compiledAmount = $colObj->compileForQuery($query);
+                } elseif ($colObj instanceof ComputedColumn && ! $colObj->hasJsonPath() && ! ($query instanceof EloquentBuilder && $colObj->getSelectRaw() !== null)) {
+                    $compiledAmount = null;
+                } else {
+                    $compiledAmount = SqlSummaryCompiler::resolveTargetSqlCompiled($query, $colObj, $metric->column);
+                }
+
+                if ($compiledAmount !== null) {
+                    $missingCheck = FxSqlCompiler::compileUnconvertibleCountExpression(
+                        $query,
+                        $compiledAmount,
+                        $currencyCol,
+                        $fxContext,
+                        $dateCol,
+                    );
+                    $base = SqlQueryHelpers::stripOrderingAndSelects($query);
+                    $row = $base->selectRaw("({$missingCheck->sql}) AS tabula_fx_unconv", $missingCheck->bindings)->first();
+                    $unconv = (int) ($row->tabula_fx_unconv ?? 0);
+
+                    if ($unconv > 0 && ! $fxContext->hasMissingRates()) {
+                        $fxContext->recordMissingPair('UNKNOWN', $fxContext->reportingCurrency);
+                        $fxContext->recordUnconvertible($unconv);
+                        $fxContext->assertNoMissingRatesIfFailMode();
+                    } elseif ($unconv > 0) {
+                        $fxContext->recordUnconvertible($unconv);
+                    }
+                }
+            }
+        }
+
+        return $fxContext;
+    }
+
+    /**
+     * @param  list<Column<mixed>>  $visibleColumns
+     * @return Column<mixed>|null
+     */
+    private function findMetricColumn(array $visibleColumns, AlertMetric $metric): ?Column
+    {
+        foreach ($visibleColumns as $col) {
+            if ($col->getKey() === $metric->column || $col->getAttribute() === $metric->column) {
+                return $col;
+            }
+        }
+
+        return null;
     }
 
     /**
@@ -456,8 +718,8 @@ final class AlertEvaluator
 
         $driver->deliverAlert($payload);
 
-        if ($driver instanceof MailDeliveryChannel || $driver instanceof NotificationDeliveryChannel) {
-            return count($policy->resolveDeliveryTargets($record->recipients, $owner, $request));
+        if ($driver instanceof PolicyAwareDeliveryChannel) {
+            return $driver->countResolvedTargets($record->recipients, $owner, $request, $policy);
         }
 
         return max(1, count($record->recipients));

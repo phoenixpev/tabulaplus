@@ -10,7 +10,9 @@ use ReflectionFunction;
 use ReflectionNamedType;
 use Tabula\AbstractTable;
 use Tabula\Automations\DeliveryChannelManager;
+use Tabula\Automations\OwnerAuthorizationGuard;
 use Tabula\Automations\RecipientPolicy;
+use Tabula\Contracts\PolicyAwareDeliveryChannel;
 use Tabula\Contracts\RecipientResolver;
 use Tabula\Enums\AlertOperator;
 use Tabula\Enums\ScheduleCadencePreset;
@@ -480,6 +482,7 @@ class AlertConfig
         DeliveryChannelManager $channels,
     ): array {
         $resolvedMetrics = $this->resolveMetrics($table, $tableConfig, $request);
+        $policy = $this->toRecipientPolicy(OwnerAuthorizationGuard::resolveTenantScope($request));
         $channelSchemas = [];
 
         foreach ($channels->resolveMany($this->channels) as $driver) {
@@ -487,16 +490,13 @@ class AlertConfig
                 continue;
             }
 
-            $rawTarget = $driver->targetSchema($request);
+            $rawTarget = $driver instanceof PolicyAwareDeliveryChannel
+                ? $driver->targetSchemaForPolicy($request, $policy)
+                : $driver->targetSchema($request);
             $mode = (string) ($rawTarget['mode'] ?? 'self_only');
             $placeholder = isset($rawTarget['placeholder']) && is_string($rawTarget['placeholder'])
                 ? $rawTarget['placeholder']
                 : null;
-
-            if (! $this->allowTeamRecipients && in_array($driver->key(), ['mail', 'notification'], true)) {
-                $mode = 'self_only';
-                $placeholder = null;
-            }
 
             $entry = [
                 'key' => $driver->key(),

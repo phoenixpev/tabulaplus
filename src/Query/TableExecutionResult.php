@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tabula\Query;
 
 use Tabula\Contracts\DataSourceResult;
+use Tabula\Fx\FxExecutionContext;
 use Tabula\Tree\TreeExecutionState;
 
 /**
@@ -21,6 +22,8 @@ final readonly class TableExecutionResult
      * @param  array<string, int>  $tabCounts
      * @param  array<string, mixed>|null  $comparisonMeta
      * @param  array<string, array<string, array<string, mixed>>>  $rowComparisons
+     * @param  array<string, mixed>|null  $pivot
+     * @param  array<string, mixed>|null  $fxMeta
      */
     public function __construct(
         public DataSourceResult $result,
@@ -33,5 +36,9 @@ final readonly class TableExecutionResult
         public ?TreeExecutionState $treeState = null,
         public ?array $comparisonMeta = null,
         public array $rowComparisons = [],
+        public ?array $pivot = null,
+        public ?array $fxMeta = null,
+        public bool $groupsTruncated = false,
+        public ?FxExecutionContext $fxContext = null,
     ) {}
 }

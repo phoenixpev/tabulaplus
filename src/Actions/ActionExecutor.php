@@ -26,12 +26,15 @@ use Tabula\Ai\AiActionResolver;
 use Tabula\Ai\AiActionTokenCodec;
 use Tabula\Ai\AiConfig;
 use Tabula\Approvals\ApprovalEngine;
+use Tabula\Automations\RowTriggers\RowTriggerEngine;
 use Tabula\Columns\Column;
 use Tabula\Components\ComponentInteractionResult;
 use Tabula\Components\ExpandableRow;
+use Tabula\DataSources\EloquentDataSource;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Enums\ActionType;
 use Tabula\Enums\ExecutionMode;
+use Tabula\Enums\RowTriggerEvent;
 use Tabula\Events\TableActionExecuted;
 use Tabula\Exceptions\AiProposalException;
 use Tabula\Exceptions\ApprovalConflictException;
@@ -48,6 +51,8 @@ use Tabula\History\ChangeHistoryContext;
 use Tabula\History\ChangeHistoryRecorder;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Jobs\RunBulkActionJob;
+use Tabula\Portals\PartnerPortalContext;
+use Tabula\Portals\PartnerPortalScopeEnforcer;
 use Tabula\Query\TableExecutionContext;
 use Tabula\Query\TablePayloadSerializer;
 use Tabula\Query\TableQueryContext;
@@ -60,6 +65,7 @@ use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Security\RowLockManager;
 use Tabula\Security\UnauthorizedMessageResolver;
+use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Tabula\Tree\TreeReparentService;
@@ -108,7 +114,9 @@ final class ActionExecutor
             'table' => $this->executeTableAction($table, $config, $request),
             'row', 'detail' => $this->executeRowAction($table, $config, $request, $scope),
             'bulk' => $this->executeBulkAction($table, $config, $request),
-            'undo' => $this->executeUndo($table, $config, $request),
+            'undo' => PartnerPortalContext::isPortalRequest($request)
+                ? $this->portalForbiddenResponse('operation_forbidden')
+                : $this->executeUndo($table, $config, $request),
             default => throw ValidationException::withMessages([
                 'scope' => ['Please choose a valid action scope.'],
             ]),
@@ -181,6 +189,12 @@ final class ActionExecutor
             return $this->notFoundResponse();
         }
 
+        $portal = PartnerPortalContext::fromRequest($request);
+
+        if ($portal !== null && ! $this->portalAllowsAction($portal, $action)) {
+            return $this->portalForbiddenResponse('action_forbidden');
+        }
+
         if (! PolicyResolver::authorizeAction($action, $table, $config, $request)) {
             throw UnauthorizedMessageResolver::exception($request, 'execute this action');
         }
@@ -217,7 +231,17 @@ final class ActionExecutor
 
     private function executeRowAction(AbstractTable $table, TableConfig $config, Request $request, string $scope): Response
     {
+        $portal = PartnerPortalContext::fromRequest($request);
+
+        if ($portal !== null && $request->exists('select_all_matching') && ! in_array($request->input('select_all_matching'), [null, false, 0, '0', 'false', ''], true)) {
+            return $this->portalForbiddenResponse('action_forbidden');
+        }
+
         if ($request->exists('ai_action_token') && $request->input('ai_action_token') !== null) {
+            if ($portal !== null) {
+                return $this->portalForbiddenResponse('operation_forbidden');
+            }
+
             return $this->executeAiConfirmedRowAction($table, $config, $request, $scope);
         }
 
@@ -249,22 +273,53 @@ final class ActionExecutor
             return $this->notFoundResponse();
         }
 
-        $query = $table->query();
-
-        if ($action !== null && $action->includesTrashed() && $query->hasMacro('withTrashed')) {
-            $query->withTrashed();
+        if ($portal !== null && $action !== null && ! $this->portalAllowsAction($portal, $action)) {
+            return $this->portalForbiddenResponse('action_forbidden');
         }
 
-        $qualifiedKey = $query->getModel()->qualifyColumn($config->getRowKey());
-        $model = $query->where($qualifiedKey, $decodedId)->first();
+        $dataSource = $table->dataSource();
+        $isCustomDataSource = $dataSource !== null && ! $dataSource instanceof EloquentDataSource;
+        $connName = null;
 
-        if (! $model instanceof Model && $action === null && $scope === 'detail' && $query->hasMacro('withTrashed')) {
-            $trashedQuery = $table->query();
-            $trashedQuery->withTrashed();
-            $model = $trashedQuery->where($qualifiedKey, $decodedId)->first();
+        if ($isCustomDataSource) {
+            $model = $this->findAuthorizedTableRow($table, $config, $request, $decodedId, $scope);
+
+            if ($model === null) {
+                return $this->notFoundResponse();
+            }
+        } else {
+            $query = $table->query();
+
+            if ($portal !== null && $portal->config !== null) {
+                (new PartnerPortalScopeEnforcer)->applyToQuery($query, $portal->grant, $portal->config, $request);
+            }
+
+            if ($action !== null && $action->includesTrashed() && $query->hasMacro('withTrashed')) {
+                $query->withTrashed();
+            }
+
+            $qualifiedKey = $query->getModel()->qualifyColumn($config->getRowKey());
+            $model = $query->where($qualifiedKey, $decodedId)->first();
+
+            if (! $model instanceof Model && $action === null && $scope === 'detail' && $query->hasMacro('withTrashed')) {
+                $trashedQuery = $table->query();
+
+                if ($portal !== null && $portal->config !== null) {
+                    (new PartnerPortalScopeEnforcer)->applyToQuery($trashedQuery, $portal->grant, $portal->config, $request);
+                }
+
+                $trashedQuery->withTrashed();
+                $model = $trashedQuery->where($qualifiedKey, $decodedId)->first();
+            }
+
+            if (! $model instanceof Model) {
+                return $this->notFoundResponse();
+            }
+
+            $connName = $query->getConnection()->getName();
         }
 
-        if (! $model instanceof Model) {
+        if ($portal !== null && $portal->config !== null && ! (new PartnerPortalScopeEnforcer)->rowMatchesScope($model, $portal->grant, $portal->config)) {
             return $this->notFoundResponse();
         }
 
@@ -287,6 +342,10 @@ final class ActionExecutor
                     return $this->notFoundResponse();
                 }
 
+                if ($portal !== null && ! $this->portalAllowsAction($portal, $action)) {
+                    return $this->portalForbiddenResponse('action_forbidden');
+                }
+
                 if ($this->isModelSoftDeleted($model) && ! $action->includesTrashed()) {
                     return $this->notFoundResponse();
                 }
@@ -295,6 +354,10 @@ final class ActionExecutor
 
         if ($action === null) {
             return $this->notFoundResponse();
+        }
+
+        if ($portal !== null && ! $this->portalAllowsAction($portal, $action)) {
+            return $this->portalForbiddenResponse('action_forbidden');
         }
 
         $authCheck = PolicyResolver::inspectActionAuthorization($action, $table, $config, $request, $model);
@@ -319,17 +382,17 @@ final class ActionExecutor
             ) {
                 ApprovalEngine::resolveInstance()->invalidateRequestCache($request);
 
-                $eagerLoads = $this->resolveHistoryEagerLoads($table, TableBuilder::resolve($table, $config, $request));
+                $freshRow = $model;
+
+                if ($model instanceof Model) {
+                    $eagerLoads = $this->resolveHistoryEagerLoads($table, TableBuilder::resolve($table, $config, $request));
+                    $freshRow = ($eagerLoads !== [] ? $model->fresh($eagerLoads) : $model->fresh()) ?? $model;
+                }
 
                 return response()->json([
                     'message' => $failure['message'],
                     'code' => 'approval_state_conflict',
-                    'row' => $this->serializeResultRow(
-                        $table,
-                        $config,
-                        ($eagerLoads !== [] ? $model->fresh($eagerLoads) : $model->fresh()) ?? $model,
-                        $request,
-                    ),
+                    'row' => $this->serializeResultRow($table, $config, $freshRow, $request),
                 ], 409);
             }
 
@@ -367,8 +430,12 @@ final class ActionExecutor
         $request->attributes->set('tabula.table', $table);
         $request->attributes->set('tabula.config', $config);
         $context = new ActionContext($table, $config, $request, $this->rowKeyEncoders);
-        $historyPrep = $this->prepareActionHistorySnapshots($table, $config, [$model], $request);
-        $connName = $query->getConnection()->getName();
+        $historyPrep = $model instanceof Model
+            ? $this->prepareActionHistorySnapshots($table, $config, [$model], $request)
+            : null;
+        $triggerSnapshots = ($model instanceof Model && $action->getType() !== ActionType::Download)
+            ? $this->captureTriggerSnapshots($table, [$model])
+            : [];
 
         try {
             $outcome = ChangeHistoryContext::suppressingObserver(
@@ -385,8 +452,12 @@ final class ActionExecutor
             $freshConflict = $e->freshModel;
 
             if ($freshConflict === null) {
-                $eagerLoads = $this->resolveHistoryEagerLoads($table, TableBuilder::resolve($table, $config, $request));
-                $freshConflict = ($eagerLoads !== [] ? $model->fresh($eagerLoads) : $model->fresh()) ?? $model;
+                if ($model instanceof Model) {
+                    $eagerLoads = $this->resolveHistoryEagerLoads($table, TableBuilder::resolve($table, $config, $request));
+                    $freshConflict = ($eagerLoads !== [] ? $model->fresh($eagerLoads) : $model->fresh()) ?? $model;
+                } else {
+                    $freshConflict = $model;
+                }
             }
 
             return response()->json([
@@ -412,7 +483,7 @@ final class ActionExecutor
 
         TableQueryEngine::markFreshWriteSession($request, $table, $config);
 
-        if ($historyPrep !== null) {
+        if ($historyPrep !== null && $model instanceof Model) {
             $snap = $historyPrep['snapshots'][(string) $model->getKey()] ?? null;
 
             if ($snap !== null) {
@@ -433,6 +504,10 @@ final class ActionExecutor
             }
         }
 
+        if ($triggerSnapshots !== [] && $model instanceof Model) {
+            $this->dispatchTriggerMutations($table, $config, $triggerSnapshots, [$model], $request);
+        }
+
         if ($outcome instanceof Response) {
             $this->dispatchActionExecuted($table, $action->getKey(), $scope, 1, [$rowKey], [], $request);
 
@@ -447,7 +522,17 @@ final class ActionExecutor
 
     private function executeBulkAction(AbstractTable $table, TableConfig $config, Request $request): Response
     {
+        $portal = PartnerPortalContext::fromRequest($request);
+
+        if ($portal !== null && $request->exists('select_all_matching') && ! in_array($request->input('select_all_matching'), [null, false, 0, '0', 'false', ''], true)) {
+            return $this->portalForbiddenResponse('action_forbidden');
+        }
+
         if ($request->exists('ai_action_token') && $request->input('ai_action_token') !== null) {
+            if ($portal !== null) {
+                return $this->portalForbiddenResponse('operation_forbidden');
+            }
+
             return $this->executeAiConfirmedBulkAction($table, $config, $request);
         }
 
@@ -465,11 +550,21 @@ final class ActionExecutor
             return $this->notFoundResponse();
         }
 
+        if ($portal !== null && (! $portal->allowsBulkActions() || ! $this->portalAllowsAction($portal, $action))) {
+            return $this->portalForbiddenResponse('action_forbidden');
+        }
+
         if (! PolicyResolver::authorizeAction($action, $table, $config, $request)) {
             throw UnauthorizedMessageResolver::exception($request, 'execute this action');
         }
 
+        $isCustomDataSource = $this->isCustomDataSource($table);
+
         if ($action instanceof MergeRecordsAction) {
+            if ($isCustomDataSource) {
+                return $this->unsupportedDataSourceResponse();
+            }
+
             return $this->resolveMergeExecutor()->commit($table, $config, $action, $request);
         }
 
@@ -481,6 +576,11 @@ final class ActionExecutor
         }
 
         $selectAllMatching = (bool) $request->boolean('select_all_matching', false);
+
+        if ($isCustomDataSource && $selectAllMatching) {
+            return $this->unsupportedDataSourceResponse();
+        }
+
         $selectionConfig = $config->getSelectionConfig();
         $verifiedToken = null;
 
@@ -525,6 +625,10 @@ final class ActionExecutor
         Request $request,
         ?array $verifiedToken = null,
     ): Response {
+        if ($this->isCustomDataSource($table)) {
+            return $this->unsupportedDataSourceResponse();
+        }
+
         $rawKeys = $request->input('keys', []);
 
         if (! is_array($rawKeys) || $rawKeys === []) {
@@ -590,6 +694,11 @@ final class ActionExecutor
         }
 
         $query = $table->query();
+        $portal = PartnerPortalContext::fromRequest($request);
+
+        if ($portal !== null && $portal->config !== null) {
+            (new PartnerPortalScopeEnforcer)->applyToQuery($query, $portal->grant, $portal->config, $request);
+        }
 
         if ($action->includesTrashed() && $query->hasMacro('withTrashed')) {
             $query->withTrashed();
@@ -607,6 +716,16 @@ final class ActionExecutor
 
             if ($models->count() < count($uniqueIds)) {
                 return $this->notFoundResponse();
+            }
+        }
+
+        if ($portal !== null && $portal->config !== null) {
+            $scopeEnforcer = new PartnerPortalScopeEnforcer;
+
+            foreach ($models as $candidateModel) {
+                if (! $scopeEnforcer->rowMatchesScope($candidateModel, $portal->grant, $portal->config)) {
+                    return $this->notFoundResponse();
+                }
             }
         }
 
@@ -795,7 +914,7 @@ final class ActionExecutor
             ]);
         }
 
-        if ($this->shouldQueueBulk($action, $totalRows)) {
+        if ($portal === null && $this->shouldQueueBulk($action, $totalRows)) {
             $state = $this->validator->validateQueryStateArray($table, $config, [], $request);
 
             return $this->dispatchQueuedBulk(
@@ -846,6 +965,7 @@ final class ActionExecutor
         }
 
         if ($allowPartial) {
+            $triggerSnapshots = $this->captureTriggerSnapshots($table, $models);
             $summary = $this->executeRowsWithPartialFailures(
                 table: $table,
                 config: $config,
@@ -861,12 +981,18 @@ final class ActionExecutor
 
             TableQueryEngine::markFreshWriteSession($request, $table, $config);
 
+            if ($triggerSnapshots !== [] && $summary['affected_keys'] !== []) {
+                $succeededModels = $this->filterModelsByEncodedKeys($models, $summary['affected_keys'], $context);
+                $this->dispatchTriggerMutations($table, $config, $triggerSnapshots, $succeededModels, $request);
+            }
+
             $this->dispatchActionExecuted($table, $action->getKey(), 'bulk', $summary['succeeded'], $summary['affected_keys'], $changedFields, $request);
 
             return $this->serializeActionResult($table, $config, $action, $result, $request);
         }
 
         $historyPrep = $this->prepareActionHistorySnapshots($table, $config, $models, $request);
+        $triggerSnapshots = $this->captureTriggerSnapshots($table, $models);
 
         try {
             $outcome = ChangeHistoryContext::suppressingObserver(
@@ -901,6 +1027,10 @@ final class ActionExecutor
             );
         }
 
+        if ($triggerSnapshots !== []) {
+            $this->dispatchTriggerMutations($table, $config, $triggerSnapshots, $models, $request);
+        }
+
         $this->dispatchActionExecuted($table, $action->getKey(), 'bulk', $totalRows, $affectedKeys, $changedFields, $request);
 
         return $this->serializeActionResult($table, $config, $action, $result, $request);
@@ -930,6 +1060,10 @@ final class ActionExecutor
         Request $request,
         ?array $verifiedToken = null,
     ): Response {
+        if (PartnerPortalContext::isPortalRequest($request)) {
+            return $this->portalForbiddenResponse('action_forbidden');
+        }
+
         $allowAllMatching = $config->allowsSelectAllMatching()
             && ($selectionConfig === null || $selectionConfig->getAllowSelectAllMatching() !== false);
 
@@ -1155,6 +1289,12 @@ final class ActionExecutor
                 : $this->buildBulkTargetQuery($table, $config, $queryContext, $this->engine, $action, false, $eligibleIds, [], null))
             : $query;
 
+        $portal = PartnerPortalContext::fromRequest($request);
+
+        if ($portal !== null && $portal->config !== null) {
+            (new PartnerPortalScopeEnforcer)->applyToQuery($executionQuery, $portal->grant, $portal->config, $request);
+        }
+
         $request->attributes->set('tabula.table', $table);
         $request->attributes->set('tabula.config', $config);
         $connectionName = $this->resolveTransactionConnectionName($table);
@@ -1209,6 +1349,7 @@ final class ActionExecutor
                 $table->afterPaginate($chunk, $queryContext);
                 $table->authorizeMany($chunk, $request);
 
+                $triggerSnapshots = $this->captureTriggerSnapshots($table, $chunk);
                 $chunkSummary = $this->executeRowsWithPartialFailures(
                     table: $table,
                     config: $config,
@@ -1221,6 +1362,11 @@ final class ActionExecutor
                     inlineFailureLimit: max(0, 100 - count($aggregate['failures'])),
                     batchId: $batchId,
                 );
+
+                if ($triggerSnapshots !== [] && $chunkSummary['affected_keys'] !== []) {
+                    $succeededModels = $this->filterModelsByEncodedKeys($chunk, $chunkSummary['affected_keys'], $context);
+                    $this->dispatchTriggerMutations($table, $config, $triggerSnapshots, $succeededModels, $request);
+                }
 
                 $aggregate = $this->mergePartialFailureSummaries($aggregate, $chunkSummary);
             }, $qualifiedKey, $rowKey);
@@ -1250,6 +1396,7 @@ final class ActionExecutor
             ): void {
                 $this->authorizeBulkModels($table, $config, $queryContext, $action, $chunk, $request);
                 $historyPrep = $this->prepareActionHistorySnapshots($table, $config, $chunk, $request);
+                $triggerSnapshots = $this->captureTriggerSnapshots($table, $chunk);
 
                 $outcome = ChangeHistoryContext::suppressingObserver(
                     $request,
@@ -1277,6 +1424,10 @@ final class ActionExecutor
                         batchId: $batchId,
                         outcome: $outcome,
                     );
+                }
+
+                if ($triggerSnapshots !== []) {
+                    $this->dispatchTriggerMutations($table, $config, $triggerSnapshots, $chunk, $request);
                 }
 
                 foreach ($chunk as $model) {
@@ -1444,15 +1595,20 @@ final class ActionExecutor
 
                 try {
                     $decodedId = $this->decodeRowKey($table, $config, $request, $undoPayload['row_key']);
-                    $query = $table->query();
 
-                    if ($query->hasMacro('withTrashed')) {
-                        $query->withTrashed();
+                    if ($this->isCustomDataSource($table)) {
+                        $model = $this->findAuthorizedTableRow($table, $config, $request, $decodedId, 'action');
+                    } else {
+                        $query = $table->query();
+
+                        if ($query->hasMacro('withTrashed')) {
+                            $query->withTrashed();
+                        }
+
+                        $model = $query->where($query->getModel()->qualifyColumn($config->getRowKey()), $decodedId)->first();
                     }
 
-                    $model = $query->where($query->getModel()->qualifyColumn($config->getRowKey()), $decodedId)->first();
-
-                    if ($model instanceof Model) {
+                    if ($model !== null) {
                         $action = $rowComponent->buildDetail($model, $request)->findAction($actionKey);
                     }
                 } catch (InvalidRowKeyException) {
@@ -1464,9 +1620,9 @@ final class ActionExecutor
         return $action?->getUndoHandler($handlerName);
     }
 
-    private function isModelSoftDeleted(Model $model): bool
+    private function isModelSoftDeleted(mixed $model): bool
     {
-        return method_exists($model, 'trashed') && (bool) $model->trashed();
+        return $model instanceof Model && method_exists($model, 'trashed') && (bool) $model->trashed();
     }
 
     /**
@@ -2042,7 +2198,7 @@ final class ActionExecutor
         $serializedUndo = null;
         $undo = $result->getUndo();
 
-        if ($undo !== null) {
+        if ($undo !== null && ! PartnerPortalContext::isPortalRequest($request)) {
             $serializedUndo = $this->undoStore->issue(
                 actorId: $this->actorResolver->resolve($request),
                 tableName: $table->name(),
@@ -2074,7 +2230,7 @@ final class ActionExecutor
             return null;
         }
 
-        if ($row instanceof Model && ($context === null || $context->state->mode === 'tree')) {
+        if ($row instanceof Model && ! PartnerPortalContext::isPortalRequest($request) && ($context === null || $context->state->mode === 'tree')) {
             $builder = TableBuilder::resolve($table, $config, $request);
             $treeView = TreeReparentService::resolveAuthorizedTreeView($builder, $request);
 
@@ -2181,6 +2337,10 @@ final class ActionExecutor
         Request $request,
         array $actionMeta = [],
     ): JsonResponse {
+        if (PartnerPortalContext::isPortalRequest($request)) {
+            return $this->portalForbiddenResponse('action_forbidden');
+        }
+
         $batchId = (string) Str::ulid();
         $actorId = $this->actorResolver->resolve($request);
         $executionContext = TableExecutionContext::capture($table, $config, $state, $request, $actorId);
@@ -2691,6 +2851,9 @@ final class ActionExecutor
         $request->attributes->set('tabula.config', $config);
         $context = new ActionContext($table, $config, $request, $this->rowKeyEncoders);
         $historyPrep = $this->prepareActionHistorySnapshots($table, $config, [$model], $request);
+        $triggerSnapshots = $action->getType() !== ActionType::Download
+            ? $this->captureTriggerSnapshots($table, [$model])
+            : [];
         $connName = $query->getConnection()->getName();
         $outcome = ChangeHistoryContext::suppressingObserver(
             $request,
@@ -2728,6 +2891,10 @@ final class ActionExecutor
                     outcome: $outcome,
                 );
             }
+        }
+
+        if ($triggerSnapshots !== []) {
+            $this->dispatchTriggerMutations($table, $config, $triggerSnapshots, [$model], $request);
         }
 
         if ($outcome instanceof Response) {
@@ -3165,6 +3332,7 @@ final class ActionExecutor
             }
 
             $historyPrep = $this->prepareActionHistorySnapshots($table, $config, $eligible, $request);
+            $triggerSnapshots = $this->captureTriggerSnapshots($table, $eligible);
 
             $outcome = ChangeHistoryContext::suppressingObserver(
                 $request,
@@ -3193,6 +3361,10 @@ final class ActionExecutor
                     meta: $aiMeta,
                     outcome: $outcome,
                 );
+            }
+
+            if ($triggerSnapshots !== []) {
+                $this->dispatchTriggerMutations($table, $config, $triggerSnapshots, $eligible, $request);
             }
 
             foreach ($eligible as $model) {
@@ -3538,6 +3710,10 @@ final class ActionExecutor
      */
     private function resolveHistoryEagerLoads(AbstractTable $table, TableBuilder $builder): array
     {
+        if ($this->isCustomDataSource($table)) {
+            return [];
+        }
+
         $query = $table->query();
         $columns = array_values(array_filter(
             $builder->columns(),
@@ -3653,5 +3829,196 @@ final class ActionExecutor
         }
 
         return true;
+    }
+
+    private function isCustomDataSource(AbstractTable $table): bool
+    {
+        $dataSource = $table->dataSource();
+
+        return $dataSource !== null && ! $dataSource instanceof EloquentDataSource;
+    }
+
+    private function unsupportedDataSourceResponse(): JsonResponse
+    {
+        return response()->json([
+            'message' => trans('tabula::tabula.errors.unsupported_datasource_operation'),
+            'code' => 'unsupported_datasource_operation',
+        ], 422);
+    }
+
+    private function portalForbiddenResponse(string $errorKey): JsonResponse
+    {
+        return response()->json([
+            'message' => trans("tabula::tabula.portal.errors.{$errorKey}"),
+            'code' => "portal_{$errorKey}",
+        ], 403);
+    }
+
+    /**
+     * @param  Action<mixed>  $action
+     */
+    private function portalAllowsAction(PartnerPortalContext $portal, Action $action): bool
+    {
+        if ($portal->config === null) {
+            return false;
+        }
+
+        if ($action instanceof MergeRecordsAction || $action instanceof ArtisanAction) {
+            return false;
+        }
+
+        return $portal->allowsAction($action->getKey());
+    }
+
+    /**
+     * @param  iterable<int|string, mixed>  $models
+     * @return array<string, array<string, mixed>>
+     */
+    private function captureTriggerSnapshots(AbstractTable $table, iterable $models): array
+    {
+        if ($table->rowTriggers() === null || $this->isCustomDataSource($table)) {
+            return [];
+        }
+
+        $snapshots = [];
+
+        foreach ($models as $model) {
+            if (! $model instanceof Model) {
+                continue;
+            }
+
+            $key = $model->getKey();
+
+            if (is_int($key) || (is_string($key) && $key !== '')) {
+                $snapshots[(string) $key] = $model->getAttributes();
+            }
+        }
+
+        return $snapshots;
+    }
+
+    /**
+     * @param  iterable<int|string, mixed>  $models
+     * @param  list<string>  $affectedKeys
+     * @return list<Model>
+     */
+    private function filterModelsByEncodedKeys(iterable $models, array $affectedKeys, ActionContext $context): array
+    {
+        $lookup = array_fill_keys($affectedKeys, true);
+        $matched = [];
+
+        foreach ($models as $model) {
+            if ($model instanceof Model && isset($lookup[$context->encodeRowKey($model)])) {
+                $matched[] = $model;
+            }
+        }
+
+        return $matched;
+    }
+
+    /**
+     * Reload mutated rows in batches and schedule post-commit RowTriggerEngine::dispatchMutation() for changed rows.
+     *
+     * @param  array<string, array<string, mixed>>  $beforeSnapshots
+     * @param  iterable<int|string, mixed>  $models
+     */
+    private function dispatchTriggerMutations(
+        AbstractTable $table,
+        TableConfig $config,
+        array $beforeSnapshots,
+        iterable $models,
+        Request $request,
+    ): void {
+        if ($beforeSnapshots === [] || $table->rowTriggers() === null || $this->isCustomDataSource($table)) {
+            return;
+        }
+
+        $first = null;
+        $keyValues = [];
+
+        foreach ($models as $model) {
+            if (! $model instanceof Model) {
+                continue;
+            }
+
+            $key = $model->getKey();
+
+            if ((is_int($key) || (is_string($key) && $key !== '')) && array_key_exists((string) $key, $beforeSnapshots)) {
+                $first ??= $model;
+                $keyValues[(string) $key] = $key;
+            }
+        }
+
+        if ($first === null || $keyValues === []) {
+            return;
+        }
+
+        $engine = RowTriggerEngine::resolveInstance();
+        $keyName = $first->getQualifiedKeyName();
+
+        foreach (array_chunk(array_values($keyValues), 500) as $idChunk) {
+            $reloaded = $first->newQueryWithoutScopes()->useWritePdo()->whereIn($keyName, $idChunk)->get();
+
+            foreach ($reloaded as $freshModel) {
+                $idKey = (string) $freshModel->getKey();
+                $before = $beforeSnapshots[$idKey] ?? null;
+
+                if ($before === null || ! $this->triggerAttributesDiffer($before, $freshModel->getAttributes())) {
+                    continue;
+                }
+
+                $engine->dispatchMutation(
+                    table: $table,
+                    config: $config,
+                    row: $freshModel,
+                    event: RowTriggerEvent::Updated,
+                    request: $request,
+                    before: $before,
+                );
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $before
+     * @param  array<string, mixed>  $after
+     */
+    private function triggerAttributesDiffer(array $before, array $after): bool
+    {
+        $allKeys = array_unique(array_merge(array_keys($before), array_keys($after)));
+
+        foreach ($allKeys as $key) {
+            $hasBefore = array_key_exists($key, $before);
+            $hasAfter = array_key_exists($key, $after);
+
+            if ($hasBefore !== $hasAfter) {
+                return true;
+            }
+
+            $left = ScalarNormalizer::enumValue($before[$key]);
+            $right = ScalarNormalizer::enumValue($after[$key]);
+
+            if ($left instanceof \DateTimeInterface) {
+                $left = CarbonImmutable::instance($left)->utc()->toIso8601ZuluString();
+            }
+
+            if ($right instanceof \DateTimeInterface) {
+                $right = CarbonImmutable::instance($right)->utc()->toIso8601ZuluString();
+            }
+
+            if ($left === $right) {
+                continue;
+            }
+
+            if ((is_int($left) && is_float($right)) || (is_float($left) && is_int($right))) {
+                if ((float) $left === (float) $right) {
+                    continue;
+                }
+            }
+
+            return true;
+        }
+
+        return false;
     }
 }

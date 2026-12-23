@@ -239,4 +239,122 @@ export type {
     AttachmentClientValidationOptions,
     AttachmentClientValidationResult,
 } from './utils/attachments'
+export {
+    encodeGroupPath,
+    flattenGroupTree,
+} from './utils/grouping'
+export type { FlattenedGroupNode } from './utils/grouping'
+export {
+    OTHER_BUCKET_KEY,
+    buildClearChartCrossFilterPatch,
+    dateBucketKeyToRange,
+    getChartCrossFilterKeys,
+    isChartCrossFilterActive,
+    isChartPointActive,
+    isChartPointInteractive,
+    parseCrossFilterBoolean,
+    resolveActiveChartBucketKeys,
+    resolveActiveChartCompositeKeys,
+    resolveChartPointFilterPatch,
+    resolveCompositeChartPointFilterPatch,
+    toChartCompositeKey,
+} from './utils/chartCrossFilter'
+export type {
+    ChartDateBucket,
+    DateBucketRange,
+} from './utils/chartCrossFilter'
+export {
+    PIVOT_ALL_ROWS_KEY,
+    PIVOT_NULL_SEGMENT,
+    PIVOT_TOTAL_COL_KEY,
+    PIVOT_UNASSIGNED_KEY,
+    buildNormalizedPivotViewOptions,
+    buildPivotDrillThrough,
+    buildPivotDrillThroughQueryParams,
+    buildPivotHeaderRows,
+    computePivotTotalsSummary,
+    extractStringArrayOption,
+    flattenPivotRows,
+    formatPivotCellValue,
+    getPivotCalculationLabel,
+    getPivotTruncationMessages,
+    isPivotCellDrillable,
+    isPivotTruncationActive,
+    moveArrayItem,
+    resolvePivotDimensionByKey,
+} from './utils/pivot'
+export type {
+    FlattenedPivotRow,
+    PivotDrillThroughResult,
+    PivotHeaderCell,
+    PivotOptionsPatch,
+    PivotTotalsSummary,
+} from './utils/pivot'
+export {
+    buildFeedItemUrl,
+    sanitizeFeedUrl,
+    useTableFeeds,
+} from './composables/useTableFeeds'
+export type {
+    CreatedFeedSecret,
+    UseTableFeedsOptions,
+    UseTableFeedsReturn,
+} from './composables/useTableFeeds'
+export { usePartnerPortal } from './composables/usePartnerPortal'
+export type {
+    PartnerPortalStatus,
+    PortalTerminationReason,
+    UsePartnerPortalOptions,
+    UsePartnerPortalReturn,
+} from './composables/usePartnerPortal'
+export {
+    MAX_SAFE_REGEX_LENGTH,
+    applyCellReplacement,
+    coerceCellInput,
+    createEmptySkippedCounts,
+    detectFillSeries,
+    findCellMatches,
+    formatMoneyDraftValue,
+    gridCellCoordKey,
+    isCellEditableForRow,
+    normalizeCellRange,
+    parseTsvClipboard,
+    serializeRangeToTsv,
+    serializeTsv,
+    serializeTsvCell,
+    validateSafeRegex,
+} from './utils/spreadsheet'
+export type {
+    CellEditabilityResult,
+    CoerceCellResult,
+    FillSeriesGenerator,
+    FillSeriesKind,
+    FindCellMatchesOptions,
+    SafeRegexResult,
+    SerializeRangeToTsvOptions,
+} from './utils/spreadsheet'
+export { useGridRangeSelection } from './composables/useGridRangeSelection'
+export type {
+    UseGridRangeSelectionExtendedReturn,
+    UseGridRangeSelectionOptions,
+} from './composables/useGridRangeSelection'
+export { useSpreadsheetEditing } from './composables/useSpreadsheetEditing'
+export type {
+    SpreadsheetMutationEntry,
+    UseSpreadsheetEditingExtendedReturn,
+    UseSpreadsheetEditingOptions,
+} from './composables/useSpreadsheetEditing'
+export { useGridFindReplace } from './composables/useGridFindReplace'
+export type {
+    UseGridFindReplaceExtendedReturn,
+    UseGridFindReplaceOptions,
+} from './composables/useGridFindReplace'
+export {
+    buildHygieneDuplicateDismissUrl,
+    useTableHygiene,
+} from './composables/useTableHygiene'
+export type {
+    UseTableHygieneExtendedReturn,
+    UseTableHygieneOptions,
+} from './composables/useTableHygiene'
 export type * from './types/index'

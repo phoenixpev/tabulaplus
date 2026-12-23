@@ -45,7 +45,9 @@ use Tabula\Actions\RowAction;
 use Tabula\Actions\TransitionAction;
 use Tabula\Actions\WebhookAction;
 use Tabula\Columns\TextColumn;
+use Tabula\Contracts\DnsResolver;
 use Tabula\Enums\ActionType;
+use Tabula\Security\Outbound\OutboundUrlGuard;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Tests\Fixtures\Models\Order;
 use Tabula\Tests\Fixtures\TestSchema;
@@ -274,6 +276,15 @@ final class OpsActionsAndM54ActionsTest extends TestCase
         Mail::assertQueued(DummyOpsMailable::class);
 
         // 4. WebhookAction (HMAC signature + error status)
+        $this->app->instance(DnsResolver::class, new class implements DnsResolver
+        {
+            public function resolve(string $host): array
+            {
+                return ['93.184.216.34'];
+            }
+        });
+        $this->app->forgetInstance(OutboundUrlGuard::class);
+
         $webhookRes = WebhookAction::make('ping_erp')
             ->url('https://hooks.example.test/ok', 'POST')
             ->secret('super-secret', 'X-Tabula-Signature')

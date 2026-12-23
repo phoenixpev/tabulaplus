@@ -11,9 +11,13 @@ use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Collection;
+use ReflectionClass;
 use Tabula\AbstractTable;
 use Tabula\Actions\Action;
 use Tabula\Actions\ActionGroup;
+use Tabula\Actions\ArtisanAction;
+use Tabula\Actions\BulkAction;
+use Tabula\Actions\MergeRecordsAction;
 use Tabula\Actions\QuickCreateConfig;
 use Tabula\Actions\SelectionConfig;
 use Tabula\Ai\AiActionCatalogBuilder;
@@ -32,6 +36,7 @@ use Tabula\Approvals\ApprovalEngine;
 use Tabula\Attachments\AttachmentService;
 use Tabula\Automations\DeliveryChannelManager;
 use Tabula\Broadcasting\TableBroadcastHelper;
+use Tabula\Charts\ChartCrossFilterResolver;
 use Tabula\Charts\ChartSeries;
 use Tabula\Columns\Column;
 use Tabula\Columns\ColumnGroup;
@@ -44,6 +49,7 @@ use Tabula\Components\CellComponent;
 use Tabula\Components\Cells\ApprovalStatusCell;
 use Tabula\Components\Cells\AttachmentCell;
 use Tabula\Components\Cells\MaskedTextCell;
+use Tabula\Components\Cells\MoneyCell;
 use Tabula\Components\ComponentInteraction;
 use Tabula\Components\ExpandableRow;
 use Tabula\Components\RowComponent;
@@ -54,6 +60,7 @@ use Tabula\Enums\ActionType;
 use Tabula\Enums\ActionVariant;
 use Tabula\Enums\ChartType;
 use Tabula\Enums\ExpandMode;
+use Tabula\Enums\FxRateMode;
 use Tabula\Enums\ImportMatchMode;
 use Tabula\Enums\ImportTransformType;
 use Tabula\Enums\PaginationMode;
@@ -63,6 +70,7 @@ use Tabula\Exports\ExportConfig;
 use Tabula\Exports\Governance\ExportGovernanceEvaluator;
 use Tabula\Exports\Governance\ExportQuotaManager;
 use Tabula\Exports\ScheduledExportManager;
+use Tabula\Feeds\FeedTokenManager;
 use Tabula\Filters\CommentsFilter;
 use Tabula\Filters\Filter;
 use Tabula\Filters\FilterPreset;
@@ -75,11 +83,22 @@ use Tabula\Formulas\FormulaParser;
 use Tabula\Formulas\FormulaReferenceResolver;
 use Tabula\FrozenSnapshots\FrozenSnapshotConfig;
 use Tabula\FrozenSnapshots\FrozenSnapshotManager;
+use Tabula\Fx\FxExecutionContext;
+use Tabula\Fx\FxRateKey;
 use Tabula\Grouping\RowGroup;
 use Tabula\History\ChangeHistorySerializer;
+use Tabula\Hygiene\DuplicateDetectionConfig;
+use Tabula\Hygiene\HygieneIssueData;
+use Tabula\Hygiene\HygieneManager;
+use Tabula\Hygiene\HygieneRule;
+use Tabula\Hygiene\HygieneScanner;
+use Tabula\Hygiene\HygieneSummaryData;
 use Tabula\Imports\ImportConfig;
 use Tabula\Imports\Profiles\ImportMappingProfileManager;
 use Tabula\Imports\Profiles\ImportProfileSanitizer;
+use Tabula\Portals\DTO\PartnerPortalGrantRecord;
+use Tabula\Portals\PartnerPortalConfig;
+use Tabula\Portals\PartnerPortalContext;
 use Tabula\Routing\SubTableScopeToken;
 use Tabula\Routing\TableRouteRegistry;
 use Tabula\Security\ActorResolver;
@@ -92,10 +111,13 @@ use Tabula\Support\ContainerConfig;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
+use Tabula\TableContext;
 use Tabula\TabulaManager;
 use Tabula\Tree\TreeExecutionState;
 use Tabula\Views\ColumnPreferences;
+use Tabula\Views\Modes\CalendarView;
 use Tabula\Views\Modes\GanttView;
+use Tabula\Views\Modes\PivotView;
 use Tabula\Views\Modes\TableView;
 use Tabula\Views\Modes\TableViewMode;
 use Tabula\Views\Modes\TreeGridView;
@@ -133,6 +155,9 @@ final class TablePayloadSerializer
         private readonly ?AttachmentService $attachmentService = null,
         private readonly ?ImportMappingProfileManager $importProfileManager = null,
         private readonly ?ImportProfileSanitizer $importProfileSanitizer = null,
+        private readonly ?FeedTokenManager $feedTokenManager = null,
+        private readonly ?HygieneManager $hygieneManager = null,
+        private readonly ?HygieneScanner $hygieneScanner = null,
     ) {}
 
     public static function flushRequestCache(?Request $request = null): void
@@ -160,6 +185,7 @@ final class TablePayloadSerializer
      *     summaries: array<string, mixed>,
      *     groups: list<array<string, mixed>>,
      *     charts: array<string, mixed>,
+     *     pivot?: array<string, mixed>,
      *     meta: array<string, mixed>,
      *     state: array<string, mixed>,
      *     endpoints: array<string, string|null>,
@@ -233,7 +259,19 @@ final class TablePayloadSerializer
             $meta['comparison'] = $execution->comparisonMeta;
         }
 
-        return [
+        if ($execution->groupsTruncated) {
+            $meta['groups_truncated'] = true;
+        }
+
+        $fxMeta = ($execution->fxContext !== null && $execution->fxContext->active)
+            ? $execution->fxContext->toMetaArray()
+            : $execution->fxMeta;
+
+        if ($fxMeta !== null) {
+            $meta['fx'] = $fxMeta;
+        }
+
+        $payload = [
             'contract_version' => TabulaManager::CONTRACT_VERSION,
             'schema_hash' => $schemaHash,
             'schema' => $includeSchema ? $schema : null,
@@ -247,6 +285,12 @@ final class TablePayloadSerializer
             'endpoints' => $endpoints,
             'debug' => $execution->debug,
         ];
+
+        if ($execution->pivot !== null) {
+            $payload['pivot'] = $execution->pivot;
+        }
+
+        return $payload;
     }
 
     public function computeSchemaHash(
@@ -379,6 +423,75 @@ final class TablePayloadSerializer
                 .($canShareImp ? '1' : '0')
                 .($storeBackedImp ? '1' : '0');
         }
+        $isPortalEndpoint = $endpoint === 'portal' || PartnerPortalContext::isPortalRequest($request);
+        $fxConfigForHash = $config->getFxConfig();
+        $fxSig = 'fx-';
+
+        if ($fxConfigForHash !== null && ($endpoint !== 'embed' || $fxConfigForHash->allowsInEmbeds())) {
+            $fxAuthorizedForHash = $fxConfigForHash->isAuthorized($request);
+            $activeFxForHash = $fxAuthorizedForHash
+                ? ($state->currency ?? $fxConfigForHash->getReportingCurrency() ?? 'native')
+                : '';
+            $fxSig = sprintf(
+                'fx%d:%s:%s:%d',
+                $fxAuthorizedForHash ? 1 : 0,
+                $activeFxForHash,
+                $fxConfigForHash->getRateMode()->value,
+                spl_object_id($fxConfigForHash),
+            );
+        }
+
+        $feedConfigForHash = $config->getFeedConfig();
+        $feedSig = 'fd-';
+
+        if ($feedConfigForHash !== null && $endpoint !== 'embed' && ! $isPortalEndpoint) {
+            $feedBackedForHash = $this->resolveFeedTokenManager()->resolveForConfig($feedConfigForHash)->isServerBacked();
+            $feedSig = sprintf(
+                'fd%d:%d:%d',
+                $feedBackedForHash ? 1 : 0,
+                $feedConfigForHash->isAuthorizedToCreate($request) ? 1 : 0,
+                spl_object_id($feedConfigForHash),
+            );
+        }
+
+        $portalSig = $isPortalEndpoint
+            ? 'pt1'
+            : ($config->allowsPartnerPortal() ? 'pt0' : 'pt-');
+
+        $spreadsheetSig = sprintf(
+            'sp%d%d%d%d%d%d:%d:%d',
+            $config->allowsRangeSelection() ? 1 : 0,
+            $config->allowsFillHandle() ? 1 : 0,
+            $config->allowsMultiCellPaste() ? 1 : 0,
+            $config->allowsFindAndReplace() ? 1 : 0,
+            $config->allowsFindReplaceEdit() ? 1 : 0,
+            $config->allowsBatchCellEditing() ? 1 : 0,
+            $config->getMaxChangesPerBatch(),
+            $config->isBatchCellEditingTransactional() ? 1 : 0,
+        );
+
+        $hygieneConfigForHash = $table->dataHygiene();
+        $dupConfigForHash = $table->duplicateDetection();
+        $hygieneSig = 'hy-';
+
+        if (($hygieneConfigForHash !== null || $dupConfigForHash !== null) && $endpoint !== 'embed' && ! $isPortalEndpoint) {
+            $hyViewIssues = $hygieneConfigForHash !== null && PolicyResolver::authorizeHygiene($table, $config, $request, 'issues');
+            $hyViewDup = $dupConfigForHash !== null && PolicyResolver::authorizeHygiene($table, $config, $request, 'duplicates');
+            $hyScanScope = ($hyViewIssues && $hyViewDup) ? 'all' : ($hyViewIssues ? 'issues' : 'duplicates');
+            $hyCanScan = ($hyViewIssues || $hyViewDup) && PolicyResolver::authorizeHygieneScan($table, $config, $request, $hyScanScope);
+            $hyCanDismiss = $hyViewDup && PolicyResolver::authorizeDuplicateDismiss($table, $config, $request);
+            $hygieneSig = sprintf(
+                'hy%d%d%d%d:%d:%d:%d',
+                $hyViewIssues ? 1 : 0,
+                $hyViewDup ? 1 : 0,
+                $hyCanScan ? 1 : 0,
+                $hyCanDismiss ? 1 : 0,
+                $hygieneConfigForHash?->showsRowBadges() ? 1 : 0,
+                $hygieneConfigForHash !== null ? spl_object_id($hygieneConfigForHash) : 0,
+                $dupConfigForHash !== null ? spl_object_id($dupConfigForHash) : 0,
+            );
+        }
+
         $cacheKey = implode("\0", [
             spl_object_id($this),
             spl_object_id($table),
@@ -389,6 +502,8 @@ final class TablePayloadSerializer
             $state->mode,
             (string) ($state->tab ?? ''),
             (string) ($state->groupBy ?? ''),
+            implode(',', $state->groupByLevels()),
+            (string) $config->getMaxGroupLevels(),
             $state->timezone,
             app()->getLocale(),
             $colSig,
@@ -406,6 +521,11 @@ final class TablePayloadSerializer
                 ? ($config->getPeriodComparisonConfig()->isAuthorized($request) ? 'pc1' : 'pc0')
                 : 'pc-',
             $importProfileSig,
+            $fxSig,
+            $feedSig,
+            $portalSig,
+            $spreadsheetSig,
+            $hygieneSig,
         ]);
 
         $bucket = self::$schemaCache[$request] ?? [];
@@ -470,12 +590,13 @@ final class TablePayloadSerializer
         }
 
         $treeView = null;
+        $pivotView = null;
 
         foreach ($builder->viewModes() as $viewMode) {
             if ($viewMode instanceof TreeGridView && $viewMode->isAuthorized($request)) {
                 $treeView = $viewMode;
-
-                break;
+            } elseif ($viewMode instanceof PivotView && $viewMode->isAuthorized($request)) {
+                $pivotView = $viewMode;
             }
         }
 
@@ -545,6 +666,14 @@ final class TablePayloadSerializer
         $allowComparisonInEmbeds = $comparisonConfig !== null
             && $comparisonConfig->allowsInEmbeds()
             && $comparisonConfig->isAuthorized($request);
+        $fxConfig = $config->getFxConfig();
+        $allowFxInEmbeds = $fxConfig !== null
+            && $fxConfig->allowsInEmbeds()
+            && $fxConfig->isAuthorized($request);
+        $allowPivotInEmbeds = $pivotView !== null
+            && $pivotView->allowsInEmbeds()
+            && $pivotView->isAuthorized($request);
+        $embedVisibleFilterKeys = [];
 
         if (is_array($payload['schema'] ?? null)) {
             $schema = $payload['schema'];
@@ -708,6 +837,26 @@ final class TablePayloadSerializer
                 $schema['filters'] = $cleanedFilters;
             }
 
+            if (is_array($schema['filters'] ?? null)) {
+                foreach ($schema['filters'] as $filterSchema) {
+                    if (is_array($filterSchema) && is_string($filterSchema['key'] ?? null) && $filterSchema['key'] !== '') {
+                        $embedVisibleFilterKeys[$filterSchema['key']] = true;
+                    }
+                }
+            }
+
+            if (! $allowFxInEmbeds) {
+                $schema['fx'] = null;
+            }
+
+            if (is_array($schema['filter_presets'] ?? null)) {
+                $schema['filter_presets'] = array_values(array_filter(
+                    $schema['filter_presets'],
+                    static fn (mixed $preset): bool => is_array($preset)
+                        && ! in_array((string) ($preset['key'] ?? ''), ['_hygiene_issues', '_hygiene_duplicates'], true),
+                ));
+            }
+
             if ($sensitiveChartKeys !== [] && array_key_exists('charts_enabled', $schema)) {
                 $hasNonSensitiveChart = false;
 
@@ -768,43 +917,64 @@ final class TablePayloadSerializer
             $schema['ai'] = null;
             $schema['change_history'] = null;
             $schema['frozen_snapshots'] = null;
+            $schema['feeds'] = null;
+            unset($schema['partner_portal'], $schema['batch_editing'], $schema['hygiene']);
 
             if (is_array($schema['row_component'] ?? null)) {
                 $schema['row_component']['interactions'] = [];
             }
 
             if (is_array($schema['view_modes'] ?? null)) {
-                foreach ($schema['view_modes'] as &$mode) {
-                    if (! is_array($mode) || ! is_array($mode['props'] ?? null)) {
+                $cleanedModes = [];
+
+                foreach ($schema['view_modes'] as $mode) {
+                    if (! is_array($mode)) {
                         continue;
                     }
 
                     $modeKey = $mode['key'] ?? null;
 
-                    if (array_key_exists('can_move', $mode['props']) || $modeKey === 'kanban') {
-                        $mode['props']['can_move'] = false;
+                    if ($modeKey === 'pivot') {
+                        if (! $allowPivotInEmbeds) {
+                            continue;
+                        }
+
+                        $mode['props'] = $pivotView->schemaProps($request, $table, $config, 'embed', $builder);
                     }
 
-                    if (array_key_exists('can_reschedule', $mode['props']) || $modeKey === 'calendar') {
-                        $mode['props']['can_reschedule'] = false;
-                    }
+                    if (is_array($mode['props'] ?? null)) {
+                        if (array_key_exists('can_move', $mode['props']) || $modeKey === 'kanban') {
+                            $mode['props']['can_move'] = false;
+                        }
 
-                    if (array_key_exists('can_reparent', $mode['props']) || $modeKey === 'tree') {
-                        $mode['props']['can_reparent'] = false;
+                        if (array_key_exists('can_reschedule', $mode['props']) || $modeKey === 'calendar') {
+                            $mode['props']['can_reschedule'] = false;
+                        }
 
-                        if ($treeView instanceof TreeGridView && is_array($mode['props']['rollups'] ?? null)) {
-                            $authorizedTreeRollups = $treeView->resolveAuthorizedRollups($builder, $request, 'embed', $config);
-                            $mode['props']['rollups'] = array_intersect_key($mode['props']['rollups'], $authorizedTreeRollups);
+                        if (array_key_exists('can_reparent', $mode['props']) || $modeKey === 'tree') {
+                            $mode['props']['can_reparent'] = false;
+
+                            if ($treeView instanceof TreeGridView && is_array($mode['props']['rollups'] ?? null)) {
+                                $authorizedTreeRollups = $treeView->resolveAuthorizedRollups($builder, $request, 'embed', $config);
+                                $mode['props']['rollups'] = array_intersect_key($mode['props']['rollups'], $authorizedTreeRollups);
+                            }
+                        }
+
+                        if ($modeKey === 'gantt') {
+                            $mode['props']['can_reschedule'] = false;
+                            $mode['props']['can_resize'] = false;
+                            $mode['props']['can_reassign'] = false;
                         }
                     }
 
-                    if ($modeKey === 'gantt') {
-                        $mode['props']['can_reschedule'] = false;
-                        $mode['props']['can_resize'] = false;
-                        $mode['props']['can_reassign'] = false;
-                    }
+                    $cleanedModes[] = $mode;
                 }
-                unset($mode);
+
+                if ($cleanedModes === []) {
+                    $cleanedModes[] = TableView::make()->default()->toSchema($request, true, $table, $config);
+                }
+
+                $schema['view_modes'] = $cleanedModes;
             }
 
             $schema['selection'] = [
@@ -842,6 +1012,18 @@ final class TablePayloadSerializer
                     'shareable_snapshots' => false,
                     'frozen_snapshots' => false,
                     'embed_read_only' => true,
+                    'multi_level_grouping' => $config->getMaxGroupLevels() > 1 && is_array($schema['group_by_options'] ?? null) && count($schema['group_by_options']) > 1,
+                    'pivot_view' => $allowPivotInEmbeds,
+                    'fx_normalization' => $allowFxInEmbeds,
+                    'feeds' => false,
+                    'partner_portal' => false,
+                    'range_selection' => false,
+                    'fill_handle' => false,
+                    'multi_cell_paste' => false,
+                    'find_replace' => false,
+                    'find_replace_edit' => false,
+                    'data_hygiene' => false,
+                    'duplicate_detection' => false,
                     'attachments' => $embeddableAttachmentColumns !== [],
                     'attachments_upload' => false,
                     'attachments_delete' => false,
@@ -892,6 +1074,10 @@ final class TablePayloadSerializer
                 }
 
                 $schema['capabilities'] = array_merge($schema['capabilities'], $capabilityOverrides);
+            }
+
+            if (! ($schema['capabilities']['multi_level_grouping'] ?? false)) {
+                $schema['max_group_levels'] = 1;
             }
 
             unset($schema['formulas']);
@@ -982,6 +1168,20 @@ final class TablePayloadSerializer
                     }
                 }
 
+                if (! $allowFxInEmbeds && is_array($row['_cell_meta'] ?? null)) {
+                    foreach ($row['_cell_meta'] as $metaColKey => $metaEntry) {
+                        if (is_array($metaEntry)) {
+                            unset($metaEntry['fx']);
+
+                            if ($metaEntry === []) {
+                                unset($row['_cell_meta'][$metaColKey]);
+                            } else {
+                                $row['_cell_meta'][$metaColKey] = $metaEntry;
+                            }
+                        }
+                    }
+                }
+
                 if (is_array($row['_component_props']['_row'] ?? null)) {
                     unset($row['_component_props']['_row']['detail']);
 
@@ -1001,7 +1201,7 @@ final class TablePayloadSerializer
                 $row['_locked_by'] = null;
                 $row['_ref'] = null;
                 $row['_version'] = null;
-                unset($row['_comments']);
+                unset($row['_comments'], $row['_hygiene']);
 
                 if (is_array($row['_tree'] ?? null)) {
                     $row['_tree']['can_reparent'] = false;
@@ -1047,88 +1247,105 @@ final class TablePayloadSerializer
             }
         }
 
-        if (! $allowComparisonInEmbeds) {
+        if (! $allowPivotInEmbeds) {
+            unset($payload['pivot']);
+        }
+
+        if (! $allowComparisonInEmbeds || ! $allowFxInEmbeds) {
             if (is_array($payload['meta'] ?? null)) {
-                unset($payload['meta']['comparison']);
+                if (! $allowComparisonInEmbeds) {
+                    unset($payload['meta']['comparison']);
+                }
+
+                if (! $allowFxInEmbeds) {
+                    unset($payload['meta']['fx']);
+                }
             }
 
             if (is_array($payload['summaries'] ?? null)) {
-                foreach ($payload['summaries'] as &$summaryItems) {
-                    if (! is_array($summaryItems)) {
-                        continue;
-                    }
-
-                    foreach ($summaryItems as &$summaryItem) {
-                        if (is_array($summaryItem)) {
-                            unset($summaryItem['comparison']);
-                        }
-                    }
-                    unset($summaryItem);
-                }
-                unset($summaryItems);
+                $payload['summaries'] = self::stripMetaFromSummaryMap(
+                    $payload['summaries'],
+                    stripComparison: ! $allowComparisonInEmbeds,
+                    stripFx: ! $allowFxInEmbeds,
+                );
             }
 
             if (is_array($payload['groups'] ?? null)) {
-                foreach ($payload['groups'] as &$groupEntry) {
-                    if (! is_array($groupEntry)) {
-                        continue;
-                    }
-
-                    unset($groupEntry['comparison']);
-
-                    if (is_array($groupEntry['summaries'] ?? null)) {
-                        foreach ($groupEntry['summaries'] as &$gSummaryItems) {
-                            if (! is_array($gSummaryItems)) {
-                                continue;
-                            }
-
-                            foreach ($gSummaryItems as &$gSummaryItem) {
-                                if (is_array($gSummaryItem)) {
-                                    unset($gSummaryItem['comparison']);
-                                }
-                            }
-                            unset($gSummaryItem);
-                        }
-                        unset($gSummaryItems);
-                    }
-                }
-                unset($groupEntry);
+                $payload['groups'] = self::stripMetaFromGroups(
+                    $payload['groups'],
+                    stripComparison: ! $allowComparisonInEmbeds,
+                    stripFx: ! $allowFxInEmbeds,
+                );
             }
         }
 
         if ($sensitiveKeys !== [] && is_array($payload['groups'] ?? null)) {
-            foreach ($payload['groups'] as &$groupEntry) {
-                if (! is_array($groupEntry)) {
-                    continue;
-                }
-
-                foreach ($sensitiveKeys as $sKey => $_) {
-                    if (is_array($groupEntry['summaries'] ?? null)) {
-                        unset($groupEntry['summaries'][$sKey]);
-                    }
-
-                    if (is_array($groupEntry['subtotals'] ?? null)) {
-                        unset($groupEntry['subtotals'][$sKey]);
-                    }
-                }
-            }
-            unset($groupEntry);
+            $payload['groups'] = self::stripSensitiveFromGroups($payload['groups'], $sensitiveKeys);
         }
 
-        if ($sensitiveAttributes !== [] && is_array($payload['charts'] ?? null)) {
+        $hasEmbedCrossFilter = false;
+
+        if (is_array($payload['charts'] ?? null)) {
             foreach ($payload['charts'] as $chartKey => $chartData) {
                 $strKey = (string) $chartKey;
                 $meta = is_array($chartData) && is_array($chartData['meta'] ?? null) ? $chartData['meta'] : [];
                 $groupBy = is_string($meta['group_by'] ?? null) ? $meta['group_by'] : null;
                 $aggCol = is_string($meta['aggregate_column'] ?? null) ? $meta['aggregate_column'] : null;
 
-                if (isset($sensitiveChartKeys[$strKey])
+                if ($sensitiveAttributes !== [] && (
+                    isset($sensitiveChartKeys[$strKey])
                     || isset($sensitiveKeys[$strKey])
                     || TableQueryEngine::matchesSensitiveTarget($groupBy, $sensitiveAttributes)
-                    || TableQueryEngine::matchesSensitiveTarget($aggCol, $sensitiveAttributes)) {
+                    || TableQueryEngine::matchesSensitiveTarget($aggCol, $sensitiveAttributes)
+                )) {
                     unset($payload['charts'][$chartKey]);
+
+                    continue;
                 }
+
+                if (! is_array($chartData)) {
+                    continue;
+                }
+
+                if (! $allowFxInEmbeds && is_array($chartData['meta'] ?? null)) {
+                    unset($chartData['meta']['fx_normalized']);
+                }
+
+                $crossFilterValid = false;
+
+                if (is_array($chartData['meta']['cross_filter'] ?? null)) {
+                    $cfKey = (string) ($chartData['meta']['cross_filter']['filter_key'] ?? '');
+
+                    if ($cfKey !== '' && isset($embedVisibleFilterKeys[$cfKey])) {
+                        $crossFilterValid = true;
+                        $hasEmbedCrossFilter = true;
+                    } else {
+                        unset($chartData['meta']['cross_filter']);
+                        $chartData = self::stripChartPointFilterValues($chartData);
+                    }
+                }
+
+                if (! $crossFilterValid) {
+                    $chartData = self::stripChartPointFilterValues($chartData);
+                }
+
+                if (is_array($chartData['meta']['series_cross_filter'] ?? null)) {
+                    $scfKey = (string) ($chartData['meta']['series_cross_filter']['filter_key'] ?? '');
+
+                    if ($scfKey !== '' && isset($embedVisibleFilterKeys[$scfKey])) {
+                        $hasEmbedCrossFilter = true;
+                    } else {
+                        unset($chartData['meta']['series_cross_filter']);
+                    }
+                }
+
+                $payload['charts'][$chartKey] = $chartData;
             }
+        }
+
+        if (is_array($payload['schema'] ?? null) && is_array($payload['schema']['capabilities'] ?? null)) {
+            $payload['schema']['capabilities']['chart_cross_filter'] = $hasEmbedCrossFilter;
+            $payload['schema_hash'] = hash('sha256', json_encode($payload['schema'], JSON_THROW_ON_ERROR));
         }
 
         if (is_array($payload['dynamic'] ?? null)) {
@@ -1136,7 +1353,7 @@ final class TablePayloadSerializer
             $payload['dynamic']['client_storage_scope'] = null;
             $payload['dynamic']['deep_link'] = null;
             $payload['dynamic']['tab_counts'] = $payload['dynamic']['tab_counts'] ?? [];
-            unset($payload['dynamic']['saved_views'], $payload['dynamic']['export_quota']);
+            unset($payload['dynamic']['saved_views'], $payload['dynamic']['export_quota'], $payload['dynamic']['hygiene']);
 
             if (is_array($payload['dynamic']['prefill'] ?? null)) {
                 $rowsPrefilled = ($payload['dynamic']['prefill']['rows_prefilled'] ?? false) === true;
@@ -1246,9 +1463,1027 @@ final class TablePayloadSerializer
             'row_history_snapshot' => null,
             'row_history_revert' => null,
             'frozen_snapshots' => null,
+            'feeds' => null,
+            'portals' => null,
+            'portal_logout' => null,
+            'hygiene' => null,
+            'hygiene_scan' => null,
+            'hygiene_duplicate_dismiss' => null,
         ];
 
         return $payload;
+    }
+
+    /**
+     * Strictly capability-allowlist a payload for an isolated partner portal session.
+     *
+     * Separate from stripPayloadForEmbed(); never weakens public read-only embed stripping.
+     *
+     * @param  array<string, mixed>  $payload
+     * @param  array<string, string|null>  $portalEndpoints
+     * @return array<string, mixed>
+     */
+    public static function stripPayloadForPartnerPortal(
+        array $payload,
+        PartnerPortalGrantRecord $grant,
+        PartnerPortalConfig $portalConfig,
+        Request $request,
+        array $portalEndpoints,
+        ?TableBuilder $builder = null,
+    ): array {
+        $allowedColumns = array_values(array_intersect(
+            $grant->allowedColumns,
+            $portalConfig->getAllowedColumns(),
+        ));
+        $allowedColumnSet = array_fill_keys($allowedColumns, true);
+
+        $allowedEditableColumns = array_values(array_intersect(
+            $grant->allowedEditableColumns,
+            $portalConfig->getAllowedEditableColumns(),
+            $allowedColumns,
+        ));
+        $allowedEditableSet = array_fill_keys($allowedEditableColumns, true);
+
+        $allowedActions = array_values(array_intersect(
+            $grant->allowedActions,
+            $portalConfig->getAllowedActions(),
+        ));
+        $allowedActionSet = array_fill_keys($allowedActions, true);
+
+        $allowBulkActions = $portalConfig->allowsBulkActions() && $allowedActions !== [];
+        $allowAttView = $grant->allowAttachmentsView && $portalConfig->allowsAttachmentsView();
+        $allowAttUpload = $grant->allowAttachmentsUpload && $portalConfig->allowsAttachmentsUpload();
+        $allowAttDelete = $grant->allowAttachmentsDelete && $portalConfig->allowsAttachmentsDelete();
+        $allowAttAny = $allowAttView || $allowAttUpload || $allowAttDelete;
+
+        $allowCommentsView = $grant->allowCommentsView && $portalConfig->allowsCommentsView();
+        $allowCommentsCreate = $grant->allowCommentsCreate && $portalConfig->allowsCommentsCreate();
+        $allowCommentsAny = $allowCommentsView || $allowCommentsCreate;
+
+        $allowedExportFormats = ($grant->allowExports && $portalConfig->allowsExports())
+            ? array_values(array_intersect(
+                array_map('strtolower', $grant->allowedExportFormats),
+                array_map('strtolower', $portalConfig->getAllowedExportFormats()),
+            ))
+            : [];
+        $allowExports = $allowedExportFormats !== [];
+
+        $sensitiveKeys = [];
+        $sensitiveAttributes = [];
+        $scopeTargets = [];
+        $filtersByKey = [];
+        $groupsByKey = [];
+        $tabsByKey = [];
+        $blockedActionKeys = [];
+
+        foreach ($portalConfig->getScopeColumns() as $scopeKey => $scopeCol) {
+            $scopeTargets[$scopeKey] = true;
+            $scopeTargets[$scopeCol] = true;
+        }
+
+        if ($builder === null && $grant->tableClass !== '' && class_exists($grant->tableClass) && is_subclass_of($grant->tableClass, AbstractTable::class)) {
+            /** @var AbstractTable<mixed> $tableInstance */
+            $tableInstance = Container::getInstance()->make($grant->tableClass);
+            $tableInstance = $tableInstance->withContext(TableContext::fromRequest($request));
+            $tableConfig = $tableInstance->resolveConfig();
+            $builder = TableBuilder::resolve($tableInstance, $tableConfig, $request);
+        }
+
+        if ($builder !== null) {
+            $targets = self::resolvePortalSensitiveTargets($builder);
+            $sensitiveKeys = $targets['keys'];
+            $sensitiveAttributes = $targets['attributes'];
+
+            foreach ($builder->filters() as $filterObj) {
+                $filtersByKey[$filterObj->getKey()] = $filterObj;
+            }
+
+            foreach ($builder->groupByOptions() as $groupObj) {
+                if ($groupObj instanceof RowGroup) {
+                    $groupsByKey[$groupObj->getKey()] = $groupObj;
+                }
+            }
+
+            foreach ($builder->tabs() as $tabObj) {
+                $tabsByKey[$tabObj->getKey()] = $tabObj;
+            }
+
+            $blockedActionKeys = self::resolvePortalBlockedActionKeys($builder, $allowBulkActions);
+        }
+
+        if (is_array($payload['schema']['columns'] ?? null)) {
+            foreach ($payload['schema']['columns'] as $colEntry) {
+                if (! is_array($colEntry)) {
+                    continue;
+                }
+
+                $colKey = (string) ($colEntry['key'] ?? '');
+
+                if ($colKey !== '' && (
+                    ($colEntry['sensitive'] ?? false) === true
+                    || ($colEntry['component']['name'] ?? null) === 'tabula:masked-text'
+                )) {
+                    $sensitiveKeys[$colKey] = true;
+                    $sensitiveAttributes[$colKey] = true;
+                }
+            }
+        }
+
+        foreach ($sensitiveKeys as $sKey => $_) {
+            unset($allowedColumnSet[$sKey], $allowedEditableSet[$sKey]);
+        }
+
+        foreach ($blockedActionKeys as $blockedKey => $_) {
+            unset($allowedActionSet[$blockedKey]);
+        }
+
+        $portalAttBase = is_string($portalEndpoints['attachments'] ?? null) && $portalEndpoints['attachments'] !== ''
+            ? (strstr($portalEndpoints['attachments'], '/{', true) ?: $portalEndpoints['attachments'])
+            : null;
+
+        $hasAllowedRowActions = false;
+        $hasAllowedBulkActions = false;
+
+        if (is_array($payload['schema'] ?? null)) {
+            $schema = $payload['schema'];
+
+            if (is_array($schema['columns'] ?? null)) {
+                $cleanedColumns = [];
+
+                foreach ($schema['columns'] as $colSchema) {
+                    if (! is_array($colSchema)) {
+                        continue;
+                    }
+
+                    $colKey = (string) ($colSchema['key'] ?? '');
+
+                    if ($colKey === '' || ! isset($allowedColumnSet[$colKey]) || isset($sensitiveKeys[$colKey])) {
+                        continue;
+                    }
+
+                    if (($colSchema['component']['name'] ?? null) === 'tabula:masked-text') {
+                        continue;
+                    }
+
+                    unset($colSchema['comparison']);
+
+                    if (is_array($colSchema['component']['props'] ?? null)) {
+                        unset($colSchema['component']['props']['break_glass']);
+
+                        if (($colSchema['component']['name'] ?? null) === 'tabula:attachment') {
+                            $colSchema['component']['props']['allow_upload'] = $allowAttUpload && (bool) ($colSchema['component']['props']['allow_upload'] ?? false);
+                            $colSchema['component']['props']['allow_delete'] = $allowAttDelete && (bool) ($colSchema['component']['props']['allow_delete'] ?? false);
+                            $colSchema['component']['props']['allow_download'] = $allowAttView && (bool) ($colSchema['component']['props']['allow_download'] ?? false);
+                            $colSchema['component']['props']['show_thumbnails'] = $allowAttView && (bool) ($colSchema['component']['props']['show_thumbnails'] ?? false);
+                        }
+                    }
+
+                    if (! isset($allowedEditableSet[$colKey])) {
+                        if (is_array($colSchema['component'] ?? null)) {
+                            $colSchema['component']['interactions'] = [];
+                        }
+                    } elseif (is_array($colSchema['component']['interactions'] ?? null)) {
+                        $colSchema['component']['interactions'] = array_values(array_filter(
+                            $colSchema['component']['interactions'],
+                            static function (mixed $interaction): bool {
+                                $name = is_array($interaction) ? (string) ($interaction['name'] ?? '') : (is_string($interaction) ? $interaction : '');
+
+                                return $name !== '' && $name !== 'reveal' && $name !== 'break_glass_reveal';
+                            },
+                        ));
+                    }
+
+                    $cleanedColumns[] = $colSchema;
+                }
+
+                $schema['columns'] = $cleanedColumns;
+            }
+
+            if (is_array($schema['column_groups'] ?? null)) {
+                $cleanedGroups = [];
+
+                foreach ($schema['column_groups'] as $group) {
+                    if (! is_array($group)) {
+                        continue;
+                    }
+
+                    $groupCols = array_values(array_filter(
+                        (array) ($group['columns'] ?? []),
+                        static fn (mixed $k): bool => isset($allowedColumnSet[(string) $k]),
+                    ));
+
+                    if ($groupCols !== []) {
+                        $group['columns'] = $groupCols;
+                        $cleanedGroups[] = $group;
+                    }
+                }
+
+                $schema['column_groups'] = $cleanedGroups;
+            }
+
+            if (is_array($schema['column_sets'] ?? null)) {
+                $cleanedSets = [];
+
+                foreach ($schema['column_sets'] as $set) {
+                    if (! is_array($set)) {
+                        continue;
+                    }
+
+                    $setCols = array_values(array_filter(
+                        (array) ($set['columns'] ?? []),
+                        static fn (mixed $k): bool => isset($allowedColumnSet[(string) $k]),
+                    ));
+
+                    if ($setCols !== []) {
+                        $set['columns'] = $setCols;
+                        $cleanedSets[] = $set;
+                    }
+                }
+
+                $schema['column_sets'] = $cleanedSets;
+            }
+
+            if (is_array($schema['group_by_options'] ?? null)) {
+                $schema['group_by_options'] = array_values(array_filter(
+                    $schema['group_by_options'],
+                    static function (mixed $opt) use ($groupsByKey, $allowedColumnSet, $sensitiveAttributes): bool {
+                        if (! is_array($opt)) {
+                            return false;
+                        }
+
+                        $optKey = (string) ($opt['key'] ?? '');
+                        $groupObj = $groupsByKey[$optKey] ?? null;
+
+                        if ($groupObj !== null) {
+                            $col = $groupObj->getColumn();
+
+                            return isset($allowedColumnSet[$col])
+                                && ! TableQueryEngine::matchesSensitiveTarget($optKey, $sensitiveAttributes)
+                                && ! TableQueryEngine::matchesSensitiveTarget($col, $sensitiveAttributes)
+                                && ! TableQueryEngine::matchesSensitiveTarget($groupObj->getJsonPath(), $sensitiveAttributes);
+                        }
+
+                        return $optKey !== ''
+                            && isset($allowedColumnSet[$optKey])
+                            && ! TableQueryEngine::matchesSensitiveTarget($optKey, $sensitiveAttributes);
+                    },
+                ));
+            }
+
+            if (is_array($schema['filters'] ?? null)) {
+                $cleanedFilters = [];
+
+                foreach ($schema['filters'] as $filterSchema) {
+                    if (! is_array($filterSchema)) {
+                        continue;
+                    }
+
+                    $fKey = (string) ($filterSchema['key'] ?? '');
+                    $filterObj = $filtersByKey[$fKey] ?? null;
+
+                    if ($filterObj instanceof CommentsFilter && ! $allowCommentsAny) {
+                        continue;
+                    }
+
+                    if ($filterObj instanceof QueryBuilderFilter) {
+                        $safeFields = [];
+
+                        foreach ($filterObj->getFields() as $field) {
+                            $fieldCol = $field->getColumn() ?? $field->getKey();
+
+                            if (isset($scopeTargets[$field->getKey()]) || isset($scopeTargets[$fieldCol])) {
+                                continue;
+                            }
+
+                            if (! isset($allowedColumnSet[$field->getKey()]) && ! isset($allowedColumnSet[$fieldCol])) {
+                                continue;
+                            }
+
+                            if (TableQueryEngine::matchesSensitiveTarget($field->getKey(), $sensitiveAttributes)
+                                || TableQueryEngine::matchesSensitiveTarget($field->getColumn(), $sensitiveAttributes)
+                                || TableQueryEngine::matchesSensitiveTarget($field->getJsonPath(), $sensitiveAttributes)) {
+                                continue;
+                            }
+
+                            $safeFields[$field->getKey()] = true;
+                        }
+
+                        if (is_array($filterSchema['meta']['fields'] ?? null)) {
+                            $filterSchema['meta']['fields'] = array_values(array_filter(
+                                $filterSchema['meta']['fields'],
+                                static fn (mixed $f): bool => is_array($f) && isset($safeFields[(string) ($f['key'] ?? '')]),
+                            ));
+                        }
+
+                        if (! is_array($filterSchema['meta']['fields'] ?? null) || $filterSchema['meta']['fields'] === []) {
+                            continue;
+                        }
+
+                        $cleanedFilters[] = $filterSchema;
+
+                        continue;
+                    }
+
+                    if (isset($scopeTargets[$fKey]) || TableQueryEngine::matchesSensitiveTarget($fKey, $sensitiveAttributes)) {
+                        continue;
+                    }
+
+                    if ($filterObj !== null) {
+                        $fCol = $filterObj->getColumn();
+
+                        if (($fCol !== null && isset($scopeTargets[$fCol]))
+                            || TableQueryEngine::matchesSensitiveTarget($fCol, $sensitiveAttributes)
+                            || TableQueryEngine::matchesSensitiveTarget($filterObj->getJsonPath(), $sensitiveAttributes)) {
+                            continue;
+                        }
+
+                        if (! isset($allowedColumnSet[$fKey]) && ($fCol === null || ! isset($allowedColumnSet[$fCol]))) {
+                            continue;
+                        }
+                    } elseif (! isset($allowedColumnSet[$fKey])) {
+                        continue;
+                    }
+
+                    $cleanedFilters[] = $filterSchema;
+                }
+
+                $schema['filters'] = $cleanedFilters;
+            }
+
+            if (is_array($schema['tabs'] ?? null)) {
+                $schema['tabs'] = array_values(array_filter(
+                    $schema['tabs'],
+                    static function (mixed $tabSchema) use ($tabsByKey, $scopeTargets, $allowedColumnSet, $sensitiveAttributes): bool {
+                        if (! is_array($tabSchema)) {
+                            return false;
+                        }
+
+                        $tabKey = (string) ($tabSchema['key'] ?? '');
+                        $tabObj = $tabsByKey[$tabKey] ?? null;
+
+                        if ($tabObj !== null) {
+                            $matchCol = $tabObj->getMatchColumn();
+
+                            if ($matchCol !== null) {
+                                return ! isset($scopeTargets[$matchCol])
+                                    && isset($allowedColumnSet[$matchCol])
+                                    && ! TableQueryEngine::matchesSensitiveTarget($matchCol, $sensitiveAttributes);
+                            }
+
+                            return false;
+                        }
+
+                        return false;
+                    },
+                ));
+            }
+
+            if (is_array($schema['filter_presets'] ?? null)) {
+                $schema['filter_presets'] = [];
+            }
+
+            $schema['row_actions'] = self::filterPortalActionsSchema(
+                is_array($schema['row_actions'] ?? null) ? $schema['row_actions'] : [],
+                $allowedActionSet,
+            );
+            $hasAllowedRowActions = $schema['row_actions'] !== [];
+
+            if (! $hasAllowedRowActions) {
+                $schema['row_actions_menu'] = [
+                    'enabled' => false,
+                    'label' => null,
+                    'trigger_style' => 'ellipsis',
+                ];
+            }
+
+            $schema['bulk_actions'] = $allowBulkActions
+                ? self::filterPortalActionsSchema(
+                    is_array($schema['bulk_actions'] ?? null) ? $schema['bulk_actions'] : [],
+                    $allowedActionSet,
+                )
+                : [];
+            $hasAllowedBulkActions = $schema['bulk_actions'] !== [];
+
+            $schema['header_actions'] = self::filterPortalActionsSchema(
+                is_array($schema['header_actions'] ?? null) ? $schema['header_actions'] : [],
+                $allowedActionSet,
+            );
+
+            $schema['selection'] = [
+                'enabled' => $hasAllowedBulkActions,
+                'select_all_matching' => false,
+                'pin_selected_rows' => false,
+                'summaries' => [],
+                'match_columns' => [],
+                'match_reason' => null,
+            ];
+
+            if ($allowExports && is_array($schema['exports'] ?? null)) {
+                $exportSchema = $schema['exports'];
+                $exportFormats = [];
+
+                if (is_array($exportSchema['formats'] ?? null)) {
+                    foreach ($exportSchema['formats'] as $entry) {
+                        $fmt = is_array($entry)
+                            ? strtolower((string) ($entry['key'] ?? $entry['value'] ?? ''))
+                            : strtolower((string) $entry);
+
+                        if ($fmt === '' || ! in_array($fmt, $allowedExportFormats, true)) {
+                            continue;
+                        }
+
+                        $exportFormats[] = is_array($entry) && isset($entry['key'], $entry['label'])
+                            ? ['key' => $fmt, 'label' => (string) $entry['label']]
+                            : ExportConfig::make()->formats([$fmt])->toFormatsSchema()[0];
+                    }
+                } else {
+                    $exportFormats = ExportConfig::make()->formats($allowedExportFormats)->toFormatsSchema();
+                }
+
+                if ($exportFormats === []) {
+                    $schema['exports'] = null;
+                    $allowExports = false;
+                } else {
+                    $exportSchema['formats'] = $exportFormats;
+                    $exportSchema['allow_column_selection'] = false;
+                    $exportSchema['allow_scope_selection'] = false;
+                    unset(
+                        $exportSchema['governance'],
+                        $exportSchema['schedules'],
+                        $exportSchema['default_format'],
+                        $exportSchema['allow_async'],
+                        $exportSchema['allow_scheduled'],
+                    );
+
+                    if (! in_array('pdf', $allowedExportFormats, true)) {
+                        unset($exportSchema['pdf']);
+                    } elseif (! isset($exportSchema['pdf'])) {
+                        $pdfFallback = ExportConfig::make()->formats(['pdf'])->toSchema($request);
+                        if (isset($pdfFallback['pdf'])) {
+                            $exportSchema['pdf'] = $pdfFallback['pdf'];
+                        }
+                    }
+
+                    $schema['exports'] = $exportSchema;
+                }
+            } elseif ($allowExports) {
+                $schema['exports'] = ExportConfig::make()
+                    ->formats($allowedExportFormats)
+                    ->allowColumnSelection(false)
+                    ->allowScopeSelection(false)
+                    ->toSchema($request);
+            } else {
+                $schema['exports'] = null;
+            }
+
+            if ($allowCommentsAny && is_array($schema['comments'] ?? null)) {
+                $commentsSchema = $schema['comments'];
+                $commentsSchema['mentions_enabled'] = false;
+                $commentsSchema['can_create'] = $allowCommentsCreate;
+                $commentsSchema['can_resolve'] = false;
+                $commentsSchema['can_moderate'] = false;
+                $commentsSchema['commentable_columns'] = array_values(array_filter(
+                    is_array($commentsSchema['commentable_columns'] ?? null) ? $commentsSchema['commentable_columns'] : [],
+                    static fn (mixed $col): bool => isset($allowedColumnSet[(string) $col]),
+                ));
+                $schema['comments'] = $commentsSchema;
+            } else {
+                $schema['comments'] = null;
+            }
+
+            if (is_array($schema['row_component'] ?? null)) {
+                $schema['row_component']['interactions'] = [];
+            }
+
+            if (is_array($schema['view_modes'] ?? null)) {
+                $tableModes = array_values(array_filter(
+                    $schema['view_modes'],
+                    static fn (mixed $mode): bool => is_array($mode) && ($mode['key'] ?? null) === 'table',
+                ));
+                $schema['view_modes'] = $tableModes !== []
+                    ? [$tableModes[0]]
+                    : [[
+                        'key' => 'table',
+                        'label' => 'Table',
+                        'component' => 'tabula:view-table',
+                        'icon' => null,
+                        'default' => true,
+                        'props' => [],
+                    ]];
+            }
+
+            $schema['charts_enabled'] = false;
+            $schema['quick_create'] = null;
+            $schema['imports'] = null;
+            $schema['scheduled_reports'] = null;
+            $schema['alerts'] = null;
+            $schema['locking'] = null;
+            $schema['broadcast'] = null;
+            $schema['command_palette'] = false;
+            $schema['conditional_formatting'] = null;
+            $schema['ai'] = null;
+            $schema['change_history'] = null;
+            $schema['frozen_snapshots'] = null;
+            $schema['period_comparison'] = null;
+            $schema['fx'] = null;
+            $schema['feeds'] = null;
+            $schema['partner_portal'] = $portalConfig->toSchema($grant);
+            unset($schema['formulas'], $schema['hygiene']);
+
+            if ($allowedEditableSet === []) {
+                unset($schema['batch_editing']);
+            }
+
+            if (is_array($schema['capabilities'] ?? null)) {
+                $origCaps = $schema['capabilities'];
+
+                foreach (array_keys($origCaps) as $capKey) {
+                    if (is_string($capKey) && str_starts_with($capKey, 'ai_')) {
+                        $origCaps[$capKey] = false;
+                    }
+                }
+
+                $batchEditingAllowed = $allowedEditableSet !== [] && (bool) ($origCaps['batch_cell_editing'] ?? false);
+
+                if (! $batchEditingAllowed) {
+                    unset($schema['batch_editing']);
+                }
+
+                $portalCaps = [
+                    'row_expanding' => false,
+                    'row_selection' => $hasAllowedBulkActions,
+                    'select_all_matching' => false,
+                    'selection_summaries' => false,
+                    'saved_views' => false,
+                    'shared_views' => false,
+                    'component_interactions' => $allowedEditableSet !== [],
+                    'break_glass_reveal' => false,
+                    'precognition' => false,
+                    'batch_cell_editing' => $batchEditingAllowed,
+                    'row_pinning' => false,
+                    'context_menu' => false,
+                    'command_palette' => false,
+                    'conditional_formatting' => false,
+                    'comments' => $allowCommentsAny,
+                    'exports' => $allowExports,
+                    'imports' => false,
+                    'import_mapping_profiles' => false,
+                    'scheduled_reports' => false,
+                    'table_alerts' => false,
+                    'printable' => false,
+                    'reorderable' => false,
+                    'record_merge' => false,
+                    'shareable_snapshots' => false,
+                    'frozen_snapshots' => false,
+                    'public_embed' => false,
+                    'embed_read_only' => false,
+                    'feeds' => false,
+                    'partner_portal' => true,
+                    'attachments' => $allowAttAny,
+                    'attachments_upload' => $allowAttUpload,
+                    'attachments_delete' => $allowAttDelete,
+                    'period_comparison' => false,
+                    'multi_level_grouping' => false,
+                    'pivot_view' => false,
+                    'chart_cross_filter' => false,
+                    'fx_normalization' => false,
+                    'range_selection' => false,
+                    'fill_handle' => false,
+                    'multi_cell_paste' => false,
+                    'find_replace' => false,
+                    'find_replace_edit' => false,
+                    'data_hygiene' => false,
+                    'duplicate_detection' => false,
+                    'change_history' => false,
+                ];
+
+                if (array_key_exists('formula_columns_manage', $origCaps)) {
+                    $portalCaps['formula_columns_manage'] = false;
+                }
+
+                $schema['capabilities'] = array_merge($origCaps, $portalCaps);
+            }
+
+            $schema['max_group_levels'] = 1;
+            $payload['schema'] = $schema;
+            $payload['schema_hash'] = hash('sha256', json_encode($schema, JSON_THROW_ON_ERROR));
+        }
+
+        if (is_array($payload['data'] ?? null)) {
+            $portalContext = new PartnerPortalContext(grant: $grant, config: $portalConfig);
+            $cleanedRows = [];
+
+            foreach ($payload['data'] as $row) {
+                if (! is_array($row)) {
+                    continue;
+                }
+
+                $cleanedRows[] = self::sanitizeRowForPartnerPortal(
+                    row: $row,
+                    portal: $portalContext,
+                    allowedColumnSet: $allowedColumnSet,
+                    allowedEditableSet: $allowedEditableSet,
+                    allowedActionSet: $allowedActionSet,
+                    sensitiveKeys: $sensitiveKeys,
+                    portalAttBase: $portalAttBase,
+                    blockedActionKeys: $blockedActionKeys,
+                );
+            }
+
+            $payload['data'] = $cleanedRows;
+        }
+
+        if (is_array($payload['summaries'] ?? null)) {
+            $filteredSummaries = array_intersect_key($payload['summaries'], $allowedColumnSet);
+            $payload['summaries'] = self::stripMetaFromSummaryMap($filteredSummaries, stripComparison: true, stripFx: true);
+        }
+
+        if (is_array($payload['groups'] ?? null)) {
+            $payload['groups'] = self::filterPortalGroups($payload['groups'], $allowedColumnSet);
+        }
+
+        $payload['charts'] = [];
+        unset($payload['pivot']);
+        $payload['debug'] = null;
+
+        if (is_array($payload['meta'] ?? null)) {
+            unset($payload['meta']['comparison'], $payload['meta']['fx']);
+        }
+
+        if (is_array($payload['dynamic'] ?? null)) {
+            $payload['dynamic']['tab_counts'] = [];
+            $payload['dynamic']['views'] = [];
+            $payload['dynamic']['client_storage_scope'] = null;
+            $payload['dynamic']['deep_link'] = null;
+            $payload['dynamic']['prefill'] = null;
+            unset(
+                $payload['dynamic']['saved_views'],
+                $payload['dynamic']['export_quota'],
+                $payload['dynamic']['hygiene'],
+            );
+
+            if (is_array($payload['dynamic']['preferences']['columns'] ?? null)) {
+                $cols = $payload['dynamic']['preferences']['columns'];
+
+                if (is_array($cols['visible'] ?? null)) {
+                    $cols['visible'] = array_values(array_filter(
+                        $cols['visible'],
+                        static fn (mixed $k): bool => isset($allowedColumnSet[(string) $k]),
+                    ));
+                }
+
+                if (is_array($cols['order'] ?? null)) {
+                    $cols['order'] = array_values(array_filter(
+                        $cols['order'],
+                        static fn (mixed $k): bool => isset($allowedColumnSet[(string) $k]),
+                    ));
+                }
+
+                if (is_array($cols['pinned'] ?? null)) {
+                    foreach (['left', 'right'] as $side) {
+                        if (is_array($cols['pinned'][$side] ?? null)) {
+                            $cols['pinned'][$side] = array_values(array_filter(
+                                $cols['pinned'][$side],
+                                static fn (mixed $k): bool => isset($allowedColumnSet[(string) $k]),
+                            ));
+                        }
+                    }
+                }
+
+                if (is_array($cols['widths'] ?? null)) {
+                    $cols['widths'] = array_intersect_key($cols['widths'], $allowedColumnSet);
+                }
+
+                $payload['dynamic']['preferences']['columns'] = $cols;
+            }
+
+            if (is_array($payload['dynamic']['preferences'] ?? null)) {
+                unset($payload['dynamic']['preferences']['formatting_rules']);
+            }
+        }
+
+        if (is_array($payload['detail']['sections'] ?? null)) {
+            $payload['detail']['sections'] = [];
+        }
+
+        $hasSet = $allowedEditableSet !== [] || $allowCommentsAny;
+        $hasActions = $allowedActionSet !== [];
+
+        $payload['endpoints'] = [
+            'page' => null,
+            'get' => is_string($portalEndpoints['get'] ?? null) ? $portalEndpoints['get'] : '',
+            'set' => ($hasSet && is_string($portalEndpoints['set'] ?? null)) ? $portalEndpoints['set'] : null,
+            'action' => ($hasActions && is_string($portalEndpoints['action'] ?? null)) ? $portalEndpoints['action'] : null,
+            'action_preview' => null,
+            'action_modal' => ($hasActions && is_string($portalEndpoints['action_modal'] ?? null)) ? $portalEndpoints['action_modal'] : null,
+            'action_status' => null,
+            'export' => ($allowExports && is_string($portalEndpoints['export'] ?? null)) ? $portalEndpoints['export'] : null,
+            'import_template' => null,
+            'import_preview' => null,
+            'import' => null,
+            'import_profiles' => null,
+            'filter_options' => null,
+            'row_details' => null,
+            'comments' => ($allowCommentsView && is_string($portalEndpoints['comments'] ?? null)) ? $portalEndpoints['comments'] : null,
+            'comment_mentions' => null,
+            'tree_children' => null,
+            'reveal' => null,
+            'reveal_copy' => null,
+            'scoped' => null,
+            'ai_route' => null,
+            'attachments' => ($allowAttView && is_string($portalEndpoints['attachments'] ?? null)) ? $portalEndpoints['attachments'] : null,
+            'attachments_upload' => ($allowAttUpload && is_string($portalEndpoints['attachments_upload'] ?? null)) ? $portalEndpoints['attachments_upload'] : null,
+            'attachments_delete' => ($allowAttDelete && is_string($portalEndpoints['attachments_delete'] ?? null)) ? $portalEndpoints['attachments_delete'] : null,
+            'ai_query' => null,
+            'ai_compound' => null,
+            'ai_chart_resolve' => null,
+            'ai_summarize' => null,
+            'ai_import_assist' => null,
+            'ai_action_propose' => null,
+            'ai_action_items' => null,
+            'ai_batch_edits' => null,
+            'ai_conditional_formatting' => null,
+            'ai_formula' => null,
+            'ai_saved_views' => null,
+            'ai_quick_create' => null,
+            'ai_investigate' => null,
+            'ai_what_if' => null,
+            'ai_impact_preview' => null,
+            'ai_approval_triage' => null,
+            'ai_diagnose' => null,
+            'ai_prompts' => null,
+            'ai_prompt_item' => null,
+            'ai_feedback' => null,
+            'row_history' => null,
+            'row_history_snapshot' => null,
+            'row_history_revert' => null,
+            'frozen_snapshots' => null,
+            'feeds' => null,
+            'portals' => null,
+            'portal_logout' => is_string($portalEndpoints['portal_logout'] ?? null) ? $portalEndpoints['portal_logout'] : null,
+            'hygiene' => null,
+            'hygiene_scan' => null,
+            'hygiene_duplicate_dismiss' => null,
+        ];
+
+        return $payload;
+    }
+
+    /**
+     * Strictly strip a single serialized row array for an isolated partner portal response.
+     *
+     * @param  array<string, mixed>  $row
+     * @param  array<string, bool>|null  $allowedColumnSet
+     * @param  array<string, bool>|null  $allowedEditableSet
+     * @param  array<string, bool>|null  $allowedActionSet
+     * @param  array<string, true>|null  $sensitiveKeys
+     * @param  array<string, true>|null  $blockedActionKeys
+     * @return array<string, mixed>
+     */
+    public static function sanitizeRowForPartnerPortal(
+        array $row,
+        PartnerPortalContext $portal,
+        ?array $allowedColumnSet = null,
+        ?array $allowedEditableSet = null,
+        ?array $allowedActionSet = null,
+        ?array $sensitiveKeys = null,
+        ?string $portalAttBase = null,
+        ?TableBuilder $builder = null,
+        ?array $blockedActionKeys = null,
+    ): array {
+        $grant = $portal->grant;
+        $portalConfig = $portal->config;
+
+        if ($allowedColumnSet === null) {
+            $cols = $portalConfig !== null
+                ? array_values(array_intersect($grant->allowedColumns, $portalConfig->getAllowedColumns()))
+                : $grant->allowedColumns;
+            $allowedColumnSet = array_fill_keys($cols, true);
+        }
+
+        if ($sensitiveKeys === null && $builder !== null) {
+            $sensitiveKeys = self::resolvePortalSensitiveTargets($builder)['keys'];
+        }
+
+        if ($sensitiveKeys !== null && $sensitiveKeys !== []) {
+            foreach ($sensitiveKeys as $sKey => $_) {
+                unset($allowedColumnSet[$sKey]);
+            }
+        }
+
+        if ($allowedEditableSet === null) {
+            $editable = $portalConfig !== null
+                ? array_values(array_intersect($grant->allowedEditableColumns, $portalConfig->getAllowedEditableColumns(), array_keys($allowedColumnSet)))
+                : array_values(array_intersect($grant->allowedEditableColumns, array_keys($allowedColumnSet)));
+            $allowedEditableSet = array_fill_keys($editable, true);
+        } elseif ($sensitiveKeys !== null && $sensitiveKeys !== []) {
+            foreach ($sensitiveKeys as $sKey => $_) {
+                unset($allowedEditableSet[$sKey]);
+            }
+        }
+
+        $allowBulkActions = $portal->allowsBulkActions();
+
+        if ($blockedActionKeys === null && $builder !== null) {
+            $blockedActionKeys = self::resolvePortalBlockedActionKeys($builder, $allowBulkActions);
+        }
+
+        if ($allowedActionSet === null) {
+            $actions = $portalConfig !== null
+                ? array_values(array_intersect($grant->allowedActions, $portalConfig->getAllowedActions()))
+                : $grant->allowedActions;
+            $allowedActionSet = array_fill_keys($actions, true);
+        }
+
+        if ($blockedActionKeys !== null && $blockedActionKeys !== []) {
+            foreach ($blockedActionKeys as $blockedKey => $_) {
+                unset($allowedActionSet[$blockedKey]);
+            }
+        }
+
+        $allowAttView = $portal->allowsAttachmentsView();
+        $allowAttUpload = $portal->allowsAttachmentsUpload();
+        $allowAttDelete = $portal->allowsAttachmentsDelete();
+        $allowCommentsView = $portal->allowsCommentsView();
+
+        if (is_array($row['cells'] ?? null)) {
+            $row['cells'] = array_intersect_key($row['cells'], $allowedColumnSet);
+
+            foreach ($row['cells'] as $colKey => $cellVal) {
+                if (! is_array($cellVal) || ! array_key_exists('items', $cellVal)) {
+                    continue;
+                }
+
+                $cellVal['can_upload'] = $allowAttUpload && (bool) ($cellVal['can_upload'] ?? false);
+                $cellVal['can_delete'] = $allowAttDelete && (bool) ($cellVal['can_delete'] ?? false);
+
+                if (is_array($cellVal['items'])) {
+                    $items = [];
+
+                    foreach ($cellVal['items'] as $item) {
+                        if (! is_array($item)) {
+                            continue;
+                        }
+
+                        if (! $allowAttView) {
+                            $item['thumbnail_url'] = null;
+                            $item['preview_url'] = null;
+                            $item['download_url'] = null;
+                            $item['can_preview'] = false;
+                            $item['can_download'] = false;
+                            $item['can_delete'] = false;
+                        } else {
+                            foreach (['thumbnail_url', 'preview_url', 'download_url'] as $urlField) {
+                                $urlVal = $item[$urlField] ?? null;
+
+                                if (! is_string($urlVal) || $portalAttBase === null || ! str_starts_with($urlVal, $portalAttBase.'/')) {
+                                    $item[$urlField] = null;
+                                }
+                            }
+
+                            $item['can_preview'] = $item['preview_url'] !== null && (bool) ($item['can_preview'] ?? false);
+                            $item['can_download'] = $item['download_url'] !== null && (bool) ($item['can_download'] ?? false);
+                            $item['can_delete'] = $allowAttDelete && (bool) ($item['can_delete'] ?? false);
+                        }
+
+                        $items[] = $item;
+                    }
+
+                    $cellVal['items'] = $items;
+                }
+
+                $row['cells'][$colKey] = $cellVal;
+            }
+        }
+
+        if (is_array($row['_cell_meta'] ?? null)) {
+            $cleanedCellMeta = [];
+
+            foreach ($row['_cell_meta'] as $metaColKey => $metaEntry) {
+                if (! isset($allowedColumnSet[$metaColKey]) || ! is_array($metaEntry)) {
+                    continue;
+                }
+
+                unset($metaEntry['comparison'], $metaEntry['fx']);
+
+                if ($metaEntry !== []) {
+                    $cleanedCellMeta[$metaColKey] = $metaEntry;
+                }
+            }
+
+            $row['_cell_meta'] = $cleanedCellMeta;
+        }
+
+        if (is_array($row['_component_props'] ?? null)) {
+            $row['_component_props'] = array_intersect_key($row['_component_props'], $allowedColumnSet);
+        }
+
+        if (is_array($row['_interactions'] ?? null)) {
+            $cleanedInteractions = [];
+
+            foreach ($row['_interactions'] as $intColKey => $intNames) {
+                if ($intColKey === '_row' || ! isset($allowedEditableSet[$intColKey]) || ! is_array($intNames)) {
+                    continue;
+                }
+
+                $filteredNames = array_values(array_filter(
+                    $intNames,
+                    static fn (mixed $n): bool => is_string($n) && $n !== '' && $n !== 'reveal' && $n !== 'break_glass_reveal',
+                ));
+
+                if ($filteredNames !== []) {
+                    $cleanedInteractions[$intColKey] = $filteredNames;
+                }
+            }
+
+            $row['_interactions'] = $cleanedInteractions;
+        }
+
+        $filteredRowActions = array_values(array_filter(
+            is_array($row['_actions'] ?? null) ? $row['_actions'] : [],
+            static fn (mixed $key): bool => is_string($key) && isset($allowedActionSet[$key]),
+        ));
+        $row['_actions'] = $filteredRowActions;
+        $row['_action_meta'] = is_array($row['_action_meta'] ?? null)
+            ? array_intersect_key($row['_action_meta'], array_flip($filteredRowActions))
+            : [];
+
+        $filteredBulkActions = $allowBulkActions
+            ? array_values(array_filter(
+                is_array($row['_bulk_actions'] ?? null) ? $row['_bulk_actions'] : [],
+                static fn (mixed $key): bool => is_string($key) && isset($allowedActionSet[$key]),
+            ))
+            : [];
+        $row['_bulk_actions'] = $filteredBulkActions;
+
+        if ($filteredBulkActions === []) {
+            $row['_selectable'] = false;
+            $row['_unselectable_reason'] = null;
+            $row['_selection_cohort'] = [];
+        }
+
+        $row['_url'] = null;
+        $row['_expandable'] = false;
+        $row['_pinned'] = null;
+        $row['_locked_by'] = null;
+        $row['_ref'] = null;
+
+        if (! $allowCommentsView) {
+            unset($row['_comments']);
+        }
+
+        unset($row['_hygiene'], $row['_tree']);
+
+        return $row;
+    }
+
+    /**
+     * @return array{keys: array<string, true>, attributes: array<string, true>}
+     */
+    public static function resolvePortalSensitiveTargets(TableBuilder $builder): array
+    {
+        $targets = TableQueryEngine::resolveSensitiveColumnTargets($builder, true);
+
+        foreach ($builder->columns() as $col) {
+            if ($col->isSensitive() || $col->getComponent() instanceof MaskedTextCell) {
+                $targets['keys'][$col->getKey()] = true;
+                $targets['attributes'][$col->getKey()] = true;
+                $targets['attributes'][$col->getAttribute()] = true;
+
+                if ($col->getJsonPath() !== null) {
+                    $targets['attributes'][(string) $col->getJsonPath()] = true;
+                }
+            } elseif (TableQueryEngine::matchesSensitiveTarget($col->getAttribute(), $targets['attributes'])
+                || TableQueryEngine::matchesSensitiveTarget($col->getJsonPath(), $targets['attributes'])) {
+                $targets['keys'][$col->getKey()] = true;
+                $targets['attributes'][$col->getKey()] = true;
+            }
+        }
+
+        return $targets;
+    }
+
+    /**
+     * @return array<string, true>
+     */
+    private static function resolvePortalBlockedActionKeys(TableBuilder $builder, bool $allowBulkActions): array
+    {
+        $blocked = [];
+        $all = array_merge(
+            ActionGroup::flatten($builder->headerActions()),
+            ActionGroup::flatten($builder->rowActions()),
+            ActionGroup::flatten($builder->bulkActions()),
+        );
+
+        foreach ($all as $action) {
+            if ($action instanceof MergeRecordsAction
+                || $action instanceof ArtisanAction
+                || ($action instanceof BulkAction && ! $allowBulkActions)) {
+                $blocked[$action->getKey()] = true;
+            }
+        }
+
+        return $blocked;
     }
 
     /**
@@ -1283,8 +2518,10 @@ final class TablePayloadSerializer
             endpoint: 'set',
         );
 
+        $portal = PartnerPortalContext::fromRequest($request);
         $commentService = $this->resolveCommentService();
-        $commentsActive = $commentService->isActiveForTable($table, $config, $request, $queryContext->endpoint);
+        $commentsActive = ($portal === null || $portal->allowsCommentsView())
+            && $commentService->isActiveForTable($table, $config, $request, $queryContext->endpoint);
         $commentSummaries = $commentsActive
             ? $commentService->summarizeForPage($table, $config, $builder, [$row], $request, $queryContext->endpoint)
             : [];
@@ -2061,6 +3298,103 @@ final class TablePayloadSerializer
         $bulkActionsSchema = $this->serializeActionsSchema($bulkActionItems, $table, $config, $request, forBulk: true);
         $hasRecordMerge = $this->schemaHasMergeAction($bulkActionsSchema);
 
+        $groupByOptionsSchema = $this->serializeGroupByOptionsSchema($builder, $request);
+        $viewModesSchema = $this->serializeViewModesSchema($builder, $request, $table, $config, $endpoint);
+        $isPortalEndpoint = $endpoint === 'portal' || PartnerPortalContext::isPortalRequest($request);
+
+        $fxConfig = $config->getFxConfig();
+        $fxNormalizationEnabled = $fxConfig !== null
+            && ($endpoint !== 'embed' || $fxConfig->allowsInEmbeds())
+            && $fxConfig->isAuthorized($request);
+        $hasMultiLevelGrouping = $config->getMaxGroupLevels() > 1 && count($groupByOptionsSchema) > 1;
+        $hasPivotView = $this->hasAuthorizedPivotView($builder, $request, $endpoint);
+        $hasChartCrossFilter = $this->hasAuthorizedChartCrossFilter($builder, $request, $endpoint, $config, $visibleFilters);
+
+        $feedConfig = $config->getFeedConfig();
+        $feedsEnabled = $feedConfig !== null
+            && $endpoint !== 'embed'
+            && ! $isPortalEndpoint
+            && ! $isScopedSubTable
+            && $this->resolveFeedTokenManager()->resolveForConfig($feedConfig)->isServerBacked()
+            && $feedConfig->isAuthorizedToCreate($request);
+        $feedsSchema = null;
+
+        if ($feedsEnabled) {
+            $calendarView = null;
+            $ganttView = null;
+
+            foreach ($builder->viewModes() as $vm) {
+                if (! $vm->isAuthorized($request)) {
+                    continue;
+                }
+
+                if ($vm instanceof CalendarView && $calendarView === null) {
+                    $calendarView = $vm;
+                } elseif ($vm instanceof GanttView && $ganttView === null) {
+                    $ganttView = $vm;
+                }
+            }
+
+            $feedsSchema = $feedConfig->toSchema(
+                canCreate: true,
+                hasCalendarSource: $feedConfig->resolveCalendarMapping($calendarView, $ganttView) !== null,
+            );
+        }
+
+        $partnerPortalEnabled = $config->allowsPartnerPortal() && ! $isScopedSubTable && $endpoint !== 'embed';
+
+        $hygieneConfig = $table->dataHygiene();
+        $duplicateConfig = $table->duplicateDetection();
+        $hygieneAllowedForEndpoint = $endpoint !== 'embed' && ! $isPortalEndpoint;
+        $canViewHygieneIssues = $hygieneAllowedForEndpoint
+            && $hygieneConfig !== null
+            && PolicyResolver::authorizeHygiene($table, $config, $request, 'issues');
+        $canViewDuplicates = $hygieneAllowedForEndpoint
+            && $duplicateConfig !== null
+            && PolicyResolver::authorizeHygiene($table, $config, $request, 'duplicates');
+        $hygieneEnabled = $canViewHygieneIssues || $canViewDuplicates;
+        $hygieneSchema = null;
+
+        if ($hygieneEnabled) {
+            $hygieneScanScope = ($canViewHygieneIssues && $canViewDuplicates)
+                ? 'all'
+                : ($canViewHygieneIssues ? 'issues' : 'duplicates');
+            $canScanHygiene = PolicyResolver::authorizeHygieneScan($table, $config, $request, $hygieneScanScope);
+            $canDismissDuplicates = $canViewDuplicates && PolicyResolver::authorizeDuplicateDismiss($table, $config, $request);
+            $sensitiveTargetsForHygiene = $this->resolveHygieneSensitiveTargets($builder);
+
+            $safeRules = [];
+
+            if ($canViewHygieneIssues && $hygieneConfig !== null) {
+                foreach ($hygieneConfig->getRules() as $rule) {
+                    $isSensitiveRule = $this->hygieneRuleTargetsSensitive($rule, $sensitiveTargetsForHygiene);
+                    $ruleSchema = $rule->toSchema();
+
+                    if ($isSensitiveRule) {
+                        $ruleSchema['column'] = null;
+                        $ruleSchema['label'] = 'Protected field check';
+                    }
+
+                    $safeRules[] = $ruleSchema;
+                }
+            }
+
+            $hygieneSchema = [
+                'enabled' => $canViewHygieneIssues,
+                'duplicate_detection' => $canViewDuplicates,
+                'show_row_badges' => $canViewHygieneIssues && $hygieneConfig !== null && $hygieneConfig->showsRowBadges(),
+                'can_scan' => $canScanHygiene,
+                'can_dismiss_duplicates' => $canDismissDuplicates,
+                'merge_action_key' => $canViewDuplicates && $duplicateConfig !== null
+                    ? $this->resolveHygieneMergeActionKey($duplicateConfig, $builder, $table, $config, $request)
+                    : null,
+                'max_cluster_size' => $duplicateConfig !== null
+                    ? $duplicateConfig->getMaxClusterSize()
+                    : MergeRecordsAction::MAX_ALLOWED_ROWS,
+                'rules' => $safeRules,
+            ];
+        }
+
         $capabilities = [
             'search' => $searchConfig !== null,
             'multi_sort' => $config->allowsMultiSort(),
@@ -2088,6 +3422,19 @@ final class TablePayloadSerializer
             'command_palette' => $config->allowsCommandPalette(),
             'clipboard_copy' => $config->allowsClipboardCopy(),
             'public_embed' => $config->allowsPublicEmbed(),
+            'feeds' => $feedsEnabled,
+            'partner_portal' => $partnerPortalEnabled,
+            'range_selection' => $config->allowsRangeSelection(),
+            'fill_handle' => $config->allowsFillHandle(),
+            'multi_cell_paste' => $config->allowsMultiCellPaste(),
+            'find_replace' => $config->allowsFindAndReplace(),
+            'find_replace_edit' => $config->allowsFindReplaceEdit(),
+            'data_hygiene' => $canViewHygieneIssues,
+            'duplicate_detection' => $canViewDuplicates,
+            'multi_level_grouping' => $hasMultiLevelGrouping,
+            'pivot_view' => $hasPivotView,
+            'chart_cross_filter' => $hasChartCrossFilter,
+            'fx_normalization' => $fxNormalizationEnabled,
             'exports' => $exportsEnabled,
             'imports' => $importsEnabled,
             'import_mapping_profiles' => $importMappingProfilesEnabled,
@@ -2183,8 +3530,11 @@ final class TablePayloadSerializer
             'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',
             'timezone' => $state->timezone,
             'i18n' => [],
-            'view_modes' => $this->serializeViewModesSchema($builder, $request, $table, $config, $endpoint),
-            'group_by_options' => $this->serializeGroupByOptionsSchema($builder, $request),
+            'view_modes' => $viewModesSchema,
+            'group_by_options' => $groupByOptionsSchema,
+            'max_group_levels' => $hasMultiLevelGrouping ? $config->getMaxGroupLevels() : 1,
+            'fx' => $fxNormalizationEnabled ? $fxConfig->toSchema($request, $state->currency) : null,
+            'feeds' => $feedsSchema,
             'column_sets' => $columnSetSchemas,
             'charts_enabled' => $this->hasAuthorizedCharts($builder, $request),
             'filter_layout' => $config->getFilterLayout()->value,
@@ -2268,6 +3618,17 @@ final class TablePayloadSerializer
 
         if ($frozenSnapshotsSchema !== null) {
             $schemaPayload['frozen_snapshots'] = $frozenSnapshotsSchema;
+        }
+
+        if ($config->allowsBatchCellEditing()) {
+            $schemaPayload['batch_editing'] = [
+                'max_changes_per_batch' => $config->getMaxChangesPerBatch(),
+                'transactional' => $config->isBatchCellEditingTransactional(),
+            ];
+        }
+
+        if ($hygieneSchema !== null) {
+            $schemaPayload['hygiene'] = $hygieneSchema;
         }
 
         return $schemaPayload;
@@ -2377,7 +3738,17 @@ final class TablePayloadSerializer
     ): array {
         $authorized = array_values(array_filter(
             $builder->viewModes(),
-            static fn (TableViewMode $mode): bool => $mode->isAuthorized($request),
+            static function (TableViewMode $mode) use ($request, $endpoint): bool {
+                if (! $mode->isAuthorized($request)) {
+                    return false;
+                }
+
+                if ($endpoint === 'embed' && $mode instanceof PivotView && ! $mode->allowsInEmbeds()) {
+                    return false;
+                }
+
+                return true;
+            },
         ));
 
         if ($authorized === []) {
@@ -2399,6 +3770,8 @@ final class TablePayloadSerializer
                 $schema = $mode->toSchema($request, $mode->key() === $defaultKey, $table, $config);
 
                 if ($mode instanceof TreeGridView && $endpoint !== null) {
+                    $schema['props'] = $mode->schemaProps($request, $table, $config, $endpoint, $builder);
+                } elseif ($mode instanceof PivotView) {
                     $schema['props'] = $mode->schemaProps($request, $table, $config, $endpoint, $builder);
                 }
 
@@ -2537,6 +3910,45 @@ final class TablePayloadSerializer
                     if ($snapshot !== null) {
                         $dynamic['export_quota'] = $snapshot->toArray();
                     }
+                }
+            }
+        }
+
+        $isPortalEndpoint = $execution->context->endpoint === 'portal' || PartnerPortalContext::isPortalRequest($request);
+
+        if ($execution->context->endpoint !== 'embed'
+            && ! $isPortalEndpoint
+            && ($table->dataHygiene() !== null || $table->duplicateDetection() !== null)
+        ) {
+            $canViewIssues = $table->dataHygiene() !== null
+                && PolicyResolver::authorizeHygiene($table, $config, $request, 'issues');
+            $canViewDuplicates = $table->duplicateDetection() !== null
+                && PolicyResolver::authorizeHygiene($table, $config, $request, 'duplicates');
+
+            if ($canViewIssues || $canViewDuplicates) {
+                $hygieneManager = $this->resolveHygieneManager();
+                $hygieneStore = $hygieneManager->store();
+
+                if ($this->hasRowScopedVisibility($table, $config)) {
+                    $dynamic['hygiene'] = null;
+                } elseif ($hygieneStore->isServerBacked()) {
+                    $tenantScope = $hygieneManager->resolveTenantScope($request);
+                    $summary = $hygieneStore->getSummary($table->name(), $tenantScope) ?? HygieneSummaryData::empty();
+                    $summaryPayload = $summary->toPayload();
+
+                    if (! $canViewIssues) {
+                        $summaryPayload['issues_count'] = 0;
+                        $summaryPayload['errors_count'] = 0;
+                        $summaryPayload['warnings_count'] = 0;
+                        $summaryPayload['info_count'] = 0;
+                    }
+
+                    if (! $canViewDuplicates) {
+                        $summaryPayload['duplicate_clusters_count'] = 0;
+                        $summaryPayload['duplicate_rows_count'] = 0;
+                    }
+
+                    $dynamic['hygiene'] = $summaryPayload;
                 }
             }
         }
@@ -2900,6 +4312,7 @@ final class TablePayloadSerializer
             broadcastEnabled: $broadcastEnabled,
             treeState: $execution->treeState,
             rowComparisons: $execution->rowComparisons,
+            fxContext: $execution->fxContext,
         );
     }
 
@@ -2921,6 +4334,7 @@ final class TablePayloadSerializer
         ?TreeExecutionState $treeState = null,
         bool $includeEagerDetails = true,
         array $rowComparisons = [],
+        ?FxExecutionContext $fxContext = null,
     ): array {
         if ($pageModels->isEmpty()) {
             return [];
@@ -3000,7 +4414,10 @@ final class TablePayloadSerializer
             }
         }
 
-        if ($rowLockMap === null && $config->usesLockOnEdit() && $request->user() !== null) {
+        $portalForBatch = PartnerPortalContext::fromRequest($request);
+        $isPortalEndpoint = $context->endpoint === 'portal' || $portalForBatch !== null;
+
+        if ($rowLockMap === null && ! $isPortalEndpoint && $config->usesLockOnEdit() && $request->user() !== null) {
             $rawIds = [];
             $rowKeyCol = $config->getRowKey();
 
@@ -3015,9 +4432,41 @@ final class TablePayloadSerializer
             $rowLockMap = $this->resolveRowLockManager()->locksForRows($table->name(), $rawIds, $request);
         }
 
-        $commentSummaries = $context->endpoint !== 'embed'
+        $commentSummaries = ($context->endpoint !== 'embed' && ($portalForBatch === null || $portalForBatch->allowsCommentsView()))
             ? $this->resolveCommentService()->summarizeForPage($table, $config, $builder, $pageModels, $request, $context->endpoint)
             : [];
+
+        $pageHygieneIssues = [];
+        $hygieneRulesByKey = [];
+        $hygieneSensitiveTargets = ['keys' => [], 'attributes' => []];
+        $hygieneConfig = $table->dataHygiene();
+
+        if ($hygieneConfig !== null
+            && $hygieneConfig->showsRowBadges()
+            && $context->endpoint !== 'embed'
+            && ! $isPortalEndpoint
+            && PolicyResolver::authorizeHygiene($table, $config, $request, 'issues')
+        ) {
+            $hygieneManager = $this->resolveHygieneManager();
+            $tenantScope = $hygieneManager->resolveTenantScope($request);
+            $nowCarbonForHygiene = $context->state->now !== ''
+                ? CarbonImmutable::parse($context->state->now)->setTimezone($context->state->timezone)
+                : CarbonImmutable::now($context->state->timezone);
+            $pageHygieneIssues = $this->resolveHygieneScanner()->evaluatePageRows(
+                config: $hygieneConfig,
+                rows: $pageModels,
+                columns: $builder->columns(),
+                tableName: $table->name(),
+                tenantScope: $tenantScope,
+                rowKeyColumn: $config->getRowKey(),
+                now: $nowCarbonForHygiene,
+            );
+            $hygieneSensitiveTargets = $this->resolveHygieneSensitiveTargets($builder);
+
+            foreach ($hygieneConfig->getRules() as $rule) {
+                $hygieneRulesByKey[$rule->getKey()] = $rule;
+            }
+        }
 
         $rowCtx = $this->buildRowContext(
             table: $table,
@@ -3037,9 +4486,15 @@ final class TablePayloadSerializer
             includeEagerDetails: $includeEagerDetails,
             commentSummaries: $commentSummaries,
             rowComparisons: $rowComparisons,
+            fxContext: $fxContext,
+            pageHygieneIssues: $pageHygieneIssues,
+            hygieneRulesByKey: $hygieneRulesByKey,
+            hygieneSensitiveTargets: $hygieneSensitiveTargets,
         );
 
         $rows = [];
+        $pageUnconvertibleRows = [];
+        $fxInitialUnconvertible = $fxContext !== null ? $fxContext->getUnconvertibleCount() : 0;
 
         foreach ($pageModels as $row) {
             $rows[] = $this->serializeSingleRow(
@@ -3049,7 +4504,12 @@ final class TablePayloadSerializer
                 row: $row,
                 request: $request,
                 rowCtx: $rowCtx,
+                pageUnconvertibleRows: $pageUnconvertibleRows,
             );
+        }
+
+        if ($fxContext !== null && $fxContext->active && $fxInitialUnconvertible === 0 && $pageUnconvertibleRows !== []) {
+            $fxContext->recordUnconvertible(count($pageUnconvertibleRows));
         }
 
         return $rows;
@@ -3064,6 +4524,9 @@ final class TablePayloadSerializer
      * @param  RowComponent<mixed>|null  $rowComponent
      * @param  array<string, array{user_id: string|int, name: string, expires_at: string}|null>|null  $rowLockMap
      * @param  array<string, RowCommentsSummary>  $commentSummaries
+     * @param  array<string, list<HygieneIssueData>>  $pageHygieneIssues
+     * @param  array<string, HygieneRule>  $hygieneRulesByKey
+     * @param  array{keys: array<string, true>, attributes: array<string, true>}  $hygieneSensitiveTargets
      * @return array{
      *     builder: TableBuilder,
      *     endpoint: string,
@@ -3104,6 +4567,21 @@ final class TablePayloadSerializer
      *     commentSummaries: array<string, RowCommentsSummary>,
      *     attachmentService: AttachmentService|null,
      *     rowComparisons: array<string, array<string, array<string, mixed>>>,
+     *     activeGroups: list<RowGroup>,
+     *     hasMultiLevelGroups: bool,
+     *     fxContext: FxExecutionContext|null,
+     *     pageHygieneIssues: array<string, list<HygieneIssueData>>,
+     *     hygieneRulesByKey: array<string, HygieneRule>,
+     *     hygieneSensitiveTargets: array{keys: array<string, true>, attributes: array<string, true>},
+     *     portalGuard: array{
+     *         context: PartnerPortalContext,
+     *         allowedColumnSet: array<string, bool>,
+     *         allowedEditableSet: array<string, bool>,
+     *         allowedActionSet: array<string, bool>,
+     *         sensitiveKeys: array<string, true>,
+     *         blockedActionKeys: array<string, true>,
+     *         portalAttBase: string|null,
+     *     }|null,
      * }
      */
     private function buildRowContext(
@@ -3124,9 +4602,63 @@ final class TablePayloadSerializer
         array $breakGlassAuthManyMaps = [],
         array $commentSummaries = [],
         array $rowComparisons = [],
+        ?FxExecutionContext $fxContext = null,
+        array $pageHygieneIssues = [],
+        array $hygieneRulesByKey = [],
+        array $hygieneSensitiveTargets = ['keys' => [], 'attributes' => []],
     ): array {
         $columns = [];
         $hasAttachmentColumns = false;
+        $portal = PartnerPortalContext::fromRequest($request);
+        $portalGuard = null;
+
+        if ($portal !== null) {
+            $portalSensitive = self::resolvePortalSensitiveTargets($builder);
+            $portalAllowedCols = $portal->config !== null
+                ? array_values(array_intersect($portal->grant->allowedColumns, $portal->config->getAllowedColumns()))
+                : $portal->grant->allowedColumns;
+            $portalAllowedColSet = array_fill_keys($portalAllowedCols, true);
+
+            foreach ($portalSensitive['keys'] as $sKey => $_) {
+                unset($portalAllowedColSet[$sKey]);
+            }
+
+            $portalEditableCols = $portal->config !== null
+                ? array_values(array_intersect($portal->grant->allowedEditableColumns, $portal->config->getAllowedEditableColumns(), array_keys($portalAllowedColSet)))
+                : array_values(array_intersect($portal->grant->allowedEditableColumns, array_keys($portalAllowedColSet)));
+            $portalEditableSet = array_fill_keys($portalEditableCols, true);
+
+            $portalAllowBulk = $portal->allowsBulkActions();
+            $portalBlockedActions = self::resolvePortalBlockedActionKeys($builder, $portalAllowBulk);
+            $portalActions = $portal->config !== null
+                ? array_values(array_intersect($portal->grant->allowedActions, $portal->config->getAllowedActions()))
+                : $portal->grant->allowedActions;
+            $portalActionSet = array_fill_keys($portalActions, true);
+
+            foreach ($portalBlockedActions as $blockedKey => $_) {
+                unset($portalActionSet[$blockedKey]);
+            }
+
+            $portalAttBase = null;
+            $portalToken = $request->route('portalToken');
+
+            if ($portal->allowsAttachmentsView() && is_string($portalToken) && $portalToken !== '') {
+                $portalAttUrl = $this->routeRegistry->buildPortalEndpointUrl($table, $config, 'portal.attachment.index', $portalToken);
+                if (is_string($portalAttUrl) && $portalAttUrl !== '') {
+                    $portalAttBase = strstr($portalAttUrl, '/{', true) ?: $portalAttUrl;
+                }
+            }
+
+            $portalGuard = [
+                'context' => $portal,
+                'allowedColumnSet' => $portalAllowedColSet,
+                'allowedEditableSet' => $portalEditableSet,
+                'allowedActionSet' => $portalActionSet,
+                'sensitiveKeys' => $portalSensitive['keys'],
+                'blockedActionKeys' => $portalBlockedActions,
+                'portalAttBase' => $portalAttBase,
+            ];
+        }
 
         foreach ($context->visibleColumns as $column) {
             if ($column instanceof FormulaColumn) {
@@ -3134,6 +4666,11 @@ final class TablePayloadSerializer
             }
 
             $colKey = $column->getKey();
+
+            if ($portalGuard !== null && ! isset($portalGuard['allowedColumnSet'][$colKey])) {
+                continue;
+            }
+
             $component = $column->getComponent();
 
             if ($component instanceof AttachmentCell) {
@@ -3142,13 +4679,20 @@ final class TablePayloadSerializer
 
             $colInteractions = [];
 
-            foreach ($component->interactions() as $interaction) {
-                $intName = $interaction->getName();
-                $colInteractions[] = [
-                    'interaction' => $interaction,
-                    'name' => $intName,
-                    'batchMap' => $interactionAuthManyMaps[$colKey][$intName] ?? null,
-                ];
+            if ($portalGuard === null || isset($portalGuard['allowedEditableSet'][$colKey])) {
+                foreach ($component->interactions() as $interaction) {
+                    $intName = $interaction->getName();
+
+                    if ($portalGuard !== null && ($intName === 'reveal' || $intName === 'break_glass_reveal')) {
+                        continue;
+                    }
+
+                    $colInteractions[] = [
+                        'interaction' => $interaction,
+                        'name' => $intName,
+                        'batchMap' => $interactionAuthManyMaps[$colKey][$intName] ?? null,
+                    ];
+                }
             }
 
             $columns[] = [
@@ -3156,16 +4700,16 @@ final class TablePayloadSerializer
                 'key' => $colKey,
                 'component' => $component,
                 'interactions' => $colInteractions,
-                'breakGlass' => ($component instanceof MaskedTextCell && $component->isBreakGlassEnabled())
+                'breakGlass' => ($portalGuard === null && $component instanceof MaskedTextCell && $component->isBreakGlassEnabled())
                     ? $component->getBreakGlassConfig()
                     : null,
-                'breakGlassBatchMap' => $breakGlassAuthManyMaps[$colKey] ?? null,
+                'breakGlassBatchMap' => $portalGuard === null ? ($breakGlassAuthManyMaps[$colKey] ?? null) : null,
             ];
         }
 
         $rowInteractions = [];
 
-        if ($rowComponent !== null) {
+        if ($portalGuard === null && $rowComponent !== null) {
             foreach ($rowComponent->interactions() as $interaction) {
                 if (! $interaction instanceof ComponentInteraction) {
                     continue;
@@ -3184,11 +4728,25 @@ final class TablePayloadSerializer
 
         foreach ($rowActions as $rowAction) {
             $actionKey = $rowAction->getKey();
+
+            if ($portalGuard !== null && ! isset($portalGuard['allowedActionSet'][$actionKey])) {
+                continue;
+            }
+
             $rowActionDescriptors[] = [
                 'action' => $rowAction,
                 'key' => $actionKey,
                 'batchMap' => $actionAuthManyMaps[$actionKey] ?? null,
             ];
+        }
+
+        if ($portalGuard !== null) {
+            $bulkActions = $portalGuard['context']->allowsBulkActions()
+                ? array_values(array_filter(
+                    $bulkActions,
+                    static fn (Action $bulkAction): bool => isset($portalGuard['allowedActionSet'][$bulkAction->getKey()]),
+                ))
+                : [];
         }
 
         $cohortBulkActions = [];
@@ -3200,7 +4758,7 @@ final class TablePayloadSerializer
         }
 
         $selectionConfig = $config->getSelectionConfig();
-        $usesLockOnEdit = $config->usesLockOnEdit() && $request->user() !== null;
+        $usesLockOnEdit = $portalGuard === null && $config->usesLockOnEdit() && $request->user() !== null;
         $timezone = $context->state->timezone;
         $now = $context->state->now;
         $nowCarbon = $now !== ''
@@ -3208,8 +4766,9 @@ final class TablePayloadSerializer
             : CarbonImmutable::now($timezone);
 
         $activeMode = TableQueryEngine::resolveActiveViewMode($context);
-        $ganttView = $activeMode instanceof GanttView ? $activeMode : null;
+        $ganttView = $portalGuard === null && $activeMode instanceof GanttView ? $activeMode : null;
         $ganttResourceLabels = $ganttView !== null ? $ganttView->resolveResourceLabelMap($request) : [];
+        $activeGroups = TableQueryEngine::resolveActiveGroups($context);
 
         return [
             'builder' => $builder,
@@ -3221,29 +4780,38 @@ final class TablePayloadSerializer
             'actorScope' => $this->rowKeyEncoders->actorScope($request),
             'rowKeyColumn' => $config->getRowKey(),
             'versionColumn' => $config->getVersionColumn(),
-            'rowComponent' => $rowComponent,
-            'isExpandableRow' => $rowComponent instanceof ExpandableRow,
-            'isEagerExpandable' => $includeEagerDetails && $rowComponent instanceof ExpandableRow && $rowComponent->getMode() === ExpandMode::Eager,
+            'rowComponent' => $portalGuard === null ? $rowComponent : null,
+            'isExpandableRow' => $portalGuard === null && $rowComponent instanceof ExpandableRow,
+            'isEagerExpandable' => $portalGuard === null && $includeEagerDetails && $rowComponent instanceof ExpandableRow && $rowComponent->getMode() === ExpandMode::Eager,
             'rowInteractions' => $rowInteractions,
             'columns' => $columns,
             'selectionConfig' => $selectionConfig,
-            'rowSelectionEnabled' => $this->isRowSelectionEnabled($config, $selectionConfig, $builder->bulkActions()),
-            'hasRowPinning' => $config->allowsRowPinning(),
-            'broadcastEnabled' => $broadcastEnabled ?? ($config->getBroadcastConfig($request) !== null),
+            'rowSelectionEnabled' => $portalGuard !== null
+                ? $bulkActions !== []
+                : $this->isRowSelectionEnabled($config, $selectionConfig, $builder->bulkActions()),
+            'hasRowPinning' => $portalGuard === null && $config->allowsRowPinning(),
+            'broadcastEnabled' => $portalGuard === null && ($broadcastEnabled ?? ($config->getBroadcastConfig($request) !== null)),
             'usesLockOnEdit' => $usesLockOnEdit,
             'rowLockManager' => $usesLockOnEdit && $rowLockMap === null ? $this->resolveRowLockManager() : null,
-            'rowLockMap' => $rowLockMap,
+            'rowLockMap' => $portalGuard === null ? $rowLockMap : null,
             'timezone' => $timezone,
             'nowCarbon' => $nowCarbon,
             'rowActions' => $rowActionDescriptors,
             'bulkActions' => $bulkActions,
             'cohortBulkActions' => $cohortBulkActions,
-            'treeState' => $treeState,
+            'treeState' => $portalGuard === null ? $treeState : null,
             'ganttView' => $ganttView,
             'ganttResourceLabels' => $ganttResourceLabels,
-            'commentSummaries' => $commentSummaries,
+            'commentSummaries' => ($portalGuard === null || $portalGuard['context']->allowsCommentsView()) ? $commentSummaries : [],
             'attachmentService' => $hasAttachmentColumns ? $this->resolveAttachmentService() : null,
-            'rowComparisons' => $rowComparisons,
+            'rowComparisons' => $portalGuard === null ? $rowComparisons : [],
+            'activeGroups' => $activeGroups,
+            'hasMultiLevelGroups' => $portalGuard === null && count($activeGroups) > 1,
+            'fxContext' => $portalGuard === null ? $fxContext : null,
+            'pageHygieneIssues' => $portalGuard === null ? $pageHygieneIssues : [],
+            'hygieneRulesByKey' => $portalGuard === null ? $hygieneRulesByKey : [],
+            'hygieneSensitiveTargets' => $portalGuard === null ? $hygieneSensitiveTargets : ['keys' => [], 'attributes' => []],
+            'portalGuard' => $portalGuard,
         ];
     }
 
@@ -3288,7 +4856,23 @@ final class TablePayloadSerializer
      *     commentSummaries: array<string, RowCommentsSummary>,
      *     attachmentService: AttachmentService|null,
      *     rowComparisons: array<string, array<string, array<string, mixed>>>,
+     *     activeGroups: list<RowGroup>,
+     *     hasMultiLevelGroups: bool,
+     *     fxContext: FxExecutionContext|null,
+     *     pageHygieneIssues: array<string, list<HygieneIssueData>>,
+     *     hygieneRulesByKey: array<string, HygieneRule>,
+     *     hygieneSensitiveTargets: array{keys: array<string, true>, attributes: array<string, true>},
+     *     portalGuard: array{
+     *         context: PartnerPortalContext,
+     *         allowedColumnSet: array<string, bool>,
+     *         allowedEditableSet: array<string, bool>,
+     *         allowedActionSet: array<string, bool>,
+     *         sensitiveKeys: array<string, true>,
+     *         blockedActionKeys: array<string, true>,
+     *         portalAttBase: string|null,
+     *     }|null,
      * }  $rowCtx
+     * @param  array<string, true>  $pageUnconvertibleRows
      * @return array<string, mixed>
      */
     private function serializeSingleRow(
@@ -3298,6 +4882,7 @@ final class TablePayloadSerializer
         mixed $row,
         Request $request,
         array $rowCtx,
+        array &$pageUnconvertibleRows = [],
     ): array {
         $rawKey = data_get($row, $rowCtx['rowKeyColumn']);
 
@@ -3358,6 +4943,30 @@ final class TablePayloadSerializer
 
             if (isset($rowComparisonMap[$colKey]) && ! $column->isSensitive()) {
                 $resolvedCellMeta['comparison'] = $rowComparisonMap[$colKey];
+            }
+
+            $fxContext = $rowCtx['fxContext'];
+
+            if ($fxContext !== null
+                && $fxContext->active
+                && $fxContext->reportingCurrency !== null
+                && $component instanceof MoneyCell
+                && ! $column->isSensitive()
+                && $rawValue !== null
+                && is_numeric($rawValue)
+            ) {
+                $fxCellMeta = $this->resolveRowCellFxMeta(
+                    fxContext: $fxContext,
+                    component: $component,
+                    row: $row,
+                    rawValue: $rawValue,
+                    rowKeyStr: $rowKeyStr,
+                    pageUnconvertibleRows: $pageUnconvertibleRows,
+                );
+
+                if ($fxCellMeta !== null) {
+                    $resolvedCellMeta['fx'] = $fxCellMeta;
+                }
             }
 
             if ($resolvedCellMeta !== []) {
@@ -3504,7 +5113,7 @@ final class TablePayloadSerializer
             '_ref' => $rowCtx['broadcastEnabled'] ? TableBroadcastHelper::encodeRef($rowCtx['tableName'], $rawKey) : null,
             '_version' => $version,
             '_tone' => $table->rowTone($row),
-            '_url' => $table->rowUrl($row, $request),
+            '_url' => $rowCtx['portalGuard'] !== null ? null : $table->rowUrl($row, $request),
             '_expandable' => $isExpandable,
             '_pinned' => $rowCtx['hasRowPinning'] ? $config->resolveRowPin($row, $request) : null,
             '_locked_by' => $lockedBy,
@@ -3525,6 +5134,32 @@ final class TablePayloadSerializer
 
         if ($commentSummary instanceof RowCommentsSummary && $commentSummary->total > 0) {
             $serializedRow['_comments'] = $commentSummary->toArray();
+        }
+
+        $rowHygieneIssues = $rowCtx['pageHygieneIssues'][$rowKeyStr] ?? [];
+
+        if ($rowHygieneIssues !== []) {
+            $hygieneMeta = $this->buildSanitizedRowHygieneMeta(
+                $rowHygieneIssues,
+                $rowCtx['hygieneRulesByKey'],
+                $rowCtx['hygieneSensitiveTargets'],
+            );
+
+            if ($hygieneMeta !== null) {
+                $serializedRow['_hygiene'] = $hygieneMeta;
+            }
+        }
+
+        if ($rowCtx['hasMultiLevelGroups']) {
+            $groupPath = TableQueryEngine::computeRowGroupPath(
+                $row,
+                $rowCtx['activeGroups'],
+                $rowCtx['timezone'],
+            );
+
+            if ($groupPath !== '') {
+                $serializedRow['meta']['_group_path'] = $groupPath;
+            }
         }
 
         $treeState = $rowCtx['treeState'];
@@ -3615,7 +5250,23 @@ final class TablePayloadSerializer
             );
         }
 
-        return $table->transformRow($serializedRow, $row, $context);
+        $transformed = $table->transformRow($serializedRow, $row, $context);
+        $portalGuard = $rowCtx['portalGuard'];
+
+        if ($portalGuard !== null) {
+            return self::sanitizeRowForPartnerPortal(
+                row: $transformed,
+                portal: $portalGuard['context'],
+                allowedColumnSet: $portalGuard['allowedColumnSet'],
+                allowedEditableSet: $portalGuard['allowedEditableSet'],
+                allowedActionSet: $portalGuard['allowedActionSet'],
+                sensitiveKeys: $portalGuard['sensitiveKeys'],
+                portalAttBase: $portalGuard['portalAttBase'],
+                blockedActionKeys: $portalGuard['blockedActionKeys'],
+            );
+        }
+
+        return $transformed;
     }
 
     /**
@@ -4560,5 +6211,528 @@ final class TablePayloadSerializer
         }
 
         return $options;
+    }
+
+    private function resolveFeedTokenManager(): FeedTokenManager
+    {
+        if ($this->feedTokenManager !== null) {
+            return $this->feedTokenManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(FeedTokenManager::class)
+            ? $container->make(FeedTokenManager::class)
+            : new FeedTokenManager;
+    }
+
+    private function resolveHygieneManager(): HygieneManager
+    {
+        if ($this->hygieneManager !== null) {
+            return $this->hygieneManager;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(HygieneManager::class)
+            ? $container->make(HygieneManager::class)
+            : new HygieneManager;
+    }
+
+    private function resolveHygieneScanner(): HygieneScanner
+    {
+        if ($this->hygieneScanner !== null) {
+            return $this->hygieneScanner;
+        }
+
+        $container = Container::getInstance();
+
+        return $container->bound(HygieneScanner::class)
+            ? $container->make(HygieneScanner::class)
+            : new HygieneScanner;
+    }
+
+    private function hasAuthorizedPivotView(TableBuilder $builder, Request $request, ?string $endpoint): bool
+    {
+        foreach ($builder->viewModes() as $viewMode) {
+            if (! $viewMode instanceof PivotView || ! $viewMode->isAuthorized($request)) {
+                continue;
+            }
+
+            if ($endpoint === 'embed' && ! $viewMode->allowsInEmbeds()) {
+                continue;
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  list<Filter<Model>>  $visibleFilters
+     */
+    private function hasAuthorizedChartCrossFilter(
+        TableBuilder $builder,
+        Request $request,
+        ?string $endpoint,
+        TableConfig $config,
+        array $visibleFilters,
+    ): bool {
+        if ($visibleFilters === []) {
+            return false;
+        }
+
+        $stripSensitiveForEmbed = $endpoint === 'embed' && $config->shouldEmbedStripSensitiveColumns();
+        $sensitiveAttributes = $stripSensitiveForEmbed
+            ? TableQueryEngine::resolveSensitiveColumnTargets($builder)['attributes']
+            : [];
+
+        foreach ($builder->charts() as $chart) {
+            if (! $chart instanceof ChartSeries || ! $chart->isAuthorized($request) || ! $chart->isCrossFilterable()) {
+                continue;
+            }
+
+            if ($stripSensitiveForEmbed && $sensitiveAttributes !== [] && (
+                TableQueryEngine::matchesSensitiveTarget($chart->getGroupColumn(), $sensitiveAttributes)
+                || TableQueryEngine::matchesSensitiveTarget($chart->getAggregateColumn(), $sensitiveAttributes)
+                || TableQueryEngine::matchesSensitiveTarget($chart->getJsonPath(), $sensitiveAttributes)
+            )) {
+                continue;
+            }
+
+            if (ChartCrossFilterResolver::resolveMeta(
+                $chart,
+                $visibleFilters,
+                $stripSensitiveForEmbed,
+                $sensitiveAttributes,
+            ) !== null) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Compute per-cell FX conversion metadata without mutating the native raw cell value or double-counting summaries.
+     *
+     * @param  MoneyCell<mixed>  $component
+     * @param  array<string, true>  $pageUnconvertibleRows
+     * @return array<string, mixed>|null
+     */
+    private function resolveRowCellFxMeta(
+        FxExecutionContext $fxContext,
+        MoneyCell $component,
+        mixed $row,
+        int|float|string $rawValue,
+        string $rowKeyStr,
+        array &$pageUnconvertibleRows,
+    ): ?array {
+        $reportingCurrency = (string) $fxContext->reportingCurrency;
+        $currencyColumn = $component->getCurrencyColumn() ?? $fxContext->fxColumn;
+        $rawCurrency = $currencyColumn !== null && trim($currencyColumn) !== ''
+            ? ScalarNormalizer::toNullableString(ScalarNormalizer::enumValue($this->readNestedRowValueForFx($row, $currencyColumn)))
+            : $component->getCurrency();
+        $normFrom = $rawCurrency !== null ? FxRateKey::normalizeCurrency($rawCurrency) : '';
+
+        $asOf = null;
+
+        if ($fxContext->rateMode === FxRateMode::TransactionDate && $fxContext->dateColumn !== null && trim($fxContext->dateColumn) !== '') {
+            $rawDate = ScalarNormalizer::enumValue($this->readNestedRowValueForFx($row, $fxContext->dateColumn));
+            $dateStr = $rawDate instanceof DateTimeInterface
+                ? $rawDate->format('Y-m-d')
+                : (is_string($rawDate) && trim($rawDate) !== '' ? substr(trim($rawDate), 0, 10) : null);
+
+            if ($dateStr !== null && preg_match('/^\d{4}-\d{2}-\d{2}$/', $dateStr) === 1) {
+                $parsed = CarbonImmutable::createFromFormat('!Y-m-d', $dateStr, 'UTC');
+                $asOf = $parsed instanceof CarbonImmutable ? $parsed : null;
+            }
+        }
+
+        $quote = $normFrom !== '' ? $fxContext->quoteFor($normFrom, $asOf) : null;
+        $meta = $fxContext->converter->buildCellMeta(
+            nativeAmount: $rawValue,
+            nativeCurrency: $normFrom,
+            reportingCurrency: $reportingCurrency,
+            quote: $quote,
+            inCents: $component->isInCents(),
+            decimals: null,
+        );
+
+        if ($meta !== null && $meta['unconvertible']) {
+            $fxContext->recordMissingPair($normFrom !== '' ? $normFrom : 'UNKNOWN', $reportingCurrency);
+            $pageUnconvertibleRows[$rowKeyStr] = true;
+            $fxContext->assertNoMissingRatesIfFailMode();
+        }
+
+        return $meta;
+    }
+
+    private function readNestedRowValueForFx(mixed $row, string $path): mixed
+    {
+        $hasJsonArrow = str_contains($path, '->');
+        $dotPath = $hasJsonArrow ? str_replace('->', '.', $path) : $path;
+
+        if (! $hasJsonArrow) {
+            return data_get($row, $dotPath);
+        }
+
+        $parts = explode('.', $dotPath);
+        $current = data_get($row, $parts[0]);
+
+        if (is_string($current)) {
+            $decoded = json_decode($current, true);
+
+            if (json_last_error() === JSON_ERROR_NONE) {
+                $current = $decoded;
+            }
+        }
+
+        for ($i = 1, $count = count($parts); $i < $count; $i++) {
+            $current = is_array($current) || is_object($current) ? data_get($current, $parts[$i]) : null;
+        }
+
+        return $current;
+    }
+
+    /**
+     * @return array{keys: array<string, true>, attributes: array<string, true>}
+     */
+    private function resolveHygieneSensitiveTargets(TableBuilder $builder): array
+    {
+        return TableQueryEngine::resolveSensitiveColumnTargets($builder, true);
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function hasRowScopedVisibility(AbstractTable $table, TableConfig $config): bool
+    {
+        if ($config->usesPolicy() || $table->dataSource() !== null) {
+            return true;
+        }
+
+        $reflection = new ReflectionClass($table);
+
+        foreach (['authorizeMany', 'beforeQuery'] as $methodName) {
+            if ($reflection->hasMethod($methodName)) {
+                $declaringClass = $reflection->getMethod($methodName)->getDeclaringClass()->getName();
+
+                if ($declaringClass !== AbstractTable::class) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param  array{keys: array<string, true>, attributes: array<string, true>}  $sensitiveTargets
+     */
+    private function hygieneRuleTargetsSensitive(HygieneRule $rule, array $sensitiveTargets): bool
+    {
+        return HygieneScanner::ruleTargetsSensitive($rule, $sensitiveTargets);
+    }
+
+    /**
+     * Format per-row hygiene metadata while stripping sensitive or MaskedTextCell column names and values.
+     *
+     * @param  list<HygieneIssueData>  $issues
+     * @param  array<string, HygieneRule>  $rulesByKey
+     * @param  array{keys: array<string, true>, attributes: array<string, true>}  $sensitiveTargets
+     * @return array<string, mixed>|null
+     */
+    private function buildSanitizedRowHygieneMeta(
+        array $issues,
+        array $rulesByKey,
+        array $sensitiveTargets,
+    ): ?array {
+        $sanitizedIssues = [];
+        $sanitizedRules = $rulesByKey;
+
+        foreach ($issues as $issue) {
+            $rule = $rulesByKey[$issue->ruleKey] ?? null;
+            $isSensitive = ($issue->columnKey !== null && (
+                isset($sensitiveTargets['keys'][$issue->columnKey])
+                || TableQueryEngine::matchesSensitiveTarget($issue->columnKey, $sensitiveTargets['attributes'])
+            )) || ($rule !== null && $this->hygieneRuleTargetsSensitive($rule, $sensitiveTargets));
+
+            if ($isSensitive) {
+                $sanitizedIssues[] = new HygieneIssueData(
+                    tableName: $issue->tableName,
+                    tenantScope: $issue->tenantScope,
+                    rowId: $issue->rowId,
+                    ruleKey: $issue->ruleKey,
+                    severity: $issue->severity,
+                    columnKey: null,
+                    message: 'A protected field has a data-hygiene issue.',
+                    scannedAt: $issue->scannedAt,
+                    id: $issue->id,
+                );
+                unset($sanitizedRules[$issue->ruleKey]);
+
+                continue;
+            }
+
+            $sanitizedIssues[] = $issue;
+        }
+
+        if ($sanitizedIssues === []) {
+            return null;
+        }
+
+        $formatted = HygieneScanner::formatRowMeta($sanitizedIssues, $sanitizedRules);
+
+        foreach ($formatted['issues'] as &$entry) {
+            if (! isset($sanitizedRules[$entry['rule_key']])) {
+                $entry['label'] = 'Protected field check';
+                $entry['column'] = null;
+                $entry['fix_inline_column'] = null;
+            }
+        }
+        unset($entry);
+
+        return $formatted;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>  $table
+     */
+    private function resolveHygieneMergeActionKey(
+        DuplicateDetectionConfig $dupConfig,
+        TableBuilder $builder,
+        AbstractTable $table,
+        TableConfig $config,
+        Request $request,
+    ): ?string {
+        $preferredKey = $dupConfig->getMergeActionKey();
+
+        foreach (ActionGroup::flatten($builder->bulkActions()) as $action) {
+            if (! $action instanceof MergeRecordsAction) {
+                continue;
+            }
+
+            if ($preferredKey !== null && $action->getKey() !== $preferredKey) {
+                continue;
+            }
+
+            if (PolicyResolver::authorizeActionForSchema($action, $table, $config, $request)) {
+                return $action->getKey();
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param  array<string, mixed>  $summaries
+     * @return array<string, mixed>
+     */
+    private static function stripMetaFromSummaryMap(array $summaries, bool $stripComparison, bool $stripFx): array
+    {
+        foreach ($summaries as $colKey => $summaryItems) {
+            if (! is_array($summaryItems)) {
+                continue;
+            }
+
+            foreach ($summaryItems as $idx => $summaryItem) {
+                if (! is_array($summaryItem)) {
+                    continue;
+                }
+
+                if ($stripComparison) {
+                    unset($summaryItem['comparison']);
+                }
+
+                if ($stripFx) {
+                    unset($summaryItem['fx_normalized'], $summaryItem['currency']);
+                }
+
+                $summaryItems[$idx] = $summaryItem;
+            }
+
+            $summaries[$colKey] = $summaryItems;
+        }
+
+        return $summaries;
+    }
+
+    /**
+     * @param  array<int|string, mixed>  $groups
+     * @return array<int|string, mixed>
+     */
+    private static function stripMetaFromGroups(array $groups, bool $stripComparison, bool $stripFx): array
+    {
+        foreach ($groups as $idx => $groupEntry) {
+            if (! is_array($groupEntry)) {
+                continue;
+            }
+
+            if ($stripComparison) {
+                unset($groupEntry['comparison']);
+            }
+
+            if (is_array($groupEntry['summaries'] ?? null)) {
+                $groupEntry['summaries'] = self::stripMetaFromSummaryMap($groupEntry['summaries'], $stripComparison, $stripFx);
+            }
+
+            if (is_array($groupEntry['children'] ?? null)) {
+                $groupEntry['children'] = self::stripMetaFromGroups($groupEntry['children'], $stripComparison, $stripFx);
+            }
+
+            $groups[$idx] = $groupEntry;
+        }
+
+        return $groups;
+    }
+
+    /**
+     * @param  array<int|string, mixed>  $groups
+     * @param  array<string, true>  $sensitiveKeys
+     * @return array<int|string, mixed>
+     */
+    private static function stripSensitiveFromGroups(array $groups, array $sensitiveKeys): array
+    {
+        foreach ($groups as $idx => $groupEntry) {
+            if (! is_array($groupEntry)) {
+                continue;
+            }
+
+            foreach ($sensitiveKeys as $sKey => $_) {
+                if (is_array($groupEntry['summaries'] ?? null)) {
+                    unset($groupEntry['summaries'][$sKey]);
+                }
+
+                if (is_array($groupEntry['subtotals'] ?? null)) {
+                    unset($groupEntry['subtotals'][$sKey]);
+                }
+            }
+
+            if (is_array($groupEntry['children'] ?? null)) {
+                $groupEntry['children'] = self::stripSensitiveFromGroups($groupEntry['children'], $sensitiveKeys);
+            }
+
+            $groups[$idx] = $groupEntry;
+        }
+
+        return $groups;
+    }
+
+    /**
+     * @param  array<string, mixed>  $chartData
+     * @return array<string, mixed>
+     */
+    private static function stripChartPointFilterValues(array $chartData): array
+    {
+        if (is_array($chartData['points'] ?? null)) {
+            foreach ($chartData['points'] as $idx => $point) {
+                if (is_array($point)) {
+                    unset($point['filter_value']);
+                    $chartData['points'][$idx] = $point;
+                }
+            }
+        }
+
+        if (is_array($chartData['series'] ?? null)) {
+            foreach ($chartData['series'] as $sIdx => $seriesEntry) {
+                if (! is_array($seriesEntry) || ! is_array($seriesEntry['points'] ?? null)) {
+                    continue;
+                }
+
+                foreach ($seriesEntry['points'] as $pIdx => $point) {
+                    if (is_array($point)) {
+                        unset($point['filter_value']);
+                        $seriesEntry['points'][$pIdx] = $point;
+                    }
+                }
+
+                $chartData['series'][$sIdx] = $seriesEntry;
+            }
+        }
+
+        return $chartData;
+    }
+
+    /**
+     * @param  array<int|string, mixed>  $actions
+     * @param  array<string, int>  $allowedActionSet
+     * @return list<array<string, mixed>>
+     */
+    private static function filterPortalActionsSchema(array $actions, array $allowedActionSet): array
+    {
+        if ($allowedActionSet === []) {
+            return [];
+        }
+
+        $filtered = [];
+
+        foreach ($actions as $entry) {
+            if (! is_array($entry)) {
+                continue;
+            }
+
+            if (($entry['type'] ?? null) === 'group' && is_array($entry['actions'] ?? null)) {
+                $children = self::filterPortalActionsSchema($entry['actions'], $allowedActionSet);
+
+                if ($children !== []) {
+                    $entry['actions'] = $children;
+                    $filtered[] = $entry;
+                }
+
+                continue;
+            }
+
+            if (is_array($entry['merge_config'] ?? null) || ($entry['type'] ?? null) === 'artisan') {
+                continue;
+            }
+
+            $key = (string) ($entry['key'] ?? '');
+
+            if ($key !== '' && isset($allowedActionSet[$key])) {
+                $filtered[] = $entry;
+            }
+        }
+
+        return $filtered;
+    }
+
+    /**
+     * @param  array<int|string, mixed>  $groups
+     * @param  array<string, int>  $allowedColumnSet
+     * @return list<array<string, mixed>>
+     */
+    private static function filterPortalGroups(array $groups, array $allowedColumnSet): array
+    {
+        $filtered = [];
+
+        foreach ($groups as $groupEntry) {
+            if (! is_array($groupEntry)) {
+                continue;
+            }
+
+            unset($groupEntry['comparison']);
+
+            if (is_array($groupEntry['summaries'] ?? null)) {
+                $groupEntry['summaries'] = self::stripMetaFromSummaryMap(
+                    array_intersect_key($groupEntry['summaries'], $allowedColumnSet),
+                    stripComparison: true,
+                    stripFx: true,
+                );
+            }
+
+            if (is_array($groupEntry['subtotals'] ?? null)) {
+                $groupEntry['subtotals'] = array_intersect_key($groupEntry['subtotals'], $allowedColumnSet);
+            }
+
+            if (is_array($groupEntry['children'] ?? null)) {
+                $groupEntry['children'] = self::filterPortalGroups($groupEntry['children'], $allowedColumnSet);
+            }
+
+            $filtered[] = $groupEntry;
+        }
+
+        return $filtered;
     }
 }

@@ -23,6 +23,7 @@ use Tabula\Support\ContainerConfig;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
+use Tabula\TabulaManager;
 use Tabula\Views\SavedViewData;
 
 /**
@@ -32,7 +33,9 @@ final class OwnerAuthorizationGuard
 {
     public static function resolveTenantScope(Request $request, mixed $scopeResolver = null): ?string
     {
-        $resolver = $scopeResolver ?? ContainerConfig::get('tabula.preferences.drivers.database.scope_resolver');
+        $resolver = $scopeResolver
+            ?? self::resolveTabulaTenantResolver()
+            ?? ContainerConfig::get('tabula.preferences.drivers.database.scope_resolver');
 
         if ($resolver === null) {
             return null;
@@ -49,14 +52,27 @@ final class OwnerAuthorizationGuard
             $value = null;
         }
 
-        $normalized = ScalarNormalizer::toNullableString($value);
+        $normalized = ScalarNormalizer::toNullableString($value, allowBool: false);
 
         return $normalized !== null && $normalized !== '' ? $normalized : null;
     }
 
     public static function hasConfiguredScopeResolver(mixed $scopeResolver = null): bool
     {
-        return ($scopeResolver ?? ContainerConfig::get('tabula.preferences.drivers.database.scope_resolver')) !== null;
+        return ($scopeResolver
+            ?? self::resolveTabulaTenantResolver()
+            ?? ContainerConfig::get('tabula.preferences.drivers.database.scope_resolver')) !== null;
+    }
+
+    private static function resolveTabulaTenantResolver(): Closure|string|null
+    {
+        $container = Container::getInstance();
+
+        if (! $container->bound(TabulaManager::class)) {
+            return null;
+        }
+
+        return $container->make(TabulaManager::class)->tenantResolver();
     }
 
     /**

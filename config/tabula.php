@@ -9,6 +9,7 @@ use Tabula\Automations\Notifications\ScheduledExportReadyNotification;
 use Tabula\Automations\Notifications\TableAlertTriggeredNotification;
 use Tabula\Exports\Drivers\CsvExportDriver;
 use Tabula\Exports\Drivers\OpenSpoutXlsxDriver;
+use Tabula\Exports\Drivers\PdfExportDriver;
 
 return [
     /*
@@ -254,6 +255,7 @@ return [
     'queue' => [
         'tenancy_initializer' => null,
         'tenancy_finalizer' => null,
+        'tenant_list_resolver' => null,
     ],
 
     /*
@@ -276,6 +278,44 @@ return [
                 'driver' => NotificationDeliveryChannel::class,
                 'notification' => ScheduledExportReadyNotification::class,
                 'alert_notification' => TableAlertTriggeredNotification::class,
+            ],
+            'slack' => [
+                'enabled' => (bool) env('TABULA_CHANNEL_SLACK_ENABLED', false),
+                'driver' => 'Tabula\Automations\Channels\SlackDeliveryChannel',
+                'allowed_hosts' => ['hooks.slack.com', 'hooks.slack-gov.com'],
+                'include_links' => true,
+                'timeout_seconds' => 10,
+                'max_retries' => 2,
+                'targets' => [],
+            ],
+            'teams' => [
+                'enabled' => (bool) env('TABULA_CHANNEL_TEAMS_ENABLED', false),
+                'driver' => 'Tabula\Automations\Channels\TeamsDeliveryChannel',
+                'allowed_hosts' => [
+                    '*.webhook.office.com',
+                    '*.logic.azure.com',
+                    '*.powerplatform.com',
+                    '*.environment.api.powerplatform.com',
+                ],
+                'include_links' => true,
+                'timeout_seconds' => 10,
+                'max_retries' => 2,
+                'targets' => [],
+            ],
+            'webhook' => [
+                'enabled' => (bool) env('TABULA_CHANNEL_WEBHOOK_ENABLED', false),
+                'driver' => 'Tabula\Automations\Channels\WebhookDeliveryChannel',
+                'allowed_hosts' => [],
+                'require_signing' => true,
+                'timeout_seconds' => 10,
+                'max_retries' => 3,
+                'targets' => [],
+            ],
+            'storage_drop' => [
+                'enabled' => (bool) env('TABULA_CHANNEL_STORAGE_DROP_ENABLED', false),
+                'driver' => 'Tabula\Automations\Channels\StorageDropDeliveryChannel',
+                'allowed_disks' => null,
+                'targets' => [],
             ],
         ],
     ],
@@ -427,6 +467,32 @@ return [
                 'driver' => OpenSpoutXlsxDriver::class,
                 'sheet_name' => 'Export',
             ],
+            'pdf' => [
+                'driver' => env('TABULA_PDF_DRIVER', PdfExportDriver::class),
+                'renderer' => env('TABULA_PDF_RENDERER', 'pure_php'),
+                'paper' => env('TABULA_PDF_PAPER', 'a4'),
+                'orientation' => env('TABULA_PDF_ORIENTATION', 'auto'),
+                'max_rows' => (int) env('TABULA_PDF_MAX_ROWS', 5000),
+                'hard_max_rows' => 25000,
+                'brand_color' => '#1e293b',
+                'accent_color' => '#3b82f6',
+                'logo_path' => null,
+                'allowed_logo_directories' => null,
+                'max_logo_bytes' => 524_288,
+                'footer_text' => null,
+                'include_active_filters' => true,
+                'include_summaries' => true,
+                'repeat_headers' => true,
+                'page_numbers' => true,
+                'gotenberg' => [
+                    'base_url' => env('TABULA_GOTENBERG_URL'),
+                    'timeout_seconds' => (int) env('TABULA_GOTENBERG_TIMEOUT', 30),
+                    'auth_token' => env('TABULA_GOTENBERG_TOKEN'),
+                    'allow_insecure_http' => (bool) env('TABULA_GOTENBERG_ALLOW_HTTP', false),
+                    'allowed_hosts' => null,
+                    'max_response_bytes' => 52_428_800,
+                ],
+            ],
         ],
         'governance' => [
             'enabled' => env('TABULA_EXPORT_GOVERNANCE', false),
@@ -466,6 +532,15 @@ return [
         'bind_row_keys_to_route_scope' => true,
         'bind_row_keys_to_user' => false,
         'encrypt_inertia_history' => 'auto',
+        'strict_batch_cell_editing_gate' => (bool) env('TABULA_STRICT_BATCH_CELL_EDITING_GATE', false),
+        'outbound' => [
+            'require_https' => (bool) env('TABULA_OUTBOUND_REQUIRE_HTTPS', true),
+            'allow_private_networks' => (bool) env('TABULA_OUTBOUND_ALLOW_PRIVATE_NETWORKS', false),
+            'connect_timeout_seconds' => (int) env('TABULA_OUTBOUND_CONNECT_TIMEOUT', 5),
+            'timeout_seconds' => (int) env('TABULA_OUTBOUND_TIMEOUT', 10),
+            'max_timeout_seconds' => 30,
+            'max_response_bytes' => 4096,
+        ],
         'break_glass' => [
             'default_ttl_seconds' => 30,
             'max_ttl_seconds' => 300,
@@ -755,6 +830,13 @@ return [
         'frozen_snapshot_capture_throttle' => '10,1',
         'frozen_snapshot_read_throttle' => '60,1',
         'comments_mentions_throttle' => '60,1',
+        'feeds_read_throttle' => '30,1',
+        'feeds_manage_throttle' => '20,1',
+        'portal_read_throttle' => '60,1',
+        'portal_write_throttle' => '30,1',
+        'portal_otp_throttle' => '5,15',
+        'hygiene_throttle' => '60,1',
+        'hygiene_scan_throttle' => '10,1',
     ],
 
     /*
@@ -972,5 +1054,244 @@ return [
         'max_group_comparison_groups' => 100,
         'max_row_matcher_keys' => 250,
         'default_infinity_cap_percent' => 999.9,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Multi-Level Row Grouping
+    |--------------------------------------------------------------------------
+    */
+    'grouping' => [
+        'max_levels' => 3,
+        'hard_max_levels' => 5,
+        'max_groups' => 500,
+        'max_custom_summary_nodes' => 50,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Interactive Pivot / Cross-Tab View
+    |--------------------------------------------------------------------------
+    */
+    'pivot' => [
+        'max_row_dimensions' => 3,
+        'hard_max_row_dimensions' => 3,
+        'max_col_dimensions' => 2,
+        'hard_max_col_dimensions' => 2,
+        'max_measures' => 4,
+        'hard_max_measures' => 6,
+        'max_rows' => 200,
+        'hard_max_rows' => 500,
+        'max_columns' => 50,
+        'hard_max_columns' => 100,
+        'max_cells' => 10000,
+        'hard_max_cells' => 25000,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Multi-Currency FX Normalization (Opt-In)
+    |--------------------------------------------------------------------------
+    | Supported drivers: "null", "static", or custom via Tabula::extendFxRateProvider()
+    */
+    'fx' => [
+        'driver' => env('TABULA_FX_DRIVER', 'null'),
+        'default_reporting_currency' => env('TABULA_FX_REPORTING_CURRENCY'),
+        'cache' => [
+            'enabled' => (bool) env('TABULA_FX_CACHE_ENABLED', true),
+            'store' => env('TABULA_FX_CACHE_STORE'),
+            'prefix' => 'tabula:fx',
+            'ttl_seconds' => (int) env('TABULA_FX_CACHE_TTL', 3600),
+            'stale_while_error' => (bool) env('TABULA_FX_STALE_WHILE_ERROR', true),
+            'stale_ttl_seconds' => (int) env('TABULA_FX_STALE_TTL', 86400),
+            'vary_by_tenant' => false,
+        ],
+        'max_distinct_currencies' => 200,
+        'max_distinct_rate_pairs' => 500,
+        'sql_case_pair_threshold' => 100,
+        'max_in_memory_rows' => 50000,
+        'drivers' => [
+            'null' => [],
+            'static' => [
+                'rates' => [],
+                'base_currency' => null,
+                'allow_inverse' => true,
+                'source' => 'static',
+                'as_of' => null,
+            ],
+        ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | External API & Analytical Warehouse DataSources
+    |--------------------------------------------------------------------------
+    */
+    'datasources' => [
+        'http' => [
+            'ssrf_protection' => (bool) env('TABULA_HTTP_DS_SSRF_PROTECTION', true),
+            'allow_insecure_http' => (bool) env('TABULA_HTTP_DS_ALLOW_INSECURE_HTTP', false),
+            'allowed_hosts' => null,
+            'allowed_ports' => [443],
+            'default_timeout_seconds' => (int) env('TABULA_HTTP_DS_TIMEOUT', 10),
+            'default_connect_timeout_seconds' => (int) env('TABULA_HTTP_DS_CONNECT_TIMEOUT', 5),
+            'hard_max_timeout_seconds' => 60,
+            'max_response_bytes' => (int) env('TABULA_HTTP_DS_MAX_BYTES', 5_242_880),
+            'hard_max_response_bytes' => 20_971_520,
+            'max_redirects' => 0,
+            'cache_store' => null,
+        ],
+        'connections' => [],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Live Read-Only Data Feeds (Opt-In)
+    |--------------------------------------------------------------------------
+    | Store drivers: "cache" (default), "null", "array", "database", or custom
+    */
+    'feeds' => [
+        'driver' => env('TABULA_FEEDS_DRIVER', 'cache'),
+        'default_max_rows' => 1000,
+        'hard_max_rows' => 5000,
+        'default_ttl_days' => 90,
+        'max_ttl_days' => 365,
+        'max_feeds_per_user_per_table' => 10,
+        'default_cache_ttl_seconds' => 300,
+        'prune_after_days' => 30,
+        'middleware' => [],
+        'excluded_middleware' => [
+            'auth',
+            'auth:web',
+            'auth:sanctum',
+            'verified',
+            'Illuminate\Auth\Middleware\Authenticate',
+            'Illuminate\Foundation\Http\Middleware\PreventRequestForgery',
+            'Illuminate\Foundation\Http\Middleware\ValidateCsrfToken',
+            'Illuminate\Foundation\Http\Middleware\VerifyCsrfToken',
+            'Illuminate\Cookie\Middleware\EncryptCookies',
+            'Illuminate\Session\Middleware\StartSession',
+            'Illuminate\View\Middleware\ShareErrorsFromSession',
+        ],
+        'drivers' => [
+            'cache' => [
+                'cache_store' => null,
+                'prefix' => 'tabula:feeds',
+            ],
+            'database' => [
+                'connection' => null,
+                'table' => 'tabula_data_feeds',
+                'scope_resolver' => null,
+            ],
+        ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Scoped Interactive Partner Portals (Opt-In)
+    |--------------------------------------------------------------------------
+    | Store drivers: "cache" (default), "null", "array", "database", or custom
+    */
+    'partner_portals' => [
+        'driver' => env('TABULA_PARTNER_PORTALS_DRIVER', 'cache'),
+        'cookie_name' => env('TABULA_PORTAL_COOKIE_NAME', 'tabula_portal_session'),
+        'cookie_same_site' => 'lax',
+        'default_ttl_days' => 14,
+        'max_ttl_days' => 90,
+        'default_session_ttl_minutes' => 60,
+        'otp_ttl_seconds' => 600,
+        'otp_max_attempts' => 5,
+        'otp_resend_cooldown_seconds' => 60,
+        'otp_mail_class' => 'Tabula\Portals\Mail\PartnerPortalOtpMail',
+        'prune_after_days' => 30,
+        'middleware' => [],
+        'excluded_middleware' => [
+            'auth',
+            'auth:web',
+            'auth:sanctum',
+            'verified',
+            'Illuminate\Auth\Middleware\Authenticate',
+            'Illuminate\Foundation\Http\Middleware\PreventRequestForgery',
+            'Illuminate\Foundation\Http\Middleware\ValidateCsrfToken',
+            'Illuminate\Foundation\Http\Middleware\VerifyCsrfToken',
+            'Illuminate\Cookie\Middleware\EncryptCookies',
+        ],
+        'drivers' => [
+            'cache' => [
+                'cache_store' => null,
+                'prefix' => 'tabula:portals',
+            ],
+            'database' => [
+                'connection' => null,
+                'grants_table' => 'tabula_partner_portals',
+                'sessions_table' => 'tabula_partner_portal_sessions',
+                'scope_resolver' => null,
+            ],
+        ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Row-Trigger Automations (Opt-In)
+    |--------------------------------------------------------------------------
+    | Store drivers: "cache" (default), "database", "array", "null"
+    */
+    'row_triggers' => [
+        'enabled' => (bool) env('TABULA_ROW_TRIGGERS_ENABLED', true),
+        'store' => env('TABULA_ROW_TRIGGERS_STORE', 'cache'),
+        'cache_store' => null,
+        'max_depth' => 3,
+        'hard_max_depth' => 5,
+        'max_consecutive_failures' => 5,
+        'run_history_retention_days' => 30,
+        'sla_default_max_scan_rows' => 1000,
+        'sla_hard_max_scan_rows' => 5000,
+        'queue' => [
+            'connection' => null,
+            'queue' => 'default',
+        ],
+        'drivers' => [
+            'database' => [
+                'connection' => null,
+                'runs_table' => 'tabula_trigger_runs',
+                'scope_resolver' => null,
+            ],
+        ],
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
+    | Duplicate Detection & Data-Hygiene Rules (Opt-In)
+    |--------------------------------------------------------------------------
+    | Store drivers: "cache" (default), "database", "array", "null"
+    */
+    'hygiene' => [
+        'store' => env('TABULA_HYGIENE_STORE', 'cache'),
+        'mode' => 'auto',
+        'sync_row_threshold' => 1000,
+        'max_scan_rows' => 2000,
+        'hard_max_scan_rows' => 10000,
+        'max_clusters' => 50,
+        'hard_max_clusters' => 200,
+        'max_cluster_size' => 6,
+        'max_block_size' => 50,
+        'sorted_neighborhood_window' => 20,
+        'max_execution_ms' => 3000,
+        'cache_store' => null,
+        'cache_ttl_seconds' => 300,
+        'scan_status_ttl_minutes' => 60,
+        'retention_days' => 30,
+        'queue' => [
+            'connection' => null,
+            'queue' => 'default',
+        ],
+        'drivers' => [
+            'database' => [
+                'connection' => null,
+                'issues_table' => 'tabula_hygiene_issues',
+                'clusters_table' => 'tabula_duplicate_clusters',
+                'scope_resolver' => null,
+            ],
+        ],
     ],
 ];

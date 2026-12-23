@@ -41,6 +41,7 @@ final class TableSubTableController
         private readonly ?TableCommentsController $commentsController = null,
         private readonly ?TableAttachmentController $attachmentController = null,
         private readonly ?TableImportProfileController $importProfileController = null,
+        private readonly ?TableHygieneController $hygieneController = null,
     ) {}
 
     public function get(Request $request): Response
@@ -561,6 +562,46 @@ final class TableSubTableController
         );
     }
 
+    public function hygieneIndex(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveHygieneController()->handleIndexForTable($table, $request),
+        );
+    }
+
+    public function hygieneScan(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveHygieneController()->handleScanForTable($table, $request),
+        );
+    }
+
+    public function hygieneScanStatus(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveHygieneController()->handleScanStatusForTable($table, $request),
+        );
+    }
+
+    public function hygieneDuplicatesDismiss(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveHygieneController()->handleDismissDuplicateForTable($table, $request),
+        );
+    }
+
+    public function hygieneDuplicatesRestore(Request $request): Response
+    {
+        return $this->dispatch(
+            $request,
+            fn (AbstractTable $table): JsonResponse => $this->resolveHygieneController()->handleRestoreDuplicateForTable($table, $request),
+        );
+    }
+
     private function resolveAiController(): TableAiController
     {
         return $this->aiController ?? Container::getInstance()->make(TableAiController::class);
@@ -599,6 +640,11 @@ final class TableSubTableController
     private function resolveImportProfileController(): TableImportProfileController
     {
         return $this->importProfileController ?? Container::getInstance()->make(TableImportProfileController::class);
+    }
+
+    private function resolveHygieneController(): TableHygieneController
+    {
+        return $this->hygieneController ?? Container::getInstance()->make(TableHygieneController::class);
     }
 
     /**

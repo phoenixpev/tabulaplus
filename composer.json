@@ -21,8 +21,11 @@
         "phpunit/phpunit": "^11.5|^12.5"
     },
     "suggest": {
+        "dompdf/dompdf": "Required to use the optional Dompdf PDF export renderer.",
+        "ext-bcmath": "Recommended for hardware-accelerated exact decimal math in FX currency normalization (pure-PHP fallback is built in).",
         "inertiajs/inertia-laravel": "Required for Inertia SSR hydration and the Inertia transport (^2.0|^3.0).",
-        "openspout/openspout": "Required to use the built-in XLSX export driver (^4.0|^5.0)."
+        "openspout/openspout": "Required to use the built-in XLSX export driver (^4.0|^5.0).",
+        "spatie/browsershot": "Optional for Chromium-based HTML-to-PDF rendering via custom PDF renderers."
     },
     "autoload": {
         "psr-4": {

@@ -1,0 +1,48 @@
+<?php
+
+declare(strict_types=1);
+
+use Illuminate\Database\Migrations\Migration;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\Schema;
+
+return new class extends Migration
+{
+    public function up(): void
+    {
+        $connection = config('tabula.row_triggers.drivers.database.connection');
+        $conn = is_string($connection) && $connection !== '' ? $connection : null;
+        $configuredTable = config('tabula.row_triggers.drivers.database.runs_table', 'tabula_trigger_runs');
+        $tableName = is_string($configuredTable) && $configuredTable !== '' ? $configuredTable : 'tabula_trigger_runs';
+
+        Schema::connection($conn)->create($tableName, static function (Blueprint $table): void {
+            $table->ulid('id')->primary();
+            $table->string('table_name', 128);
+            $table->string('table_class', 255);
+            $table->string('trigger_key', 128);
+            $table->string('tenant_scope', 128)->nullable();
+            $table->string('row_id', 64);
+            $table->string('event', 32);
+            $table->string('dedup_hash', 64)->nullable();
+            $table->string('outcome', 32); // executed | skipped_cooldown | skipped_recursion | skipped_paused | failed
+            $table->unsignedTinyInteger('depth')->default(0);
+            $table->json('actions_executed')->nullable();
+            $table->text('error')->nullable();
+            $table->timestamp('executed_at');
+
+            $table->index(['table_name', 'trigger_key', 'tenant_scope', 'executed_at'], 'tabula_trigger_runs_lookup_idx');
+            $table->index(['dedup_hash', 'executed_at'], 'tabula_trigger_runs_dedup_idx');
+            $table->index('executed_at', 'tabula_trigger_runs_prune_idx');
+        });
+    }
+
+    public function down(): void
+    {
+        $connection = config('tabula.row_triggers.drivers.database.connection');
+        $conn = is_string($connection) && $connection !== '' ? $connection : null;
+        $configuredTable = config('tabula.row_triggers.drivers.database.runs_table', 'tabula_trigger_runs');
+        $tableName = is_string($configuredTable) && $configuredTable !== '' ? $configuredTable : 'tabula_trigger_runs';
+
+        Schema::connection($conn)->dropIfExists($tableName);
+    }
+};

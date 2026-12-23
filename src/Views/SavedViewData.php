@@ -8,14 +8,18 @@ use Carbon\CarbonImmutable;
 use DateTimeZone;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Validator;
 use Tabula\AbstractTable;
 use Tabula\Columns\Column;
 use Tabula\Enums\ComparisonMode;
 use Tabula\Filters\Filter;
 use Tabula\Formatting\ConditionalFormattingSanitizer;
+use Tabula\Fx\FxRateKey;
+use Tabula\Grouping\RowGroup;
 use Tabula\Query\DateWindowResolver;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
+use Tabula\Views\Modes\PivotView;
 use Tabula\Views\Modes\TableViewMode;
 use Throwable;
 
@@ -226,12 +230,24 @@ final readonly class SavedViewData
             $sanitized['filter_presets'] = self::stringList($state['filter_presets']);
         }
 
-        if (array_key_exists('group_by', $state) && (is_string($state['group_by']) || $state['group_by'] === null)) {
-            $sanitized['group_by'] = $state['group_by'];
+        if (array_key_exists('group_by', $state)) {
+            $sanitizedGroupBy = self::sanitizeGroupBy($state['group_by'], $config, $table, $request, $builder);
+
+            if ($sanitizedGroupBy['present']) {
+                $sanitized['group_by'] = $sanitizedGroupBy['value'];
+            }
         }
 
         if (array_key_exists('mode', $state) && is_string($state['mode']) && $state['mode'] !== '') {
             $sanitized['mode'] = $state['mode'];
+        }
+
+        if (array_key_exists('view_options', $state) && is_array($state['view_options'])) {
+            $sanitizedViewOptions = self::sanitizeViewOptions($state['view_options'], $sanitized['mode'] ?? ($state['mode'] ?? null), $sanitized['tab'] ?? ($state['tab'] ?? null), $config, $table, $request, $builder);
+
+            if ($sanitizedViewOptions !== []) {
+                $sanitized['view_options'] = $sanitizedViewOptions;
+            }
         }
 
         foreach (self::sanitizeDateWindow($state, $config, $request ?? $builder?->request()) as $dateKey => $dateValue) {
@@ -335,7 +351,247 @@ final readonly class SavedViewData
             }
         }
 
+        $fxConfig = $config->getFxConfig();
+
+        if ($fxConfig !== null && $fxConfig->isAuthorized($resolvedComparisonRequest) && array_key_exists('currency', $state) && is_string($state['currency'])) {
+            $rawCurrency = trim($state['currency']);
+
+            if ($rawCurrency !== '') {
+                $normalizedCurrency = strtolower($rawCurrency) === 'native'
+                    ? 'native'
+                    : FxRateKey::normalizeCurrency($rawCurrency);
+
+                $allowedCurrency = $fxConfig->allowsUserToggle()
+                    ? $fxConfig->allowsCurrency($normalizedCurrency)
+                    : (
+                        $normalizedCurrency === $fxConfig->getReportingCurrency()
+                        || ($fxConfig->getReportingCurrency() === null && $normalizedCurrency === 'native' && $fxConfig->allowsNative())
+                    );
+
+                if ($allowedCurrency) {
+                    $sanitized['currency'] = $normalizedCurrency;
+                }
+            }
+        }
+
         return $sanitized;
+    }
+
+    /**
+     * @param  AbstractTable<mixed>|null  $table
+     * @return array{present: bool, value: string|null}
+     */
+    private static function sanitizeGroupBy(
+        mixed $rawGroupBy,
+        TableConfig $config,
+        ?AbstractTable $table,
+        ?Request $request,
+        ?TableBuilder $builder,
+    ): array {
+        if ($rawGroupBy === null || $rawGroupBy === '') {
+            return ['present' => true, 'value' => $rawGroupBy];
+        }
+
+        $rawLevels = [];
+
+        if (is_string($rawGroupBy)) {
+            $rawLevels = explode(',', $rawGroupBy);
+        } elseif (is_array($rawGroupBy)) {
+            foreach ($rawGroupBy as $key => $item) {
+                if (is_string($key) && in_array($key, ['__proto__', 'constructor', 'prototype'], true)) {
+                    continue;
+                }
+
+                if (! is_string($item) || str_contains($item, ',')) {
+                    continue;
+                }
+
+                $rawLevels[] = $item;
+            }
+        } else {
+            return ['present' => false, 'value' => null];
+        }
+
+        $allowedGroups = null;
+
+        if ($builder !== null || $table !== null) {
+            $resolvedRequest = $request ?? $builder?->request() ?? Request::create('/');
+            $resolvedBuilder = $builder ?? TableBuilder::resolve($table, $config, $resolvedRequest);
+            $allowedGroups = [];
+
+            foreach ($resolvedBuilder->groupByOptions() as $group) {
+                if ($group instanceof RowGroup && $group->isAuthorized($resolvedRequest)) {
+                    $allowedGroups[$group->getKey()] = true;
+                }
+            }
+        }
+
+        $maxLevels = max(1, $config->getMaxGroupLevels());
+        $clean = [];
+        $seen = [];
+
+        foreach ($rawLevels as $segment) {
+            $trimmed = trim($segment);
+
+            if ($trimmed === '' || isset($seen[$trimmed]) || in_array($trimmed, ['__proto__', 'constructor', 'prototype'], true)) {
+                continue;
+            }
+
+            if ($allowedGroups !== null && ! isset($allowedGroups[$trimmed])) {
+                continue;
+            }
+
+            $seen[$trimmed] = true;
+            $clean[] = $trimmed;
+
+            if (count($clean) >= $maxLevels) {
+                break;
+            }
+        }
+
+        if ($clean === []) {
+            return ['present' => false, 'value' => null];
+        }
+
+        return ['present' => true, 'value' => implode(',', $clean)];
+    }
+
+    /**
+     * @param  array<mixed>  $rawOptions
+     * @param  AbstractTable<mixed>|null  $table
+     * @return array<string, string|int|float|bool|list<string>|null>
+     */
+    private static function sanitizeViewOptions(
+        array $rawOptions,
+        mixed $mode,
+        mixed $tab,
+        TableConfig $config,
+        ?AbstractTable $table,
+        ?Request $request,
+        ?TableBuilder $builder,
+    ): array {
+        $cleaned = [];
+
+        foreach ($rawOptions as $optKey => $optValue) {
+            $strKey = (string) $optKey;
+
+            if ($strKey === '' || in_array($strKey, ['__proto__', 'constructor', 'prototype'], true)) {
+                continue;
+            }
+
+            if (is_string($optValue) || is_int($optValue) || is_float($optValue) || is_bool($optValue) || $optValue === null) {
+                $cleaned[$strKey] = $optValue;
+
+                continue;
+            }
+
+            if (is_array($optValue)) {
+                $list = [];
+
+                foreach ($optValue as $k => $item) {
+                    if (is_string($k) && in_array($k, ['__proto__', 'constructor', 'prototype'], true)) {
+                        continue;
+                    }
+
+                    if (is_string($item) || is_int($item) || is_float($item)) {
+                        $strItem = trim((string) $item);
+
+                        if ($strItem !== '') {
+                            $list[] = $strItem;
+                        }
+                    }
+                }
+
+                $cleaned[$strKey] = array_values($list);
+            }
+        }
+
+        if ($cleaned === [] || ($builder === null && $table === null)) {
+            return $cleaned;
+        }
+
+        $resolvedRequest = $request ?? $builder?->request() ?? Request::create('/');
+        $resolvedBuilder = $builder ?? TableBuilder::resolve($table, $config, $resolvedRequest);
+        $modeConfig = TableViewMode::resolveModeConfig($resolvedBuilder, $resolvedRequest);
+        $authorizedTabs = array_values(array_filter(
+            $resolvedBuilder->tabs(),
+            static fn ($candidate): bool => $candidate->isAuthorized($resolvedRequest),
+        ));
+        $targetMode = TableViewMode::resolveActiveFromInput(
+            $modeConfig['modes'],
+            $authorizedTabs,
+            is_string($mode) ? $mode : null,
+            is_string($tab) ? $tab : null,
+            $modeConfig['default'],
+        );
+
+        $modeRules = $targetMode?->viewOptionValidationRules($resolvedBuilder, $resolvedRequest) ?? [];
+
+        if ($modeRules === []) {
+            return [];
+        }
+
+        // Coerce CSV strings into arrays when the active mode declares an array rule (e.g. PivotView).
+        foreach ($modeRules as $ruleKey => $ruleList) {
+            if (str_contains($ruleKey, '.') || ! array_key_exists($ruleKey, $cleaned)) {
+                continue;
+            }
+
+            if (is_array($ruleList) && in_array('array', $ruleList, true) && is_string($cleaned[$ruleKey])) {
+                $cleaned[$ruleKey] = PivotView::extractRequestKeyList($cleaned[$ruleKey]);
+            }
+        }
+
+        $prefixedRules = [];
+
+        foreach ($modeRules as $ruleKey => $ruleList) {
+            $prefixedRules["view_options.{$ruleKey}"] = $ruleList;
+        }
+
+        $allowedTopKeys = [];
+
+        foreach (array_keys($modeRules) as $ruleKey) {
+            if (! str_contains($ruleKey, '.')) {
+                $allowedTopKeys[$ruleKey] = true;
+            }
+        }
+
+        $candidate = [];
+
+        foreach ($cleaned as $k => $v) {
+            if (isset($allowedTopKeys[$k])) {
+                $candidate[$k] = $v;
+            }
+        }
+
+        if ($candidate === []) {
+            return [];
+        }
+
+        $validator = Validator::make(['view_options' => $candidate], $prefixedRules);
+
+        if ($validator->fails()) {
+            foreach ($validator->errors()->keys() as $failedKey) {
+                if (preg_match('/^view_options\.([^.]+)/', $failedKey, $matches) === 1) {
+                    unset($candidate[$matches[1]]);
+                }
+            }
+        }
+
+        if ($candidate === []) {
+            return [];
+        }
+
+        $finalValidator = Validator::make(['view_options' => $candidate], $prefixedRules);
+
+        if ($finalValidator->fails()) {
+            return [];
+        }
+
+        /** @var array<string, mixed> $validated */
+        $validated = $finalValidator->validated();
+
+        return is_array($validated['view_options'] ?? null) ? $validated['view_options'] : [];
     }
 
     /**

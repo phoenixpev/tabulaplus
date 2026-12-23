@@ -29,6 +29,7 @@ use Tabula\Events\TableExportQuotaExceeded;
 use Tabula\Events\TableExportRequested;
 use Tabula\Exceptions\ExportGovernanceException;
 use Tabula\Exceptions\ExportQuotaExceededException;
+use Tabula\Exceptions\FxRateUnavailableException;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Exports\ExportConfig;
 use Tabula\Exports\ExportManager;
@@ -41,6 +42,7 @@ use Tabula\Exports\Governance\ExportAuditLogger;
 use Tabula\Exports\Governance\ExportGovernanceConfig;
 use Tabula\Exports\Governance\ExportGovernanceEvaluator;
 use Tabula\Exports\Governance\ExportQuotaManager;
+use Tabula\Exports\Pdf\PdfBrandConfig;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Jobs\GenerateTableExportJob;
 use Tabula\Query\TableExecutionContext;
@@ -53,6 +55,7 @@ use Tabula\Security\IdempotencyStore;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Security\UnauthorizedMessageResolver;
+use Tabula\Support\ContainerConfig;
 use Tabula\TableBuilder;
 use Throwable;
 
@@ -120,6 +123,8 @@ final class TableExportController
                 'excluded_keys.*' => ['string'],
                 'expected_count' => ['nullable', 'integer', 'min:0'],
                 'xlsx_layout' => ['nullable', 'string', Rule::in($exportConfig->getAllowedMultiSelectModeValues())],
+                'pdf_paper' => ['nullable', 'string', Rule::in(PdfBrandConfig::PAPERS)],
+                'pdf_orientation' => ['nullable', 'string', Rule::in(PdfBrandConfig::ORIENTATIONS)],
                 'query' => ['nullable', 'array'],
             ]);
 
@@ -128,6 +133,20 @@ final class TableExportController
             $requestedLayout = isset($validatedMeta['xlsx_layout']) && is_string($validatedMeta['xlsx_layout']) && $validatedMeta['xlsx_layout'] !== ''
                 ? XlsxMultiSelectMode::from($validatedMeta['xlsx_layout'])
                 : null;
+            $pdfBrand = $format === 'pdf'
+                ? ($exportConfig->resolvePdfBrandConfig($request) ?? PdfBrandConfig::fromConfig())
+                : null;
+            $pdfPaper = null;
+            $pdfOrientation = null;
+
+            if ($pdfBrand !== null && $pdfBrand->allowsOrientationSelection()) {
+                $pdfPaper = isset($validatedMeta['pdf_paper']) && is_string($validatedMeta['pdf_paper']) && $validatedMeta['pdf_paper'] !== ''
+                    ? strtolower(trim($validatedMeta['pdf_paper']))
+                    : null;
+                $pdfOrientation = isset($validatedMeta['pdf_orientation']) && is_string($validatedMeta['pdf_orientation']) && $validatedMeta['pdf_orientation'] !== ''
+                    ? strtolower(trim($validatedMeta['pdf_orientation']))
+                    : null;
+            }
 
             if (! $exportConfig->allowsScopeSelection() && $scope !== 'filtered') {
                 throw ValidationException::withMessages([
@@ -293,6 +312,26 @@ final class TableExportController
                 throw ValidationException::withMessages([
                     'scope' => ["Export rows ({$actualCount}) exceed maximum allowed ({$exportConfig->getMaxRows()})."],
                 ]);
+            }
+
+            if ($pdfBrand !== null) {
+                $hardMaxPdfRows = ContainerConfig::int('tabula.exports.drivers.pdf.hard_max_rows', 25000, min: 1);
+                $pdfMaxRows = min($pdfBrand->getMaxRows(), $hardMaxPdfRows);
+
+                if ($actualCount > $pdfMaxRows) {
+                    $message = trans('tabula::tabula.errors.pdf_max_rows_exceeded', [
+                        'count' => $actualCount,
+                        'max' => $pdfMaxRows,
+                    ]);
+
+                    return response()->json([
+                        'message' => $message,
+                        'code' => 'pdf_max_rows_exceeded',
+                        'errors' => [
+                            'format' => [$message],
+                        ],
+                    ], 422);
+                }
             }
 
             $isQueued = $mode === ExecutionMode::Queued
@@ -508,6 +547,8 @@ final class TableExportController
                         formattingContext: $formattingContext,
                         formattingRowBuffer: $formattingRowBuffer,
                         builder: $builder,
+                        pdfPaper: $pdfPaper,
+                        pdfOrientation: $pdfOrientation,
                     );
 
                     $spools = $prepared['spools'];
@@ -635,6 +676,8 @@ final class TableExportController
                     auditContext: $auditContext,
                     xlsxLayout: $requestedLayout?->value,
                     formattingRules: $formattingContext?->rules ?? [],
+                    pdfPaper: $pdfPaper,
+                    pdfOrientation: $pdfOrientation,
                 );
 
                 if ($exportConfig->getQueueConnection() !== null) {
@@ -666,6 +709,12 @@ final class TableExportController
                 }
 
                 return $queuedResponse;
+            } catch (FxRateUnavailableException $e) {
+                if ($quotaReserved) {
+                    $quotaManager->release($exportId);
+                }
+
+                return $e->render($request);
             } catch (Throwable $e) {
                 if ($quotaReserved) {
                     $quotaManager->release($exportId);

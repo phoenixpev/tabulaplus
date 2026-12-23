@@ -15,6 +15,7 @@ export const builtInViewModes: Record<string, Component> = {
     'tabula:view-gantt': defineAsyncComponent(() => import('../views/TableGanttView.vue')),
     'tabula:view-map': defineAsyncComponent(() => import('../views/TableMapView.vue')),
     'tabula:view-tree': defineAsyncComponent(() => import('../views/TableTreeGridView.vue')),
+    'tabula:view-pivot': defineAsyncComponent(() => import('../views/TablePivotView.vue')),
 }
 
 export function resolveRegisteredViewModeComponent(

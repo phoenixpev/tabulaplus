@@ -1,5 +1,11 @@
 import { computed, type ComputedRef, type Ref } from 'vue'
-import { appendSerializedQueryEntry, sanitizeViewOptions } from '../utils/queryState'
+import {
+    appendSerializedQueryEntry,
+    normalizeCurrencyParam,
+    normalizeGroupByLevels,
+    sanitizeViewOptions,
+    shouldPreserveEmptyViewOptionArray,
+} from '../utils/queryState'
 import { sanitizeSafeUrl } from '../utils/url'
 import type { ActionToastTone } from '../types/components'
 import type { PaginationMode } from '../types/schema'
@@ -31,6 +37,7 @@ import type {
     MergeRecordsPreviewPayload,
     MergeRecordsPreviewResponse,
     PaginationMeta,
+    PivotPayload,
     RowDetailPayload,
     SetOperationPayload,
     TableChartSeries,
@@ -47,6 +54,7 @@ import type {
 } from '../types/wire'
 import type {
     AttachmentUploadOptions,
+    KeydownDelegateOptions,
     TableHttpClient,
     TableTransport,
     TransportConnection,
@@ -58,6 +66,7 @@ export type {
     AttachmentUploadOptions,
     FetchTransportOptions,
     InertiaTransportOptions,
+    KeydownDelegateOptions,
     TableHttpClient,
     TableHttpMethod,
     TableHttpRequest,
@@ -291,6 +300,25 @@ export function serializeQueryStateKey(
     ) {
         delete normalized['compare_end']
     }
+    const normalizedGroupLevels =
+        typeof normalized['group_by'] === 'string' && normalized['group_by'] !== ''
+            ? normalizeGroupByLevels(normalized['group_by'])
+            : normalizeGroupByLevels(normalized['group_by_levels'])
+    if (normalizedGroupLevels.length > 1) {
+        normalized['group_by'] = normalizedGroupLevels.join(',')
+        normalized['group_by_levels'] = normalizedGroupLevels
+    } else {
+        delete normalized['group_by_levels']
+        if (normalizedGroupLevels.length === 1 && normalizedGroupLevels[0] !== undefined) {
+            normalized['group_by'] = normalizedGroupLevels[0]
+        }
+    }
+    const normalizedCurrency = normalizeCurrencyParam(normalized['currency'])
+    if (normalizedCurrency === undefined) {
+        delete normalized['currency']
+    } else {
+        normalized['currency'] = normalizedCurrency
+    }
     const sanitizedViewOptions = sanitizeViewOptions(state.view_options)
     if (sanitizedViewOptions === undefined) {
         delete normalized['view_options']
@@ -354,8 +382,12 @@ export function buildFlatQueryParams(
 
     appendCommonQueryParams(params, state)
 
-    if (state.group_by !== null && state.group_by !== '') {
-        params.set('group_by', state.group_by)
+    const normalizedGroupLevels =
+        state.group_by !== null && state.group_by !== ''
+            ? normalizeGroupByLevels(state.group_by)
+            : normalizeGroupByLevels(state.group_by_levels)
+    if (normalizedGroupLevels.length > 0) {
+        params.set('group_by', normalizedGroupLevels.join(','))
     }
 
     if (state.view !== null && state.view !== '') {
@@ -402,10 +434,17 @@ export function buildFlatQueryParams(
         }
     }
 
+    const normalizedCurrency = normalizeCurrencyParam(state.currency)
+    if (normalizedCurrency !== undefined) {
+        params.set('currency', normalizedCurrency)
+    }
+
     const sanitizedViewOptions = sanitizeViewOptions(state.view_options)
     if (sanitizedViewOptions !== undefined) {
         for (const [optKey, optVal] of Object.entries(sanitizedViewOptions)) {
-            appendSerializedQueryEntry(params, `view_options[${optKey}]`, optVal)
+            appendSerializedQueryEntry(params, `view_options[${optKey}]`, optVal, {
+                preserveEmptyArray: shouldPreserveEmptyViewOptionArray(optKey),
+            })
         }
     }
 
@@ -585,6 +624,7 @@ export interface ServerTableRuntimeBridge<
     readonly registerExternalRowSource: (source: ExternalRowSource<TCells>) => () => void
     readonly registerKeydownDelegate: (
         delegate: (event: KeyboardEvent) => boolean | void,
+        options?: KeydownDelegateOptions,
     ) => () => void
 }
 
@@ -651,6 +691,7 @@ export interface PayloadBindings<TBoundRow extends TableRow = TableRow> {
     summaries: ComputedRef<TableSummaries>
     groups: ComputedRef<readonly TableGroupItem[]>
     charts: ComputedRef<Record<string, TableChartSeries>>
+    pivot: ComputedRef<PivotPayload | null>
     debug: ComputedRef<TableDebugTelemetry | null>
     serverState: ComputedRef<TableQueryState>
 }
@@ -667,6 +708,7 @@ export function createPayloadBindings<TBoundRow extends TableRow = TableRow>(
         summaries: computed(() => payloadRef.value.summaries),
         groups: computed(() => payloadRef.value.groups),
         charts: computed(() => payloadRef.value.charts),
+        pivot: computed(() => payloadRef.value.pivot ?? null),
         debug: computed(() => payloadRef.value.debug),
         serverState: computed(() => payloadRef.value.state),
     }

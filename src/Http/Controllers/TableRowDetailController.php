@@ -12,6 +12,7 @@ use stdClass;
 use Symfony\Component\HttpFoundation\Response;
 use Tabula\AbstractTable;
 use Tabula\Components\ExpandableRow;
+use Tabula\DataSources\EloquentDataSource;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Exceptions\InvalidScopeTokenException;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
@@ -66,14 +67,24 @@ final class TableRowDetailController
             return $this->unauthorizedResponse($request, 'access this row');
         }
 
-        $query = $table->query();
-        TableQueryEngine::applyReadConnectionToBuilder($query, $config, $request, $table);
+        $dataSource = $table->dataSource();
 
-        $qualifiedKey = $query->getModel()->qualifyColumn($config->getRowKey());
-        $model = $query->where($qualifiedKey, $decodedId)->first();
+        if ($dataSource !== null && ! $dataSource instanceof EloquentDataSource) {
+            $model = $this->findAuthorizedTableRow($table, $config, $request, $decodedId, 'row.details');
 
-        if (! $model instanceof Model) {
-            return $this->notFoundResponse();
+            if ($model === null) {
+                return $this->notFoundResponse();
+            }
+        } else {
+            $query = $table->query();
+            TableQueryEngine::applyReadConnectionToBuilder($query, $config, $request, $table);
+
+            $qualifiedKey = $query->getModel()->qualifyColumn($config->getRowKey());
+            $model = $query->where($qualifiedKey, $decodedId)->first();
+
+            if (! $model instanceof Model) {
+                return $this->notFoundResponse();
+            }
         }
 
         if (! PolicyResolver::authorizeExpandableRow($rowComponent, $table, $config, $request, $model)) {

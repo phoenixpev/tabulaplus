@@ -11,29 +11,47 @@ import {
     type Component,
 } from 'vue'
 import { provideTabulaCellEnv } from '../cells/cellEnv'
+import { useGridFindReplace } from '../composables/useGridFindReplace'
 import { useServerTable } from '../composables/useServerTable'
+import type { SpreadsheetMutationEntry } from '../composables/useSpreadsheetEditing'
 import {
     MINIMAL_THEME_UI,
     isMinimalTheme,
     mergeDataTableUiClasses,
     translate,
 } from '../formatters'
+import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import { builtInCellComponents } from '../registry/componentRegistry'
 import { resolveComponentFromRegistries, unwrapComponentEntry } from '../registry/unwrapComponent'
 import { builtInViewModes } from '../registry/viewModeRegistry'
+import { getServerTableRuntimeBridge } from '../transports/types'
+import { flattenActions } from '../utils/actionFields'
+import { escapeSelectorAttr } from '../utils/dom'
 import { normalizeMaxHeight, resolveMobileBreakpointMaxPx } from '../utils/layout'
 import { sanitizeViewOptions } from '../utils/queryState'
 import { getFilterSlotNames, getPrefixedSlotNames } from '../utils/slots'
+import {
+    createEmptySkippedCounts,
+    gridCellCoordKey,
+    isCellEditableForRow,
+} from '../utils/spreadsheet'
 import type {
     AiAssistantMode,
     DataTableEmits,
     DataTableSlots,
     DataTableUiClasses,
+    GridFindReplaceMode,
+    NormalizedGridCellRange,
+    PivotDrillThroughPayload,
+    SpreadsheetBatchSummary,
+    UseGridRangeSelectionReturn,
     UseServerTableOptions,
+    UseSpreadsheetEditingReturn,
 } from '../types/components'
-import type { FormulaColumnMetaSchema, TransportMode } from '../types/schema'
-import type { FilterValue } from '../types/state'
+import type { DuplicateClusterItem, HygieneIssueItem } from '../types/hygiene'
+import type { ColumnSchema, FormulaColumnMetaSchema, TransportMode } from '../types/schema'
+import type { FilterValue, ViewOptionValue } from '../types/state'
 import type { TableTransport } from '../types/transport'
 import type {
     AiFormulaProposalResponse,
@@ -118,6 +136,12 @@ const TableCommentsDrawer = defineAsyncComponent(() => import('@tabula/component
 const TableCellCommentPopover = defineAsyncComponent(
     () => import('@tabula/components/TableCellCommentPopover.vue'),
 )
+const TableFindReplaceBar = defineAsyncComponent(
+    () => import('@tabula/components/TableFindReplaceBar.vue'),
+)
+const TableHygieneDrawer = defineAsyncComponent(
+    () => import('@tabula/components/TableHygieneDrawer.vue'),
+)
 
 const props = withDefaults(
     defineProps<{
@@ -155,6 +179,8 @@ const resolvedOptions: UseServerTableOptions<TCells> = {
 }
 
 const tableState = useServerTable<TCells>(() => props.initial, resolvedOptions)
+const runtimeBridge = getServerTableRuntimeBridge<TCells>(tableState)
+const alertIcon = computed(() => resolveIcon('alertCircle', plugin.icons))
 
 provideTabulaCellEnv({
     searchTerm: computed(() => tableState.queryState.value.search),
@@ -183,7 +209,12 @@ provideTabulaCellEnv({
 
 const rootRef = useTemplateRef<HTMLElement>('rootEl')
 const toolbarRef = useTemplateRef<{ focusSearch: () => void }>('toolbarEl')
-const tableGridRef = useTemplateRef<{ scrollContainerEl: HTMLDivElement | null }>('tableGridEl')
+const tableGridRef = useTemplateRef<{
+    scrollContainerEl: HTMLDivElement | null
+    rangeSelection?: UseGridRangeSelectionReturn | undefined
+    spreadsheetEditing?: UseSpreadsheetEditingReturn | undefined
+    visibleRenderedRows?: readonly TableRow<TCells>[] | undefined
+}>('tableGridEl')
 const quickCreateRowRef = useTemplateRef<{ focusRecommendedTarget: () => void }>('quickCreateRowEl')
 const infiniteSentinelRef = useTemplateRef<HTMLDivElement>('infiniteSentinelEl')
 const isExportModalOpen = shallowRef(false)
@@ -247,6 +278,8 @@ const hasOpenedCompareModal = shallowRef(false)
 const hasOpenedCommentsDrawer = shallowRef(false)
 const hasOpenedCommentsPopover = shallowRef(false)
 const hasOpenedMergeModal = shallowRef(tableState.merge?.isOpen.value === true)
+const hasOpenedHygieneDrawer = shallowRef(tableState.hygiene.isDrawerOpen.value)
+const hasOpenedFindReplaceBar = shallowRef(false)
 const hasOpenedContextMenu = shallowRef(false)
 const contextMenuState = shallowRef<{
     row: TableRow<TCells>
@@ -407,6 +440,510 @@ watch(
     },
     { flush: 'sync' },
 )
+
+watch(
+    () => tableState.hygiene.isDrawerOpen.value,
+    (nextOpen) => {
+        if (nextOpen) {
+            hasOpenedHygieneDrawer.value = true
+        }
+    },
+    { flush: 'sync' },
+)
+
+function refreshHygieneState(): void {
+    if (!tableState.hygiene.isEnabled.value) {
+        return
+    }
+    void tableState.hygiene.refresh()
+}
+
+let pendingMergeCommitSuccess = false
+watch(
+    () => [
+        tableState.merge?.isCommitting.value === true,
+        tableState.merge?.isOpen.value === true,
+    ] as const,
+    ([committing, open], [prevCommitting, prevOpen]) => {
+        if (committing) {
+            pendingMergeCommitSuccess = true
+            return
+        }
+        if (prevCommitting && !committing) {
+            const hadError =
+                tableState.merge?.commitError.value !== null ||
+                tableState.merge?.conflictState.value !== null ||
+                tableState.merge?.previewError.value !== null
+            if (hadError) {
+                pendingMergeCommitSuccess = false
+                return
+            }
+            if (!open) {
+                pendingMergeCommitSuccess = false
+                refreshHygieneState()
+            }
+            return
+        }
+        if (pendingMergeCommitSuccess && prevOpen && !open) {
+            pendingMergeCommitSuccess = false
+            refreshHygieneState()
+            return
+        }
+        if (!open) {
+            pendingMergeCommitSuccess = false
+        }
+    },
+    { flush: 'sync' },
+)
+
+const orderedVisibleColumns = computed<readonly ColumnSchema[]>(() => {
+    const schemaCols = tableState.schema.value.columns
+    const vis = tableState.columnVisibility.value
+    const byKey = new Map(schemaCols.map((col) => [col.key, col]))
+    const ordered: ColumnSchema[] = []
+    const seen = new Set<string>()
+    for (const key of tableState.columnOrder.value) {
+        const col = byKey.get(key)
+        if (col && vis[col.key] !== false) {
+            ordered.push(col)
+            seen.add(col.key)
+        }
+    }
+    for (const col of schemaCols) {
+        if (!seen.has(col.key) && vis[col.key] !== false) {
+            ordered.push(col)
+        }
+    }
+    return ordered
+})
+
+const lockedByOtherKeys = computed<ReadonlySet<string>>(() => {
+    const locked = new Set<string>()
+    for (const row of tableState.rows.value) {
+        if (tableState.isRowLockedByOther(row)) {
+            locked.add(row._key)
+        }
+    }
+    return locked
+})
+
+function stageFindReplaceMutations(
+    entries: readonly SpreadsheetMutationEntry[],
+    label = 'replace',
+): SpreadsheetBatchSummary {
+    const gridEditing = tableGridRef.value?.spreadsheetEditing
+    if (gridEditing) {
+        return gridEditing.stageSpreadsheetMutations(entries, label)
+    }
+    const schema = tableState.schema.value
+    const skippedByReason = createEmptySkippedCounts()
+    const rowMap = new Map(tableState.rows.value.map((row) => [row._key, row]))
+    const colMap = new Map(schema.columns.map((col) => [col.key, col]))
+    const lockedKeys = lockedByOtherKeys.value
+
+    const deduped = new Map<string, SpreadsheetMutationEntry>()
+    for (const entry of entries) {
+        deduped.set(gridCellCoordKey(entry.rowKey, entry.colKey), entry)
+    }
+
+    const valid: Array<{
+        rowKey: string
+        colKey: string
+        value: unknown
+        interaction: 'update' | 'toggle'
+        payload: Record<string, unknown>
+        version: string | null
+    }> = []
+    const projectedKeys = new Set(tableState.dirtyCells.value.keys())
+
+    for (const [cellKey, entry] of deduped.entries()) {
+        const row = rowMap.get(entry.rowKey)
+        const col = colMap.get(entry.colKey)
+        if (!row || !col) {
+            skippedByReason.out_of_bounds++
+            continue
+        }
+        const editability = isCellEditableForRow(row, col, lockedKeys)
+        if (!editability.editable) {
+            skippedByReason[editability.reason]++
+            continue
+        }
+        const existingDirty = tableState.dirtyCells.value.get(cellKey)
+        const originalValue =
+            existingDirty !== undefined && existingDirty.originalValue !== undefined
+                ? existingDirty.originalValue
+                : (row.cells[col.key] ?? null)
+
+        if (Object.is(entry.value, originalValue)) {
+            projectedKeys.delete(cellKey)
+        } else {
+            projectedKeys.add(cellKey)
+        }
+
+        valid.push({
+            rowKey: entry.rowKey,
+            colKey: entry.colKey,
+            value: entry.value,
+            interaction:
+                entry.interaction === 'toggle' || entry.interaction === 'update'
+                    ? entry.interaction
+                    : editability.interaction,
+            payload: entry.payload ?? { value: entry.value },
+            version: existingDirty?.version ?? row._version ?? null,
+        })
+    }
+
+    const skippedCount =
+        skippedByReason.locked +
+        skippedByReason.masked +
+        skippedByReason.unauthorized +
+        skippedByReason.non_editable +
+        skippedByReason.invalid_coercion +
+        skippedByReason.out_of_bounds
+    const configuredMax = schema.batch_editing?.max_changes_per_batch
+    const maxChanges =
+        typeof configuredMax === 'number' && Number.isFinite(configuredMax) && configuredMax > 0
+            ? Math.trunc(configuredMax)
+            : 200
+
+    if (projectedKeys.size > maxChanges) {
+        runtimeBridge?.pushActionToast(
+            translate(schema, plugin.t, 'spreadsheet.batch_limit_exceeded', {
+                requested: projectedKeys.size,
+                max: maxChanges,
+            }),
+            'error',
+        )
+        return { stagedCount: 0, skippedCount, skippedByReason }
+    }
+
+    if (valid.length === 0) {
+        if (skippedCount > 0) {
+            runtimeBridge?.pushActionToast(
+                translate(schema, plugin.t, 'spreadsheet.staged_with_skipped', {
+                    staged: 0,
+                    skipped: skippedCount,
+                }),
+                'warning',
+            )
+        }
+        return { stagedCount: 0, skippedCount, skippedByReason }
+    }
+
+    tableState.toggleBatchEditMode(true)
+    for (const item of valid) {
+        tableState.stageCellChange(item.rowKey, item.colKey, item.value, {
+            interaction: item.interaction,
+            payload: item.payload,
+            version: item.version,
+            source: 'user',
+        })
+    }
+
+    const summary: SpreadsheetBatchSummary = {
+        stagedCount: valid.length,
+        skippedCount,
+        skippedByReason,
+    }
+    const toastMsg =
+        skippedCount > 0
+            ? translate(schema, plugin.t, 'spreadsheet.staged_with_skipped', {
+                  staged: valid.length,
+                  skipped: skippedCount,
+              })
+            : translate(schema, plugin.t, 'spreadsheet.staged_summary', {
+                  staged: valid.length,
+              })
+    runtimeBridge?.pushActionToast(`${toastMsg} (${label})`, 'success')
+    return summary
+}
+
+const useMobileCards = computed(() => {
+    const mode = tableState.schema.value.mobile_layout?.mode ?? 'scroll'
+    if (mode === 'cards') {
+        return true
+    }
+    if (mode === 'auto') {
+        return isMobileViewport.value
+    }
+    return false
+})
+
+const hasCustomTableViewOverride = computed<boolean>(() => {
+    const mode =
+        tableState.viewMode.value === 'table'
+            ? tableState.activeViewMode.value
+            : tableState.schema.value.view_modes.find((m) => m.key === 'table') ?? null
+    const compName = mode?.component ?? 'tabula:view-table'
+    return Boolean(
+        props.views?.[compName] ??
+            props.options?.views?.[compName] ??
+            plugin.views[compName],
+    )
+})
+
+const activeFindRange = computed<NormalizedGridCellRange | null>(
+    () => tableGridRef.value?.rangeSelection?.activeRange.value ?? null,
+)
+const hasFindSelection = computed<boolean>(() => activeFindRange.value !== null)
+const findReplaceRows = computed<readonly TableRow<TCells>[]>(
+    () => tableGridRef.value?.visibleRenderedRows ?? tableState.rows.value,
+)
+
+const findReplace = useGridFindReplace({
+    schema: tableState.schema,
+    rows: findReplaceRows,
+    columns: orderedVisibleColumns,
+    dirtyCells: tableState.dirtyCells,
+    activeRange: activeFindRange,
+    lockedByOtherKeys,
+    stageSpreadsheetMutations: stageFindReplaceMutations,
+    enabled: () =>
+        !useMobileCards.value &&
+        !hasCustomTableViewOverride.value &&
+        tableState.frozenSnapshots?.isArchiveMode.value !== true,
+    formatters: plugin.formatters,
+    pluginTranslator: plugin.t,
+    onNotify: (message, tone) => {
+        runtimeBridge?.pushActionToast(message, tone)
+    },
+    registerKeydownDelegate: runtimeBridge?.registerKeydownDelegate,
+    isOverlayActive: () =>
+        tableState.isCommandPaletteOpen.value ||
+        tableState.pendingActionDialog.value !== null ||
+        tableState.ai.actionProposal.value !== null ||
+        tableState.managedModal.value !== null ||
+        tableState.merge?.isOpen.value === true ||
+        tableState.pendingInteractionConfirm.value !== null ||
+        tableState.breakGlass.pendingRequest.value !== null ||
+        tableState.activeDrawerRowKey.value !== null ||
+        tableState.changeHistory.activeRowKey.value !== null ||
+        tableState.attachmentDrawer.value !== null ||
+        tableState.hygiene.isDrawerOpen.value,
+})
+
+watch(
+    () => findReplace.isOpen.value,
+    (nextOpen, prevOpen) => {
+        if (nextOpen) {
+            if (
+                hasCustomTableViewOverride.value ||
+                tableState.frozenSnapshots?.isArchiveMode.value === true
+            ) {
+                findReplace.close()
+                return
+            }
+            if (tableState.viewMode.value !== 'table') {
+                tableState.setViewMode('table')
+            }
+            hasOpenedFindReplaceBar.value = true
+            return
+        }
+        if (prevOpen) {
+            const barEl = rootRef.value?.querySelector('[data-tabula-find-replace-bar]') ?? null
+            const activeEl = typeof document !== 'undefined' ? document.activeElement : null
+            if (barEl && activeEl && barEl.contains(activeEl)) {
+                void nextTick(() => {
+                    const scroller = tableGridRef.value?.scrollContainerEl
+                    if (scroller?.hasAttribute('tabindex')) {
+                        scroller.focus()
+                    } else {
+                        rootRef.value?.focus()
+                    }
+                })
+            }
+        }
+    },
+    { flush: 'sync' },
+)
+
+watch(
+    () =>
+        tableState.schema.value.capabilities.find_replace === true &&
+        tableState.frozenSnapshots?.isArchiveMode.value !== true,
+    (allowed) => {
+        if (!allowed) {
+            findReplace.close()
+        }
+    },
+)
+
+function openFindBar(mode: GridFindReplaceMode = 'find'): void {
+    if (
+        tableState.schema.value.capabilities.find_replace !== true ||
+        tableState.frozenSnapshots?.isArchiveMode.value === true ||
+        hasCustomTableViewOverride.value
+    ) {
+        return
+    }
+    if (tableState.viewMode.value !== 'table') {
+        tableState.setViewMode('table')
+    }
+    findReplace.open(mode)
+}
+
+function resolveKnownRow(
+    rowKey: string,
+    fallbackVersion: string | null = null,
+    fallbackCells: Record<string, unknown> = {},
+): TableRow<TCells> {
+    return (
+        tableState.rows.value.find((item) => item._key === rowKey) ??
+        tableState.selectedRowCache.value[rowKey] ??
+        tableState.pinnedRowCache.value[rowKey] ??
+        tableState.drillDownRowCache.value[rowKey] ?? {
+            _key: rowKey,
+            _version: fallbackVersion,
+            cells: { ...fallbackCells } as TCells,
+            meta: {},
+        }
+    )
+}
+
+async function onHygieneReviewMerge(payload: {
+    cluster: DuplicateClusterItem
+    rowKeys: string[]
+    mergeActionKey: string | null
+}): Promise<void> {
+    if (typeof tableState.openMergeModal !== 'function') {
+        return
+    }
+    const schema = tableState.schema.value
+    const candidateKey = payload.mergeActionKey ?? schema.hygiene?.merge_action_key ?? null
+    const allBulkActions = flattenActions(schema.bulk_actions)
+    const allHeaderActions = flattenActions(schema.header_actions)
+    const allRowActions = flattenActions(schema.row_actions)
+
+    const mergeAction =
+        (candidateKey !== null
+            ? allBulkActions.find((action) => action.type === 'modal' && action.key === candidateKey) ??
+              allHeaderActions.find((action) => action.type === 'modal' && action.key === candidateKey) ??
+              allRowActions.find((action) => action.type === 'modal' && action.key === candidateKey)
+            : undefined) ??
+        allBulkActions.find(
+            (action) =>
+                action.type === 'modal' &&
+                action.merge_config !== null &&
+                action.merge_config !== undefined,
+        )
+
+    if (!mergeAction) {
+        runtimeBridge?.pushActionToast('No merge action is configured for duplicates.', 'warning')
+        return
+    }
+
+    const memberByKey = new Map(payload.cluster.members.map((member) => [member._key, member]))
+    const targetRows: TableRow<TCells>[] = []
+    const seenKeys = new Set<string>()
+    for (const rowKey of payload.rowKeys) {
+        if (seenKeys.has(rowKey)) {
+            continue
+        }
+        seenKeys.add(rowKey)
+        const member = memberByKey.get(rowKey)
+        targetRows.push(
+            resolveKnownRow(rowKey, member?._version ?? null, member?.preview ?? {}),
+        )
+    }
+
+    if (targetRows.length < 2) {
+        return
+    }
+
+    tableState.hygiene.closeDrawer()
+    await tableState.openMergeModal(mergeAction, targetRows)
+}
+
+async function onHygieneFixInline(payload: {
+    rowKey: string
+    column: string
+    issue: HygieneIssueItem
+}): Promise<void> {
+    tableState.hygiene.closeDrawer()
+    tableState.setFocusedRow(payload.rowKey)
+    if (tableState.viewMode.value !== 'table') {
+        tableState.setViewMode('table')
+    }
+    await nextTick()
+    const rowIdx = tableState.rows.value.findIndex((row) => row._key === payload.rowKey)
+    if (rowIdx >= 0) {
+        tableState.scrollToRow(rowIdx)
+        await nextTick()
+    }
+    const scopeEl = tableGridRef.value?.scrollContainerEl ?? rootRef.value
+    if (!scopeEl) {
+        return
+    }
+    const rowAttr = escapeSelectorAttr(payload.rowKey)
+    const colAttr = escapeSelectorAttr(payload.column)
+    const cellEl = scopeEl.querySelector<HTMLElement>(
+        `[data-tabula-row="${rowAttr}"] [data-tabula-cell="${colAttr}"]`,
+    )
+    if (!cellEl) {
+        if (rowIdx < 0) {
+            runtimeBridge?.pushActionToast(
+                'Row is not on the current page. Apply the hygiene issues preset to locate it.',
+                'info',
+            )
+        }
+        return
+    }
+    if (typeof cellEl.scrollIntoView === 'function') {
+        cellEl.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+    const interactiveEl = cellEl.querySelector<HTMLElement>(
+        'input:not([disabled]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])',
+    )
+    if (interactiveEl) {
+        interactiveEl.focus()
+    } else {
+        if (!cellEl.hasAttribute('tabindex')) {
+            cellEl.setAttribute('tabindex', '-1')
+        }
+        cellEl.focus()
+    }
+}
+
+async function onHygieneFixAction(payload: {
+    rowKey: string
+    actionKey: string
+    issue: HygieneIssueItem
+}): Promise<void> {
+    const schema = tableState.schema.value
+    const rowAction = flattenActions(schema.row_actions).find(
+        (action) => action.key === payload.actionKey,
+    )
+    const headerAction = rowAction
+        ? undefined
+        : flattenActions(schema.header_actions).find(
+              (action) => action.key === payload.actionKey,
+          )
+    const bulkAction =
+        rowAction || headerAction
+            ? undefined
+            : flattenActions(schema.bulk_actions).find(
+                  (action) => action.key === payload.actionKey,
+              )
+
+    const targetAction = rowAction ?? headerAction ?? bulkAction
+    if (!targetAction) {
+        runtimeBridge?.pushActionToast(
+            `Fix action "${payload.actionKey}" is not available.`,
+            'warning',
+        )
+        return
+    }
+
+    const row = resolveKnownRow(payload.rowKey, payload.issue.row_version)
+    tableState.hygiene.closeDrawer()
+    if (rowAction) {
+        await tableState.triggerRowAction(rowAction, row)
+    } else if (headerAction) {
+        await tableState.triggerAction(headerAction, 'table', row)
+    } else {
+        await tableState.triggerAction(targetAction, 'row', row)
+    }
+}
 
 function onRowContextMenu(row: TableRow<TCells>, event?: MouseEvent): void {
     if (!event || typeof row !== 'object' || row === null || !('_key' in row)) {
@@ -1088,17 +1625,6 @@ watch(
     },
 )
 
-const useMobileCards = computed(() => {
-    const mode = tableState.schema.value.mobile_layout?.mode ?? 'scroll'
-    if (mode === 'cards') {
-        return true
-    }
-    if (mode === 'auto') {
-        return isMobileViewport.value
-    }
-    return false
-})
-
 const showViewsBar = computed(() => {
     const caps = tableState.schema.value.capabilities
     return (
@@ -1148,19 +1674,6 @@ const liveStatusText = computed(() => {
         : `${total} total results`
 })
 
-const hasCustomTableViewOverride = computed<boolean>(() => {
-    if (tableState.viewMode.value !== 'table') {
-        return false
-    }
-    const mode = tableState.activeViewMode.value
-    const compName = mode?.component ?? 'tabula:view-table'
-    return Boolean(
-        props.views?.[compName] ??
-            props.options?.views?.[compName] ??
-            plugin.views[compName],
-    )
-})
-
 const useBuiltInTableGrid = computed<boolean>(
     () => tableState.viewMode.value === 'table' && !hasCustomTableViewOverride.value,
 )
@@ -1184,6 +1697,44 @@ const activeViewProps = computed<Record<string, unknown>>(() => {
     }
     return merged
 })
+
+const fxNotice = computed<{
+    stale: boolean
+    unconvertibleCount: number
+    missingPairsText: string
+    reportingCurrency: string
+    canSwitchToNative: boolean
+} | null>(() => {
+    const fx = tableState.fxMeta.value
+    if (!fx || (!fx.stale && fx.unconvertible_count <= 0)) {
+        return null
+    }
+    return {
+        stale: fx.stale,
+        unconvertibleCount: fx.unconvertible_count,
+        missingPairsText: fx.missing_rates.join(', '),
+        reportingCurrency:
+            fx.reporting_currency ?? tableState.schema.value.fx?.default_currency ?? '',
+        canSwitchToNative:
+            tableState.canToggleCurrency.value &&
+            tableState.schema.value.fx?.allow_native === true &&
+            tableState.currency.value !== 'native',
+    }
+})
+
+function onUpdateViewOptions(nextOptions: Record<string, ViewOptionValue>): void {
+    tableState.setViewOptions(nextOptions)
+}
+
+async function onSwitchCurrencyToNative(): Promise<void> {
+    tableState.setCurrency('native')
+    await nextTick()
+    rootRef.value?.querySelector<HTMLElement>('[data-tabula-currency-trigger]')?.focus()
+}
+
+function onPivotDrillThrough(payload: PivotDrillThroughPayload): void {
+    tableState.drillThroughPivotCell(payload)
+}
 
 const isVirtualized = computed<boolean>(
     () =>
@@ -1506,6 +2057,45 @@ function onRootKeydown(event: KeyboardEvent): void {
             </template>
         </TableChartStrip>
 
+        <div
+            v-if="fxNotice !== null"
+            data-tabula-fx-notice
+            role="status"
+            aria-live="polite"
+            class="flex flex-wrap items-center justify-between gap-2 border-b border-amber-300/80 bg-amber-50/80 px-4 py-2 text-xs text-amber-950 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-200 sm:px-5"
+        >
+            <div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <component :is="alertIcon" class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span v-if="fxNotice.stale" data-tabula-fx-stale>
+                    {{ translate(tableState.schema.value, plugin.t, 'fx.stale_warning') }}
+                </span>
+                <span v-if="fxNotice.unconvertibleCount > 0" data-tabula-fx-unconvertible>
+                    {{
+                        translate(tableState.schema.value, plugin.t, 'fx.unconvertible_count', {
+                            count: fxNotice.unconvertibleCount,
+                            currency: fxNotice.reportingCurrency,
+                        })
+                    }}
+                </span>
+                <span v-if="fxNotice.missingPairsText !== ''" class="opacity-85">
+                    ({{
+                        translate(tableState.schema.value, plugin.t, 'fx.missing_rates', {
+                            pairs: fxNotice.missingPairsText,
+                        })
+                    }})
+                </span>
+            </div>
+            <button
+                v-if="fxNotice.canSwitchToNative"
+                type="button"
+                data-tabula-fx-switch-native
+                class="inline-flex min-h-7 shrink-0 items-center rounded-md border border-amber-400/80 bg-tabula-surface px-2.5 py-0.5 text-[11px] font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent dark:border-amber-600/80"
+                @click="onSwitchCurrencyToNative"
+            >
+                {{ translate(tableState.schema.value, plugin.t, 'fx.switch_to_native') }}
+            </button>
+        </div>
+
         <template v-if="tableState.isError.value && tableState.error.value !== null">
             <slot
                 v-if="slots.error"
@@ -1627,14 +2217,30 @@ function onRootKeydown(event: KeyboardEvent): void {
                     </template>
                 </TableMobileCards>
 
+                <TableFindReplaceBar
+                    v-if="
+                        hasOpenedFindReplaceBar &&
+                        useBuiltInTableGrid &&
+                        !useMobileCards &&
+                        tableState.schema.value.capabilities.find_replace === true
+                    "
+                    :find-replace="findReplace"
+                    :schema="tableState.schema.value"
+                    :loaded-row-count="findReplace.loadedRowCount.value"
+                    :has-selection="hasFindSelection"
+                    :can-replace="findReplace.canReplace.value"
+                    :ui="effectiveUi"
+                />
+
                 <TableGrid
-                    v-else-if="useBuiltInTableGrid"
+                    v-if="useBuiltInTableGrid && !useMobileCards"
                     ref="tableGridEl"
                     :table="tableState"
                     :components="resolvedOptions.components"
                     :ui="effectiveUi"
                     :top-scrollbar="props.topScrollbar"
                     :max-height="props.maxHeight"
+                    :find-replace="findReplace"
                     @row-click="onRowClick"
                     @row-contextmenu="onRowContextMenu"
                     @open-formatting="openFormattingModal($event)"
@@ -1673,13 +2279,14 @@ function onRootKeydown(event: KeyboardEvent): void {
 
                 <component
                     :is="tableState.resolveViewModeComponent()"
-                    v-else
+                    v-else-if="!useBuiltInTableGrid"
                     :table="tableState"
                     :rows="tableState.rows.value"
                     :schema="tableState.schema.value"
                     :meta="tableState.meta.value"
                     :view-props="activeViewProps"
                     :view-options="tableState.queryState.value.view_options"
+                    :pivot="tableState.pivot.value"
                     :is-fetching="tableState.isFetching.value"
                     :is-placeholder-data="tableState.isPlaceholderData.value"
                     :resolve-cell-component="tableState.resolveCellComponent"
@@ -1692,6 +2299,8 @@ function onRootKeydown(event: KeyboardEvent): void {
                     :max-height="props.maxHeight"
                     @row-click="onRowClick"
                     @row-contextmenu="onRowContextMenu"
+                    @update:view-options="onUpdateViewOptions"
+                    @drill-through="onPivotDrillThrough"
                 >
                     <template v-for="slotName in cellSlotNames" #[slotName]="slotProps">
                         <slot :name="slotName" v-bind="slotProps" />
@@ -1918,6 +2527,8 @@ function onRootKeydown(event: KeyboardEvent): void {
             @open-export="openExportModal()"
             @open-import="openImportModal()"
             @open-formatting="openFormattingModal()"
+            @open-find="openFindBar('find')"
+            @open-find-replace="openFindBar('replace')"
             @open-ai-query="(prompt) => openAiAssistantBar(prompt, 'query')"
             @open-ai-action="openAiAssistantBar(undefined, 'action')"
             @open-ai-summary="openAiSummaryDrawer()"
@@ -2050,6 +2661,30 @@ function onRootKeydown(event: KeyboardEvent): void {
             v-else-if="hasOpenedMergeModal"
             :table="tableState"
             :ui="effectiveUi"
+        />
+        <template v-if="slots['hygiene-drawer']">
+            <slot
+                v-if="tableState.hygiene.isDrawerOpen.value"
+                name="hygiene-drawer"
+                :table="tableState"
+                :hygiene="tableState.hygiene"
+                :close="() => tableState.hygiene.closeDrawer()"
+            />
+        </template>
+        <TableHygieneDrawer
+            v-else-if="
+                hasOpenedHygieneDrawer &&
+                (tableState.schema.value.capabilities.data_hygiene ||
+                    tableState.schema.value.capabilities.duplicate_detection)
+            "
+            :hygiene="tableState.hygiene"
+            :schema="tableState.schema.value"
+            :open="tableState.hygiene.isDrawerOpen.value"
+            :ui="effectiveUi"
+            @close="tableState.hygiene.closeDrawer()"
+            @review-merge="onHygieneReviewMerge"
+            @fix-inline="onHygieneFixInline"
+            @fix-action="onHygieneFixAction"
         />
         <TableFormulaBuilderModal
             v-if="hasOpenedFormulaModal"

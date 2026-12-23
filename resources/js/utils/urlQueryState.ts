@@ -1,12 +1,15 @@
 import type { ComparisonMode, DatePeriod, TableSchema } from '../types/schema'
-import type { FilterValue, SortClause, TableQueryState } from '../types/state'
+import type { FilterValue, SortClause, TableQueryState, ViewOptionValue } from '../types/state'
 import { resolveDefaultViewModeKey, resolveModePerPageConfig } from './gridPagination'
 import { isPlainRecord } from './guards'
 import {
     appendSerializedQueryEntry,
     areSortsEqual,
     isValidCalendarIsoDate,
+    normalizeCurrencyParam,
+    normalizeGroupByLevels,
     sanitizeViewOptions,
+    shouldPreserveEmptyViewOptionArray,
 } from './queryState'
 
 export const UNPREFIXED_TABLE_KEYS = new Set([
@@ -30,6 +33,7 @@ export const UNPREFIXED_TABLE_KEYS = new Set([
     'compare_start',
     'compare_end',
     'view_options',
+    'currency',
 ])
 
 const UNSAFE_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -253,8 +257,12 @@ export function serializeUrlQueryParams(
         }
     }
 
-    if (state.group_by !== null && state.group_by !== '') {
-        preserved.set(scopedKey(prefix, ['group_by']), state.group_by)
+    const normalizedGroupLevels =
+        state.group_by !== null && state.group_by !== ''
+            ? normalizeGroupByLevels(state.group_by)
+            : normalizeGroupByLevels(state.group_by_levels)
+    if (normalizedGroupLevels.length > 0) {
+        preserved.set(scopedKey(prefix, ['group_by']), normalizedGroupLevels.join(','))
     }
 
     if (state.view !== null && state.view !== '') {
@@ -304,6 +312,32 @@ export function serializeUrlQueryParams(
         }
     }
 
+    const fxSchema =
+        schema.capabilities.fx_normalization === true && schema.fx?.enabled === true
+            ? schema.fx
+            : null
+    if (fxSchema !== null && fxSchema.allow_user_toggle) {
+        const normalizedCurrency = normalizeCurrencyParam(state.currency)
+        const hasActiveView = state.view !== null && state.view !== ''
+        if (normalizedCurrency !== undefined) {
+            const defaultCurrency =
+                fxSchema.default_currency !== null
+                    ? normalizeCurrencyParam(fxSchema.default_currency)
+                    : fxSchema.allow_native
+                      ? 'native'
+                      : undefined
+            const isAllowed =
+                normalizedCurrency === 'native'
+                    ? fxSchema.allow_native
+                    : fxSchema.allowed_currencies.some(
+                          (code) => code.toUpperCase() === normalizedCurrency,
+                      )
+            if (isAllowed && (normalizedCurrency !== defaultCurrency || hasActiveView)) {
+                preserved.set(scopedKey(prefix, ['currency']), normalizedCurrency)
+            }
+        }
+    }
+
     const sanitizedViewOptions = sanitizeViewOptions(state.view_options)
     if (sanitizedViewOptions !== undefined) {
         for (const [optKey, optVal] of Object.entries(sanitizedViewOptions)) {
@@ -311,6 +345,9 @@ export function serializeUrlQueryParams(
                 preserved,
                 scopedKey(prefix, ['view_options', optKey]),
                 optVal,
+                {
+                    preserveEmptyArray: shouldPreserveEmptyViewOptionArray(optKey),
+                },
             )
         }
     }
@@ -454,10 +491,14 @@ export function parseUrlQueryState(
         ? rawPresets.filter((item): item is string => typeof item === 'string' && item !== '')
         : []
 
+    const rawGroupBy = isContiguousNumericRecord(parsedBag['group_by'])
+        ? Object.keys(parsedBag['group_by'])
+              .sort((a, b) => Number(a) - Number(b))
+              .map((idx) => (parsedBag['group_by'] as Record<string, unknown>)[idx])
+        : parsedBag['group_by']
+    const parsedGroupByLevels = normalizeGroupByLevels(rawGroupBy)
     const parsedGroupBy =
-        typeof parsedBag['group_by'] === 'string' && parsedBag['group_by'] !== ''
-            ? parsedBag['group_by']
-            : null
+        parsedGroupByLevels.length > 0 ? parsedGroupByLevels.join(',') : null
 
     const parsedView =
         typeof parsedBag['view'] === 'string' && parsedBag['view'] !== ''
@@ -519,7 +560,25 @@ export function parseUrlQueryState(
         }
     }
 
-    const parsedViewOptions: Record<string, string | number | boolean | null> = {}
+    let parsedCurrency: string | undefined
+    const fxSchema =
+        schema.capabilities.fx_normalization === true && schema.fx?.enabled === true
+            ? schema.fx
+            : null
+    if (fxSchema !== null && fxSchema.allow_user_toggle) {
+        const rawCurrency = normalizeCurrencyParam(parsedBag['currency'])
+        if (rawCurrency !== undefined) {
+            const isAllowed =
+                rawCurrency === 'native'
+                    ? fxSchema.allow_native
+                    : fxSchema.allowed_currencies.some((code) => code.toUpperCase() === rawCurrency)
+            if (isAllowed) {
+                parsedCurrency = rawCurrency
+            }
+        }
+    }
+
+    const parsedViewOptions: Record<string, ViewOptionValue> = {}
     const rawViewOptions = Object.hasOwn(parsedBag, 'view_options')
         ? parsedBag['view_options']
         : undefined
@@ -528,8 +587,27 @@ export function parseUrlQueryState(
             if (isUnsafeObjectKey(optKey)) {
                 continue
             }
-            if (typeof optVal === 'string' && optVal !== '') {
-                parsedViewOptions[optKey] = optVal
+            if (typeof optVal === 'string') {
+                if (optVal !== '') {
+                    parsedViewOptions[optKey] = optVal
+                } else if (shouldPreserveEmptyViewOptionArray(optKey)) {
+                    parsedViewOptions[optKey] = []
+                }
+            } else if (Array.isArray(optVal)) {
+                const items = optVal.filter(
+                    (item): item is string => typeof item === 'string' && item !== '',
+                )
+                if (items.length > 0) {
+                    parsedViewOptions[optKey] = items
+                }
+            } else if (isContiguousNumericRecord(optVal)) {
+                const items = Object.keys(optVal)
+                    .sort((a, b) => Number(a) - Number(b))
+                    .map((idx) => optVal[idx])
+                    .filter((item): item is string => typeof item === 'string' && item !== '')
+                if (items.length > 0) {
+                    parsedViewOptions[optKey] = items
+                }
             }
         }
     }
@@ -544,6 +622,7 @@ export function parseUrlQueryState(
         tab: parsedTab,
         filter_presets: parsedPresets,
         group_by: parsedGroupBy,
+        ...(parsedGroupByLevels.length > 1 ? { group_by_levels: parsedGroupByLevels } : {}),
         view: parsedView,
         mode: parsedMode,
         now: baseState.now,
@@ -554,6 +633,7 @@ export function parseUrlQueryState(
         ...(parsedCompare !== undefined ? { compare: parsedCompare } : {}),
         ...(parsedCompareStart !== undefined ? { compare_start: parsedCompareStart } : {}),
         ...(parsedCompareEnd !== undefined ? { compare_end: parsedCompareEnd } : {}),
+        ...(parsedCurrency !== undefined ? { currency: parsedCurrency } : {}),
         ...(Object.keys(parsedViewOptions).length > 0 ? { view_options: parsedViewOptions } : {}),
     }
 }

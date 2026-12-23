@@ -6,6 +6,7 @@ namespace Tabula\Exports;
 
 use Carbon\CarbonImmutable;
 use Closure;
+use DateTimeInterface;
 use Generator;
 use Illuminate\Container\Container;
 use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
@@ -25,29 +26,46 @@ use Tabula\Columns\FormulaColumn;
 use Tabula\Comparison\PeriodComparisonResolver;
 use Tabula\Components\Cells\AttachmentCell;
 use Tabula\Components\Cells\MaskedTextCell;
+use Tabula\Components\Cells\MoneyCell;
 use Tabula\Components\Cells\SelectCell;
 use Tabula\Components\Cells\TagListCell;
 use Tabula\Contracts\DataSource;
+use Tabula\Contracts\FxRateProvider;
 use Tabula\Drivers\Preferences\PreferenceManager;
+use Tabula\Enums\FxFallbackBehavior;
+use Tabula\Enums\FxRateMode;
 use Tabula\Enums\PaginationMode;
 use Tabula\Enums\RedactionStrategy;
+use Tabula\Enums\SummaryScope;
 use Tabula\Enums\XlsxMultiSelectMode;
 use Tabula\Exports\Governance\ExportRedactionPlan;
 use Tabula\Exports\Governance\ExportRedactionProfile;
 use Tabula\Exports\Governance\ExportValueRedactor;
+use Tabula\Exports\Pdf\PdfBrandConfig;
 use Tabula\Filters\Filter;
+use Tabula\Filters\QueryBuilderFilter;
 use Tabula\Formatting\ConditionalFormattingFieldResolver;
 use Tabula\Formatting\ConditionalFormattingSanitizer;
 use Tabula\Formatting\ExportFormattingContext;
+use Tabula\Fx\FxConfig;
+use Tabula\Fx\FxExecutionContext;
+use Tabula\Fx\FxManager;
+use Tabula\Fx\FxRateKey;
+use Tabula\Fx\FxSqlCompiler;
+use Tabula\Portals\PartnerPortalContext;
+use Tabula\Query\SqlSummaryCompiler;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
 use Tabula\Security\PolicyResolver;
+use Tabula\Support\ContainerConfig;
+use Tabula\Support\JsonPathSql;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
 use Tabula\TableConfig;
 use Throwable;
 use Traversable;
+use UnitEnum;
 
 /**
  * Unified export pipeline service consolidating column resolution, query building, zero-hydration counting, streaming, and filename normalization.
@@ -232,13 +250,52 @@ final class ExportRunner
         Request $request,
         TableBuilder $builder,
     ): TableQueryContext {
+        $portalContext = PartnerPortalContext::fromRequest($request);
+        $sensitiveTargets = $portalContext !== null
+            ? TableQueryEngine::resolveSensitiveColumnTargets($builder, true)
+            : ['keys' => [], 'attributes' => []];
+        $sensitiveKeys = $sensitiveTargets['keys'];
+        $sensitiveAttributes = $sensitiveTargets['attributes'];
+
         $visibleColumns = array_values(array_filter(
             $builder->columns(),
-            static fn (Column $c): bool => $c->isVisible($request),
+            static function (Column $c) use ($request, $portalContext, $sensitiveKeys): bool {
+                if ($portalContext !== null) {
+                    if ($c->isSensitive() || isset($sensitiveKeys[$c->getKey()])) {
+                        return false;
+                    }
+
+                    if (! $portalContext->allowsColumn($c->getKey())) {
+                        return false;
+                    }
+                }
+
+                return $c->isVisible($request);
+            },
         ));
         $visibleFilters = array_values(array_filter(
             $builder->filters(),
-            static fn (Filter $f): bool => $f->isVisible($request),
+            static function (Filter $f) use ($request, $portalContext, $sensitiveAttributes): bool {
+                if (! $f->isVisible($request)) {
+                    return false;
+                }
+
+                if ($portalContext === null) {
+                    return true;
+                }
+
+                if ($f instanceof QueryBuilderFilter) {
+                    return true;
+                }
+
+                if (! $portalContext->allowsColumn($f->getKey())) {
+                    return false;
+                }
+
+                return ! TableQueryEngine::matchesSensitiveTarget($f->getKey(), $sensitiveAttributes)
+                    && ! TableQueryEngine::matchesSensitiveTarget($f->getColumn(), $sensitiveAttributes)
+                    && ! TableQueryEngine::matchesSensitiveTarget($f->getJsonPath(), $sensitiveAttributes);
+            },
         ));
 
         return new TableQueryContext(
@@ -1033,6 +1090,9 @@ final class ExportRunner
         ?ExportFormattingContext $formattingContext = null,
         ?SplQueue $formattingRowBuffer = null,
         ?TableBuilder $builder = null,
+        ?string $pdfPaper = null,
+        ?string $pdfOrientation = null,
+        ?FxExecutionContext $fxContext = null,
     ): array {
         $normalizedFormat = strtolower($format);
         $csvFallback = null;
@@ -1133,6 +1193,71 @@ final class ExportRunner
 
         $comparisonHeaders = self::buildComparisonExportHeaders($comparableExportColumns);
 
+        $fxConfig = $config->getFxConfig();
+        $fxExportMode = $exportConfig->getFxExportMode();
+        $fxFallbackProvider = null;
+
+        /** @var list<Column<mixed>> $convertibleFxColumns */
+        $convertibleFxColumns = [];
+        /** @var array<string, true> $convertibleFxKeySet */
+        $convertibleFxKeySet = [];
+
+        if ($fxExportMode !== 'native_only' && ($fxContext !== null || ($fxConfig !== null && $fxConfig->isAuthorized($request)))) {
+            foreach ($exportColumns as $col) {
+                if (! $col->getComponent() instanceof MoneyCell) {
+                    continue;
+                }
+
+                if ($col->isSensitive() || ($redactionPlan !== null && $redactionPlan->strategyFor($col->getKey()) !== RedactionStrategy::Allow->value)) {
+                    continue;
+                }
+
+                $convertibleFxColumns[] = $col;
+                $convertibleFxKeySet[$col->getKey()] = true;
+            }
+        }
+
+        $effectiveFxContext = null;
+
+        if ($fxContext !== null) {
+            $effectiveFxContext = ($fxContext->active && $fxExportMode !== 'native_only') ? $fxContext : null;
+        } elseif ($convertibleFxColumns !== [] && $fxConfig !== null) {
+            $effectiveFxContext = self::resolveFxContextForExport(
+                config: $config,
+                fxConfig: $fxConfig,
+                queryContext: $queryContext,
+                convertibleFxColumns: $convertibleFxColumns,
+                query: $query,
+                request: $request,
+                fallbackProvider: $fxFallbackProvider,
+            );
+        }
+
+        if ($effectiveFxContext !== null && $effectiveFxContext->active && $effectiveFxContext->reportingCurrency !== null && $convertibleFxColumns !== []) {
+            if ($exportConfig->hasMetadataHeader()) {
+                $metadataHeader = self::appendFxMetadataHeader(
+                    $metadataHeader,
+                    $effectiveFxContext,
+                    $convertibleFxColumns,
+                    $query,
+                    $fxConfig,
+                );
+            }
+        } else {
+            $effectiveFxContext = null;
+            $convertibleFxColumns = [];
+            $convertibleFxKeySet = [];
+        }
+
+        $fxHeaders = ($effectiveFxContext !== null && $fxExportMode === 'both')
+            ? self::buildFxExportHeaders($convertibleFxColumns, (string) $effectiveFxContext->reportingCurrency)
+            : [];
+        $fxFallbackState = [
+            'provider' => $table->dataSource() !== null ? $fxFallbackProvider : null,
+            'memo' => [],
+            'lookups' => 0,
+        ];
+
         if ($normalizedFormat === 'csv') {
             $csvFallback = self::resolveCsvFallbackHeader(
                 $exportConfig,
@@ -1224,23 +1349,32 @@ final class ExportRunner
             }
         }
 
-        $planner = XlsxWorkbookPlanner::planExport(
-            table: $table,
-            tableConfig: $config,
-            exportConfig: $exportConfig,
-            exportColumns: $exportColumns,
-            request: $request,
-            requestedLayout: $requestedLayout,
-            format: $normalizedFormat,
-            redactionPlan: $redactionPlan,
-        );
+        // Keep workbook planning scoped to XLSX and CSV (CSV supports slot expansion while flattening matrix/child sheets);
+        // PDF and other non-spreadsheet formats always stream flat rows without workbook planning or companion spooling.
+        $planner = in_array($normalizedFormat, ['xlsx', 'csv'], true)
+            ? XlsxWorkbookPlanner::planExport(
+                table: $table,
+                tableConfig: $config,
+                exportConfig: $exportConfig,
+                exportColumns: $exportColumns,
+                request: $request,
+                requestedLayout: $requestedLayout,
+                format: $normalizedFormat,
+                redactionPlan: $redactionPlan,
+            )
+            : null;
 
         $customDataSource = $table->dataSource();
 
-        if (! $planner->hasSlotColumns() && ! $planner->hasCompanionSheets()) {
-            $headers = [...array_map(static fn (Column $col): string => $col->getLabel(), $exportColumns), ...$comparisonHeaders];
+        if ($planner === null || (! $planner->hasSlotColumns() && ! $planner->hasCompanionSheets())) {
+            $baseHeaders = array_map(static fn (Column $col): string => $col->getLabel(), $exportColumns);
+            $headers = [
+                ...self::applyFxToPrimaryHeaders($baseHeaders, $exportColumns, $effectiveFxContext, $fxExportMode, $convertibleFxKeySet),
+                ...$comparisonHeaders,
+                ...$fxHeaders,
+            ];
 
-            if ($comparableExportColumns !== []) {
+            if ($comparableExportColumns !== [] || $effectiveFxContext !== null) {
                 $rows = self::streamRowsWithPeriodComparison(
                     customDataSource: $customDataSource,
                     table: $table,
@@ -1263,6 +1397,12 @@ final class ExportRunner
                     formattingRowBuffer: $effectiveFormattingBuffer,
                     safeFormattingColumns: $safeFormattingColumns,
                     dlpContext: $dlpContext,
+                    fxContext: $effectiveFxContext,
+                    fxConfig: $fxConfig,
+                    fxExportMode: $fxExportMode,
+                    convertibleFxColumns: $convertibleFxColumns,
+                    convertibleFxKeySet: $convertibleFxKeySet,
+                    fxFallbackState: $fxFallbackState,
                 );
             } else {
                 $rows = $customDataSource !== null
@@ -1306,22 +1446,41 @@ final class ExportRunner
                     );
             }
 
-            $driverOptions = self::buildXlsxDriverOptions(
-                table: $table,
-                exportConfig: $exportConfig,
-                exportColumns: $exportColumns,
-                request: $request,
-                metadataHeader: $metadataHeader,
-                watermark: $watermark,
-                password: $password,
-                sanitizeFormulas: $sanitizeFormulas,
-                includeXlsxLookups: $normalizedFormat === 'xlsx',
-                redactionPlan: $redactionPlan,
-                planner: $normalizedFormat === 'xlsx' ? $planner : null,
-                formattingContext: $effectiveFormattingContext,
-                formattingRowBuffer: $effectiveFormattingBuffer,
-                builder: $builder,
-            );
+            $driverOptions = $normalizedFormat === 'pdf'
+                ? self::buildPdfDriverOptions(
+                    exportConfig: $exportConfig,
+                    exportColumns: $exportColumns,
+                    queryContext: $queryContext,
+                    request: $request,
+                    scope: $scope,
+                    query: $query,
+                    preloadedPageModels: $preloadedPageModels,
+                    customDataSource: $customDataSource,
+                    metadataHeader: $metadataHeader,
+                    watermark: $watermark,
+                    redactionPlan: $redactionPlan,
+                    dlpContext: $dlpContext,
+                    builder: $builder,
+                    pdfPaper: $pdfPaper,
+                    pdfOrientation: $pdfOrientation,
+                    fxContext: $effectiveFxContext,
+                )
+                : self::buildXlsxDriverOptions(
+                    table: $table,
+                    exportConfig: $exportConfig,
+                    exportColumns: $exportColumns,
+                    request: $request,
+                    metadataHeader: $metadataHeader,
+                    watermark: $watermark,
+                    password: $password,
+                    sanitizeFormulas: $sanitizeFormulas,
+                    includeXlsxLookups: $normalizedFormat === 'xlsx',
+                    redactionPlan: $redactionPlan,
+                    planner: $normalizedFormat === 'xlsx' ? $planner : null,
+                    formattingContext: $effectiveFormattingContext,
+                    formattingRowBuffer: $effectiveFormattingBuffer,
+                    builder: $builder,
+                );
 
             return [
                 'headers' => $headers,
@@ -1363,9 +1522,14 @@ final class ExportRunner
                 $primarySpool = new XlsxSpoolBuffer;
                 $allSpools[] = $primarySpool;
                 $comparisonSpool = $comparableExportColumns !== [] ? new XlsxSpoolBuffer : null;
+                $fxSpool = ($effectiveFxContext !== null && $fxExportMode === 'both' && $convertibleFxColumns !== []) ? new XlsxSpoolBuffer : null;
 
                 if ($comparisonSpool !== null) {
                     $allSpools[] = $comparisonSpool;
+                }
+
+                if ($fxSpool !== null) {
+                    $allSpools[] = $fxSpool;
                 }
 
                 /** @var array<string, int> $observedMaxSlots */
@@ -1377,6 +1541,7 @@ final class ExportRunner
 
                 $comparisonEngine = $comparableExportColumns !== [] ? new TableQueryEngine : null;
                 $rowKeyColumn = $config->getRowKey();
+                $primaryEntries = $planner->getPrimaryEntries();
 
                 foreach ($chunkStream as $chunkModels) {
                     $prefetchedChildLookups = self::prefetchChildSheetLookupsForChunk($chunkModels, $planner->getChildSheetPlans(), $request);
@@ -1414,6 +1579,19 @@ final class ExportRunner
                             $table,
                             $config,
                         );
+                        $fxCells = $effectiveFxContext !== null
+                            ? self::applyFxToWorkbookPrimaryRow(
+                                $row,
+                                $extracted,
+                                $primaryEntries,
+                                $effectiveFxContext,
+                                $fxConfig,
+                                $fxExportMode,
+                                $convertibleFxColumns,
+                                $convertibleFxKeySet,
+                                $fxFallbackState,
+                            )
+                            : [];
                         $primarySpool->append($extracted);
 
                         if ($comparisonSpool !== null) {
@@ -1423,6 +1601,10 @@ final class ExportRunner
                                 $comparableExportColumns,
                                 $chunkComparisons,
                             ));
+                        }
+
+                        if ($fxSpool !== null) {
+                            $fxSpool->append($fxCells);
                         }
 
                         self::appendCompanionRowsForParent(
@@ -1462,9 +1644,13 @@ final class ExportRunner
                     }
                 }
 
-                $headers = [...$planner->buildPrimaryHeaders($slotCounts), ...$comparisonHeaders];
-                $rows = (static function () use ($primarySpool, $comparisonSpool, $planner, $slotCounts): Generator {
-                    if ($comparisonSpool === null) {
+                $headers = [
+                    ...self::applyFxToWorkbookPrimaryHeaders($planner->buildPrimaryHeaders($slotCounts), $primaryEntries, $slotCounts, $effectiveFxContext, $fxExportMode, $convertibleFxKeySet),
+                    ...$comparisonHeaders,
+                    ...$fxHeaders,
+                ];
+                $rows = (static function () use ($primarySpool, $comparisonSpool, $fxSpool, $planner, $slotCounts): Generator {
+                    if ($comparisonSpool === null && $fxSpool === null) {
                         foreach ($primarySpool->iterate() as $rawRow) {
                             yield $planner->expandPrimaryRow($rawRow, $slotCounts);
                         }
@@ -1472,19 +1658,28 @@ final class ExportRunner
                         return;
                     }
 
-                    $compIterator = $comparisonSpool->iterate();
-                    $compIterator->rewind();
+                    $compIterator = $comparisonSpool?->iterate();
+                    $compIterator?->rewind();
+                    $fxIterator = $fxSpool?->iterate();
+                    $fxIterator?->rewind();
 
                     foreach ($primarySpool->iterate() as $rawRow) {
-                        $compCells = $compIterator->valid() ? $compIterator->current() : [];
-                        $compIterator->next();
+                        $compCells = ($compIterator !== null && $compIterator->valid()) ? $compIterator->current() : [];
+                        $compIterator?->next();
+                        $fxCells = ($fxIterator !== null && $fxIterator->valid()) ? $fxIterator->current() : [];
+                        $fxIterator?->next();
 
-                        yield [...$planner->expandPrimaryRow($rawRow, $slotCounts), ...$compCells];
+                        yield [...$planner->expandPrimaryRow($rawRow, $slotCounts), ...$compCells, ...$fxCells];
                     }
                 })();
             } else {
                 $slotCounts = $planner->resolveFinalSlotCounts([]);
-                $headers = [...$planner->buildPrimaryHeaders($slotCounts), ...$comparisonHeaders];
+                $primaryEntries = $planner->getPrimaryEntries();
+                $headers = [
+                    ...self::applyFxToWorkbookPrimaryHeaders($planner->buildPrimaryHeaders($slotCounts), $primaryEntries, $slotCounts, $effectiveFxContext, $fxExportMode, $convertibleFxKeySet),
+                    ...$comparisonHeaders,
+                    ...$fxHeaders,
+                ];
 
                 $rows = (static function () use (
                     $customDataSource,
@@ -1500,6 +1695,7 @@ final class ExportRunner
                     $request,
                     $planner,
                     $slotCounts,
+                    $primaryEntries,
                     $primaryColumnsByKey,
                     $childSpools,
                     $matrixSpools,
@@ -1514,6 +1710,12 @@ final class ExportRunner
                     $dlpContext,
                     $comparableExportColumns,
                     $comparisonResolver,
+                    $effectiveFxContext,
+                    $fxConfig,
+                    $fxExportMode,
+                    $convertibleFxColumns,
+                    $convertibleFxKeySet,
+                    $fxFallbackState,
                 ): Generator {
                     $chunkStream = $customDataSource !== null
                         ? self::streamDataSourceModelChunks($customDataSource, $table, $config, $queryContext, $scope, $rawIds, $excludedIds, $chunkSize)
@@ -1559,6 +1761,19 @@ final class ExportRunner
                                 $table,
                                 $config,
                             );
+                            $fxCells = $effectiveFxContext !== null
+                                ? self::applyFxToWorkbookPrimaryRow(
+                                    $row,
+                                    $extracted,
+                                    $primaryEntries,
+                                    $effectiveFxContext,
+                                    $fxConfig,
+                                    $fxExportMode,
+                                    $convertibleFxColumns,
+                                    $convertibleFxKeySet,
+                                    $fxFallbackState,
+                                )
+                                : [];
                             self::appendCompanionRowsForParent(
                                 row: $row,
                                 planner: $planner,
@@ -1576,16 +1791,17 @@ final class ExportRunner
 
                             $expanded = $planner->expandPrimaryRow($extracted, $slotCounts);
 
-                            if ($comparableExportColumns !== []) {
-                                yield [
-                                    ...$expanded,
-                                    ...self::extractComparisonCellsForRow(
+                            if ($comparableExportColumns !== [] || $fxCells !== []) {
+                                $compCells = $comparableExportColumns !== []
+                                    ? self::extractComparisonCellsForRow(
                                         $row,
                                         $rowKeyColumn,
                                         $comparableExportColumns,
                                         $chunkComparisons,
-                                    ),
-                                ];
+                                    )
+                                    : [];
+
+                                yield [...$expanded, ...$compCells, ...$fxCells];
                             } else {
                                 yield $expanded;
                             }
@@ -3367,6 +3583,9 @@ final class ExportRunner
      * @param  (callable(int): void)|null  $onChunkProcessed
      * @param  list<Column<mixed>>  $safeFormattingColumns
      * @param  array{sensitive_keys: array<string, true>, sensitive_attributes: array<string, true>, all_columns_by_key: array<string, Column<mixed>>, visible_key_set: array<string, true>|null, excluded_formula_set: array<string, int|true>, allowed_formula_set: array<string, int|true>|null}|null  $dlpContext
+     * @param  list<Column<mixed>>  $convertibleFxColumns
+     * @param  array<string, true>  $convertibleFxKeySet
+     * @param  array{provider: ?FxRateProvider, memo: array<string, mixed>, lookups: int}  $fxFallbackState
      * @return Generator<int, list<scalar|null>>
      */
     private static function streamRowsWithPeriodComparison(
@@ -3391,22 +3610,30 @@ final class ExportRunner
         ?SplQueue $formattingRowBuffer,
         array $safeFormattingColumns,
         ?array $dlpContext,
+        ?FxExecutionContext $fxContext = null,
+        ?FxConfig $fxConfig = null,
+        string $fxExportMode = 'both',
+        array $convertibleFxColumns = [],
+        array $convertibleFxKeySet = [],
+        array $fxFallbackState = ['provider' => null, 'memo' => [], 'lookups' => 0],
     ): Generator {
         $chunkStream = $customDataSource !== null
             ? self::streamDataSourceModelChunks($customDataSource, $table, $config, $queryContext, $scope, $rawIds, $excludedIds, $chunkSize)
             : self::streamEloquentModelChunks($query, $scope, $queryContext->state->page, $queryContext->state->perPage, $chunkSize, $preloadedPageModels, $table, $config, $queryContext, $request, $config->getPaginationMode());
 
-        $engine = new TableQueryEngine;
+        $engine = $comparableExportColumns !== [] ? new TableQueryEngine : null;
         $rowKeyColumn = $config->getRowKey();
 
         foreach ($chunkStream as $chunkModels) {
-            $chunkComparisons = $comparisonResolver->resolveForRowChunk(
-                $engine,
-                $queryContext,
-                $chunkModels,
-                $comparableExportColumns,
-                $customDataSource,
-            );
+            $chunkComparisons = ($engine !== null && $comparableExportColumns !== [])
+                ? $comparisonResolver->resolveForRowChunk(
+                    $engine,
+                    $queryContext,
+                    $chunkModels,
+                    $comparableExportColumns,
+                    $customDataSource,
+                )
+                : [];
 
             foreach ($chunkModels as $row) {
                 if ($formattingContext !== null && $formattingRowBuffer !== null && $dlpContext !== null) {
@@ -3429,9 +3656,24 @@ final class ExportRunner
                 }
 
                 $baseRow = self::extractRow($row, $exportColumns, $request, $redactionPlan, $redactionProfile, $table, $config);
-                $compCells = self::extractComparisonCellsForRow($row, $rowKeyColumn, $comparableExportColumns, $chunkComparisons);
+                $compCells = $comparableExportColumns !== []
+                    ? self::extractComparisonCellsForRow($row, $rowKeyColumn, $comparableExportColumns, $chunkComparisons)
+                    : [];
+                $fxCells = $fxContext !== null
+                    ? self::applyFxToFlatRow(
+                        $row,
+                        $baseRow,
+                        $exportColumns,
+                        $fxContext,
+                        $fxConfig,
+                        $fxExportMode,
+                        $convertibleFxColumns,
+                        $convertibleFxKeySet,
+                        $fxFallbackState,
+                    )
+                    : [];
 
-                yield [...$baseRow, ...$compCells];
+                yield [...$baseRow, ...$compCells, ...$fxCells];
             }
 
             if ($onChunkProcessed !== null) {
@@ -3511,5 +3753,849 @@ final class ExportRunner
         $sign = $pct > 0.0 ? '+' : ($pct < 0.0 ? '-' : '');
 
         return $sign.$formatted.'%';
+    }
+
+    /**
+     * Build sanitized driver options for PdfExportDriver (brand, layout, active filters, DLP-safe summaries, and row cap).
+     *
+     * @param  list<Column<mixed>>  $exportColumns
+     * @param  EloquentBuilder<Model>|null  $query
+     * @param  list<Model>|null  $preloadedPageModels
+     * @param  DataSource<mixed>|null  $customDataSource
+     * @param  list<list<scalar|null>>  $metadataHeader
+     * @param  array{sensitive_keys: array<string, true>, sensitive_attributes: array<string, true>, all_columns_by_key: array<string, Column<mixed>>, visible_key_set: array<string, true>, excluded_formula_set: array<string, int>, allowed_formula_set: array<string, int>|null}|null  $dlpContext
+     * @return array<string, mixed>
+     */
+    private static function buildPdfDriverOptions(
+        ExportConfig $exportConfig,
+        array $exportColumns,
+        TableQueryContext $queryContext,
+        Request $request,
+        string $scope,
+        ?EloquentBuilder $query,
+        ?array $preloadedPageModels,
+        ?DataSource $customDataSource,
+        array $metadataHeader,
+        ?string $watermark,
+        ?ExportRedactionPlan $redactionPlan,
+        ?array $dlpContext,
+        TableBuilder $builder,
+        ?string $pdfPaper = null,
+        ?string $pdfOrientation = null,
+        ?FxExecutionContext $fxContext = null,
+    ): array {
+        $pdfBrand = $exportConfig->resolvePdfBrandConfig($request) ?? PdfBrandConfig::fromConfig();
+        $hardMaxRows = ContainerConfig::int('tabula.exports.drivers.pdf.hard_max_rows', 25000, min: 1);
+        $pdfDlpContext = $dlpContext ?? self::buildDlpSafetyContext($builder, $request, $exportColumns);
+
+        $options = [
+            'pdf_brand' => $pdfBrand,
+            'metadata_header' => $metadataHeader,
+            'watermark' => $watermark,
+            'max_rows' => min($pdfBrand->getMaxRows(), $hardMaxRows),
+        ];
+
+        if ($pdfPaper !== null && $pdfPaper !== '') {
+            $options['pdf_paper'] = $pdfPaper;
+        }
+
+        if ($pdfOrientation !== null && $pdfOrientation !== '') {
+            $options['pdf_orientation'] = $pdfOrientation;
+        }
+
+        if ($pdfBrand->includesActiveFilters()) {
+            $activeFilters = self::buildPdfActiveFilters($queryContext, $redactionPlan, $pdfDlpContext);
+
+            if ($activeFilters !== []) {
+                $options['active_filters'] = $activeFilters;
+            }
+        }
+
+        if ($pdfBrand->includesSummaries()) {
+            $summaries = self::buildPdfSummaries(
+                $queryContext,
+                $exportColumns,
+                $request,
+                $scope,
+                $query,
+                $preloadedPageModels,
+                $customDataSource,
+                $redactionPlan,
+                $pdfDlpContext,
+                $fxContext,
+            );
+
+            if ($summaries !== []) {
+                $options['summaries'] = $summaries;
+            }
+        }
+
+        return $options;
+    }
+
+    /**
+     * @param  array{sensitive_keys: array<string, true>, sensitive_attributes: array<string, true>, all_columns_by_key: array<string, Column<mixed>>, visible_key_set: array<string, true>, excluded_formula_set: array<string, int>, allowed_formula_set: array<string, int>|null}  $dlpContext
+     * @return list<array{label: string, value: string}>
+     */
+    private static function buildPdfActiveFilters(
+        TableQueryContext $queryContext,
+        ?ExportRedactionPlan $redactionPlan,
+        array $dlpContext,
+    ): array {
+        $visibleFiltersByKey = [];
+
+        foreach ($queryContext->visibleFilters as $filter) {
+            $visibleFiltersByKey[$filter->getKey()] = $filter;
+        }
+
+        $items = [];
+
+        foreach ($queryContext->state->filters as $key => $value) {
+            if ($value === null || $value === '' || $value === []) {
+                continue;
+            }
+
+            if (! isset($visibleFiltersByKey[$key])) {
+                continue;
+            }
+
+            if (
+                isset($dlpContext['sensitive_keys'][$key])
+                || TableQueryEngine::matchesSensitiveTarget($key, $dlpContext['sensitive_attributes'])
+                || ($redactionPlan !== null && $redactionPlan->strategyFor($key) !== RedactionStrategy::Allow->value)
+            ) {
+                continue;
+            }
+
+            $formatted = self::stringifyPdfPairValue($value);
+
+            if ($formatted !== '') {
+                $items[] = [
+                    'label' => $visibleFiltersByKey[$key]->getLabel(),
+                    'value' => $formatted,
+                ];
+            }
+        }
+
+        if ($queryContext->state->search !== '') {
+            $items[] = ['label' => 'Search', 'value' => $queryContext->state->search];
+        }
+
+        if ($queryContext->state->tab !== null && $queryContext->state->tab !== '') {
+            $items[] = ['label' => 'Tab', 'value' => $queryContext->state->tab];
+        }
+
+        return $items;
+    }
+
+    /**
+     * Compute DLP-safe PDF footer summaries, excluding sensitive, masked, redacted, and tainted formula columns.
+     *
+     * @param  list<Column<mixed>>  $exportColumns
+     * @param  EloquentBuilder<Model>|null  $query
+     * @param  list<Model>|null  $preloadedPageModels
+     * @param  DataSource<mixed>|null  $customDataSource
+     * @param  array{sensitive_keys: array<string, true>, sensitive_attributes: array<string, true>, all_columns_by_key: array<string, Column<mixed>>, visible_key_set: array<string, true>, excluded_formula_set: array<string, int>, allowed_formula_set: array<string, int>|null}  $dlpContext
+     * @return list<array{label: string, value: string}>
+     */
+    private static function buildPdfSummaries(
+        TableQueryContext $queryContext,
+        array $exportColumns,
+        Request $request,
+        string $scope,
+        ?EloquentBuilder $query,
+        ?array $preloadedPageModels,
+        ?DataSource $customDataSource,
+        ?ExportRedactionPlan $redactionPlan,
+        array $dlpContext,
+        ?FxExecutionContext $fxContext = null,
+    ): array {
+        $safeSummaryColumns = [];
+
+        foreach ($exportColumns as $col) {
+            if ($col->getSummarizers() === [] || ! $col->isVisible($request) || ! $col->isExportable()) {
+                continue;
+            }
+
+            if (! self::isColumnDlpSafe(
+                $col,
+                $request,
+                $redactionPlan,
+                $dlpContext['sensitive_keys'],
+                $dlpContext['sensitive_attributes'],
+                $dlpContext['all_columns_by_key'],
+                $dlpContext['visible_key_set'],
+                $dlpContext['excluded_formula_set'],
+                $dlpContext['allowed_formula_set'],
+            )) {
+                continue;
+            }
+
+            $safeSummaryColumns[] = $col;
+        }
+
+        if ($safeSummaryColumns === []) {
+            return [];
+        }
+
+        $isPageScope = $scope === 'page';
+
+        if ($isPageScope && ($preloadedPageModels === null || $preloadedPageModels === [])) {
+            return [];
+        }
+
+        if (! $isPageScope && $customDataSource === null && $query === null) {
+            return [];
+        }
+
+        $pageCollection = $isPageScope && $preloadedPageModels !== null
+            ? new Collection($preloadedPageModels)
+            : new Collection;
+        $scopedQuery = (! $isPageScope && $query !== null)
+            ? (clone $query)->setEagerLoads([])
+            : null;
+        $engine = new TableQueryEngine;
+        $computed = $engine->computeColumnSummaries(
+            $queryContext,
+            $safeSummaryColumns,
+            $pageCollection,
+            $customDataSource,
+            skipFiltered: $isPageScope,
+            scopedQuery: $scopedQuery,
+            fxContext: $fxContext,
+        );
+
+        $expectedScope = $isPageScope ? SummaryScope::Page->value : SummaryScope::Filtered->value;
+        $items = [];
+
+        foreach ($safeSummaryColumns as $col) {
+            $entries = $computed[$col->getKey()] ?? [];
+
+            foreach ($entries as $entry) {
+                if (($entry['scope'] ?? null) !== $expectedScope) {
+                    continue;
+                }
+
+                // Skip non-FX-normalized money totals when FX reporting currency is active to avoid mixing currencies.
+                if (
+                    $fxContext !== null
+                    && $fxContext->active
+                    && $col->getComponent() instanceof MoneyCell
+                    && (is_array($entry['value'] ?? null) || ($entry['fx_normalized'] ?? null) === false)
+                ) {
+                    continue;
+                }
+
+                $formatted = self::stringifyPdfPairValue($entry['value'] ?? null);
+
+                if ($formatted === '') {
+                    continue;
+                }
+
+                $label = trim((string) ($entry['label'] ?? ''));
+                $items[] = [
+                    'label' => $label !== '' ? "{$col->getLabel()} ({$label})" : $col->getLabel(),
+                    'value' => $formatted,
+                ];
+            }
+        }
+
+        return $items;
+    }
+
+    private static function stringifyPdfPairValue(mixed $value): string
+    {
+        if ($value === null) {
+            return '';
+        }
+
+        if (is_bool($value)) {
+            return $value ? 'true' : 'false';
+        }
+
+        if (is_scalar($value)) {
+            return trim((string) $value);
+        }
+
+        if (is_array($value)) {
+            if (array_is_list($value)) {
+                $parts = [];
+
+                foreach ($value as $entry) {
+                    $str = self::stringifyPdfPairValue($entry);
+
+                    if ($str !== '') {
+                        $parts[] = $str;
+                    }
+                }
+
+                return implode(', ', $parts);
+            }
+
+            if (array_key_exists('from', $value) || array_key_exists('to', $value)) {
+                $from = self::stringifyPdfPairValue($value['from'] ?? null);
+                $to = self::stringifyPdfPairValue($value['to'] ?? null);
+
+                return match (true) {
+                    $from !== '' && $to !== '' => "{$from} - {$to}",
+                    $from !== '' => $from,
+                    default => $to,
+                };
+            }
+
+            $pairs = [];
+
+            foreach ($value as $k => $v) {
+                $str = self::stringifyPdfPairValue($v);
+
+                if ($str !== '') {
+                    $pairs[] = "{$k}: {$str}";
+                }
+            }
+
+            return implode(', ', $pairs);
+        }
+
+        return '';
+    }
+
+    /**
+     * Resolve request-scoped FX execution context for export normalization (spot or transaction_date).
+     *
+     * @param  list<Column<mixed>>  $convertibleFxColumns
+     * @param  EloquentBuilder<Model>|null  $query
+     */
+    private static function resolveFxContextForExport(
+        TableConfig $config,
+        FxConfig $fxConfig,
+        TableQueryContext $queryContext,
+        array $convertibleFxColumns,
+        ?EloquentBuilder $query,
+        Request $request,
+        ?FxRateProvider &$fallbackProvider = null,
+    ): ?FxExecutionContext {
+        $state = $queryContext->state;
+        $requested = property_exists($state, 'currency') && is_string($state->currency)
+            ? trim($state->currency)
+            : '';
+        $activeCurrency = $requested !== '' ? $requested : $fxConfig->getReportingCurrency();
+
+        if ($activeCurrency === null || trim($activeCurrency) === '' || strtolower(trim($activeCurrency)) === 'native') {
+            return null;
+        }
+
+        $container = Container::getInstance();
+        $fxManager = $container->bound(FxManager::class)
+            ? $container->make(FxManager::class)
+            : new FxManager;
+        $provider = $fxManager->resolveForTable($config, $request);
+        $fallbackProvider = $provider;
+
+        $fixedCurrencies = [];
+        $currencyColumns = [];
+
+        foreach ($convertibleFxColumns as $col) {
+            $component = $col->getComponent();
+
+            if (! $component instanceof MoneyCell) {
+                continue;
+            }
+
+            $currencyCol = $component->getCurrencyColumn() ?? $fxConfig->getFxColumn();
+
+            if ($currencyCol !== null && trim($currencyCol) !== '') {
+                $currencyColumns[trim($currencyCol)] = trim($currencyCol);
+            } else {
+                $fixed = FxRateKey::normalizeCurrency($component->getCurrency());
+
+                if ($fixed !== '') {
+                    $fixedCurrencies[$fixed] = $fixed;
+                }
+            }
+        }
+
+        $dateColumn = $fxConfig->getDateColumn();
+        $useDated = $fxConfig->getRateMode() === FxRateMode::TransactionDate && $dateColumn !== null && trim($dateColumn) !== '';
+        $currencies = $fixedCurrencies;
+        $datedPairs = [];
+
+        if ($query !== null && $currencyColumns !== []) {
+            $maxCurrencies = ContainerConfig::int('tabula.fx.max_distinct_currencies', 200, 1);
+            $maxPairs = ContainerConfig::int('tabula.fx.max_distinct_rate_pairs', 500, 1);
+
+            foreach ($currencyColumns as $currencyCol) {
+                if (str_contains($currencyCol, '.*')) {
+                    continue;
+                }
+
+                if ($useDated) {
+                    $discovered = FxSqlCompiler::discoverDistinctCurrencyDatePairs($query, $currencyCol, $dateColumn, $maxPairs);
+
+                    foreach ($discovered['pairs'] as $pair) {
+                        $datedPairs[$pair['currency'].'|'.($pair['date'] ?? '')] = $pair;
+                    }
+                } else {
+                    $discovered = FxSqlCompiler::discoverDistinctCurrencies($query, $currencyCol, $maxCurrencies);
+
+                    foreach ($discovered['currencies'] as $code) {
+                        $currencies[$code] = $code;
+                    }
+                }
+            }
+        } else {
+            foreach ($fxConfig->getEffectiveAllowedCurrencies() as $code) {
+                $currencies[$code] = $code;
+            }
+        }
+
+        return FxExecutionContext::resolveBatch(
+            provider: $provider,
+            config: $fxConfig,
+            activeCurrency: $activeCurrency,
+            currencies: array_values($currencies),
+            datedPairs: array_values($datedPairs),
+        );
+    }
+
+    /**
+     * Append FX reporting metadata rows without duplicating labels already supplied by the caller.
+     *
+     * @param  list<list<scalar|null>>  $metadataHeader
+     * @param  list<Column<mixed>>  $convertibleFxColumns
+     * @param  EloquentBuilder<Model>|null  $query
+     * @return list<list<scalar|null>>
+     */
+    private static function appendFxMetadataHeader(
+        array $metadataHeader,
+        FxExecutionContext $fxContext,
+        array $convertibleFxColumns,
+        ?EloquentBuilder $query,
+        ?FxConfig $fxConfig,
+    ): array {
+        $existingLabels = [];
+
+        foreach ($metadataHeader as $row) {
+            if (is_string($row[0] ?? null)) {
+                $existingLabels[$row[0]] = true;
+            }
+        }
+
+        $meta = $fxContext->toMetaArray();
+        $sources = [];
+        $dates = [];
+
+        foreach ($meta['rates_used'] as $quote) {
+            $sources[$quote['source']] = $quote['source'];
+            $dates[$quote['as_of']] = $quote['as_of'];
+        }
+
+        ksort($sources);
+        ksort($dates);
+
+        $unconvertibleCount = $fxContext->getUnconvertibleCount();
+
+        if ($query !== null && ! $fxContext->usesChunkedFallback() && $convertibleFxColumns !== []) {
+            $unconvertibleCount = self::countUnconvertibleExportRows($query, $convertibleFxColumns[0], $fxContext, $fxConfig);
+        }
+
+        $asOfLabel = match (count($dates)) {
+            0 => null,
+            1 => array_values($dates)[0],
+            default => array_values($dates)[0].' .. '.array_values($dates)[count($dates) - 1],
+        };
+
+        $entries = [
+            ['Reporting Currency', $fxContext->reportingCurrency],
+            ['FX Rate Mode', $fxContext->rateMode->value],
+            ['FX Source', $sources !== [] ? implode(', ', $sources) : 'identity'],
+        ];
+
+        if ($asOfLabel !== null) {
+            $entries[] = ['FX As Of', $asOfLabel];
+        }
+
+        $entries[] = ['FX Unconvertible Rows', $unconvertibleCount];
+
+        if ($fxContext->isStale()) {
+            $entries[] = ['FX Stale Rates', 'true'];
+        }
+
+        if ($fxContext->hasMissingRates()) {
+            $entries[] = ['FX Missing Rates', implode(', ', $fxContext->getMissingPairs())];
+        }
+
+        foreach ($entries as $entry) {
+            if (! isset($existingLabels[$entry[0]])) {
+                $metadataHeader[] = $entry;
+            }
+        }
+
+        return $metadataHeader;
+    }
+
+    /**
+     * @param  EloquentBuilder<Model>  $query
+     * @param  Column<mixed>  $column
+     */
+    private static function countUnconvertibleExportRows(
+        EloquentBuilder $query,
+        Column $column,
+        FxExecutionContext $fxContext,
+        ?FxConfig $fxConfig,
+    ): int {
+        $component = $column->getComponent();
+
+        if (! $component instanceof MoneyCell || $column instanceof FormulaColumn || $column->getValueResolver() !== null) {
+            return $fxContext->getUnconvertibleCount();
+        }
+
+        $attr = $column->getAttribute();
+
+        if ($attr === '' || str_contains($attr, '.*')) {
+            return $fxContext->getUnconvertibleCount();
+        }
+
+        $currencyCol = $component->getCurrencyColumn() ?? $fxConfig?->getFxColumn();
+
+        if ($currencyCol !== null && str_contains($currencyCol, '.*')) {
+            return $fxContext->getUnconvertibleCount();
+        }
+
+        $amountSql = $column->hasJsonPath()
+            ? JsonPathSql::extract($query, (string) $column->getJsonPath(), 'text')
+            : SqlSummaryCompiler::wrapColumn($query, $attr);
+        $dateCol = $fxConfig?->getDateColumn();
+        $compiled = FxSqlCompiler::compileUnconvertibleCountExpression($query, $amountSql, $currencyCol, $fxContext, $dateCol);
+        $base = (clone $query)->setEagerLoads([])->toBase();
+        $base->orders = null;
+        $base->columns = null;
+        $row = $base->selectRaw("({$compiled->sql}) AS tabula_fx_unconv", $compiled->bindings)->first();
+
+        return (int) (data_get($row, 'tabula_fx_unconv') ?? 0);
+    }
+
+    /**
+     * @param  list<Column<mixed>>  $convertibleFxColumns
+     * @return list<string>
+     */
+    private static function buildFxExportHeaders(array $convertibleFxColumns, string $reportingCurrency): array
+    {
+        $headers = [];
+
+        foreach ($convertibleFxColumns as $col) {
+            $label = $col->getLabel();
+            $headers[] = "{$label} ({$reportingCurrency})";
+            $headers[] = "{$label} (FX Rate)";
+            $headers[] = "{$label} (FX Source)";
+        }
+
+        return $headers;
+    }
+
+    /**
+     * @param  list<string>  $baseHeaders
+     * @param  list<Column<mixed>>  $exportColumns
+     * @param  array<string, true>  $convertibleFxKeySet
+     * @return list<string>
+     */
+    private static function applyFxToPrimaryHeaders(
+        array $baseHeaders,
+        array $exportColumns,
+        ?FxExecutionContext $fxContext,
+        string $fxExportMode,
+        array $convertibleFxKeySet,
+    ): array {
+        if ($fxContext === null || ! $fxContext->active || $fxExportMode !== 'converted_only' || $fxContext->reportingCurrency === null) {
+            return $baseHeaders;
+        }
+
+        $reporting = $fxContext->reportingCurrency;
+        $updated = [];
+
+        foreach ($baseHeaders as $idx => $label) {
+            $col = $exportColumns[$idx] ?? null;
+            $updated[] = ($col !== null && isset($convertibleFxKeySet[$col->getKey()]))
+                ? "{$label} ({$reporting})"
+                : $label;
+        }
+
+        return $updated;
+    }
+
+    /**
+     * @param  list<string>  $baseHeaders
+     * @param  list<array<string, mixed>>  $primaryEntries
+     * @param  array<string, int>  $slotCounts
+     * @param  array<string, true>  $convertibleFxKeySet
+     * @return list<string>
+     */
+    private static function applyFxToWorkbookPrimaryHeaders(
+        array $baseHeaders,
+        array $primaryEntries,
+        array $slotCounts,
+        ?FxExecutionContext $fxContext,
+        string $fxExportMode,
+        array $convertibleFxKeySet,
+    ): array {
+        if ($fxContext === null || ! $fxContext->active || $fxExportMode !== 'converted_only' || $fxContext->reportingCurrency === null) {
+            return $baseHeaders;
+        }
+
+        $reporting = $fxContext->reportingCurrency;
+        $updated = $baseHeaders;
+        $cursor = 0;
+
+        foreach ($primaryEntries as $entry) {
+            $colKey = (string) ($entry['key'] ?? '');
+
+            if (($entry['mode'] ?? null) === XlsxMultiSelectMode::Slots && isset($entry['slot_config'])) {
+                $cursor += max(1, $slotCounts[$colKey] ?? $entry['slot_config']->resolveEffectiveMinSlots());
+
+                continue;
+            }
+
+            if (isset($convertibleFxKeySet[$colKey]) && isset($updated[$cursor])) {
+                $updated[$cursor] = "{$updated[$cursor]} ({$reporting})";
+            }
+
+            $cursor++;
+        }
+
+        return $updated;
+    }
+
+    /**
+     * @param  list<scalar|null>  $baseRow
+     * @param  list<Column<mixed>>  $exportColumns
+     * @param  list<Column<mixed>>  $convertibleFxColumns
+     * @param  array<string, true>  $convertibleFxKeySet
+     * @param  array{provider: ?FxRateProvider, memo: array<string, mixed>, lookups: int}  $fxFallbackState
+     * @return list<scalar|null>
+     */
+    private static function applyFxToFlatRow(
+        mixed $row,
+        array &$baseRow,
+        array $exportColumns,
+        FxExecutionContext $fxContext,
+        ?FxConfig $fxConfig,
+        string $fxExportMode,
+        array $convertibleFxColumns,
+        array $convertibleFxKeySet,
+        array &$fxFallbackState,
+    ): array {
+        if ($fxExportMode === 'converted_only') {
+            foreach ($exportColumns as $idx => $col) {
+                if (! isset($convertibleFxKeySet[$col->getKey()])) {
+                    continue;
+                }
+
+                $meta = self::resolveExportCellFxMeta($row, $col, $fxContext, $fxConfig, $fxFallbackState);
+                $baseRow[$idx] = self::formatConvertedFxValue($meta, $fxContext);
+            }
+
+            return [];
+        }
+
+        $appended = [];
+
+        foreach ($convertibleFxColumns as $col) {
+            $meta = self::resolveExportCellFxMeta($row, $col, $fxContext, $fxConfig, $fxFallbackState);
+            $appended[] = $meta !== null ? $meta['converted'] : null;
+            $appended[] = $meta !== null ? $meta['rate'] : null;
+            $appended[] = $meta !== null ? $meta['source'] : null;
+        }
+
+        return $appended;
+    }
+
+    /**
+     * @param  list<mixed>  $extracted
+     * @param  list<array<string, mixed>>  $primaryEntries
+     * @param  list<Column<mixed>>  $convertibleFxColumns
+     * @param  array<string, true>  $convertibleFxKeySet
+     * @param  array{provider: ?FxRateProvider, memo: array<string, mixed>, lookups: int}  $fxFallbackState
+     * @return list<scalar|null>
+     */
+    private static function applyFxToWorkbookPrimaryRow(
+        mixed $row,
+        array &$extracted,
+        array $primaryEntries,
+        FxExecutionContext $fxContext,
+        ?FxConfig $fxConfig,
+        string $fxExportMode,
+        array $convertibleFxColumns,
+        array $convertibleFxKeySet,
+        array &$fxFallbackState,
+    ): array {
+        if ($fxExportMode === 'converted_only') {
+            foreach ($primaryEntries as $idx => $entry) {
+                $colKey = (string) ($entry['key'] ?? '');
+
+                if (! isset($convertibleFxKeySet[$colKey]) || ! ($entry['column'] ?? null) instanceof Column) {
+                    continue;
+                }
+
+                $meta = self::resolveExportCellFxMeta($row, $entry['column'], $fxContext, $fxConfig, $fxFallbackState);
+                $extracted[$idx] = self::formatConvertedFxValue($meta, $fxContext);
+            }
+
+            return [];
+        }
+
+        $appended = [];
+
+        foreach ($convertibleFxColumns as $col) {
+            $meta = self::resolveExportCellFxMeta($row, $col, $fxContext, $fxConfig, $fxFallbackState);
+            $appended[] = $meta !== null ? $meta['converted'] : null;
+            $appended[] = $meta !== null ? $meta['rate'] : null;
+            $appended[] = $meta !== null ? $meta['source'] : null;
+        }
+
+        return $appended;
+    }
+
+    /**
+     * @param  Column<mixed>  $column
+     * @param  array{provider: ?FxRateProvider, memo: array<string, mixed>, lookups: int}  $fxFallbackState
+     * @return array{
+     *     converted: int|float|null,
+     *     currency: string,
+     *     in_cents: bool,
+     *     native_amount: int|float|string,
+     *     native_currency: string,
+     *     rate: string|null,
+     *     source: string|null,
+     *     as_of: string|null,
+     *     stale: bool,
+     *     unconvertible: bool,
+     * }|null
+     */
+    private static function resolveExportCellFxMeta(
+        mixed $row,
+        Column $column,
+        FxExecutionContext $fxContext,
+        ?FxConfig $fxConfig,
+        array &$fxFallbackState,
+    ): ?array {
+        $component = $column->getComponent();
+
+        if (! $component instanceof MoneyCell || ! $fxContext->active || $fxContext->reportingCurrency === null) {
+            return null;
+        }
+
+        $rawAmount = $column->extractValue($row);
+
+        if ($rawAmount === null || $rawAmount === '' || ! is_numeric($rawAmount)) {
+            return null;
+        }
+
+        $amount = is_int($rawAmount) || is_float($rawAmount) ? $rawAmount : (string) $rawAmount;
+        $currencyCol = $component->getCurrencyColumn() ?? $fxConfig?->getFxColumn();
+        $rawCurrency = $currencyCol !== null && trim($currencyCol) !== ''
+            ? data_get($row, trim($currencyCol))
+            : $component->getCurrency();
+
+        if ($rawCurrency instanceof UnitEnum) {
+            $rawCurrency = ScalarNormalizer::toString($rawCurrency);
+        }
+
+        $nativeCurrency = is_string($rawCurrency) ? FxRateKey::normalizeCurrency($rawCurrency) : '';
+        $asOf = null;
+
+        if ($fxContext->rateMode === FxRateMode::TransactionDate && $fxConfig?->getDateColumn() !== null) {
+            $rawDate = data_get($row, $fxConfig->getDateColumn());
+
+            if ($rawDate instanceof DateTimeInterface) {
+                $asOf = CarbonImmutable::instance($rawDate)->utc()->startOfDay();
+            } elseif (is_string($rawDate) && trim($rawDate) !== '') {
+                try {
+                    $asOf = CarbonImmutable::parse($rawDate, 'UTC')->startOfDay();
+                } catch (Throwable) {
+                    $asOf = null;
+                }
+            }
+        }
+
+        $quote = $fxContext->quoteFor($nativeCurrency, $asOf);
+
+        if ($quote === null && $nativeCurrency !== '' && $fxFallbackState['provider'] instanceof FxRateProvider) {
+            $lookupKey = FxRateKey::make($nativeCurrency, $fxContext->reportingCurrency, $fxContext->rateMode === FxRateMode::TransactionDate ? $asOf : null);
+
+            if (! array_key_exists($lookupKey, $fxFallbackState['memo'])) {
+                $cap = $fxContext->rateMode === FxRateMode::TransactionDate
+                    ? $fxContext->maxDistinctRatePairs
+                    : $fxContext->maxDistinctCurrencies;
+
+                if ($fxFallbackState['lookups'] < $cap) {
+                    $fxFallbackState['lookups']++;
+                    $fxFallbackState['memo'][$lookupKey] = $fxFallbackState['provider']->rate(
+                        $nativeCurrency,
+                        $fxContext->reportingCurrency,
+                        $fxContext->rateMode === FxRateMode::TransactionDate ? $asOf : null,
+                    );
+                } else {
+                    $fxFallbackState['memo'][$lookupKey] = null;
+                }
+            }
+
+            $quote = $fxFallbackState['memo'][$lookupKey];
+        }
+
+        $decimals = null;
+
+        if (! $component->isInCents()) {
+            $schemaDecimals = $component->schemaProps(Request::create('/'))['decimals'];
+            $decimals = $schemaDecimals > 0 ? $schemaDecimals : null;
+        }
+
+        $meta = $fxContext->converter->buildCellMeta(
+            nativeAmount: $amount,
+            nativeCurrency: $nativeCurrency,
+            reportingCurrency: $fxContext->reportingCurrency,
+            quote: $quote,
+            inCents: $component->isInCents(),
+            decimals: $decimals,
+        );
+
+        if ($meta !== null && $meta['unconvertible']) {
+            $fxContext->recordMissingPair($nativeCurrency !== '' ? $nativeCurrency : 'UNKNOWN', $fxContext->reportingCurrency);
+            $fxContext->recordUnconvertible();
+            $fxContext->assertNoMissingRatesIfFailMode();
+        }
+
+        return $meta;
+    }
+
+    /**
+     * @param  array{
+     *     converted: int|float|null,
+     *     currency: string,
+     *     in_cents: bool,
+     *     native_amount: int|float|string,
+     *     native_currency: string,
+     *     rate: string|null,
+     *     source: string|null,
+     *     as_of: string|null,
+     *     stale: bool,
+     *     unconvertible: bool,
+     * }|null  $meta
+     */
+    private static function formatConvertedFxValue(?array $meta, FxExecutionContext $fxContext): int|float|string|null
+    {
+        if ($meta === null) {
+            return null;
+        }
+
+        if (! $meta['unconvertible']) {
+            return $meta['converted'];
+        }
+
+        if ($fxContext->fallbackBehavior === FxFallbackBehavior::KeepNative) {
+            return $meta['native_currency'] !== ''
+                ? "{$meta['native_amount']} {$meta['native_currency']}"
+                : $meta['native_amount'];
+        }
+
+        return null;
     }
 }

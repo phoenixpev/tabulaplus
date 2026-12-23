@@ -31,6 +31,7 @@ use Tabula\Events\TableCommentCreated;
 use Tabula\Events\TableCommentDeleted;
 use Tabula\Events\TableCommentMentioned;
 use Tabula\Events\TableCommentResolved;
+use Tabula\Portals\PartnerPortalContext;
 use Tabula\Security\PolicyResolver;
 use Tabula\Security\UnauthorizedMessageResolver;
 use Tabula\Support\ScalarNormalizer;
@@ -622,6 +623,11 @@ final class CommentService
         array $payload,
     ): array {
         $commentsConfig = $this->requireViewAuthorization($table, $config, $request, $row);
+
+        if ($this->resolvePortalContext($request) !== null) {
+            throw UnauthorizedMessageResolver::exception($request, 'manage comments');
+        }
+
         $viewerActorId = $this->viewerActorId($request);
 
         if ($viewerActorId === null) {
@@ -753,6 +759,11 @@ final class CommentService
         array $payload,
     ): array {
         $commentsConfig = $this->requireViewAuthorization($table, $config, $request, $row);
+
+        if ($this->resolvePortalContext($request) !== null) {
+            throw UnauthorizedMessageResolver::exception($request, 'manage comments');
+        }
+
         $viewerActorId = $this->viewerActorId($request);
 
         if ($viewerActorId === null) {
@@ -1035,6 +1046,12 @@ final class CommentService
 
     public function viewerActorId(Request $request): ?string
     {
+        $portalContext = $this->resolvePortalContext($request);
+
+        if ($portalContext !== null) {
+            return $portalContext->actorId();
+        }
+
         $user = $request->user();
 
         if ($user === null) {
@@ -1072,6 +1089,21 @@ final class CommentService
      */
     private function extractActorProfile(Request $request, CommentsConfig $commentsConfig): ?array
     {
+        $portalContext = $this->resolvePortalContext($request);
+
+        if ($portalContext !== null) {
+            $grantLabel = trim($portalContext->grant->label);
+            $label = $portalContext->grant->maskedEmail() ?? ($grantLabel !== '' ? $grantLabel : 'Partner');
+
+            return [
+                'type' => 'partner_portal',
+                'id' => $portalContext->actorId(),
+                'label' => mb_substr($label, 0, 160, 'UTF-8'),
+                'handle' => null,
+                'avatar_url' => null,
+            ];
+        }
+
         $user = $request->user();
         $id = $this->viewerActorId($request);
 
@@ -1293,9 +1325,11 @@ final class CommentService
         mixed $row,
     ): array {
         $now = CarbonImmutable::now('UTC');
+        $isPortal = $this->resolvePortalContext($request) !== null;
         $viewerActorId = $this->viewerActorId($request);
-        $isOwner = $viewerActorId !== null && $comment->authorId === $viewerActorId;
-        $isModerator = $viewerActorId !== null
+        $isOwner = ! $isPortal && $viewerActorId !== null && $comment->authorId === $viewerActorId;
+        $isModerator = ! $isPortal
+            && $viewerActorId !== null
             && $this->resolvePolicy()->authorizeModerateComment($commentsConfig, $table, $config, $request, $row);
 
         $canEdit = $viewerActorId !== null
@@ -1433,6 +1467,19 @@ final class CommentService
     private function resolveStore(CommentsConfig $commentsConfig): CommentStore
     {
         return $this->resolveManager()->resolveForConfig($commentsConfig);
+    }
+
+    private function resolvePortalContext(Request $request): ?PartnerPortalContext
+    {
+        $context = PartnerPortalContext::fromRequest($request);
+
+        if ($context !== null) {
+            return $context;
+        }
+
+        $attribute = $request->attributes->get(PartnerPortalContext::class);
+
+        return $attribute instanceof PartnerPortalContext ? $attribute : null;
     }
 
     private function resolveManager(): CommentManager

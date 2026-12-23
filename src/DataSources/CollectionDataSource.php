@@ -15,6 +15,7 @@ use Illuminate\Support\Str;
 use InvalidArgumentException;
 use ReflectionFunction;
 use ReflectionNamedType;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tabula\Ai\DTO\AiColumnDistribution;
 use Tabula\Ai\DTO\AiColumnProfileSpec;
 use Tabula\Ai\DTO\AiDistributionProfile;
@@ -31,8 +32,10 @@ use Tabula\Contracts\SupportsOutlierProfiling;
 use Tabula\Enums\Aggregate;
 use Tabula\Enums\DateBucket;
 use Tabula\Enums\DatePreset;
+use Tabula\Enums\FxFallbackBehavior;
 use Tabula\Enums\NullsPosition;
 use Tabula\Enums\PaginationMode;
+use Tabula\Enums\SummaryScope;
 use Tabula\Filters\BooleanFilter;
 use Tabula\Filters\CallbackFilter;
 use Tabula\Filters\DateRangeFilter;
@@ -40,13 +43,19 @@ use Tabula\Filters\Filter;
 use Tabula\Filters\NumberRangeFilter;
 use Tabula\Filters\QueryBuilderFilter;
 use Tabula\Filters\SelectFilter;
+use Tabula\Fx\FxExecutionContext;
+use Tabula\Fx\FxRateKey;
+use Tabula\Grouping\GroupSummaryResolver;
 use Tabula\Grouping\RowGroup;
+use Tabula\Portals\PartnerPortalContext;
+use Tabula\Portals\PartnerPortalScopeEnforcer;
 use Tabula\Query\SqlOutlierProfileCompiler;
 use Tabula\Query\SqlSummaryCompiler;
 use Tabula\Query\TableQueryContext;
 use Tabula\Query\TableQueryEngine;
 use Tabula\Query\TableQueryState;
 use Tabula\Search\SearchQueryApplier;
+use Tabula\Support\ContainerConfig;
 use Tabula\Support\Iso4217;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
@@ -250,7 +259,7 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
      * @param  array<int|string, mixed>  $summaries
      * @return array<string, mixed>
      */
-    public function summarize(object $context, array $summaries): array
+    public function summarize(object $context, array $summaries, ?FxExecutionContext $fxContext = null): array
     {
         $queryContext = $this->assertQueryContext($context);
 
@@ -284,6 +293,13 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
 
             $colObj = $columnsByKey[$column] ?? null;
 
+            if ($agg !== Aggregate::Count && $fxContext !== null && $fxContext->active && $colObj !== null && $colObj->getComponent() instanceof MoneyCell) {
+                $fxRes = $this->summarizeCollectionColumnsWithFx($rows, [$colObj], $queryContext, $fxContext, $agg->value);
+                $results[(string) $summaryKey] = $fxRes[$colObj->getKey()] ?? null;
+
+                continue;
+            }
+
             if ($colObj instanceof FormulaColumn && $agg !== Aggregate::Count) {
                 $results[(string) $summaryKey] = $this->aggregateFormulaCollection($rows, $agg, $colObj);
 
@@ -297,10 +313,117 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
     }
 
     /**
+     * Compute FX-normalized aggregates for MoneyCell columns over an in-memory collection slice.
+     *
+     * @param  Collection<int, TRow>  $rows
+     * @param  list<Column<mixed>>  $columns
+     * @return array<string, int|float|array<string, int|float>|null>
+     */
+    public function summarizeCollectionColumnsWithFx(
+        Collection $rows,
+        array $columns,
+        TableQueryContext $context,
+        FxExecutionContext $fxContext,
+        string $aggregate = 'sum',
+    ): array {
+        $agg = Aggregate::tryFrom(strtolower($aggregate) === 'average' ? 'avg' : strtolower($aggregate)) ?? Aggregate::Sum;
+        $results = [];
+        $reporting = (string) $fxContext->reportingCurrency;
+
+        foreach ($columns as $col) {
+            $component = $col->getComponent();
+            $fxMeta = SqlSummaryCompiler::resolveMoneyColumnMeta($col, $fxContext);
+
+            if ($fxMeta === null || ! $component instanceof MoneyCell) {
+                continue;
+            }
+
+            $currCol = $fxMeta['currency_column'];
+            $fixedCurr = $fxMeta['fixed_currency'];
+            $inCents = $fxMeta['in_cents'];
+            $decimals = $fxMeta['decimals'];
+            $currDot = $currCol !== null ? str_replace('->', '.', $currCol) : null;
+            $currSegs = $currDot !== null ? SearchQueryApplier::splitDotSegments($currDot) : [];
+            $dateDot = ($fxContext->dateColumn !== null && trim($fxContext->dateColumn) !== '') ? str_replace('->', '.', $fxContext->dateColumn) : null;
+            $dateSegs = $dateDot !== null ? SearchQueryApplier::splitDotSegments($dateDot) : [];
+
+            $converted = [];
+            $nativeBuckets = [];
+
+            foreach ($rows as $row) {
+                $rawAmount = $col->extractValue($row);
+
+                if ($rawAmount === null || ! is_numeric($rawAmount)) {
+                    continue;
+                }
+
+                $rawCurr = $currDot !== null
+                    ? ScalarNormalizer::toNullableString(ScalarNormalizer::enumValue(self::readFilterDotValue($row, $currDot, $currSegs, str_contains((string) $currCol, '->'))))
+                    : $fixedCurr;
+                $normCurr = $rawCurr !== null ? FxRateKey::normalizeCurrency($rawCurr) : '';
+                $dateStr = null;
+
+                if ($dateDot !== null) {
+                    $rawDate = ScalarNormalizer::enumValue(self::readFilterDotValue($row, $dateDot, $dateSegs, str_contains((string) $fxContext->dateColumn, '->')));
+                    $dateStr = $rawDate !== null ? substr((string) $rawDate, 0, 10) : null;
+                }
+
+                $quote = $normCurr !== '' ? $fxContext->quoteForDate($normCurr, $dateStr) : null;
+
+                if ($quote === null) {
+                    if ($fxContext->fallbackBehavior === FxFallbackBehavior::KeepNative) {
+                        $bucketKey = $normCurr !== '' ? $normCurr : 'UNKNOWN';
+                        $nativeBuckets[$bucketKey][] = (float) $rawAmount;
+                    }
+
+                    continue;
+                }
+
+                $dec = $fxContext->converter->convertDecimal(
+                    is_int($rawAmount) ? $rawAmount : (string) $rawAmount,
+                    $normCurr,
+                    $reporting,
+                    $quote->rate,
+                    $inCents,
+                    $decimals,
+                );
+
+                if ($dec !== null) {
+                    $num = (float) $dec;
+                    $converted[] = $num;
+                    $nativeBuckets[$reporting][] = $num;
+                }
+            }
+
+            if ($fxContext->fallbackBehavior === FxFallbackBehavior::KeepNative && $fxContext->hasMissingRates()) {
+                $map = [];
+
+                foreach ($nativeBuckets as $curr => $vals) {
+                    $rawAgg = $this->finalizeAggregateNumbers($vals, $agg);
+
+                    if ($rawAgg !== null) {
+                        $map[$curr] = SqlSummaryCompiler::normalizeFxAggregate($rawAgg, $inCents, $decimals, $agg->sqlFunction(), $curr) ?? $rawAgg;
+                    }
+                }
+
+                ksort($map);
+                $results[$col->getKey()] = $map;
+
+                continue;
+            }
+
+            $rawAgg = $this->finalizeAggregateNumbers($converted, $agg);
+            $results[$col->getKey()] = SqlSummaryCompiler::normalizeFxAggregate($rawAgg, $inCents, $decimals, $agg->sqlFunction(), $reporting);
+        }
+
+        return $results;
+    }
+
+    /**
      * @param  array<int|string, mixed>  $summaries
      * @return list<array<string, mixed>>
      */
-    public function groupCounts(object $context, object $group, array $summaries): array
+    public function groupCounts(object $context, object $group, array $summaries, ?FxExecutionContext $fxContext = null): array
     {
         $queryContext = $this->assertQueryContext($context);
 
@@ -314,7 +437,344 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
             static fn (mixed $col): bool => $col instanceof Column && $col->hasSummarizers(),
         ));
 
-        return $this->aggregateGroupsFromCollection($rows, $queryContext, $group, $summaryColumns);
+        return $this->aggregateGroupsFromCollection($rows, $queryContext, $group, $summaryColumns, $fxContext);
+    }
+
+    /**
+     * @param  list<RowGroup>  $groups
+     * @param  list<Column<mixed>>  $summaryColumns
+     * @return array{groups: list<array<string, mixed>>, truncated: bool}
+     */
+    public function groupCountsMulti(
+        TableQueryContext $context,
+        array $groups,
+        array $summaryColumns,
+        ?FxExecutionContext $fxContext = null,
+    ): array {
+        $rows = $this->resolveScopedCollection($context, applyTab: true);
+
+        return $this->groupCollectionColumnsMulti($rows, $context, $groups, $summaryColumns, $fxContext);
+    }
+
+    /**
+     * Resolve single- or multi-level grouping over a pre-filtered collection slice.
+     *
+     * @param  Collection<int, TRow>  $rows
+     * @param  list<RowGroup>  $groups
+     * @param  list<Column<mixed>>  $summaryColumns
+     * @return array{groups: list<array<string, mixed>>, truncated: bool}
+     */
+    public function groupCollectionColumnsMulti(
+        Collection $rows,
+        TableQueryContext $context,
+        array $groups,
+        array $summaryColumns,
+        ?FxExecutionContext $fxContext = null,
+    ): array {
+        $groups = array_values($groups);
+
+        if ($groups === []) {
+            return ['groups' => [], 'truncated' => false];
+        }
+
+        $maxGroups = ContainerConfig::int('tabula.grouping.max_groups', 500, 1);
+
+        if (count($groups) === 1) {
+            $single = $this->aggregateGroupsFromCollection($rows, $context, $groups[0], $summaryColumns, $fxContext);
+            $truncated = count($single) > $maxGroups;
+
+            return [
+                'groups' => $truncated ? array_slice($single, 0, $maxGroups) : $single,
+                'truncated' => $truncated,
+            ];
+        }
+
+        $tz = $context->state->timezone !== '' ? $context->state->timezone : 'UTC';
+        $leafRowsByPath = [];
+        $leafKeysByPath = [];
+
+        foreach ($rows as $row) {
+            $pathKeys = [];
+
+            foreach ($groups as $group) {
+                $pathKeys[] = $this->extractCollectionGroupKey($row, $group, $tz);
+            }
+
+            $encoded = GroupSummaryResolver::encodePath($pathKeys);
+            $leafKeysByPath[$encoded] ??= $pathKeys;
+            $leafRowsByPath[$encoded][] = $row;
+        }
+
+        // Order leaf paths according to each level's declared direction.
+        $paths = array_keys($leafKeysByPath);
+        usort($paths, static function (string $pathA, string $pathB) use ($leafKeysByPath, $groups): int {
+            $ka = $leafKeysByPath[$pathA];
+            $kb = $leafKeysByPath[$pathB];
+
+            foreach ($groups as $depth => $group) {
+                $cmp = strnatcasecmp($ka[$depth] ?? '', $kb[$depth] ?? '');
+
+                if ($cmp !== 0) {
+                    return $group->getDirection() === 'desc' ? -$cmp : $cmp;
+                }
+            }
+
+            return 0;
+        });
+
+        $truncated = count($paths) > $maxGroups;
+
+        if ($truncated) {
+            $paths = array_slice($paths, 0, $maxGroups);
+        }
+
+        $leaves = [];
+
+        foreach ($paths as $encodedPath) {
+            $groupCollection = new Collection($leafRowsByPath[$encodedPath]);
+            $metrics = [];
+
+            foreach ($summaryColumns as $col) {
+                $colKey = $col->getKey();
+                $fxMeta = SqlSummaryCompiler::resolveMoneyColumnMeta($col, $fxContext);
+                $dotCol = $col->hasJsonPath() ? str_replace('->', '.', (string) $col->getJsonPath()) : str_replace('->', '.', $col->getAttribute());
+                $segments = SearchQueryApplier::splitDotSegments($dotCol);
+
+                foreach ($col->getSummarizers() as $pos => $summarizer) {
+                    if (! in_array($summarizer->getScope(), [SummaryScope::Filtered, SummaryScope::Both], true)) {
+                        continue;
+                    }
+
+                    $aggName = $summarizer->aggregateName();
+                    $agg = Aggregate::tryFrom($aggName === 'average' ? 'avg' : $aggName);
+
+                    if ($agg === null) {
+                        continue;
+                    }
+
+                    $mKey = "{$colKey}:{$pos}";
+
+                    if ($agg === Aggregate::Count) {
+                        $metrics[$mKey] = [
+                            'kind' => 'count',
+                            'colKey' => $colKey,
+                            'pos' => $pos,
+                            'summarizer' => $summarizer,
+                            'value' => $groupCollection->count(),
+                            'fxMeta' => null,
+                        ];
+
+                        continue;
+                    }
+
+                    if ($fxMeta !== null && $fxContext !== null && $fxContext->active) {
+                        $currCol = $fxMeta['currency_column'];
+                        $currDot = $currCol !== null ? str_replace('->', '.', $currCol) : null;
+                        $currSegs = $currDot !== null ? SearchQueryApplier::splitDotSegments($currDot) : [];
+                        $dateDot = ($fxContext->dateColumn !== null && trim($fxContext->dateColumn) !== '') ? str_replace('->', '.', $fxContext->dateColumn) : null;
+                        $dateSegs = $dateDot !== null ? SearchQueryApplier::splitDotSegments($dateDot) : [];
+                        $reporting = (string) $fxContext->reportingCurrency;
+
+                        if ($fxContext->fallbackBehavior === FxFallbackBehavior::KeepNative && $fxContext->hasMissingRates()) {
+                            $buckets = [];
+
+                            foreach ($groupCollection as $r) {
+                                $rawVal = $col->extractValue($r);
+
+                                if ($rawVal === null || ! is_numeric($rawVal)) {
+                                    continue;
+                                }
+
+                                $rawCurr = $currDot !== null
+                                    ? ScalarNormalizer::toNullableString(ScalarNormalizer::enumValue(self::readFilterDotValue($r, $currDot, $currSegs, str_contains((string) $currCol, '->'))))
+                                    : $fxMeta['fixed_currency'];
+                                $normCurr = $rawCurr !== null ? FxRateKey::normalizeCurrency($rawCurr) : '';
+                                $dateStr = $dateDot !== null ? (($rd = ScalarNormalizer::enumValue(self::readFilterDotValue($r, $dateDot, $dateSegs, str_contains((string) $fxContext->dateColumn, '->')))) !== null ? substr((string) $rd, 0, 10) : null) : null;
+                                $quote = $normCurr !== '' ? $fxContext->quoteForDate($normCurr, $dateStr) : null;
+
+                                if ($quote !== null) {
+                                    $targetCurr = $reporting;
+                                    $v = (float) $fxContext->converter->convertDecimal((string) $rawVal, $normCurr, $reporting, $quote->rate, $fxMeta['in_cents'], $fxMeta['decimals']);
+                                } else {
+                                    $targetCurr = $normCurr !== '' ? $normCurr : 'UNKNOWN';
+                                    $v = (float) $rawVal;
+                                }
+
+                                $buckets[$targetCurr] ??= ['sum' => 0.0, 'count' => 0, 'min' => null, 'max' => null];
+                                $buckets[$targetCurr]['sum'] += $v;
+                                $buckets[$targetCurr]['count']++;
+
+                                if ($buckets[$targetCurr]['min'] === null || $v < $buckets[$targetCurr]['min']) {
+                                    $buckets[$targetCurr]['min'] = $v;
+                                }
+
+                                if ($buckets[$targetCurr]['max'] === null || $v > $buckets[$targetCurr]['max']) {
+                                    $buckets[$targetCurr]['max'] = $v;
+                                }
+                            }
+
+                            $metrics[$mKey] = [
+                                'kind' => 'currency_map',
+                                'colKey' => $colKey,
+                                'pos' => $pos,
+                                'summarizer' => $summarizer,
+                                'sqlFn' => $agg->sqlFunction(),
+                                'buckets' => $buckets,
+                                'fxMeta' => $fxMeta,
+                            ];
+
+                            continue;
+                        }
+
+                        $convertedVals = [];
+
+                        foreach ($groupCollection as $r) {
+                            $rawVal = $col->extractValue($r);
+
+                            if ($rawVal === null || ! is_numeric($rawVal)) {
+                                continue;
+                            }
+
+                            $rawCurr = $currDot !== null
+                                ? ScalarNormalizer::toNullableString(ScalarNormalizer::enumValue(self::readFilterDotValue($r, $currDot, $currSegs, str_contains((string) $currCol, '->'))))
+                                : $fxMeta['fixed_currency'];
+                            $normCurr = $rawCurr !== null ? FxRateKey::normalizeCurrency($rawCurr) : '';
+                            $dateStr = $dateDot !== null ? (($rd = ScalarNormalizer::enumValue(self::readFilterDotValue($r, $dateDot, $dateSegs, str_contains((string) $fxContext->dateColumn, '->')))) !== null ? substr((string) $rd, 0, 10) : null) : null;
+                            $quote = $normCurr !== '' ? $fxContext->quoteForDate($normCurr, $dateStr) : null;
+
+                            if ($quote === null) {
+                                continue;
+                            }
+
+                            $dec = $fxContext->converter->convertDecimal((string) $rawVal, $normCurr, $reporting, $quote->rate, $fxMeta['in_cents'], $fxMeta['decimals']);
+
+                            if ($dec !== null) {
+                                $convertedVals[] = (float) $dec;
+                            }
+                        }
+
+                        $metrics[$mKey] = match ($agg) {
+                            Aggregate::Avg => [
+                                'kind' => 'avg',
+                                'colKey' => $colKey,
+                                'pos' => $pos,
+                                'summarizer' => $summarizer,
+                                'sum' => $convertedVals !== [] ? array_sum($convertedVals) : null,
+                                'count' => count($convertedVals),
+                                'fxMeta' => $fxMeta,
+                            ],
+                            Aggregate::Min => [
+                                'kind' => 'min',
+                                'colKey' => $colKey,
+                                'pos' => $pos,
+                                'summarizer' => $summarizer,
+                                'value' => $convertedVals !== [] ? min($convertedVals) : null,
+                                'fxMeta' => $fxMeta,
+                            ],
+                            Aggregate::Max => [
+                                'kind' => 'max',
+                                'colKey' => $colKey,
+                                'pos' => $pos,
+                                'summarizer' => $summarizer,
+                                'value' => $convertedVals !== [] ? max($convertedVals) : null,
+                                'fxMeta' => $fxMeta,
+                            ],
+                            default => [
+                                'kind' => 'sum',
+                                'colKey' => $colKey,
+                                'pos' => $pos,
+                                'summarizer' => $summarizer,
+                                'value' => $convertedVals !== [] ? array_sum($convertedVals) : null,
+                                'fxMeta' => $fxMeta,
+                            ],
+                        };
+
+                        continue;
+                    }
+
+                    $nums = [];
+
+                    foreach ($groupCollection as $r) {
+                        $v = SearchQueryApplier::readDotValue($r, $dotCol, $segments);
+
+                        if (is_numeric($v)) {
+                            $nums[] = (float) $v;
+                        }
+                    }
+
+                    $metrics[$mKey] = match ($agg) {
+                        Aggregate::Avg => [
+                            'kind' => 'avg',
+                            'colKey' => $colKey,
+                            'pos' => $pos,
+                            'summarizer' => $summarizer,
+                            'sum' => $nums !== [] ? array_sum($nums) : null,
+                            'count' => count($nums),
+                            'fxMeta' => null,
+                        ],
+                        Aggregate::Min => [
+                            'kind' => 'min',
+                            'colKey' => $colKey,
+                            'pos' => $pos,
+                            'summarizer' => $summarizer,
+                            'value' => $nums !== [] ? min($nums) : null,
+                            'fxMeta' => null,
+                        ],
+                        Aggregate::Max => [
+                            'kind' => 'max',
+                            'colKey' => $colKey,
+                            'pos' => $pos,
+                            'summarizer' => $summarizer,
+                            'value' => $nums !== [] ? max($nums) : null,
+                            'fxMeta' => null,
+                        ],
+                        default => [
+                            'kind' => 'sum',
+                            'colKey' => $colKey,
+                            'pos' => $pos,
+                            'summarizer' => $summarizer,
+                            'value' => $nums !== [] ? array_sum($nums) : null,
+                            'fxMeta' => null,
+                        ],
+                    };
+                }
+            }
+
+            $leaves[] = [
+                'path_keys' => $leafKeysByPath[$encodedPath],
+                'encoded_path' => $encodedPath,
+                'count' => $groupCollection->count(),
+                'metrics' => $metrics,
+            ];
+        }
+
+        $tree = (new GroupSummaryResolver)->foldLeavesIntoTree(
+            groups: $groups,
+            leaves: $leaves,
+            depth: 0,
+            parentPathKeys: [],
+            fxContext: $fxContext,
+        );
+
+        return [
+            'groups' => $tree,
+            'truncated' => $truncated,
+        ];
+    }
+
+    private function extractCollectionGroupKey(mixed $row, RowGroup $group, string $tz): string
+    {
+        $dotPath = $group->getJsonPath() !== null
+            ? str_replace('->', '.', (string) $group->getJsonPath())
+            : $group->getColumn();
+        $dotSegments = SearchQueryApplier::splitDotSegments($dotPath);
+        $raw = ScalarNormalizer::enumValue(self::readFilterDotValue($row, $dotPath, $dotSegments, $group->getJsonPath() !== null));
+
+        if ($group->getDateBucket() !== null) {
+            return GroupSummaryResolver::formatRawDateBucketKey($raw, $group->getDateBucket(), $tz);
+        }
+
+        return $raw === null ? '' : (string) $raw;
     }
 
     /**
@@ -408,8 +868,9 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
         TableQueryContext $context,
         RowGroup $group,
         array $summaryColumns,
+        ?FxExecutionContext $fxContext = null,
     ): array {
-        return $this->aggregateGroupsFromCollection($rows, $context, $group, $summaryColumns);
+        return $this->aggregateGroupsFromCollection($rows, $context, $group, $summaryColumns, $fxContext);
     }
 
     /**
@@ -423,6 +884,7 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
         Collection $rows,
         array $summaryColumns,
         TableQueryContext $context,
+        ?FxExecutionContext $fxContext = null,
     ): array {
         foreach ($summaryColumns as $col) {
             if ($col instanceof FormulaColumn) {
@@ -448,6 +910,13 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
                 $agg = Aggregate::tryFrom($aggName === 'average' ? 'avg' : $aggName);
 
                 if ($agg === null) {
+                    continue;
+                }
+
+                if ($agg !== Aggregate::Count && $fxContext !== null && $fxContext->active && $component instanceof MoneyCell) {
+                    $fxRes = $this->summarizeCollectionColumnsWithFx($rows, [$col], $context, $fxContext, $agg->value);
+                    $results["{$colKey}:{$idx}"] = $fxRes[$colKey] ?? null;
+
                     continue;
                 }
 
@@ -648,6 +1117,7 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
         TableQueryContext $queryContext,
         RowGroup $group,
         array $summaryColumns,
+        ?FxExecutionContext $fxContext = null,
     ): array {
         $buckets = [];
         $tz = $queryContext->state->timezone !== '' ? $queryContext->state->timezone : 'UTC';
@@ -658,10 +1128,10 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
         $dateBucket = $group->getDateBucket();
 
         foreach ($rows as $row) {
-            $raw = ScalarNormalizer::enumValue(SearchQueryApplier::readDotValue($row, $dotPath, $dotSegments));
+            $raw = ScalarNormalizer::enumValue(self::readFilterDotValue($row, $dotPath, $dotSegments, $group->getJsonPath() !== null));
 
             if ($dateBucket !== null) {
-                $groupKey = $this->formatDateBucketKey($raw, $dateBucket, $tz);
+                $groupKey = GroupSummaryResolver::formatRawDateBucketKey($raw, $dateBucket, $tz);
             } else {
                 $groupKey = $raw === null ? '' : (string) $raw;
             }
@@ -685,10 +1155,32 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
             foreach ($summaryColumns as $col) {
                 $colKey = $col->getKey();
                 $entries = [];
+                $fxMeta = SqlSummaryCompiler::resolveMoneyColumnMeta($col, $fxContext);
 
                 foreach ($col->getSummarizers() as $summarizer) {
                     $aggName = $summarizer->aggregateName();
                     $agg = Aggregate::tryFrom($aggName === 'average' ? 'avg' : $aggName);
+
+                    if ($agg !== null && $agg !== Aggregate::Count && $fxMeta !== null && $fxContext !== null && $fxContext->active) {
+                        $fxRes = $this->summarizeCollectionColumnsWithFx($groupCollection, [$col], $queryContext, $fxContext, $agg->value);
+                        $val = $fxRes[$colKey] ?? null;
+                        $entry = [
+                            'key' => $summarizer->getKey(),
+                            'label' => $summarizer->getLabel(),
+                            'value' => $val,
+                            'scope' => 'filtered',
+                            'fx_normalized' => ! is_array($val),
+                        ];
+
+                        if (! is_array($val) && $fxContext->reportingCurrency !== null) {
+                            $entry['currency'] = $fxContext->reportingCurrency;
+                        }
+
+                        $entries[] = $entry;
+
+                        continue;
+                    }
+
                     $val = $agg !== null
                         ? $this->aggregateCollection($groupCollection, $agg, $agg === Aggregate::Count ? null : str_replace('->', '.', $col->getAttribute()))
                         : null;
@@ -705,7 +1197,7 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
                     $colSummaries[$colKey] = $entries;
                     $firstVal = $entries[0]['value'];
 
-                    if (is_int($firstVal) || is_float($firstVal) || is_string($firstVal)) {
+                    if (is_int($firstVal) || is_float($firstVal) || is_string($firstVal) || is_array($firstVal)) {
                         $subtotals[$colKey] = $firstVal;
                     }
                 }
@@ -780,7 +1272,7 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
      * @param  list<mixed>  $charts
      * @return array<string, mixed>
      */
-    public function chartSeries(object $context, array $charts): array
+    public function chartSeries(object $context, array $charts, ?FxExecutionContext $fxContext = null): array
     {
         $queryContext = $this->assertQueryContext($context);
         $validCharts = array_values(array_filter(
@@ -794,7 +1286,17 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
 
         $rows = $this->resolveScopedCollection($queryContext, applyTab: true);
         $tz = $queryContext->state->timezone !== '' ? $queryContext->state->timezone : 'UTC';
-        $defaultMax = (new ChartDataResolver)->resolveMaxBuckets();
+        $chartResolver = new ChartDataResolver;
+        $defaultMax = $chartResolver->resolveMaxBuckets();
+        $stripSensitiveForEmbed = $queryContext->endpoint === 'embed'
+            && $queryContext->config->shouldEmbedStripSensitiveColumns();
+        $sensitiveAttributes = [];
+
+        if ($stripSensitiveForEmbed) {
+            $builder = TableBuilder::resolve($queryContext->table, $queryContext->config, $queryContext->request);
+            $sensitiveAttributes = TableQueryEngine::resolveSensitiveColumnTargets($builder)['attributes'];
+        }
+
         $output = [];
 
         foreach ($validCharts as $series) {
@@ -810,7 +1312,7 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
             $buckets = [];
 
             foreach ($rows as $row) {
-                $raw = SearchQueryApplier::readDotValue($row, $dotCol, $dotSegments);
+                $raw = self::readFilterDotValue($row, $dotCol, $dotSegments, $series->getJsonPath() !== null);
                 $bucketKey = $dateBucket !== null
                     ? $this->formatDateBucketKey(ScalarNormalizer::enumValue($raw), $dateBucket, $tz)
                     : ChartSeries::normalizeBucketKey($raw);
@@ -819,14 +1321,37 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
             }
 
             $agg = $series->getAggregate();
-            $aggCol = $series->getAggregateColumn() !== null
-                ? str_replace('->', '.', $series->getAggregateColumn())
-                : null;
+            $aggColRaw = $series->getAggregateColumn();
+            $aggCol = $aggColRaw !== null ? str_replace('->', '.', $aggColRaw) : null;
+            $metricCol = null;
+
+            if ($aggColRaw !== null) {
+                foreach ($queryContext->visibleColumns as $vc) {
+                    if ($vc->getKey() === $aggColRaw || $vc->getAttribute() === $aggColRaw) {
+                        $metricCol = $vc;
+
+                        break;
+                    }
+                }
+            }
+
+            $useFx = $fxContext !== null
+                && $fxContext->active
+                && $agg !== Aggregate::Count
+                && $aggColRaw !== null
+                && (($metricCol?->getComponent() instanceof MoneyCell) || $series->getMoneyCurrency() !== null);
 
             $items = [];
 
             foreach ($buckets as $key => $bucketRows) {
-                $value = $this->aggregateCollection(collect($bucketRows), $agg, $aggCol) ?? 0;
+                $bucketCol = collect($bucketRows);
+
+                if ($useFx && $fxContext !== null) {
+                    $value = $this->aggregateCollectionWithFx($bucketCol, $agg, $aggColRaw, $metricCol, $series, $fxContext) ?? 0;
+                } else {
+                    $value = $this->aggregateCollection($bucketCol, $agg, $aggCol) ?? 0;
+                }
+
                 $presentation = $series->resolveBucketPresentation($key === '' ? null : $key);
                 $items[] = [
                     'key' => (string) $key,
@@ -848,8 +1373,16 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
 
             $limit = $series->getMaxBuckets() ?? $defaultMax;
             $items = array_slice($items, 0, $limit);
+            $meta = $series->buildMeta();
 
-            $output[$series->getKey()] = [
+            if ($useFx && $fxContext !== null && $fxContext->reportingCurrency !== null) {
+                $meta['format'] = 'money';
+                $meta['currency'] = $fxContext->reportingCurrency;
+                $meta['exponent'] = Iso4217::exponent($fxContext->reportingCurrency);
+                $meta['fx_normalized'] = true;
+            }
+
+            $formatted = [
                 'key' => $series->getKey(),
                 'label' => $series->getLabel(),
                 'type' => $series->getType()->value,
@@ -857,11 +1390,83 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
                 'values' => array_column($items, 'value'),
                 'tones' => array_column($items, 'tone'),
                 'points' => $items,
-                'meta' => $series->buildMeta(),
+                'meta' => $meta,
             ];
+
+            $rawKeys = array_map(static fn (array $pt): string => (string) ($pt['key'] ?? ''), $items);
+            $chartResolver->attachCrossFilterMeta($formatted, $series, $queryContext->visibleFilters, $stripSensitiveForEmbed, $sensitiveAttributes, $queryContext->request, $rawKeys);
+
+            $output[$series->getKey()] = $formatted;
         }
 
         return $output;
+    }
+
+    /**
+     * @param  Collection<int, mixed>  $rows
+     * @param  Column<mixed>|null  $metricCol
+     */
+    private function aggregateCollectionWithFx(
+        Collection $rows,
+        Aggregate $agg,
+        string $aggColRaw,
+        ?Column $metricCol,
+        ChartSeries $series,
+        FxExecutionContext $fxContext,
+    ): int|float|null {
+        $component = $metricCol?->getComponent();
+        $currCol = ($component instanceof MoneyCell ? $component->getCurrencyColumn() : null) ?? $fxContext->fxColumn;
+        $fixedCurr = $currCol === null
+            ? ($component instanceof MoneyCell ? $component->getCurrency() : $series->getMoneyCurrency())
+            : null;
+        $inCents = $component instanceof MoneyCell ? $component->isInCents() : true;
+        $decimals = $component instanceof MoneyCell ? Iso4217::exponent($fxContext->reportingCurrency ?? $component->getCurrency()) : null;
+        $reporting = (string) $fxContext->reportingCurrency;
+
+        $amtDot = str_replace('->', '.', $metricCol !== null ? ($metricCol->getJsonPath() ?? $metricCol->getAttribute()) : $aggColRaw);
+        $amtSegs = SearchQueryApplier::splitDotSegments($amtDot);
+        $currDot = $currCol !== null ? str_replace('->', '.', $currCol) : null;
+        $currSegs = $currDot !== null ? SearchQueryApplier::splitDotSegments($currDot) : [];
+        $dateDot = ($fxContext->dateColumn !== null && trim($fxContext->dateColumn) !== '') ? str_replace('->', '.', $fxContext->dateColumn) : null;
+        $dateSegs = $dateDot !== null ? SearchQueryApplier::splitDotSegments($dateDot) : [];
+
+        $converted = [];
+
+        foreach ($rows as $row) {
+            $rawVal = self::readFilterDotValue($row, $amtDot, $amtSegs, str_contains($aggColRaw, '->'));
+
+            if ($rawVal === null || ! is_numeric($rawVal)) {
+                continue;
+            }
+
+            $rawCurr = $currDot !== null
+                ? ScalarNormalizer::toNullableString(ScalarNormalizer::enumValue(self::readFilterDotValue($row, $currDot, $currSegs, str_contains((string) $currCol, '->'))))
+                : $fixedCurr;
+            $normCurr = $rawCurr !== null ? FxRateKey::normalizeCurrency($rawCurr) : '';
+            $dateStr = $dateDot !== null ? (($rd = ScalarNormalizer::enumValue(self::readFilterDotValue($row, $dateDot, $dateSegs, str_contains((string) $fxContext->dateColumn, '->')))) !== null ? substr((string) $rd, 0, 10) : null) : null;
+            $quote = $normCurr !== '' ? $fxContext->quoteForDate($normCurr, $dateStr) : null;
+
+            if ($quote === null) {
+                continue;
+            }
+
+            $dec = $fxContext->converter->convertDecimal(
+                is_int($rawVal) ? $rawVal : (string) $rawVal,
+                $normCurr,
+                $reporting,
+                $quote->rate,
+                $inCents,
+                $decimals,
+            );
+
+            if ($dec !== null) {
+                $converted[] = (float) $dec;
+            }
+        }
+
+        $rawAgg = $this->finalizeAggregateNumbers($converted, $agg);
+
+        return SqlSummaryCompiler::normalizeFxAggregate($rawAgg, $inCents, $decimals, $agg->sqlFunction(), $reporting);
     }
 
     public function countScopedRows(TableQueryContext $context): int
@@ -1831,6 +2436,21 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
         $collection = $this->resolveRawCollection($context);
         $builder = TableBuilder::resolve($context->table, $context->config, $context->request);
 
+        $portalContext = PartnerPortalContext::fromRequest($context->request);
+        $portalMatcher = null;
+
+        if ($portalContext !== null) {
+            $portalConfig = $portalContext->config ?? $context->config->getPartnerPortalConfig();
+
+            if ($portalConfig === null) {
+                throw new HttpException(403, 'Partner portal is not configured on this table.');
+            }
+
+            $scopeEnforcer = new PartnerPortalScopeEnforcer;
+            $scopeEnforcer->assertScopeFiltersUnmodified($context->state->filters, $portalContext->grant, $portalConfig);
+            $portalMatcher = static fn (mixed $row): bool => $scopeEnforcer->rowMatchesScope($row, $portalContext->grant, $portalConfig);
+        }
+
         $activeTabMatcher = null;
 
         if ($effectiveApplyTab) {
@@ -1845,7 +2465,7 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
 
         $activePresets = [];
 
-        if ($context->state->filterPresets !== []) {
+        if ($portalContext === null && $context->state->filterPresets !== []) {
             $byKey = [];
 
             foreach ($builder->filterPresets() as $preset) {
@@ -1903,12 +2523,16 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
             }
         }
 
-        if ($activeTabMatcher === null && $activePresets === [] && $searchMatcher === null && $filterMatchers === []) {
+        if ($portalMatcher === null && $activeTabMatcher === null && $activePresets === [] && $searchMatcher === null && $filterMatchers === []) {
             $result = $collection;
         } else {
             $matched = [];
 
             foreach ($collection as $row) {
+                if ($portalMatcher !== null && ! $portalMatcher($row)) {
+                    continue;
+                }
+
                 if ($activeTabMatcher !== null && ! $activeTabMatcher($row)) {
                     continue;
                 }
@@ -1951,10 +2575,10 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
      */
     protected function applySorting(Collection $rows, TableQueryContext $context): Collection
     {
-        $activeGroup = TableQueryEngine::resolveActiveGroup($context);
+        $activeGroups = TableQueryEngine::resolveActiveGroups($context);
         $sorts = $context->state->sort;
 
-        if (($activeGroup === null && $sorts === []) || $rows->count() <= 1) {
+        if (($activeGroups === [] && $sorts === []) || $rows->count() <= 1) {
             return $rows;
         }
 
@@ -1969,8 +2593,8 @@ class CollectionDataSource implements DataSource, SupportsOutlierProfiling
         $tz = $context->state->timezone !== '' ? $context->state->timezone : 'UTC';
         $specs = [];
 
-        if ($activeGroup !== null) {
-            $groupDot = str_replace('->', '.', $activeGroup->getColumn());
+        foreach ($activeGroups as $activeGroup) {
+            $groupDot = str_replace('->', '.', $activeGroup->getJsonPath() ?? $activeGroup->getColumn());
             $specs[] = [
                 'dot' => $groupDot,
                 'segments' => SearchQueryApplier::splitDotSegments($groupDot),

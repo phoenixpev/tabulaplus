@@ -74,6 +74,8 @@ export type FilterValue =
     | Record<string, unknown>
     | null
 
+export type ViewOptionValue = string | number | boolean | readonly string[] | null
+
 export interface TableQueryState {
     page: number
     cursor: string | null
@@ -84,6 +86,7 @@ export interface TableQueryState {
     tab: string | null
     filter_presets: string[]
     group_by: string | null
+    group_by_levels?: readonly string[] | undefined
     view: string | null
     mode: string
     now: string
@@ -91,10 +94,11 @@ export interface TableQueryState {
     date_start?: string | null | undefined
     date_end?: string | null | undefined
     date_period?: DatePeriod | null | undefined
-    view_options?: Record<string, string | number | boolean | null> | undefined
+    view_options?: Record<string, ViewOptionValue> | undefined
     compare?: ComparisonMode | null | undefined
     compare_start?: string | null | undefined
     compare_end?: string | null | undefined
+    currency?: string | null | undefined
 }
 
 export type NonPaginatedTableQueryState = Omit<TableQueryState, 'page' | 'cursor' | 'per_page'>

@@ -51,6 +51,12 @@ class ChartSeries
 
     protected bool|Closure $authorize = true;
 
+    protected bool $crossFilterable = false;
+
+    protected ?string $filterKey = null;
+
+    protected ?Closure $filterTransform = null;
+
     final protected function __construct(string $key, ?string $label = null)
     {
         $this->key = $key;
@@ -142,6 +148,38 @@ class ChartSeries
         $this->authorize = $condition;
 
         return $this;
+    }
+
+    public function crossFilterable(bool $enabled = true): static
+    {
+        $this->crossFilterable = $enabled;
+
+        return $this;
+    }
+
+    public function filterBy(?string $filterKey, ?Closure $transform = null): static
+    {
+        $normalized = $filterKey !== null && $filterKey !== '' ? $filterKey : null;
+        $this->filterKey = $normalized;
+        $this->filterTransform = $normalized !== null ? $transform : null;
+        $this->crossFilterable = $normalized !== null;
+
+        return $this;
+    }
+
+    public function isCrossFilterable(): bool
+    {
+        return $this->crossFilterable;
+    }
+
+    public function getFilterKey(): ?string
+    {
+        return $this->filterKey;
+    }
+
+    public function getFilterTransform(): ?Closure
+    {
+        return $this->filterTransform;
     }
 
     public function isAuthorized(Request $request): bool

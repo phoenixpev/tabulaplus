@@ -152,12 +152,14 @@ final class ServiceProviderTest extends TestCase
         $this->assertArrayHasKey('tabula:ai-eval', $commands);
         $this->assertArrayHasKey('make:table', $commands);
         $this->assertArrayHasKey('tabula:run-import-ingestion', $commands);
+        $this->assertArrayHasKey('tabula:run-triggers', $commands);
+        $this->assertArrayHasKey('tabula:scan-hygiene', $commands);
 
         $tabulaCommands = array_filter(
             array_keys($commands),
             static fn (string $name): bool => str_starts_with($name, 'tabula:') || str_starts_with($name, 'make:table'),
         );
-        $this->assertCount(17, $tabulaCommands);
+        $this->assertCount(19, $tabulaCommands);
     }
 
     public function test_registers_driver_extensions_on_tabula_manager(): void
@@ -757,6 +759,10 @@ final class ServiceProviderTest extends TestCase
             'tabula-break-glass-migrations',
             'tabula-comments-migrations',
             'tabula-import-profiles-migrations',
+            'tabula-feeds-migrations',
+            'tabula-partner-portals-migrations',
+            'tabula-triggers-migrations',
+            'tabula-hygiene-migrations',
             'tabula-stubs',
         ];
 
@@ -875,7 +881,38 @@ final class ServiceProviderTest extends TestCase
         foreach ($baseMigrations as $from => $to) {
             $this->assertStringNotContainsString('create_tabula_import_mapping_profiles_table', $from);
             $this->assertStringNotContainsString('create_tabula_import_mapping_profiles_table', $to);
+            $this->assertStringNotContainsString('create_tabula_data_feeds_table', $from);
+            $this->assertStringNotContainsString('create_tabula_data_feeds_table', $to);
+            $this->assertStringNotContainsString('create_tabula_partner_portals_table', $from);
+            $this->assertStringNotContainsString('create_tabula_partner_portals_table', $to);
+            $this->assertStringNotContainsString('create_tabula_trigger_runs_table', $from);
+            $this->assertStringNotContainsString('create_tabula_trigger_runs_table', $to);
+            $this->assertStringNotContainsString('create_tabula_hygiene_issues_table', $from);
+            $this->assertStringNotContainsString('create_tabula_hygiene_issues_table', $to);
+            $this->assertStringNotContainsString('create_tabula_duplicate_clusters_table', $from);
+            $this->assertStringNotContainsString('create_tabula_duplicate_clusters_table', $to);
         }
+
+        $feedsMigrations = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, 'tabula-feeds-migrations');
+        $this->assertCount(1, $feedsMigrations);
+        $feedsDest = array_values($feedsMigrations)[0];
+        $this->assertStringEndsWith('_create_tabula_data_feeds_table.php', $feedsDest);
+
+        $partnerPortalMigrations = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, 'tabula-partner-portals-migrations');
+        $this->assertCount(1, $partnerPortalMigrations);
+        $partnerPortalDest = array_values($partnerPortalMigrations)[0];
+        $this->assertStringEndsWith('_create_tabula_partner_portals_table.php', $partnerPortalDest);
+
+        $triggerMigrations = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, 'tabula-triggers-migrations');
+        $this->assertCount(1, $triggerMigrations);
+        $triggerDest = array_values($triggerMigrations)[0];
+        $this->assertStringEndsWith('_create_tabula_trigger_runs_table.php', $triggerDest);
+
+        $hygieneMigrations = ServiceProvider::pathsToPublish(TabulaServiceProvider::class, 'tabula-hygiene-migrations');
+        $this->assertCount(2, $hygieneMigrations);
+        $hygieneDestinations = array_values($hygieneMigrations);
+        $this->assertStringEndsWith('_create_tabula_hygiene_issues_table.php', $hygieneDestinations[0]);
+        $this->assertStringEndsWith('_create_tabula_duplicate_clusters_table.php', $hygieneDestinations[1]);
 
         $allMigrationPrefixes = [
             substr(basename($destination), 0, 17),
@@ -886,8 +923,13 @@ final class ServiceProviderTest extends TestCase
             substr(basename($commentDestinations[1]), 0, 17),
             substr(basename($commentDestinations[2]), 0, 17),
             substr(basename($importProfileDest), 0, 17),
+            substr(basename($feedsDest), 0, 17),
+            substr(basename($partnerPortalDest), 0, 17),
+            substr(basename($triggerDest), 0, 17),
+            substr(basename($hygieneDestinations[0]), 0, 17),
+            substr(basename($hygieneDestinations[1]), 0, 17),
         ];
-        $this->assertCount(8, array_unique($allMigrationPrefixes));
+        $this->assertCount(13, array_unique($allMigrationPrefixes));
     }
 
     public function test_fake_frozen_snapshots_configures_array_store_and_blob_drivers(): void

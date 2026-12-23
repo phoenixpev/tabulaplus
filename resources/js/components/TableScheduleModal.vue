@@ -1,5 +1,15 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
-import { computed, onScopeDispose, ref, shallowRef, useTemplateRef, watch } from 'vue'
+import {
+    computed,
+    nextTick,
+    onScopeDispose,
+    ref,
+    shallowRef,
+    useId,
+    useTemplateRef,
+    watch,
+    type ComponentPublicInstance,
+} from 'vue'
 import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
 import {
     WEEKDAY_OPTIONS,
@@ -59,7 +69,31 @@ const trashIcon = computed(() => resolveIcon('trash', plugin.icons))
 const refreshIcon = computed(() => resolveIcon('refresh', plugin.icons))
 const sparklesIcon = computed(() => resolveIcon('sparkles', plugin.icons))
 
+const modalTitleId = useId()
+const listTabId = useId()
+const formTabId = useId()
+const listPanelId = useId()
+const formPanelId = useId()
+const nameInputId = useId()
+const nameErrId = useId()
+const viewSelectId = useId()
+const formatGroupName = useId()
+const presetSelectId = useId()
+const timezoneSelectId = useId()
+const dowSelectId = useId()
+const domInputId = useId()
+const hourInputId = useId()
+const minuteInputId = useId()
+const channelSelectId = useId()
+const channelHintId = useId()
+const recipientInputId = useId()
+const recipientsErrId = useId()
+
 const dialogRef = useTemplateRef<HTMLElement>('scheduleDialogEl')
+const listTabRef = useTemplateRef<HTMLButtonElement>('listTabEl')
+const formTabRef = useTemplateRef<HTMLButtonElement>('formTabEl')
+const deleteBtnRefs = new Map<string, HTMLButtonElement>()
+const confirmDeleteBtnRefs = new Map<string, HTMLButtonElement>()
 const automations = useTableAutomations(props.table)
 
 useDialogFocusTrap(
@@ -69,6 +103,7 @@ useDialogFocusTrap(
 )
 
 const activeTab = shallowRef<'list' | 'form'>('list')
+const pendingDeleteScheduleId = shallowRef<string | null>(null)
 const editingScheduleId = shallowRef<string | null>(null)
 const originalSavedViewId = shallowRef<string | null>(null)
 const editingOriginalState = shallowRef<SavedViewStateSchema | null>(null)
@@ -92,8 +127,6 @@ const formTimezone = shallowRef('UTC')
 const formChannel = shallowRef('mail')
 const formRecipients = ref<string[]>([])
 const recipientDraft = shallowRef('')
-
-const tableName = computed(() => props.table.schema.value.name)
 
 const scheduleConfig = computed<ScheduledReportsSchema>(() => {
     const cfg = props.table.schema.value.scheduled_reports
@@ -125,6 +158,64 @@ const activeChannel = computed<DeliveryChannelSchema | undefined>(
         scheduleConfig.value.channels.find((c) => c.key === formChannel.value) ??
         scheduleConfig.value.channels[0],
 )
+
+const ENTERPRISE_CHANNEL_META: Record<
+    string,
+    { label: string; badgeClass: string; hint: string }
+> = {
+    slack: {
+        label: 'Slack',
+        badgeClass:
+            'border-indigo-200 bg-indigo-50 text-indigo-800 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-200',
+        hint: 'Posts scheduled report notifications to allowlisted Slack channels.',
+    },
+    teams: {
+        label: 'Microsoft Teams',
+        badgeClass:
+            'border-violet-200 bg-violet-50 text-violet-800 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-200',
+        hint: 'Posts scheduled report cards to allowlisted Teams workflows.',
+    },
+    webhook: {
+        label: 'Webhook',
+        badgeClass:
+            'border-sky-200 bg-sky-50 text-sky-800 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-200',
+        hint: 'Delivers HMAC-signed JSON payloads to allowlisted webhook targets.',
+    },
+    storage_drop: {
+        label: 'Storage Drop',
+        badgeClass:
+            'border-teal-200 bg-teal-50 text-teal-800 dark:border-teal-800 dark:bg-teal-950/40 dark:text-teal-200',
+        hint: 'Writes exported report files to allowlisted storage destinations.',
+    },
+}
+
+const DEFAULT_CHANNEL_BADGE_CLASS =
+    'border-tabula-border bg-tabula-surface-subtle text-tabula-text'
+
+function channelDisplayLabel(channelKey: string): string {
+    const schemaChannel = scheduleConfig.value.channels.find((c) => c.key === channelKey)
+    if (schemaChannel?.label) {
+        return schemaChannel.label
+    }
+    return ENTERPRISE_CHANNEL_META[channelKey]?.label ?? channelKey
+}
+
+function channelBadgeClass(channelKey: string): string {
+    return ENTERPRISE_CHANNEL_META[channelKey]?.badgeClass ?? DEFAULT_CHANNEL_BADGE_CLASS
+}
+
+function formatItemTargetLabels(channelKey: string, recipients: readonly string[]): string[] {
+    const schemaChannel = scheduleConfig.value.channels.find((c) => c.key === channelKey)
+    if (!schemaChannel || schemaChannel.target_mode !== 'select_targets') {
+        return []
+    }
+    const labelMap = new Map((schemaChannel.targets ?? []).map((opt) => [opt.key, opt.label]))
+    return recipients
+        .filter((key) => key !== 'self')
+        .map((key) => labelMap.get(key) ?? key)
+}
+
+const activeEnterpriseChannelMeta = computed(() => ENTERPRISE_CHANNEL_META[formChannel.value] ?? null)
 
 const effectiveTargetMode = computed<DeliveryChannelSchema['target_mode']>(() =>
     resolveEffectiveTargetMode(activeChannel.value, scheduleConfig.value.allow_team_recipients),
@@ -237,7 +328,70 @@ function onClose(): void {
     emit('close')
 }
 
+function setDeleteBtnRef(
+    scheduleId: string,
+    el: Element | ComponentPublicInstance | null,
+): void {
+    if (el instanceof HTMLButtonElement) {
+        deleteBtnRefs.set(scheduleId, el)
+    } else {
+        deleteBtnRefs.delete(scheduleId)
+    }
+}
+
+function setConfirmDeleteBtnRef(
+    scheduleId: string,
+    el: Element | ComponentPublicInstance | null,
+): void {
+    if (el instanceof HTMLButtonElement) {
+        confirmDeleteBtnRefs.set(scheduleId, el)
+    } else {
+        confirmDeleteBtnRefs.delete(scheduleId)
+    }
+}
+
+function onTablistKeydown(event: KeyboardEvent): void {
+    const isRtl = props.table.schema.value.dir === 'rtl'
+    let nextTab: 'list' | 'form' | null = null
+
+    if (event.key === 'Home') {
+        nextTab = 'list'
+    } else if (event.key === 'End') {
+        nextTab = 'form'
+    } else if (event.key === 'ArrowRight') {
+        nextTab = isRtl
+            ? activeTab.value === 'form'
+                ? 'list'
+                : 'form'
+            : activeTab.value === 'list'
+              ? 'form'
+              : 'list'
+    } else if (event.key === 'ArrowLeft') {
+        nextTab = isRtl
+            ? activeTab.value === 'list'
+                ? 'form'
+                : 'list'
+            : activeTab.value === 'form'
+              ? 'list'
+              : 'form'
+    }
+
+    if (nextTab === null) {
+        return
+    }
+
+    event.preventDefault()
+    if (nextTab === 'list') {
+        showListTab()
+        listTabRef.value?.focus()
+    } else {
+        startCreate()
+        formTabRef.value?.focus()
+    }
+}
+
 function showListTab(): void {
+    pendingDeleteScheduleId.value = null
     editingScheduleId.value = null
     originalSavedViewId.value = null
     editingOriginalState.value = null
@@ -248,12 +402,14 @@ function showListTab(): void {
 }
 
 function startCreate(): void {
+    pendingDeleteScheduleId.value = null
     statusMessage.value = null
     resetForm(null)
     activeTab.value = 'form'
 }
 
 function startEdit(item: ScheduledReportRecordSchema): void {
+    pendingDeleteScheduleId.value = null
     statusMessage.value = null
     localRecipientError.value = null
     localNameError.value = null
@@ -288,6 +444,7 @@ watch(
         const prevPrefill = prev?.[1] ?? null
         props.table.registerActiveOverlay('schedule-modal', isOpen)
         if (!isOpen) {
+            pendingDeleteScheduleId.value = null
             return
         }
         if (!wasOpen) {
@@ -311,6 +468,8 @@ watch(
 )
 
 onScopeDispose(() => {
+    deleteBtnRefs.clear()
+    confirmDeleteBtnRefs.clear()
     props.table.registerActiveOverlay('schedule-modal', false)
 })
 
@@ -423,6 +582,22 @@ async function onSubmit(): Promise<void> {
         }
     }
 
+    const availableTargets = activeChannel.value?.targets ?? []
+    if (effectiveTargetMode.value === 'select_targets') {
+        if (availableTargets.length === 0) {
+            localRecipientError.value = translate(
+                props.table.schema.value,
+                plugin.t,
+                'automations.empty_targets',
+            )
+            return
+        }
+        if (formRecipients.value.length === 0) {
+            localRecipientError.value = 'Please select at least one delivery target.'
+            return
+        }
+    }
+
     const recipientValidation = validateRecipientsLocally(
         {
             ...(activeChannel.value ?? { key: formChannel.value, label: formChannel.value, target_mode: 'self_only' }),
@@ -509,14 +684,29 @@ async function onToggleSchedule(id: string, nextEnabled: boolean): Promise<void>
     }
 }
 
+async function requestDeleteSchedule(id: string): Promise<void> {
+    pendingDeleteScheduleId.value = id
+    await nextTick()
+    confirmDeleteBtnRefs.get(id)?.focus()
+}
+
+async function cancelDeleteSchedule(id: string): Promise<void> {
+    pendingDeleteScheduleId.value = null
+    await nextTick()
+    deleteBtnRefs.get(id)?.focus()
+}
+
 async function onDeleteSchedule(id: string): Promise<void> {
     statusMessage.value = null
     const ok = await automations.deleteSchedule(id)
     if (ok) {
+        pendingDeleteScheduleId.value = null
         if (editingScheduleId.value === id) {
             editingScheduleId.value = null
         }
         statusMessage.value = 'Schedule deleted.'
+        await nextTick()
+        listTabRef.value?.focus()
     }
 }
 
@@ -545,15 +735,15 @@ async function onRunNow(id: string): Promise<void> {
             ref="scheduleDialogEl"
             role="dialog"
             aria-modal="true"
-            aria-labelledby="tabula-schedule-modal-title"
-            class="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-tabula border border-tabula-border bg-tabula-surface p-5 text-start text-tabula-text shadow-xl"
+            :aria-labelledby="modalTitleId"
+            class="max-h-[90vh] w-full max-w-2xl overflow-y-auto overscroll-contain rounded-tabula border border-tabula-border bg-tabula-surface p-5 text-start text-tabula-text shadow-xl"
             :class="[props.ui?.modal, props.ui?.scheduleModal]"
         >
             <div class="flex items-start justify-between gap-3">
                 <div class="space-y-0.5">
                     <div class="flex flex-wrap items-center gap-2">
-                        <component :is="clockIcon" class="h-4 w-4 text-tabula-accent" />
-                        <h3 id="tabula-schedule-modal-title" class="text-base font-semibold">
+                        <component :is="clockIcon" class="h-4 w-4 text-tabula-accent" aria-hidden="true" />
+                        <h3 :id="modalTitleId" class="text-base font-semibold">
                             {{ translate(props.table.schema.value, plugin.t, 'scheduled_reports.title') }}
                         </h3>
                         <span
@@ -582,16 +772,21 @@ async function onRunNow(id: string): Promise<void> {
                 role="tablist"
                 aria-label="Schedule views"
                 class="mt-4 flex items-center gap-2 border-b border-tabula-border pb-2"
+                @keydown="onTablistKeydown"
             >
                 <button
+                    :id="listTabId"
+                    ref="listTabEl"
                     type="button"
                     role="tab"
                     :aria-selected="activeTab === 'list'"
+                    :aria-controls="listPanelId"
+                    :tabindex="activeTab === 'list' ? 0 : -1"
                     data-tabula-schedule-tab="list"
                     class="inline-flex min-h-8 items-center rounded-md px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
                     :class="
                         activeTab === 'list'
-                            ? 'bg-tabula-accent text-white'
+                            ? 'bg-tabula-accent text-white dark:bg-indigo-600 dark:text-white'
                             : 'bg-tabula-surface-subtle text-tabula-text hover:bg-tabula-border/50'
                     "
                     @click="showListTab"
@@ -600,19 +795,23 @@ async function onRunNow(id: string): Promise<void> {
                     ({{ automations.schedules.value.length }})
                 </button>
                 <button
+                    :id="formTabId"
+                    ref="formTabEl"
                     type="button"
                     role="tab"
                     :aria-selected="activeTab === 'form'"
+                    :aria-controls="formPanelId"
+                    :tabindex="activeTab === 'form' ? 0 : -1"
                     data-tabula-schedule-tab="form"
                     class="inline-flex min-h-8 items-center gap-1 rounded-md px-3 py-1 text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-tabula-accent"
                     :class="
                         activeTab === 'form'
-                            ? 'bg-tabula-accent text-white'
+                            ? 'bg-tabula-accent text-white dark:bg-indigo-600 dark:text-white'
                             : 'bg-tabula-surface-subtle text-tabula-text hover:bg-tabula-border/50'
                     "
                     @click="startCreate"
                 >
-                    <component :is="plusIcon" class="h-3.5 w-3.5" />
+                    <component :is="plusIcon" class="h-3.5 w-3.5" aria-hidden="true" />
                     <span>
                         {{
                             editingScheduleId !== null
@@ -626,7 +825,7 @@ async function onRunNow(id: string): Promise<void> {
             <div
                 v-if="automations.error.value || remainingFieldErrors.length > 0"
                 role="alert"
-                class="mt-3 space-y-1 rounded-md border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-tabula-danger dark:border-rose-800 dark:bg-rose-950/40"
+                class="mt-3 space-y-1 rounded-md border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200"
             >
                 <p v-if="automations.error.value">{{ automations.error.value }}</p>
                 <ul v-if="remainingFieldErrors.length > 0" class="list-disc ps-4">
@@ -643,7 +842,14 @@ async function onRunNow(id: string): Promise<void> {
             </p>
 
             <!-- Tab 1: My Schedules -->
-            <div v-if="activeTab === 'list'" data-tabula-schedule-list class="mt-4 space-y-3">
+            <div
+                v-if="activeTab === 'list'"
+                :id="listPanelId"
+                role="tabpanel"
+                :aria-labelledby="listTabId"
+                data-tabula-schedule-list
+                class="mt-4 space-y-3"
+            >
                 <p
                     v-if="automations.isLoadingSchedules.value"
                     role="status"
@@ -661,7 +867,7 @@ async function onRunNow(id: string): Promise<void> {
                     </p>
                     <button
                         type="button"
-                        class="mt-3 inline-flex min-h-8 items-center gap-1.5 rounded-md bg-tabula-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                        class="mt-3 inline-flex min-h-8 items-center gap-1.5 rounded-md bg-tabula-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 focus-visible:outline-2 focus-visible:outline-tabula-accent dark:bg-indigo-600 dark:text-white"
                         @click="startCreate"
                     >
                         <component :is="plusIcon" class="h-3.5 w-3.5" />
@@ -694,7 +900,23 @@ async function onRunNow(id: string): Promise<void> {
                                 </span>
                                 <span class="uppercase">{{ item.format }}</span>
                                 <span>·</span>
-                                <span>{{ item.channel }}</span>
+                                <span
+                                    :data-tabula-schedule-channel-badge="item.channel"
+                                    class="inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium"
+                                    :class="channelBadgeClass(item.channel)"
+                                >
+                                    {{ channelDisplayLabel(item.channel) }}
+                                </span>
+                                <template v-if="formatItemTargetLabels(item.channel, item.recipients).length > 0">
+                                    <span
+                                        v-for="targetLabel in formatItemTargetLabels(item.channel, item.recipients)"
+                                        :key="targetLabel"
+                                        :data-tabula-schedule-target-badge="targetLabel"
+                                        class="rounded bg-tabula-surface-subtle px-1.5 py-0.5 text-[11px] text-tabula-text"
+                                    >
+                                        {{ targetLabel }}
+                                    </span>
+                                </template>
                                 <span>·</span>
                                 <span>{{ formatCadenceSummary(item.cadence, item.timezone) }}</span>
                             </div>
@@ -762,15 +984,43 @@ async function onRunNow(id: string): Promise<void> {
                                 <component :is="pencilIcon" class="h-3.5 w-3.5" />
                             </button>
 
+                            <div
+                                v-if="pendingDeleteScheduleId === item.id"
+                                :data-tabula-schedule-delete-confirm-group="item.id"
+                                class="inline-flex items-center gap-1"
+                            >
+                                <button
+                                    :ref="(el) => setConfirmDeleteBtnRef(item.id, el)"
+                                    type="button"
+                                    :data-tabula-schedule-confirm-delete="item.id"
+                                    :disabled="automations.isSubmitting.value"
+                                    :aria-label="`Confirm delete ${item.name}`"
+                                    class="inline-flex min-h-8 items-center rounded bg-rose-700 px-2.5 py-1 text-xs font-medium text-white hover:bg-rose-800 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 dark:bg-rose-600 dark:text-white dark:hover:bg-rose-700"
+                                    @click="onDeleteSchedule(item.id)"
+                                >
+                                    {{ translate(props.table.schema.value, plugin.t, 'actions.confirm') }}
+                                </button>
+                                <button
+                                    type="button"
+                                    :data-tabula-schedule-cancel-delete="item.id"
+                                    :disabled="automations.isSubmitting.value"
+                                    class="inline-flex min-h-8 items-center rounded border border-tabula-border bg-tabula-surface px-2 py-1 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                    @click="cancelDeleteSchedule(item.id)"
+                                >
+                                    {{ translate(props.table.schema.value, plugin.t, 'actions.cancel') }}
+                                </button>
+                            </div>
                             <button
+                                v-else
+                                :ref="(el) => setDeleteBtnRef(item.id, el)"
                                 type="button"
                                 :data-tabula-schedule-delete="item.id"
                                 :disabled="automations.isSubmitting.value"
                                 :aria-label="`Delete ${item.name}`"
-                                class="inline-flex min-h-8 min-w-8 items-center justify-center rounded border border-tabula-border bg-tabula-surface text-tabula-muted hover:bg-rose-50 hover:text-tabula-danger disabled:opacity-50 dark:hover:bg-rose-950/30 focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                                @click="onDeleteSchedule(item.id)"
+                                class="inline-flex min-h-8 min-w-8 items-center justify-center rounded border border-tabula-border bg-tabula-surface text-tabula-muted hover:bg-rose-50 hover:text-rose-800 disabled:opacity-50 dark:hover:bg-rose-950/30 dark:hover:text-rose-200 focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                                @click="requestDeleteSchedule(item.id)"
                             >
-                                <component :is="trashIcon" class="h-3.5 w-3.5" />
+                                <component :is="trashIcon" class="h-3.5 w-3.5" aria-hidden="true" />
                             </button>
                         </div>
                     </div>
@@ -801,7 +1051,7 @@ async function onRunNow(id: string): Promise<void> {
                     <p
                         v-else-if="item.status === 'paused_failed' && item.last_error"
                         role="alert"
-                        class="rounded-md bg-rose-50 px-3 py-2 text-xs text-tabula-danger dark:bg-rose-950/40"
+                        class="rounded-md border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200"
                     >
                         {{ item.last_error }}
                     </p>
@@ -811,6 +1061,9 @@ async function onRunNow(id: string): Promise<void> {
             <!-- Tab 2: Create / Edit Schedule Form -->
             <form
                 v-else
+                :id="formPanelId"
+                role="tabpanel"
+                :aria-labelledby="formTabId"
                 data-tabula-schedule-form
                 novalidate
                 class="mt-4 space-y-4"
@@ -849,13 +1102,13 @@ async function onRunNow(id: string): Promise<void> {
                 </div>
                 <div class="flex flex-col gap-1">
                     <label
-                        :for="`tabula-schedule-name-${tableName}`"
+                        :for="nameInputId"
                         class="text-xs font-medium text-tabula-muted"
                     >
                         {{ translate(props.table.schema.value, plugin.t, 'scheduled_reports.name') }}
                     </label>
                     <input
-                        :id="`tabula-schedule-name-${tableName}`"
+                        :id="nameInputId"
                         v-model="formName"
                         type="text"
                         required
@@ -863,7 +1116,7 @@ async function onRunNow(id: string): Promise<void> {
                         :aria-invalid="Boolean(localNameError || automations.fieldErrors.value['name']?.[0])"
                         :aria-describedby="
                             localNameError || automations.fieldErrors.value['name']?.[0]
-                                ? `tabula-schedule-name-err-${tableName}`
+                                ? nameErrId
                                 : undefined
                         "
                         :placeholder="
@@ -873,7 +1126,7 @@ async function onRunNow(id: string): Promise<void> {
                     />
                     <p
                         v-if="localNameError || automations.fieldErrors.value['name']?.[0]"
-                        :id="`tabula-schedule-name-err-${tableName}`"
+                        :id="nameErrId"
                         role="alert"
                         class="text-xs text-tabula-danger"
                     >
@@ -883,13 +1136,13 @@ async function onRunNow(id: string): Promise<void> {
 
                 <div class="flex flex-col gap-1">
                     <label
-                        :for="`tabula-schedule-view-${tableName}`"
+                        :for="viewSelectId"
                         class="text-xs font-medium text-tabula-muted"
                     >
                         {{ translate(props.table.schema.value, plugin.t, 'scheduled_reports.scope') }}
                     </label>
                     <select
-                        :id="`tabula-schedule-view-${tableName}`"
+                        :id="viewSelectId"
                         v-model="formSavedViewId"
                         class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
                     >
@@ -906,10 +1159,10 @@ async function onRunNow(id: string): Promise<void> {
                     </select>
                 </div>
 
-                <div class="space-y-1.5">
-                    <span class="block text-xs font-medium text-tabula-muted">
+                <fieldset class="space-y-1.5">
+                    <legend class="block text-xs font-medium text-tabula-muted">
                         {{ translate(props.table.schema.value, plugin.t, 'scheduled_reports.format') }}
-                    </span>
+                    </legend>
                     <div class="flex flex-wrap gap-2">
                         <label
                             v-for="fmt in scheduleConfig.formats"
@@ -924,14 +1177,15 @@ async function onRunNow(id: string): Promise<void> {
                             <input
                                 v-model="formFormat"
                                 type="radio"
+                                :name="formatGroupName"
                                 :value="fmt.key"
                                 :data-tabula-schedule-format="fmt.key"
-                                class="h-3.5 w-3.5 text-tabula-accent"
+                                class="h-3.5 w-3.5 text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
                             />
                             <span>{{ fmt.label }}</span>
                         </label>
                     </div>
-                </div>
+                </fieldset>
 
                 <div v-if="scheduleConfig.allow_column_selection" class="space-y-1.5">
                     <span class="block text-xs font-medium text-tabula-muted">
@@ -947,7 +1201,7 @@ async function onRunNow(id: string): Promise<void> {
                                 type="checkbox"
                                 :checked="formColumns.includes(col.key)"
                                 :data-tabula-schedule-col="col.key"
-                                class="h-4 w-4 rounded border-tabula-border text-tabula-accent"
+                                class="h-4 w-4 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
                                 @change="toggleColumn(col.key)"
                             />
                             <span class="truncate">{{ col.label }}</span>
@@ -958,13 +1212,13 @@ async function onRunNow(id: string): Promise<void> {
                 <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
                     <div class="flex flex-col gap-1">
                         <label
-                            :for="`tabula-schedule-preset-${tableName}`"
+                            :for="presetSelectId"
                             class="text-xs font-medium text-tabula-muted"
                         >
                             {{ translate(props.table.schema.value, plugin.t, 'scheduled_reports.cadence') }}
                         </label>
                         <select
-                            :id="`tabula-schedule-preset-${tableName}`"
+                            :id="presetSelectId"
                             :value="formCadence.preset"
                             data-tabula-schedule-preset
                             class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
@@ -982,13 +1236,13 @@ async function onRunNow(id: string): Promise<void> {
 
                     <div class="flex flex-col gap-1">
                         <label
-                            :for="`tabula-schedule-timezone-${tableName}`"
+                            :for="timezoneSelectId"
                             class="text-xs font-medium text-tabula-muted"
                         >
                             {{ translate(props.table.schema.value, plugin.t, 'scheduled_reports.timezone') }}
                         </label>
                         <select
-                            :id="`tabula-schedule-timezone-${tableName}`"
+                            :id="timezoneSelectId"
                             v-model="formTimezone"
                             data-tabula-schedule-timezone
                             class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
@@ -1003,16 +1257,16 @@ async function onRunNow(id: string): Promise<void> {
                 <div class="flex flex-wrap items-end gap-3">
                     <div v-if="formCadence.preset === 'weekly'" class="flex flex-col gap-1">
                         <label
-                            :for="`tabula-schedule-dow-${tableName}`"
+                            :for="dowSelectId"
                             class="text-xs font-medium text-tabula-muted"
                         >
                             Day of week
                         </label>
                         <select
-                            :id="`tabula-schedule-dow-${tableName}`"
+                            :id="dowSelectId"
                             v-model.number="formCadence.day_of_week"
                             data-tabula-schedule-dow
-                            class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text"
+                            class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
                         >
                             <option
                                 v-for="day in WEEKDAY_OPTIONS"
@@ -1026,19 +1280,19 @@ async function onRunNow(id: string): Promise<void> {
 
                     <div v-if="formCadence.preset === 'monthly'" class="flex flex-col gap-1">
                         <label
-                            :for="`tabula-schedule-dom-${tableName}`"
+                            :for="domInputId"
                             class="text-xs font-medium text-tabula-muted"
                         >
                             Day of month (1–28)
                         </label>
                         <input
-                            :id="`tabula-schedule-dom-${tableName}`"
+                            :id="domInputId"
                             v-model.number="formCadence.day_of_month"
                             type="number"
                             min="1"
                             max="28"
                             data-tabula-schedule-dom
-                            class="min-h-9 w-24 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text"
+                            class="min-h-9 w-24 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
                         />
                     </div>
 
@@ -1047,37 +1301,37 @@ async function onRunNow(id: string): Promise<void> {
                         class="flex flex-col gap-1"
                     >
                         <label
-                            :for="`tabula-schedule-hour-${tableName}`"
+                            :for="hourInputId"
                             class="text-xs font-medium text-tabula-muted"
                         >
                             Hour (0–23)
                         </label>
                         <input
-                            :id="`tabula-schedule-hour-${tableName}`"
+                            :id="hourInputId"
                             v-model.number="formCadence.hour"
                             type="number"
                             min="0"
                             max="23"
                             data-tabula-schedule-hour
-                            class="min-h-9 w-20 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text"
+                            class="min-h-9 w-20 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
                         />
                     </div>
 
                     <div v-if="scheduleConfig.allow_custom_time" class="flex flex-col gap-1">
                         <label
-                            :for="`tabula-schedule-minute-${tableName}`"
+                            :for="minuteInputId"
                             class="text-xs font-medium text-tabula-muted"
                         >
                             Minute (0–59)
                         </label>
                         <input
-                            :id="`tabula-schedule-minute-${tableName}`"
+                            :id="minuteInputId"
                             v-model.number="formCadence.minute"
                             type="number"
                             min="0"
                             max="59"
                             data-tabula-schedule-minute
-                            class="min-h-9 w-20 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text"
+                            class="min-h-9 w-20 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
                         />
                     </div>
                 </div>
@@ -1085,16 +1339,17 @@ async function onRunNow(id: string): Promise<void> {
                 <div class="space-y-2 rounded-md border border-tabula-border bg-tabula-surface-subtle/50 p-3">
                     <div class="flex flex-col gap-1">
                         <label
-                            :for="`tabula-schedule-channel-${tableName}`"
+                            :for="channelSelectId"
                             class="text-xs font-medium text-tabula-muted"
                         >
                             {{ translate(props.table.schema.value, plugin.t, 'scheduled_reports.channel') }}
                         </label>
                         <select
-                            :id="`tabula-schedule-channel-${tableName}`"
+                            :id="channelSelectId"
                             v-model="formChannel"
                             data-tabula-schedule-channel
-                            class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text"
+                            :aria-describedby="activeEnterpriseChannelMeta ? channelHintId : undefined"
+                            class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
                             @change="onChannelChange"
                         >
                             <option
@@ -1105,6 +1360,14 @@ async function onRunNow(id: string): Promise<void> {
                                 {{ ch.label }}
                             </option>
                         </select>
+                        <p
+                            v-if="activeEnterpriseChannelMeta"
+                            :id="channelHintId"
+                            :data-tabula-channel-hint="formChannel"
+                            class="text-[11px] text-tabula-muted"
+                        >
+                            {{ activeEnterpriseChannelMeta.hint }}
+                        </p>
                     </div>
 
                     <div v-if="effectiveTargetMode === 'self_only'" data-tabula-recipients-self-only>
@@ -1115,13 +1378,32 @@ async function onRunNow(id: string): Promise<void> {
 
                     <div
                         v-else-if="effectiveTargetMode === 'select_targets'"
+                        data-tabula-select-targets
                         class="space-y-1.5"
                     >
                         <div class="flex items-center justify-between text-xs text-tabula-muted">
                             <span>{{ translate(props.table.schema.value, plugin.t, 'scheduled_reports.recipients') }}</span>
                             <span>{{ formRecipients.length }} / {{ scheduleConfig.max_recipients }}</span>
                         </div>
-                        <div class="flex flex-wrap gap-2">
+                        <p
+                            v-if="(activeChannel?.targets ?? []).length === 0"
+                            data-tabula-empty-targets
+                            role="status"
+                            class="rounded-md border border-dashed border-tabula-border bg-tabula-surface px-3 py-2 text-xs text-tabula-muted"
+                        >
+                            {{ translate(props.table.schema.value, plugin.t, 'automations.empty_targets') }}
+                        </p>
+                        <div
+                            v-else
+                            role="group"
+                            :aria-label="translate(props.table.schema.value, plugin.t, 'scheduled_reports.recipients')"
+                            :aria-describedby="
+                                localRecipientError || automations.fieldErrors.value['recipients']?.[0]
+                                    ? recipientsErrId
+                                    : undefined
+                            "
+                            class="flex flex-wrap gap-2"
+                        >
                             <label
                                 v-for="targetOpt in activeChannel?.targets ?? []"
                                 :key="targetOpt.key"
@@ -1131,7 +1413,7 @@ async function onRunNow(id: string): Promise<void> {
                                     type="checkbox"
                                     :checked="formRecipients.includes(targetOpt.key)"
                                     :data-tabula-target-option="targetOpt.key"
-                                    class="h-3.5 w-3.5 rounded border-tabula-border text-tabula-accent"
+                                    class="h-3.5 w-3.5 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
                                     @change="toggleSelectTarget(targetOpt.key)"
                                 />
                                 <span>{{ targetOpt.label }}</span>
@@ -1141,7 +1423,7 @@ async function onRunNow(id: string): Promise<void> {
 
                     <div v-else class="space-y-2">
                         <div class="flex items-center justify-between text-xs text-tabula-muted">
-                            <label :for="`tabula-schedule-recipient-input-${tableName}`">
+                            <label :for="recipientInputId">
                                 {{ translate(props.table.schema.value, plugin.t, 'scheduled_reports.recipients') }}
                             </label>
                             <span>{{ formRecipients.length }} / {{ scheduleConfig.max_recipients }}</span>
@@ -1149,14 +1431,14 @@ async function onRunNow(id: string): Promise<void> {
 
                         <div class="flex gap-2">
                             <input
-                                :id="`tabula-schedule-recipient-input-${tableName}`"
+                                :id="recipientInputId"
                                 v-model="recipientDraft"
                                 type="text"
                                 :placeholder="activeChannel?.placeholder ?? 'Add recipient and press Enter'"
                                 :aria-invalid="Boolean(localRecipientError || automations.fieldErrors.value['recipients']?.[0])"
                                 :aria-describedby="
                                     localRecipientError || automations.fieldErrors.value['recipients']?.[0]
-                                        ? `tabula-schedule-recipients-err-${tableName}`
+                                        ? recipientsErrId
                                         : undefined
                                 "
                                 data-tabula-recipient-input
@@ -1166,7 +1448,7 @@ async function onRunNow(id: string): Promise<void> {
                             <button
                                 type="button"
                                 data-tabula-recipient-add
-                                class="inline-flex min-h-9 items-center rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle"
+                                class="inline-flex min-h-9 items-center rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
                                 @click="addRecipientChip"
                             >
                                 Add
@@ -1195,10 +1477,10 @@ async function onRunNow(id: string): Promise<void> {
                                 <button
                                     type="button"
                                     :aria-label="`Remove ${entry}`"
-                                    class="inline-flex h-4 w-4 items-center justify-center rounded-full text-tabula-muted hover:text-tabula-danger"
+                                    class="inline-flex min-h-6 min-w-6 items-center justify-center rounded-full text-tabula-muted hover:text-tabula-danger focus-visible:outline-2 focus-visible:outline-tabula-accent"
                                     @click="removeRecipientChip(entry)"
                                 >
-                                    <component :is="closeIcon" class="h-3 w-3" />
+                                    <component :is="closeIcon" class="h-3 w-3" aria-hidden="true" />
                                 </button>
                             </span>
                         </div>
@@ -1206,7 +1488,7 @@ async function onRunNow(id: string): Promise<void> {
 
                     <p
                         v-if="localRecipientError || automations.fieldErrors.value['recipients']?.[0]"
-                        :id="`tabula-schedule-recipients-err-${tableName}`"
+                        :id="recipientsErrId"
                         role="alert"
                         class="text-xs text-tabula-danger"
                     >
@@ -1226,7 +1508,7 @@ async function onRunNow(id: string): Promise<void> {
                         type="submit"
                         data-tabula-schedule-submit
                         :disabled="automations.isSubmitting.value"
-                        class="inline-flex min-h-9 items-center rounded-md bg-tabula-accent px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2"
+                        class="inline-flex min-h-9 items-center rounded-md bg-tabula-accent px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-50 focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 dark:bg-indigo-600 dark:text-white"
                     >
                         {{
                             automations.isSubmitting.value

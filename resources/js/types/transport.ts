@@ -28,6 +28,7 @@ import type {
     MergeRecordsPreviewPayload,
     MergeRecordsPreviewResponse,
     PaginationMeta,
+    PivotPayload,
     RowDetailPayload,
     SetOperationPayload,
     TableChartSeries,
@@ -67,6 +68,17 @@ export interface TableHttpResponse<TResponse = unknown> {
 
 export interface TableHttpClient {
     request<TResponse = unknown>(input: TableHttpRequest): Promise<TableHttpResponse<TResponse>>
+}
+
+export interface DefaultHttpClientOptions {
+    /** When set, attaches `X-Tabula-Portal-Csrf` and omits host `X-XSRF-TOKEN`. */
+    portalCsrfToken?: string | (() => string | null) | undefined
+}
+
+export interface KeydownDelegateOptions {
+    priority?: number | undefined
+    /** When true, handler still runs even if capabilities.keyboard_navigation is false */
+    allowWithoutKeyboardNav?: boolean | undefined
 }
 
 export interface WriteRequestOptions {
@@ -113,6 +125,7 @@ export interface TransportConnection<TRow extends TableRow = TableRow> {
     summaries: ComputedRef<TableSummaries>
     groups: ComputedRef<readonly TableGroupItem[]>
     charts: ComputedRef<Record<string, TableChartSeries>>
+    pivot: ComputedRef<PivotPayload | null>
     debug: ComputedRef<TableDebugTelemetry | null>
     serverState: ComputedRef<TableQueryState>
     isFetching: ComputedRef<boolean>

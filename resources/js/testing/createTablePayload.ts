@@ -29,6 +29,7 @@ import type {
     NonePaginationMeta,
     OffsetPaginationMeta,
     PaginationMeta,
+    PivotPayload,
     SimplePaginationMeta,
     TableChartSeries,
     TableDebugTelemetry,
@@ -109,6 +110,7 @@ export interface CreateTablePayloadOverrides<
     summaries?: TableSummaries | undefined
     groups?: TableGroupItem[] | undefined
     charts?: Record<string, TableChartSeries> | undefined
+    pivot?: PivotPayload | null | undefined
     meta?: Partial<PaginationMeta> | undefined
     state?: Partial<TableQueryState> | undefined
     endpoints?: Partial<TableEndpoints> | undefined
@@ -574,6 +576,10 @@ function buildPaginationMeta(
             : {}),
         ...(override?.tree !== undefined ? { tree: override.tree } : {}),
         ...(override?.comparison !== undefined ? { comparison: override.comparison } : {}),
+        ...(override?.fx !== undefined ? { fx: override.fx } : {}),
+        ...(override?.groups_truncated !== undefined
+            ? { groups_truncated: override.groups_truncated }
+            : {}),
     }
 
     if (mode === 'simple') {
@@ -984,6 +990,18 @@ export function createTablePayload(
         change_history: resolvedChangeHistory,
         comments: resolvedComments,
         period_comparison: resolvedPeriodComparison,
+        ...(schemaOverride?.max_group_levels !== undefined
+            ? { max_group_levels: schemaOverride.max_group_levels }
+            : {}),
+        ...(schemaOverride?.fx !== undefined ? { fx: schemaOverride.fx } : {}),
+        ...(schemaOverride?.feeds !== undefined ? { feeds: schemaOverride.feeds } : {}),
+        ...(schemaOverride?.partner_portal !== undefined
+            ? { partner_portal: schemaOverride.partner_portal }
+            : {}),
+        ...(schemaOverride?.batch_editing !== undefined
+            ? { batch_editing: schemaOverride.batch_editing }
+            : {}),
+        ...(schemaOverride?.hygiene !== undefined ? { hygiene: schemaOverride.hygiene } : {}),
     }
 
     const data = overrides.data ?? overrides.rows ?? createDefaultRows()
@@ -1004,6 +1022,9 @@ export function createTablePayload(
             ? [...stateOverride.filter_presets]
             : [],
         group_by: stateOverride?.group_by ?? null,
+        ...(stateOverride?.group_by_levels !== undefined
+            ? { group_by_levels: [...stateOverride.group_by_levels] }
+            : {}),
         view: stateOverride?.view ?? null,
         mode: stateOverride?.mode ?? 'table',
         now: stateOverride?.now ?? '2026-01-01T00:00:00.000Z',
@@ -1024,6 +1045,7 @@ export function createTablePayload(
         ...(stateOverride?.compare_end !== undefined
             ? { compare_end: stateOverride.compare_end }
             : {}),
+        ...(stateOverride?.currency !== undefined ? { currency: stateOverride.currency } : {}),
         ...(stateOverride?.view_options !== undefined
             ? { view_options: { ...stateOverride.view_options } }
             : {}),
@@ -1066,6 +1088,9 @@ export function createTablePayload(
         client_storage_scope: dynamicOverride?.client_storage_scope ?? schema.name,
         ...(dynamicOverride?.prefill !== undefined
             ? { prefill: dynamicOverride.prefill }
+            : {}),
+        ...(dynamicOverride?.hygiene !== undefined
+            ? { hygiene: dynamicOverride.hygiene }
             : {}),
     }
 
@@ -1118,6 +1143,12 @@ export function createTablePayload(
             : null,
         comments: null,
         comment_mentions: null,
+        feeds: null,
+        portals: null,
+        portal_logout: null,
+        hygiene: null,
+        hygiene_scan: null,
+        hygiene_duplicate_dismiss: null,
         ...(overrides.endpoints ?? {}),
     }
 
@@ -1139,6 +1170,7 @@ export function createTablePayload(
         summaries: overrides.summaries ?? {},
         groups: overrides.groups ?? [],
         charts: overrides.charts ?? {},
+        ...(overrides.pivot !== undefined ? { pivot: overrides.pivot } : {}),
         meta,
         state,
         endpoints,

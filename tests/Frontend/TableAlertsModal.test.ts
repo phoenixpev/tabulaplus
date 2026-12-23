@@ -1,4 +1,4 @@
-import { flushPromises, mount } from '@vue/test-utils'
+import { type DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import DataTable from '../../resources/js/components/DataTable.vue'
 import {
@@ -11,6 +11,22 @@ vi.mock('virtual:tabula-env', () => ({
     hasTanStackQuery: false,
     createTanStackQueryTransport: undefined,
 }))
+
+function findFieldByLabel(
+    wrapper: Pick<VueWrapper, 'find'>,
+    containerSelector: string,
+    labelText: string,
+): DOMWrapper<Element> {
+    const container = wrapper.find(containerSelector)
+    expect(container.exists()).toBe(true)
+    const label = container.findAll('label').find((el) => el.text().trim() === labelText)
+    expect(label).toBeDefined()
+    const forId = label!.attributes('for')
+    expect(forId).toBeTruthy()
+    const control = container.find(`[id="${forId}"]`)
+    expect(control.exists()).toBe(true)
+    return control
+}
 
 describe('TableAlertsModal & DataTable lazy alert triggers', () => {
     beforeEach(() => {
@@ -221,7 +237,9 @@ describe('TableAlertsModal & DataTable lazy alert triggers', () => {
         await flushPromises()
         expect(wrapper.find('[data-tabula-alert-form]').exists()).toBe(true)
 
-        await wrapper.find('#tabula-alert-name-payouts').setValue('Signups Dropped')
+        await findFieldByLabel(wrapper, '[data-tabula-alert-form]', 'Alert name').setValue(
+            'Signups Dropped',
+        )
         await wrapper.find('[data-tabula-alert-metric]').setValue('row_count')
         await wrapper.find('[data-tabula-alert-operator]').setValue('gt')
         await wrapper.find('[data-tabula-alert-threshold]').setValue('20')
@@ -283,7 +301,9 @@ describe('TableAlertsModal & DataTable lazy alert triggers', () => {
 
         await wrapper.find(`[data-tabula-alert-edit="${createdAlertId}"]`).trigger('click')
         await flushPromises()
-        await wrapper.find('#tabula-alert-name-payouts').setValue('Signups Dropped (Edited)')
+        await findFieldByLabel(wrapper, '[data-tabula-alert-form]', 'Alert name').setValue(
+            'Signups Dropped (Edited)',
+        )
         await wrapper.find('[data-tabula-alert-form]').trigger('submit')
         await flushPromises()
         const updateCall = transport.setCalls.find((c) => c.payload.operation === 'update_alert')
@@ -305,6 +325,13 @@ describe('TableAlertsModal & DataTable lazy alert triggers', () => {
 
         await wrapper.find(`[data-tabula-alert-delete="${createdAlertId}"]`).trigger('click')
         await flushPromises()
+        expect(wrapper.find(`[data-tabula-alert-item="${createdAlertId}"]`).exists()).toBe(true)
+        const confirmDeleteBtn = wrapper.find(
+            `[data-tabula-alert-confirm-delete="${createdAlertId}"]`,
+        )
+        expect(confirmDeleteBtn.exists()).toBe(true)
+        await confirmDeleteBtn.trigger('click')
+        await flushPromises()
         expect(wrapper.find(`[data-tabula-alert-item="${createdAlertId}"]`).exists()).toBe(false)
 
         // Escape closes modal and restores focus
@@ -317,9 +344,8 @@ describe('TableAlertsModal & DataTable lazy alert triggers', () => {
         await wrapper.find('[data-tabula-view-alert="view_failed"]').trigger('click')
         await vi.dynamicImportSettled()
         await flushPromises()
-        expect(wrapper.find<HTMLSelectElement>('#tabula-alert-view-payouts').element.value).toBe(
-            'view_failed',
-        )
+        const viewSelect = findFieldByLabel(wrapper, '[data-tabula-alert-form]', 'Filters & view')
+        expect((viewSelect.element as HTMLSelectElement).value).toBe('view_failed')
 
         wrapper.unmount()
     }, 15_000)
@@ -407,7 +433,9 @@ describe('TableAlertsModal & DataTable lazy alert triggers', () => {
         expect(wrapper.find('[data-tabula-alert-recovery]').exists()).toBe(false)
 
         // Clearing threshold prevents silent submission as 0
-        await wrapper.find('#tabula-alert-name-signups').setValue('Empty Threshold Test')
+        await findFieldByLabel(wrapper, '[data-tabula-alert-form]', 'Alert name').setValue(
+            'Empty Threshold Test',
+        )
         await wrapper.find('[data-tabula-alert-threshold]').setValue('')
         await wrapper.find('[data-tabula-alert-form]').trigger('submit')
         await flushPromises()
@@ -514,7 +542,9 @@ describe('TableAlertsModal & DataTable lazy alert triggers', () => {
             expect(testCall.payload.state).toEqual({ search: 'vip_accounts' })
         }
 
-        await wrapper.find('#tabula-alert-name-signups').setValue('Custom Alert Renamed')
+        await findFieldByLabel(wrapper, '[data-tabula-alert-form]', 'Alert name').setValue(
+            'Custom Alert Renamed',
+        )
         await wrapper.find('[data-tabula-alert-form]').trigger('submit')
         await flushPromises()
 

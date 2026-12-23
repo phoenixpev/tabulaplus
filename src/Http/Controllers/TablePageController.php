@@ -16,6 +16,7 @@ use ReflectionNamedType;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 use Tabula\AbstractTable;
+use Tabula\Exceptions\FxRateUnavailableException;
 use Tabula\Exceptions\InvalidRowKeyException;
 use Tabula\Http\Concerns\InteractsWithTableRequests;
 use Tabula\Routing\TableRouteDefinition;
@@ -43,6 +44,8 @@ final class TablePageController
 
             try {
                 $payload = $table->toInertiaProp($request);
+            } catch (FxRateUnavailableException $e) {
+                return $e->render($request);
             } catch (InvalidRowKeyException) {
                 return $this->unauthorizedResponse($request, 'view this table');
             }

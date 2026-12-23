@@ -21,6 +21,7 @@ use Tabula\Columns\Column;
 use Tabula\Columns\ComputedColumn;
 use Tabula\Columns\FormulaColumn;
 use Tabula\Components\Cells\MaskedTextCell;
+use Tabula\DataSources\EloquentDataSource;
 use Tabula\Drivers\Preferences\PreferenceManager;
 use Tabula\Events\TableSensitiveValueCopied;
 use Tabula\Events\TableSensitiveValueRevealed;
@@ -637,7 +638,7 @@ final class TableRevealController
 
         $customDs = $table->dataSource();
 
-        if ($customDs !== null) {
+        if ($customDs !== null && ! $customDs instanceof EloquentDataSource) {
             return $customDs->findRow((string) $decodedId, $queryContext);
         }
 
