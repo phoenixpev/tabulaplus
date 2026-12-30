@@ -465,6 +465,8 @@ final class TableAlertsTest extends TestCase
 
     public function test_custom_datasource_security_tenancy_code_alerts_overlap_lock_and_prune(): void
     {
+        CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-11-16T12:00:00Z'));
+
         Event::fake([TableAlertAutoPaused::class, TableAlertFailed::class]);
         Mail::fake();
 
