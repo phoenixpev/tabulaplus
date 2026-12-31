@@ -619,6 +619,7 @@ describe('Unauthorized error resolution & 403 handling', () => {
                     groups: table.groups,
                     charts: table.charts,
                     dynamic: table.dynamic,
+                    pivot: table.pivot,
                     serverState: computed(() => table.queryState.value),
                     isFetching: table.isFetching,
                     isPlaceholderData: table.isPlaceholderData,
