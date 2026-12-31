@@ -2,6 +2,45 @@ import { getCachedDateFormatter } from '../formatters'
 import type { ColumnSchema } from '../types/schema'
 import type { TableRow } from '../types/wire'
 
+const SIGNED_KEY_RE = /^tb\d+_/
+
+/**
+ * Resolves a concise, human-readable label for a row from its columns,
+ * avoiding exposure of internal signed row keys (e.g. `tb1_...`) in accessibility labels.
+ */
+export function resolveRowDisplayLabel(
+    row: Pick<TableRow, '_key' | 'cells'>,
+    columns: readonly ColumnSchema[],
+): string {
+    const cells = row.cells ?? {}
+    const eligible = columns.filter(
+        (col) =>
+            col.hidden_by_default !== true &&
+            col.meta?.['hidden'] !== true &&
+            col.meta?.['sensitive'] !== true,
+    )
+    const ordered = [
+        ...eligible.filter((col) => col.mobile_primary === true),
+        ...eligible.filter((col) => col.mobile_primary !== true),
+    ]
+    for (const col of ordered) {
+        const raw = cells[col.key]
+        if (typeof raw === 'string') {
+            const trimmed = raw.trim()
+            if (trimmed !== '' && !SIGNED_KEY_RE.test(trimmed)) {
+                return trimmed.length > 80 ? `${trimmed.slice(0, 77)}...` : trimmed
+            }
+        }
+    }
+    for (const col of ordered) {
+        const raw = cells[col.key]
+        if (typeof raw === 'number' && Number.isFinite(raw)) {
+            return String(raw)
+        }
+    }
+    return row._key && !SIGNED_KEY_RE.test(row._key) ? row._key : 'record'
+}
+
 const validTimezoneCache = new Map<string, boolean>()
 
 function isValidTimeZone(tz: string): boolean {

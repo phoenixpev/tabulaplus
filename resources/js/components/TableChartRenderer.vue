@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import { getCurrencyExponent } from '../formatters'
 import type { AiChartType, TableChartPoint, TableChartSeries } from '../types/wire'
 import { isChartPointInteractive, toChartCompositeKey } from '../utils/chartCrossFilter'
 import {
@@ -119,6 +120,90 @@ const singleBarRects = computed(() => computeBarRects(singlePoints.value))
 const groupedBarSlots = computed(() =>
     activeMultiSeries.value ? computeGroupedBarGroups(activeMultiSeries.value) : [],
 )
+
+function formatCompactAxisTick(
+    value: number,
+    seriesMeta?: Record<string, unknown>,
+): string {
+    if (!Number.isFinite(value)) {
+        return '—'
+    }
+    if (seriesMeta?.['format'] === 'money') {
+        const currency =
+            typeof seriesMeta['currency'] === 'string' && seriesMeta['currency'].trim() !== ''
+                ? seriesMeta['currency'].trim().toUpperCase()
+                : 'USD'
+        const inCents = seriesMeta['in_cents'] !== false
+        const exponent = getCurrencyExponent(currency)
+        const majorAmount = inCents ? value / 10 ** exponent : value
+        if (/^[A-Z]{3}$/.test(currency)) {
+            try {
+                return new Intl.NumberFormat(resolvedLocale.value, {
+                    style: 'currency',
+                    currency,
+                    notation: 'compact',
+                    maximumFractionDigits: majorAmount === 0 ? 0 : 1,
+                }).format(majorAmount)
+            } catch {
+                // Fall through to compact numeric formatting.
+            }
+        }
+        try {
+            return `${currency} ${new Intl.NumberFormat(resolvedLocale.value, {
+                notation: 'compact',
+                maximumFractionDigits: majorAmount === 0 ? 0 : 1,
+            }).format(majorAmount)}`
+        } catch {
+            return formatChartMetricValue(value, seriesMeta, resolvedLocale.value)
+        }
+    }
+
+    const unit =
+        typeof seriesMeta?.['unit'] === 'string' && seriesMeta['unit'].trim() !== ''
+            ? seriesMeta['unit'].trim()
+            : undefined
+    try {
+        const formatted = new Intl.NumberFormat(resolvedLocale.value, {
+            notation: 'compact',
+            maximumFractionDigits: value === 0 ? 0 : 1,
+        }).format(value)
+        return unit !== undefined ? `${formatted} ${unit}` : formatted
+    } catch {
+        return formatChartMetricValue(value, seriesMeta, resolvedLocale.value)
+    }
+}
+
+function buildYAxisTicks(
+    maxVal: number,
+    seriesMeta?: Record<string, unknown>,
+): Array<{ y: number; label: string }> {
+    const midVal =
+        seriesMeta?.['format'] === 'money' || !Number.isInteger(maxVal)
+            ? maxVal / 2
+            : Math.round(maxVal / 2)
+    return [
+        { y: 16, label: formatCompactAxisTick(maxVal, seriesMeta) },
+        { y: 60, label: formatCompactAxisTick(midVal, seriesMeta) },
+        { y: 104, label: formatCompactAxisTick(0, seriesMeta) },
+    ]
+}
+
+const singleBarTicks = computed(() => {
+    const maxVal = Math.max(1, ...singlePoints.value.map((pt) => Math.max(0, pt.value)))
+    return buildYAxisTicks(maxVal, props.series?.meta)
+})
+
+const groupedBarTicks = computed(() => {
+    let maxVal = 1
+    for (const slot of groupedBarSlots.value) {
+        for (const bar of slot.bars) {
+            if (bar.point.value > maxVal) {
+                maxVal = bar.point.value
+            }
+        }
+    }
+    return buildYAxisTicks(maxVal, activeMultiSeries.value?.[0]?.meta)
+})
 const multiLineSeries = computed(() =>
     activeMultiSeries.value ? computeMultiLineSeries(activeMultiSeries.value) : [],
 )
@@ -599,91 +684,119 @@ function onPointKeydown(
         <div v-else-if="isMultiSeriesChart" class="space-y-2">
             <svg
                 data-tabula-chart-svg="bar"
-                viewBox="0 0 280 120"
+                viewBox="0 0 324 132"
                 :role="hasInteractivePoints ? 'group' : 'img'"
                 :aria-label="`${resolvedTitle} grouped bar chart`"
-                class="h-28 w-full overflow-visible"
+                class="h-32 w-full overflow-visible"
             >
-                <line
-                    x1="12"
-                    y1="104"
-                    x2="268"
-                    y2="104"
-                    stroke="currentColor"
-                    stroke-opacity="0.2"
-                    stroke-width="1"
-                    :aria-hidden="hasInteractivePoints ? 'true' : undefined"
-                />
-                <g v-for="(slot, sIdx) in groupedBarSlots" :key="sIdx">
-                    <rect
-                        v-for="(bar, bIdx) in slot.bars"
-                        v-show="canInteract(bar.point, getTargetSeries(bar.seriesKey))"
-                        :key="`hit-${sIdx}-${bIdx}`"
-                        :x="getBarHitRect(bar).x"
-                        :y="getBarHitRect(bar).y"
-                        :width="getBarHitRect(bar).width"
-                        :height="getBarHitRect(bar).height"
-                        fill="transparent"
-                        aria-hidden="true"
-                        class="cursor-pointer"
-                        @click="onSelectPoint(bar.point, getTargetSeries(bar.seriesKey), $event)"
-                    />
-                    <rect
-                        v-for="(bar, bIdx) in slot.bars"
-                        :key="`${sIdx}-${bIdx}`"
-                        :x="bar.x"
-                        :y="bar.y"
-                        :width="bar.width"
-                        :height="bar.height"
-                        rx="2"
-                        :fill="bar.color"
-                        :stroke="
-                            isPointActive(bar.point, bar.seriesKey)
-                                ? 'var(--color-tabula-text)'
-                                : undefined
-                        "
-                        :stroke-width="isPointActive(bar.point, bar.seriesKey) ? 2 : undefined"
-                        :opacity="pointOpacity(bar.point, bar.seriesKey)"
-                        :role="canInteract(bar.point, getTargetSeries(bar.seriesKey)) ? 'button' : undefined"
-                        :tabindex="canInteract(bar.point, getTargetSeries(bar.seriesKey)) ? 0 : undefined"
-                        :aria-pressed="
-                            canInteract(bar.point, getTargetSeries(bar.seriesKey))
-                                ? isPointActive(bar.point, bar.seriesKey)
-                                : undefined
-                        "
-                        :aria-label="
-                            canInteract(bar.point, getTargetSeries(bar.seriesKey))
-                                ? pointAriaLabel(
-                                      bar.point,
-                                      getTargetSeries(bar.seriesKey),
-                                      bar.seriesLabel,
-                                  )
-                                : undefined
-                        "
-                        :data-tabula-chart-point-key="bar.point.key ?? undefined"
-                        :data-tabula-chart-series-key="props.interactive ? bar.seriesKey : undefined"
-                        :data-tabula-chart-interactive="
-                            canInteract(bar.point, getTargetSeries(bar.seriesKey))
-                                ? 'true'
-                                : undefined
-                        "
-                        :data-tabula-chart-active="
-                            isPointActive(bar.point, bar.seriesKey) ? 'true' : undefined
-                        "
-                        :class="
-                            canInteract(bar.point, getTargetSeries(bar.seriesKey))
-                                ? 'cursor-pointer transition-opacity focus-visible:outline-2 focus-visible:outline-tabula-accent'
-                                : hasAnyActiveFilter
-                                  ? 'transition-opacity'
-                                  : undefined
-                        "
-                        @click="onSelectPoint(bar.point, getTargetSeries(bar.seriesKey), $event)"
-                        @keydown="onPointKeydown(bar.point, getTargetSeries(bar.seriesKey), $event)"
-                    >
-                        <title>
-                            {{ bar.seriesLabel }} — {{ bar.point.label }}: {{ formatPointValue(bar.point, bar.meta) }}
-                        </title>
-                    </rect>
+                <g aria-hidden="true">
+                    <template v-for="(tick, tIdx) in groupedBarTicks" :key="`mb-tick-${tIdx}`">
+                        <line
+                            x1="48"
+                            :y1="tick.y + 12"
+                            x2="304"
+                            :y2="tick.y + 12"
+                            stroke="currentColor"
+                            :stroke-opacity="tick.y === 104 ? 0.2 : 0.1"
+                            :stroke-dasharray="tick.y === 104 ? undefined : '2 2'"
+                            stroke-width="1"
+                        />
+                        <text
+                            x="44"
+                            :y="tick.y + 15"
+                            text-anchor="end"
+                            font-size="8"
+                            class="fill-tabula-muted tabular-nums"
+                        >
+                            {{ tick.label }}
+                        </text>
+                    </template>
+                </g>
+                <g transform="translate(36, 12)">
+                    <g v-for="(slot, sIdx) in groupedBarSlots" :key="sIdx">
+                        <rect
+                            v-for="(bar, bIdx) in slot.bars"
+                            v-show="canInteract(bar.point, getTargetSeries(bar.seriesKey))"
+                            :key="`hit-${sIdx}-${bIdx}`"
+                            :x="getBarHitRect(bar).x"
+                            :y="getBarHitRect(bar).y"
+                            :width="getBarHitRect(bar).width"
+                            :height="getBarHitRect(bar).height"
+                            fill="transparent"
+                            aria-hidden="true"
+                            class="cursor-pointer"
+                            @click="onSelectPoint(bar.point, getTargetSeries(bar.seriesKey), $event)"
+                        />
+                        <rect
+                            v-for="(bar, bIdx) in slot.bars"
+                            :key="`${sIdx}-${bIdx}`"
+                            :x="bar.x"
+                            :y="bar.y"
+                            :width="bar.width"
+                            :height="bar.height"
+                            rx="2"
+                            :fill="bar.color"
+                            :stroke="
+                                isPointActive(bar.point, bar.seriesKey)
+                                    ? 'var(--color-tabula-text)'
+                                    : undefined
+                            "
+                            :stroke-width="isPointActive(bar.point, bar.seriesKey) ? 2 : undefined"
+                            :opacity="pointOpacity(bar.point, bar.seriesKey)"
+                            :role="canInteract(bar.point, getTargetSeries(bar.seriesKey)) ? 'button' : undefined"
+                            :tabindex="canInteract(bar.point, getTargetSeries(bar.seriesKey)) ? 0 : undefined"
+                            :aria-pressed="
+                                canInteract(bar.point, getTargetSeries(bar.seriesKey))
+                                    ? isPointActive(bar.point, bar.seriesKey)
+                                    : undefined
+                            "
+                            :aria-label="
+                                canInteract(bar.point, getTargetSeries(bar.seriesKey))
+                                    ? pointAriaLabel(
+                                          bar.point,
+                                          getTargetSeries(bar.seriesKey),
+                                          bar.seriesLabel,
+                                      )
+                                    : undefined
+                            "
+                            :data-tabula-chart-point-key="bar.point.key ?? undefined"
+                            :data-tabula-chart-series-key="props.interactive ? bar.seriesKey : undefined"
+                            :data-tabula-chart-interactive="
+                                canInteract(bar.point, getTargetSeries(bar.seriesKey))
+                                    ? 'true'
+                                    : undefined
+                            "
+                            :data-tabula-chart-active="
+                                isPointActive(bar.point, bar.seriesKey) ? 'true' : undefined
+                            "
+                            :class="
+                                canInteract(bar.point, getTargetSeries(bar.seriesKey))
+                                    ? 'cursor-pointer transition-opacity focus-visible:outline-2 focus-visible:outline-tabula-accent'
+                                    : hasAnyActiveFilter
+                                      ? 'transition-opacity'
+                                      : undefined
+                            "
+                            @click="onSelectPoint(bar.point, getTargetSeries(bar.seriesKey), $event)"
+                            @keydown="onPointKeydown(bar.point, getTargetSeries(bar.seriesKey), $event)"
+                        >
+                            <title>
+                                {{ bar.seriesLabel }} — {{ bar.point.label }}: {{ formatPointValue(bar.point, bar.meta) }}
+                            </title>
+                        </rect>
+                        <text
+                            v-for="(bar, bIdx) in slot.bars"
+                            v-show="bar.point.value > 0 && bar.width >= 18"
+                            :key="`lbl-${sIdx}-${bIdx}`"
+                            :x="bar.x + bar.width / 2"
+                            :y="Math.max(-2, bar.y - 3)"
+                            text-anchor="middle"
+                            :font-size="slot.bars.length > 1 ? 7 : 8"
+                            class="pointer-events-none fill-tabula-muted tabular-nums"
+                            aria-hidden="true"
+                        >
+                            {{ formatPointValue(bar.point, bar.meta) }}
+                        </text>
+                    </g>
                 </g>
             </svg>
 
@@ -817,81 +930,109 @@ function onPointKeydown(
         <div v-else class="space-y-1.5">
             <svg
                 data-tabula-chart-svg="bar"
-                viewBox="0 0 280 120"
+                viewBox="0 0 324 132"
                 :role="hasInteractivePoints ? 'group' : 'img'"
                 :aria-label="`${resolvedTitle} bar chart`"
-                class="h-28 w-full overflow-visible"
+                class="h-32 w-full overflow-visible"
             >
-                <line
-                    x1="12"
-                    y1="104"
-                    x2="268"
-                    y2="104"
-                    stroke="currentColor"
-                    stroke-opacity="0.2"
-                    stroke-width="1"
-                    :aria-hidden="hasInteractivePoints ? 'true' : undefined"
-                />
-                <rect
-                    v-for="(bar, idx) in singleBarRects"
-                    v-show="canInteract(bar.point, props.series)"
-                    :key="`hit-${idx}`"
-                    :x="getBarHitRect(bar).x"
-                    :y="getBarHitRect(bar).y"
-                    :width="getBarHitRect(bar).width"
-                    :height="getBarHitRect(bar).height"
-                    fill="transparent"
-                    aria-hidden="true"
-                    class="cursor-pointer"
-                    @click="onSelectPoint(bar.point, props.series, $event)"
-                />
-                <rect
-                    v-for="(bar, idx) in singleBarRects"
-                    :key="idx"
-                    :x="bar.x"
-                    :y="bar.y"
-                    :width="bar.width"
-                    :height="bar.height"
-                    rx="2"
-                    :fill="bar.color"
-                    :stroke="
-                        isPointActive(bar.point, props.series?.key)
-                            ? 'var(--color-tabula-text)'
-                            : undefined
-                    "
-                    :stroke-width="isPointActive(bar.point, props.series?.key) ? 2 : undefined"
-                    :opacity="pointOpacity(bar.point, props.series?.key)"
-                    :role="canInteract(bar.point, props.series) ? 'button' : undefined"
-                    :tabindex="canInteract(bar.point, props.series) ? 0 : undefined"
-                    :aria-pressed="
-                        canInteract(bar.point, props.series)
-                            ? isPointActive(bar.point, props.series?.key)
-                            : undefined
-                    "
-                    :aria-label="
-                        canInteract(bar.point, props.series)
-                            ? pointAriaLabel(bar.point, props.series)
-                            : undefined
-                    "
-                    :data-tabula-chart-point-key="bar.point.key ?? undefined"
-                    :data-tabula-chart-interactive="
-                        canInteract(bar.point, props.series) ? 'true' : undefined
-                    "
-                    :data-tabula-chart-active="
-                        isPointActive(bar.point, props.series?.key) ? 'true' : undefined
-                    "
-                    :class="
-                        canInteract(bar.point, props.series)
-                            ? 'cursor-pointer transition-opacity focus-visible:outline-2 focus-visible:outline-tabula-accent'
-                            : hasAnyActiveFilter
-                              ? 'transition-opacity'
-                              : undefined
-                    "
-                    @click="onSelectPoint(bar.point, props.series, $event)"
-                    @keydown="onPointKeydown(bar.point, props.series, $event)"
-                >
-                    <title>{{ bar.point.label }}: {{ formatPointValue(bar.point, props.series?.meta) }}</title>
-                </rect>
+                <g aria-hidden="true">
+                    <template v-for="(tick, tIdx) in singleBarTicks" :key="`sb-tick-${tIdx}`">
+                        <line
+                            x1="48"
+                            :y1="tick.y + 12"
+                            x2="304"
+                            :y2="tick.y + 12"
+                            stroke="currentColor"
+                            :stroke-opacity="tick.y === 104 ? 0.2 : 0.1"
+                            :stroke-dasharray="tick.y === 104 ? undefined : '2 2'"
+                            stroke-width="1"
+                        />
+                        <text
+                            x="44"
+                            :y="tick.y + 15"
+                            text-anchor="end"
+                            font-size="8"
+                            class="fill-tabula-muted tabular-nums"
+                        >
+                            {{ tick.label }}
+                        </text>
+                    </template>
+                </g>
+                <g transform="translate(36, 12)">
+                    <rect
+                        v-for="(bar, idx) in singleBarRects"
+                        v-show="canInteract(bar.point, props.series)"
+                        :key="`hit-${idx}`"
+                        :x="getBarHitRect(bar).x"
+                        :y="getBarHitRect(bar).y"
+                        :width="getBarHitRect(bar).width"
+                        :height="getBarHitRect(bar).height"
+                        fill="transparent"
+                        aria-hidden="true"
+                        class="cursor-pointer"
+                        @click="onSelectPoint(bar.point, props.series, $event)"
+                    />
+                    <rect
+                        v-for="(bar, idx) in singleBarRects"
+                        :key="idx"
+                        :x="bar.x"
+                        :y="bar.y"
+                        :width="bar.width"
+                        :height="bar.height"
+                        rx="2"
+                        :fill="bar.color"
+                        :stroke="
+                            isPointActive(bar.point, props.series?.key)
+                                ? 'var(--color-tabula-text)'
+                                : undefined
+                        "
+                        :stroke-width="isPointActive(bar.point, props.series?.key) ? 2 : undefined"
+                        :opacity="pointOpacity(bar.point, props.series?.key)"
+                        :role="canInteract(bar.point, props.series) ? 'button' : undefined"
+                        :tabindex="canInteract(bar.point, props.series) ? 0 : undefined"
+                        :aria-pressed="
+                            canInteract(bar.point, props.series)
+                                ? isPointActive(bar.point, props.series?.key)
+                                : undefined
+                        "
+                        :aria-label="
+                            canInteract(bar.point, props.series)
+                                ? pointAriaLabel(bar.point, props.series)
+                                : undefined
+                        "
+                        :data-tabula-chart-point-key="bar.point.key ?? undefined"
+                        :data-tabula-chart-interactive="
+                            canInteract(bar.point, props.series) ? 'true' : undefined
+                        "
+                        :data-tabula-chart-active="
+                            isPointActive(bar.point, props.series?.key) ? 'true' : undefined
+                        "
+                        :class="
+                            canInteract(bar.point, props.series)
+                                ? 'cursor-pointer transition-opacity focus-visible:outline-2 focus-visible:outline-tabula-accent'
+                                : hasAnyActiveFilter
+                                  ? 'transition-opacity'
+                                  : undefined
+                        "
+                        @click="onSelectPoint(bar.point, props.series, $event)"
+                        @keydown="onPointKeydown(bar.point, props.series, $event)"
+                    >
+                        <title>{{ bar.point.label }}: {{ formatPointValue(bar.point, props.series?.meta) }}</title>
+                    </rect>
+                    <text
+                        v-for="(bar, idx) in singleBarRects"
+                        v-show="bar.point.value > 0"
+                        :key="`sb-lbl-${idx}`"
+                        :x="bar.x + bar.width / 2"
+                        :y="Math.max(-2, bar.y - 3)"
+                        text-anchor="middle"
+                        font-size="8"
+                        class="pointer-events-none fill-tabula-muted tabular-nums"
+                        aria-hidden="true"
+                    >
+                        {{ formatPointValue(bar.point, props.series?.meta) }}
+                    </text>
+                </g>
             </svg>
 
             <div class="flex flex-wrap items-center justify-between gap-2 text-[11px] text-tabula-muted">

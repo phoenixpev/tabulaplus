@@ -503,7 +503,11 @@ describe('useTableActions, TableBulkBar, TableActionModal, TableManagedModal, Ta
         await nextTick()
         expect(wrapper.find('[data-tabula-action-field="reason"]').exists()).toBe(false)
 
-        const statusCheckbox = wrapper.find('input[aria-label="Update Status"]')
+        const statusCheckbox = wrapper.find('[data-tabula-action-field="status"] input[type="checkbox"]')
+        expect(statusCheckbox.attributes('aria-label')).toBeUndefined()
+        expect(statusCheckbox.element.parentElement?.textContent?.trim()).toBe(
+            'Update this field (Status)',
+        )
         await statusCheckbox.setValue(true)
         transport.enqueueActionResponse({
             ok: true,

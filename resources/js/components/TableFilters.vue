@@ -58,6 +58,7 @@ const TableQueryBuilder = defineAsyncComponent(() => import('./TableQueryBuilder
 const filterRootRef = useTemplateRef<HTMLElement>('filterRootEl')
 const searchQueries = ref<Record<string, string>>({})
 const openAsyncKey = shallowRef<string | null>(null)
+const activeOptionIndex = shallowRef(-1)
 const asyncPageNumbers = ref<Record<string, number>>({})
 const asyncTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
@@ -75,6 +76,7 @@ useOutsideDismiss(
         },
         onDismiss: () => {
             openAsyncKey.value = null
+            activeOptionIndex.value = -1
         },
     },
 )
@@ -200,9 +202,52 @@ async function loadAsyncOptions(filterKey: string, q: string, page: number): Pro
     await props.fetchOptions(filterKey, { q, page })
 }
 
+function getComboboxInputId(filterKey: string): string {
+    return `tabula-filter-${props.schema.name}-${filterKey}`
+}
+
+function getComboboxListboxId(filterKey: string): string {
+    return `tabula-filter-listbox-${props.schema.name}-${filterKey}`
+}
+
+function getComboboxOptionId(filterKey: string, index: number): string {
+    return `tabula-filter-option-${props.schema.name}-${filterKey}-${index}`
+}
+
+function getActiveOptionId(filter: FilterSchema): string | undefined {
+    if (openAsyncKey.value !== filter.key || isDisabled(filter)) {
+        return undefined
+    }
+    const options = resolvedOptionsForFilter(filter)
+    const idx = activeOptionIndex.value
+    if (idx < 0 || idx >= options.length) {
+        return undefined
+    }
+    return getComboboxOptionId(filter.key, idx)
+}
+
+function scrollActiveOptionIntoView(filterKey: string, index: number): void {
+    if (typeof document === 'undefined' || index < 0) {
+        return
+    }
+    const el = document.getElementById(getComboboxOptionId(filterKey, index))
+    el?.scrollIntoView?.({ block: 'nearest' })
+}
+
+function closeCombobox(filterKey?: string, restoreFocus = false): void {
+    openAsyncKey.value = null
+    activeOptionIndex.value = -1
+    if (restoreFocus && filterKey && typeof document !== 'undefined') {
+        document.getElementById(getComboboxInputId(filterKey))?.focus()
+    }
+}
+
 function openCombobox(filter: FilterSchema): void {
     if (isDisabled(filter)) {
         return
+    }
+    if (openAsyncKey.value !== filter.key) {
+        activeOptionIndex.value = -1
     }
     openAsyncKey.value = filter.key
     if (filter.async && props.fetchOptions) {
@@ -218,6 +263,7 @@ function onComboboxSearch(filter: FilterSchema, event: Event): void {
     const q = target.value
     searchQueries.value = { ...searchQueries.value, [filter.key]: q }
     openAsyncKey.value = filter.key
+    activeOptionIndex.value = -1
 
     if (!filter.async || !props.fetchOptions) {
         return
@@ -249,7 +295,86 @@ function selectComboboxOption(filter: FilterSchema, optionValue: string): void {
     }
     const current = getStringValue(filter.key)
     emit('update:filter', filter.key, current === optionValue ? null : optionValue)
-    openAsyncKey.value = null
+    closeCombobox()
+}
+
+function onComboboxKeydown(filter: FilterSchema, event: KeyboardEvent): void {
+    if (isDisabled(filter)) {
+        return
+    }
+    const options = resolvedOptionsForFilter(filter)
+    const isOpen = openAsyncKey.value === filter.key
+
+    if (event.key === 'ArrowDown') {
+        event.preventDefault()
+        if (!isOpen) {
+            openCombobox(filter)
+            activeOptionIndex.value = options.length > 0 ? 0 : -1
+        } else if (options.length > 0) {
+            activeOptionIndex.value = (activeOptionIndex.value + 1) % options.length
+        }
+        scrollActiveOptionIntoView(filter.key, activeOptionIndex.value)
+        return
+    }
+
+    if (event.key === 'ArrowUp') {
+        event.preventDefault()
+        if (!isOpen) {
+            openCombobox(filter)
+            activeOptionIndex.value = options.length > 0 ? options.length - 1 : -1
+        } else if (options.length > 0) {
+            activeOptionIndex.value =
+                activeOptionIndex.value <= 0 ? options.length - 1 : activeOptionIndex.value - 1
+        }
+        scrollActiveOptionIntoView(filter.key, activeOptionIndex.value)
+        return
+    }
+
+    if (event.key === 'Escape') {
+        if (isOpen) {
+            event.preventDefault()
+            event.stopPropagation()
+            closeCombobox()
+        }
+        return
+    }
+
+    if (event.key === 'Enter') {
+        onComboboxEnter(filter, event)
+    }
+}
+
+function onComboboxEnter(filter: FilterSchema, event: KeyboardEvent): void {
+    if (isDisabled(filter)) {
+        return
+    }
+    const options = resolvedOptionsForFilter(filter)
+    if (options.length === 0) {
+        return
+    }
+    if (openAsyncKey.value === filter.key && activeOptionIndex.value >= 0) {
+        const activeOption = options[activeOptionIndex.value]
+        if (activeOption) {
+            event.preventDefault()
+            selectComboboxOption(filter, activeOption.value)
+            return
+        }
+    }
+    const q = (searchQueries.value[filter.key] ?? '').trim().toLowerCase()
+    const exactMatch =
+        q !== ''
+            ? options.find(
+                  (opt) =>
+                      opt.label.trim().toLowerCase() === q ||
+                      opt.value.trim().toLowerCase() === q,
+              )
+            : undefined
+    const targetOption = exactMatch ?? (options.length === 1 ? options[0] : undefined)
+    if (!targetOption) {
+        return
+    }
+    event.preventDefault()
+    selectComboboxOption(filter, targetOption.value)
 }
 
 function isComboboxSelected(filter: FilterSchema, optionValue: string): boolean {
@@ -475,11 +600,17 @@ const filterControlHeight = computed(() => {
                 </label>
                 <div class="relative">
                     <input
-                        :id="`tabula-filter-${props.schema.name}-${filter.key}`"
+                        :id="getComboboxInputId(filter.key)"
                         type="search"
                         role="combobox"
                         aria-autocomplete="list"
                         :aria-expanded="openAsyncKey === filter.key"
+                        :aria-controls="
+                            openAsyncKey === filter.key && !isDisabled(filter)
+                                ? getComboboxListboxId(filter.key)
+                                : undefined
+                        "
+                        :aria-activedescendant="getActiveOptionId(filter)"
                         :aria-label="props.compact ? filter.label : undefined"
                         :disabled="isDisabled(filter)"
                         :value="searchQueries[filter.key] ?? ''"
@@ -489,13 +620,17 @@ const filterControlHeight = computed(() => {
                         :class="filterControlHeight"
                         @focus="openCombobox(filter)"
                         @input="onComboboxSearch(filter, $event)"
+                        @keydown="onComboboxKeydown(filter, $event)"
                     />
 
                     <div
                         v-if="openAsyncKey === filter.key && !isDisabled(filter)"
+                        :id="getComboboxListboxId(filter.key)"
                         role="listbox"
                         :aria-label="filter.label"
-                        class="absolute start-0 z-30 mt-1 max-h-52 w-full min-w-48 overflow-y-auto rounded-md border border-tabula-border bg-tabula-surface p-1 text-xs shadow-lg"
+                        :aria-multiselectable="filter.type === 'multi_select' ? 'true' : undefined"
+                        class="absolute start-0 z-50 mt-1 max-h-52 w-full min-w-48 overflow-y-auto rounded-md border border-tabula-border bg-tabula-surface p-1 text-xs shadow-lg"
+                        @keydown.escape.prevent.stop="closeCombobox(filter.key, true)"
                     >
                         <p
                             v-if="props.loadingOptions?.has(filter.key)"
@@ -513,18 +648,23 @@ const filterControlHeight = computed(() => {
                         </p>
                         <template v-else>
                             <button
-                                v-for="option in resolvedOptionsForFilter(filter)"
+                                v-for="(option, optionIdx) in resolvedOptionsForFilter(filter)"
+                                :id="getComboboxOptionId(filter.key, optionIdx)"
                                 :key="option.value"
                                 type="button"
                                 role="option"
                                 :aria-selected="isComboboxSelected(filter, option.value)"
                                 :data-tabula-filter-option="`${filter.key}:${option.value}`"
                                 class="flex w-full items-center justify-between rounded px-2.5 py-1.5 text-start hover:bg-tabula-surface-subtle"
-                                :class="
+                                :class="[
                                     isComboboxSelected(filter, option.value)
                                         ? 'bg-tabula-accent/10 font-semibold text-tabula-accent'
-                                        : 'text-tabula-text'
-                                "
+                                        : 'text-tabula-text',
+                                    activeOptionIndex === optionIdx
+                                        ? 'bg-tabula-surface-subtle ring-1 ring-inset ring-tabula-accent/50'
+                                        : '',
+                                ]"
+                                @mouseenter="activeOptionIndex = optionIdx"
                                 @click="selectComboboxOption(filter, option.value)"
                             >
                                 <span>{{ option.label }}</span>
@@ -682,7 +822,10 @@ const filterControlHeight = computed(() => {
                         @change="onDateInput(filter.key, 'to', $event)"
                     />
                 </div>
-                <div v-if="!props.compact" class="flex flex-wrap items-center gap-1 pt-0.5">
+                <div
+                    v-if="!props.compact && props.schema.filter_layout !== 'toolbar'"
+                    class="flex flex-wrap items-center gap-1 pt-0.5"
+                >
                     <button
                         v-for="preset in DATE_PRESETS"
                         :key="preset"

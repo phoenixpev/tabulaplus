@@ -65,7 +65,19 @@ final class ChainApprovalSubmissionDriver implements ApprovalSubmissionDriver
 
         $statusVal = ScalarNormalizer::toString(data_get($model, $chain->getStatusColumn()), allowBool: false);
 
-        if ($statusVal === $chain->getPendingStatus()) {
+        if ($statusVal === $chain->getPendingStatus() || $statusVal === $chain->getApprovedStatus()) {
+            return false;
+        }
+
+        $rawFromStates = $this->config['from_states'] ?? [];
+        $fromStates = is_array($rawFromStates)
+            ? array_values(array_filter(array_map(
+                static fn (mixed $v): string => ScalarNormalizer::toString($v),
+                $rawFromStates,
+            ), static fn (string $v): bool => $v !== ''))
+            : [];
+
+        if ($fromStates !== [] && ! in_array($statusVal, $fromStates, true)) {
             return false;
         }
 

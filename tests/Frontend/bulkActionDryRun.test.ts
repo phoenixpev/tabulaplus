@@ -668,7 +668,7 @@ describe('Bulk Action Dry-Run & Impact Summary Preview (FEAT-02)', () => {
         expect((confirmBtn.element as HTMLButtonElement).disabled).toBe(false)
 
         // Check bulk-edit field -> immediately marks stale (Confirm disabled)
-        await wrapper.find('input[aria-label="Update Discount %"]').setValue(true)
+        await wrapper.find('[data-tabula-action-field="percent"] input[type="checkbox"]').setValue(true)
         await nextTick()
         expect(previewEl.attributes('data-status')).toBe('stale')
         expect((confirmBtn.element as HTMLButtonElement).disabled).toBe(true)

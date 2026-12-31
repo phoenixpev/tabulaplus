@@ -27,6 +27,7 @@ import {
     validateRecipientsLocally,
 } from '../composables/useTableAutomations'
 import { formatDate, translate } from '../formatters'
+import { isElementRtl } from '../utils/dom'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type {
@@ -351,7 +352,8 @@ function setConfirmDeleteBtnRef(
 }
 
 function onTablistKeydown(event: KeyboardEvent): void {
-    const isRtl = props.table.schema.value.dir === 'rtl'
+    const targetEl = event.currentTarget instanceof Element ? event.currentTarget : dialogRef.value
+    const isRtl = isElementRtl(targetEl)
     let nextTab: 'list' | 'form' | null = null
 
     if (event.key === 'Home') {
@@ -736,10 +738,10 @@ async function onRunNow(id: string): Promise<void> {
             role="dialog"
             aria-modal="true"
             :aria-labelledby="modalTitleId"
-            class="max-h-[90vh] w-full max-w-2xl overflow-y-auto overscroll-contain rounded-tabula border border-tabula-border bg-tabula-surface p-5 text-start text-tabula-text shadow-xl"
+            class="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-tabula border border-tabula-border bg-tabula-surface text-start text-tabula-text shadow-xl"
             :class="[props.ui?.modal, props.ui?.scheduleModal]"
         >
-            <div class="flex items-start justify-between gap-3">
+            <div class="flex shrink-0 items-start justify-between gap-3 px-5 pt-5">
                 <div class="space-y-0.5">
                     <div class="flex flex-wrap items-center gap-2">
                         <component :is="clockIcon" class="h-4 w-4 text-tabula-accent" aria-hidden="true" />
@@ -771,7 +773,7 @@ async function onRunNow(id: string): Promise<void> {
             <div
                 role="tablist"
                 aria-label="Schedule views"
-                class="mt-4 flex items-center gap-2 border-b border-tabula-border pb-2"
+                class="mt-4 flex shrink-0 items-center gap-2 border-b border-tabula-border px-5 pb-2"
                 @keydown="onTablistKeydown"
             >
                 <button
@@ -825,7 +827,7 @@ async function onRunNow(id: string): Promise<void> {
             <div
                 v-if="automations.error.value || remainingFieldErrors.length > 0"
                 role="alert"
-                class="mt-3 space-y-1 rounded-md border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200"
+                class="mx-5 mt-3 shrink-0 space-y-1 rounded-md border border-rose-300 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-800 dark:bg-rose-950/40 dark:text-rose-200"
             >
                 <p v-if="automations.error.value">{{ automations.error.value }}</p>
                 <ul v-if="remainingFieldErrors.length > 0" class="list-disc ps-4">
@@ -836,7 +838,7 @@ async function onRunNow(id: string): Promise<void> {
             <p
                 v-if="statusMessage"
                 role="status"
-                class="mt-3 rounded-md border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-100"
+                class="mx-5 mt-3 shrink-0 rounded-md border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs text-emerald-900 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-100"
             >
                 {{ statusMessage }}
             </p>
@@ -848,7 +850,7 @@ async function onRunNow(id: string): Promise<void> {
                 role="tabpanel"
                 :aria-labelledby="listTabId"
                 data-tabula-schedule-list
-                class="mt-4 space-y-3"
+                class="flex-1 space-y-3 overflow-y-auto overscroll-contain px-5 py-4"
             >
                 <p
                     v-if="automations.isLoadingSchedules.value"
@@ -1066,9 +1068,10 @@ async function onRunNow(id: string): Promise<void> {
                 :aria-labelledby="formTabId"
                 data-tabula-schedule-form
                 novalidate
-                class="mt-4 space-y-4"
+                class="flex min-h-0 flex-1 flex-col overflow-hidden"
                 @submit.prevent="onSubmit"
             >
+                <div class="flex-1 space-y-4 overflow-y-auto overscroll-contain px-5 py-4">
                 <div
                     v-if="isPrefillBannerVisible"
                     data-tabula-ai-prefill-banner
@@ -1496,7 +1499,9 @@ async function onRunNow(id: string): Promise<void> {
                     </p>
                 </div>
 
-                <div class="flex items-center justify-end gap-2 border-t border-tabula-border pt-3">
+                </div>
+
+                <div class="flex shrink-0 items-center justify-end gap-2 border-t border-tabula-border bg-tabula-surface px-5 py-3">
                     <button
                         type="button"
                         class="inline-flex min-h-9 items-center rounded-md border border-tabula-border bg-tabula-surface px-3.5 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"

@@ -104,6 +104,9 @@ export const defaultIcons: Record<
     | 'file'
     | 'gitMerge'
     | 'pivot'
+    | 'table'
+    | 'paperAirplane'
+    | 'checkBadge'
     | 'coins',
     Component
 > = {
@@ -386,6 +389,23 @@ export const defaultIcons: Record<
         { tag: 'rect', attrs: { x: '3', y: '3.5', width: '14', height: '13', rx: '1.5' } },
         { tag: 'path', attrs: { d: 'M3 8h14M8 3.5v13M12.5 8v8.5M8 12.25h9' } },
     ]),
+    table: /*#__PURE__*/ createSvgIcon('Table', [
+        { tag: 'rect', attrs: { x: '3', y: '4', width: '14', height: '12', rx: '1.5' } },
+        { tag: 'path', attrs: { d: 'M3 8h14M3 12h14M8 8v8' } },
+    ]),
+    paperAirplane: /*#__PURE__*/ createSvgIcon('PaperAirplane', [
+        { tag: 'path', attrs: { d: 'M17 3L3 9l6 2.5L11.5 17 17 3z' } },
+        { tag: 'path', attrs: { d: 'M9 11.5L17 3' } },
+    ]),
+    checkBadge: /*#__PURE__*/ createSvgIcon('CheckBadge', [
+        {
+            tag: 'path',
+            attrs: {
+                d: 'M10 2.5l2.1 1.6 2.6-.3.9 2.5 2.3 1.3-.6 2.6.6 2.6-2.3 1.3-.9 2.5-2.6-.3L10 17.5l-2.1-1.6-2.6.3-.9-2.5-2.3-1.3.6-2.6-.6-2.6 2.3-1.3.9-2.5 2.6.3L10 2.5z',
+            },
+        },
+        { tag: 'path', attrs: { d: 'M7.25 10l2 2 3.75-4' } },
+    ]),
     coins: /*#__PURE__*/ createSvgIcon('Coins', [
         { tag: 'circle', attrs: { cx: '8', cy: '11', r: '4.5' } },
         { tag: 'path', attrs: { d: 'M11.6 7.6A4.5 4.5 0 1112 13.4' } },
@@ -394,8 +414,11 @@ export const defaultIcons: Record<
 }
 
 const ICON_ALIASES: Record<string, keyof typeof defaultIcons> = {
+    'arrow-uturn-left': 'arrowUturnLeft',
     'git-merge': 'gitMerge',
     'table-2': 'pivot',
+    'paper-airplane': 'paperAirplane',
+    'check-badge': 'checkBadge',
 }
 
 export function resolveIcon(

@@ -160,6 +160,31 @@ const formattedQuotaResetAt = computed<string | null>(() =>
     formatGovernanceTimestamp(props.exportState.quotaExceeded?.quota.reset_at),
 )
 
+function formatQuotaWindow(windowSeconds: number): string {
+    if (!Number.isFinite(windowSeconds) || windowSeconds <= 0) {
+        return ''
+    }
+    if (windowSeconds === 86400) {
+        return 'per day'
+    }
+    if (windowSeconds === 3600) {
+        return 'per hour'
+    }
+    if (windowSeconds === 60) {
+        return 'per minute'
+    }
+    if (windowSeconds % 86400 === 0) {
+        return `per ${windowSeconds / 86400} days`
+    }
+    if (windowSeconds % 3600 === 0) {
+        return `per ${windowSeconds / 3600} hours`
+    }
+    if (windowSeconds % 60 === 0) {
+        return `per ${windowSeconds / 60} minutes`
+    }
+    return `per ${windowSeconds}s`
+}
+
 const rejectionMessage = computed<string | null>(
     () => props.exportState.approval?.rejection_reason ?? props.exportState.error ?? null,
 )
@@ -193,7 +218,9 @@ const rejectionMessage = computed<string | null>(
             >
                 <div class="flex flex-wrap items-center justify-between gap-2">
                     <span class="font-medium capitalize text-tabula-text">
-                        {{ bucket.scope }} · {{ bucket.metric }}
+                        {{ bucket.scope }} · {{ bucket.metric }}<template v-if="formatQuotaWindow(bucket.window_seconds)">
+                            <span class="font-normal normal-case text-tabula-muted"> · {{ formatQuotaWindow(bucket.window_seconds) }}</span>
+                        </template>
                     </span>
                     <span class="text-tabula-muted tabular-nums">
                         {{

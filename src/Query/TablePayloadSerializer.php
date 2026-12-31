@@ -107,6 +107,7 @@ use Tabula\Security\PolicyResolver;
 use Tabula\Security\RowKeyEncoderManager;
 use Tabula\Security\RowLockManager;
 use Tabula\Snapshots\SnapshotManager;
+use Tabula\Support\Bcp47Locale;
 use Tabula\Support\ContainerConfig;
 use Tabula\Support\ScalarNormalizer;
 use Tabula\TableBuilder;
@@ -2654,6 +2655,7 @@ final class TablePayloadSerializer
         $periodComparisonEnabled = $comparisonConfig !== null && $comparisonConfig->isAuthorized($request);
 
         $hasInteractions = $rowComponent !== null && $rowComponent->interactions() !== [];
+        $hasEditableColumn = false;
         $hasBreakGlassReveal = false;
         $columnSchemas = [];
         $visibleColumnKeys = [];
@@ -2724,8 +2726,24 @@ final class TablePayloadSerializer
 
             $columnSchemas[] = $colSchema;
 
-            if ($component->interactions() !== []) {
+            foreach ($component->interactions() as $interaction) {
                 $hasInteractions = true;
+
+                if (! $hasEditableColumn
+                    && $interaction instanceof ComponentInteraction
+                    && in_array($interaction->getName(), ['update', 'toggle'], true)
+                    && $interaction->isAuthorizedForSchema($request)
+                ) {
+                    if ($interaction->hasExplicitAuthorize() || ! $config->usesPolicy()) {
+                        $hasEditableColumn = true;
+                    } else {
+                        $ability = $interaction->getPolicyAbility() ?? 'update';
+
+                        if (PolicyResolver::allowsSchemaLevel($request, $config, $table, $ability)) {
+                            $hasEditableColumn = true;
+                        }
+                    }
+                }
             }
         }
 
@@ -2761,7 +2779,6 @@ final class TablePayloadSerializer
         }
 
         $locale = app()->getLocale();
-        $primaryLocale = strtolower(explode('_', str_replace('-', '_', $locale))[0]);
         $rtlLocales = $this->resolveRtlLocales();
 
         $selectionConfig = $config->getSelectionConfig();
@@ -2930,6 +2947,8 @@ final class TablePayloadSerializer
             $formulaBridgeConfig = Container::getInstance()->make(AiFormulaBridge::class)->resolveConfig($table, $config, $request);
         }
 
+        $batchCellEditingEnabled = $config->allowsBatchCellEditing() && $hasEditableColumn;
+
         if ($aiConfig instanceof AiConfig) {
             $aiQueryEnabled = $aiConfig->allowsQuery() && PolicyResolver::authorizeAi($aiConfig, 'query', $table, $config, $request);
             $aiSummarizeEnabled = $aiConfig->allowsSummarize() && PolicyResolver::authorizeAi($aiConfig, 'summarize', $table, $config, $request);
@@ -2952,7 +2971,7 @@ final class TablePayloadSerializer
                 }
             }
 
-            $aiBatchEditsEnabled = $config->allowsBatchCellEditing()
+            $aiBatchEditsEnabled = $batchCellEditingEnabled
                 && $aiConfig->allowsBatchEdits()
                 && PolicyResolver::authorizeAi($aiConfig, 'batch_edits', $table, $config, $request);
 
@@ -3415,7 +3434,7 @@ final class TablePayloadSerializer
             'component_interactions' => $hasInteractions,
             'break_glass_reveal' => $hasBreakGlassReveal,
             'precognition' => true,
-            'batch_cell_editing' => $config->allowsBatchCellEditing(),
+            'batch_cell_editing' => $batchCellEditingEnabled,
             'row_pinning' => $config->allowsRowPinning(),
             'highlight_search' => $config->highlightsSearch(),
             'context_menu' => $config->allowsContextMenu(),
@@ -3425,10 +3444,10 @@ final class TablePayloadSerializer
             'feeds' => $feedsEnabled,
             'partner_portal' => $partnerPortalEnabled,
             'range_selection' => $config->allowsRangeSelection(),
-            'fill_handle' => $config->allowsFillHandle(),
-            'multi_cell_paste' => $config->allowsMultiCellPaste(),
+            'fill_handle' => $batchCellEditingEnabled && $config->allowsFillHandle(),
+            'multi_cell_paste' => $batchCellEditingEnabled && $config->allowsMultiCellPaste(),
             'find_replace' => $config->allowsFindAndReplace(),
-            'find_replace_edit' => $config->allowsFindReplaceEdit(),
+            'find_replace_edit' => $batchCellEditingEnabled && $config->allowsFindReplaceEdit(),
             'data_hygiene' => $canViewHygieneIssues,
             'duplicate_detection' => $canViewDuplicates,
             'multi_level_grouping' => $hasMultiLevelGrouping,
@@ -3505,6 +3524,25 @@ final class TablePayloadSerializer
             $capabilities['formula_columns_manage'] = $formulaBridgeConfig->authorizedToManage;
         }
 
+        $rowComponentSchema = null;
+
+        if ($rowComponent !== null) {
+            $rowComponentProps = $rowComponent->schemaProps($request);
+            $rowComponentSchema = [
+                'name' => $rowComponent->component(),
+                'props' => $rowComponentProps,
+                'interactions' => $rowComponentInteractions,
+            ];
+
+            if (isset($rowComponentProps['presentation'])) {
+                $rowComponentSchema['presentation'] = $rowComponentProps['presentation'];
+            }
+
+            if (isset($rowComponentProps['drawer_width'])) {
+                $rowComponentSchema['drawer_width'] = $rowComponentProps['drawer_width'];
+            }
+        }
+
         $schemaPayload = [
             'name' => $table->name(),
             'schema_version' => $table->schemaVersion(),
@@ -3527,7 +3565,7 @@ final class TablePayloadSerializer
             'default_sort' => $this->resolveDefaultSortSchema($config, $visibleColumns),
             'capabilities' => $capabilities,
             'locale' => $locale,
-            'dir' => in_array($primaryLocale, $rtlLocales, true) ? 'rtl' : 'ltr',
+            'dir' => Bcp47Locale::direction($locale, $rtlLocales),
             'timezone' => $state->timezone,
             'i18n' => [],
             'view_modes' => $viewModesSchema,
@@ -3561,13 +3599,7 @@ final class TablePayloadSerializer
             'header_actions' => $this->serializeActionsSchema($builder->headerActions(), $table, $config, $request, forBulk: false),
             'empty_state' => $emptyStateSchema,
             'search' => $searchConfig?->toSchema(),
-            'row_component' => $rowComponent !== null
-                ? [
-                    'name' => $rowComponent->component(),
-                    'props' => $rowComponent->schemaProps($request),
-                    'interactions' => $rowComponentInteractions,
-                ]
-                : null,
+            'row_component' => $rowComponentSchema,
             'columns' => $columnSchemas,
             'filters' => $filterSchemas,
             'row_actions' => $rowActionsSchema,
@@ -3620,7 +3652,7 @@ final class TablePayloadSerializer
             $schemaPayload['frozen_snapshots'] = $frozenSnapshotsSchema;
         }
 
-        if ($config->allowsBatchCellEditing()) {
+        if ($batchCellEditingEnabled) {
             $schemaPayload['batch_editing'] = [
                 'max_changes_per_batch' => $config->getMaxChangesPerBatch(),
                 'transactional' => $config->isBatchCellEditingTransactional(),

@@ -31,3 +31,25 @@ export function readDocumentHidden(): boolean {
     }
     return document.hidden === true || document.visibilityState === 'hidden'
 }
+
+/**
+ * Resolves the effective `dir` attribute for table surfaces so a default `'ltr'`
+ * schema dynamically inherits ambient document direction on runtime toggles.
+ */
+export function resolveEffectiveDir(
+    schemaDir: 'ltr' | 'rtl' | undefined,
+): 'ltr' | 'rtl' | undefined {
+    return schemaDir === 'rtl' ? 'rtl' : undefined
+}
+
+/**
+ * Returns true when the effective DOM direction for an element (or document root) is RTL.
+ */
+export function isElementRtl(el: Element | null | undefined): boolean {
+    if (el && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+        if (window.getComputedStyle(el).direction === 'rtl') {
+            return true
+        }
+    }
+    return typeof document !== 'undefined' && document.documentElement?.dir === 'rtl'
+}

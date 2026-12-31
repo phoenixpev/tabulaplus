@@ -29,6 +29,7 @@ import type {
 } from '../types/schema'
 import type { TableRow } from '../types/wire'
 import { DATE_PERIOD_OPTIONS, resolveDateWindowLabel } from '../utils/dateWindow'
+import { resolveEffectiveDir } from '../utils/dom'
 import {
     MS_PER_DAY,
     MS_PER_HOUR,
@@ -1135,7 +1136,7 @@ const arrowMarkerId = computed<string>(
     <div
         ref="rootRef"
         data-tabula-view="gantt"
-        :dir="schema.dir"
+        :dir="resolveEffectiveDir(schema.dir)"
         :class="isMinimal ? 'space-y-2 bg-transparent p-1' : 'space-y-3 bg-tabula-surface p-4 sm:p-5'"
     >
         <p class="sr-only" role="status" aria-live="polite" data-tabula-gantt-live>

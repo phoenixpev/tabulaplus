@@ -248,6 +248,7 @@ export type TableIconName =
     | 'inbox'
     | 'arrowDownTray'
     | 'arrowUturnLeft'
+    | 'arrow-uturn-left'
     | 'moreVertical'
     | 'moreHorizontal'
     | 'columns'
@@ -289,6 +290,11 @@ export type TableIconName =
     | 'git-merge'
     | 'pivot'
     | 'table-2'
+    | 'table'
+    | 'paperAirplane'
+    | 'paper-airplane'
+    | 'checkBadge'
+    | 'check-badge'
     | 'coins'
     | (string & {})
 

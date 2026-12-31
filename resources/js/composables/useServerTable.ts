@@ -4012,6 +4012,7 @@ export function useServerTable<
                 ? normalizeCurrencyParam(vs.currency)
                 : undefined
 
+        const defaultTab = liveSchema.value.tabs[0]?.key ?? null
         commitQueryState({
             view: view.id,
             page: 1,
@@ -4022,7 +4023,11 @@ export function useServerTable<
                 ? vs.sort.map((clause) => ({ ...clause }))
                 : liveSchema.value.default_sort.map((clause) => ({ ...clause })),
             ...(resolvedPerPage !== undefined ? { per_page: resolvedPerPage } : {}),
-            ...(vs.tab !== undefined ? { tab: vs.tab } : {}),
+            ...(vs.tab !== undefined
+                ? { tab: vs.tab }
+                : view.is_preset
+                  ? { tab: defaultTab }
+                  : {}),
             ...(vs.filter_presets !== undefined
                 ? { filter_presets: [...vs.filter_presets] }
                 : {}),

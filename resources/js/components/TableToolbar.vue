@@ -4,6 +4,7 @@ import { useOutsideDismiss } from '../composables/useOutsideDismiss'
 import { isMinimalTheme, translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
+import { isElementRtl } from '../utils/dom'
 import {
     handleMenuKeydown,
     handleMenuTriggerKeydown,
@@ -190,7 +191,85 @@ const showCustomizer = computed(() => {
 
 const openHeaderGroupKey = shallowRef<string | null>(null)
 const isFilterPopoverOpen = shallowRef(false)
+const filterPopoverRootRef = useTemplateRef<HTMLElement>('filterPopoverRootEl')
+const filterPopoverRef = useTemplateRef<HTMLElement>('filterPopoverEl')
+const filterPopoverAlign = shallowRef<'start' | 'end'>('start')
+const filterPopoverShiftPx = shallowRef(0)
 const isClipboardMenuOpen = shallowRef(false)
+
+function updateFilterPopoverPosition(): void {
+    const rootEl = filterPopoverRootRef.value
+    if (!rootEl || typeof window === 'undefined') {
+        filterPopoverAlign.value = 'start'
+        filterPopoverShiftPx.value = 0
+        return
+    }
+    const viewportWidth = window.innerWidth
+    if (viewportWidth <= 0) {
+        filterPopoverAlign.value = 'start'
+        filterPopoverShiftPx.value = 0
+        return
+    }
+    const rect = rootEl.getBoundingClientRect()
+    const margin = 8
+    const popoverWidth = Math.min(
+        filterPopoverRef.value?.offsetWidth || 320,
+        Math.max(0, viewportWidth - 32),
+    )
+    const isRtl = isElementRtl(rootEl)
+
+    const startLeft = isRtl ? rect.right - popoverWidth : rect.left
+    const startRight = startLeft + popoverWidth
+    const endLeft = isRtl ? rect.left : rect.right - popoverWidth
+    const endRight = endLeft + popoverWidth
+
+    const startVisible = Math.max(
+        0,
+        Math.min(startRight, viewportWidth - margin) - Math.max(startLeft, margin),
+    )
+    const endVisible = Math.max(
+        0,
+        Math.min(endRight, viewportWidth - margin) - Math.max(endLeft, margin),
+    )
+
+    const nextAlign = endVisible > startVisible ? 'end' : 'start'
+    const chosenLeft = nextAlign === 'end' ? endLeft : startLeft
+    const chosenRight = chosenLeft + popoverWidth
+    let nextShift = 0
+    if (chosenRight > viewportWidth - margin) {
+        nextShift = viewportWidth - margin - chosenRight
+    } else if (chosenLeft < margin) {
+        nextShift = margin - chosenLeft
+    }
+    if (chosenLeft + nextShift < margin) {
+        nextShift = margin - chosenLeft
+    }
+
+    filterPopoverAlign.value = nextAlign
+    filterPopoverShiftPx.value = Math.round(nextShift)
+}
+
+function toggleFilterPopover(): void {
+    if (isFilterPopoverOpen.value) {
+        isFilterPopoverOpen.value = false
+        return
+    }
+    updateFilterPopoverPosition()
+    isFilterPopoverOpen.value = true
+}
+
+watch(isFilterPopoverOpen, (open, _prev, onCleanup) => {
+    if (!open || typeof window === 'undefined') {
+        filterPopoverAlign.value = 'start'
+        filterPopoverShiftPx.value = 0
+        return
+    }
+    void nextTick(updateFilterPopoverPosition)
+    window.addEventListener('resize', updateFilterPopoverPosition, { passive: true })
+    onCleanup(() => {
+        window.removeEventListener('resize', updateFilterPopoverPosition)
+    })
+})
 
 function toggleHeaderGroup(key: string): void {
     openHeaderGroupKey.value = openHeaderGroupKey.value === key ? null : key
@@ -385,7 +464,7 @@ defineExpose({
                     :value="localSearchText"
                     :placeholder="searchPlaceholder"
                     :aria-label="searchPlaceholder"
-                    class="min-h-9 w-full rounded-md border border-tabula-border bg-tabula-surface ps-9 pe-9 py-1.5 text-sm text-tabula-text placeholder:text-tabula-muted focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-0"
+                    class="min-h-9 w-full rounded-md border border-tabula-border bg-tabula-surface ps-9 pe-9 py-1.5 text-sm text-tabula-text placeholder:text-tabula-muted focus:border-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-0 [&::-webkit-search-cancel-button]:hidden"
                     @compositionstart="onSearchCompositionStart"
                     @compositionend="onSearchCompositionEnd"
                     @input="onSearchInput"
@@ -418,6 +497,7 @@ defineExpose({
                         tableState.schema.value.filters.length > 0 &&
                         !slots.filters
                     "
+                    ref="filterPopoverRootEl"
                     data-tabula-filter-popover-root
                     class="relative inline-block"
                 >
@@ -427,7 +507,7 @@ defineExpose({
                         aria-haspopup="true"
                         :aria-expanded="isFilterPopoverOpen"
                         class="inline-flex min-h-9 items-center gap-1.5 rounded-md border border-tabula-border bg-tabula-surface px-3 py-1.5 text-xs font-medium text-tabula-text shadow-2xs hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
-                        @click.stop="isFilterPopoverOpen = !isFilterPopoverOpen"
+                        @click.stop="toggleFilterPopover"
                     >
                         <component :is="filterIcon" class="h-3.5 w-3.5 text-tabula-muted" />
                         <span>{{ translate(tableState.schema.value, plugin.t, 'filters.label') }}</span>
@@ -441,10 +521,17 @@ defineExpose({
 
                     <div
                         v-if="isFilterPopoverOpen"
+                        ref="filterPopoverEl"
                         data-tabula-filters-popover
                         role="dialog"
                         :aria-label="translate(tableState.schema.value, plugin.t, 'filters.label')"
-                        class="absolute end-0 z-40 mt-1.5 w-80 max-w-[92vw] rounded-tabula border border-tabula-border bg-tabula-surface p-3 shadow-xl"
+                        class="absolute z-40 mt-1.5 w-80 max-w-[calc(100vw-2rem)] rounded-tabula border border-tabula-border bg-tabula-surface p-3 shadow-xl"
+                        :class="filterPopoverAlign === 'end' ? 'end-0' : 'start-0'"
+                        :style="
+                            filterPopoverShiftPx !== 0
+                                ? { transform: `translateX(${filterPopoverShiftPx}px)` }
+                                : undefined
+                        "
                     >
                         <TableFilters
                             :filters="tableState.schema.value.filters"
@@ -560,7 +647,7 @@ defineExpose({
                 />
 
                 <button
-                    v-if="tableState.schema.value.capabilities.batch_cell_editing"
+                    v-if="tableState.schema.value.capabilities.batch_cell_editing === true"
                     type="button"
                     data-tabula-batch-toggle
                     :aria-pressed="tableState.isBatchEditMode.value"
@@ -572,7 +659,14 @@ defineExpose({
                     "
                     @click="tableState.toggleBatchEditMode()"
                 >
-                    <span>{{ translate(tableState.schema.value, plugin.t, 'batch.edit_mode') }}</span>
+                    <span
+                        v-if="tableState.isBatchEditMode.value"
+                        class="h-2 w-2 shrink-0 rounded-full bg-amber-500 dark:bg-amber-400"
+                        aria-hidden="true"
+                    />
+                    <span>
+                        {{ translate(tableState.schema.value, plugin.t, 'batch.edit_mode') }}<template v-if="tableState.isBatchEditMode.value"> (active)</template>
+                    </span>
                 </button>
 
                 <TableClipboardMenu
@@ -705,7 +799,7 @@ defineExpose({
                     @click="tableState.openCommandPalette()"
                 >
                     <component :is="commandIcon" class="h-3.5 w-3.5 text-tabula-muted" />
-                    <span class="hidden sm:inline">⌘K</span>
+                    <span dir="ltr" class="hidden sm:inline">⌘K</span>
                 </button>
 
                 <div

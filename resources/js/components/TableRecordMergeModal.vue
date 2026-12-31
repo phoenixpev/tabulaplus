@@ -4,7 +4,7 @@ import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
 import { translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
-import { escapeSelectorAttr, isTypingTarget } from '../utils/dom'
+import { escapeSelectorAttr, isTypingTarget, resolveEffectiveDir } from '../utils/dom'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 import type { MergeFieldStrategy } from '../types/schema'
 import type {
@@ -439,7 +439,7 @@ function navigateRadiogroup(event: KeyboardEvent): void {
             role="dialog"
             aria-modal="true"
             aria-labelledby="tabula-merge-title"
-            :dir="schema.dir"
+            :dir="resolveEffectiveDir(schema.dir)"
             class="flex max-h-[90vh] w-full max-w-5xl flex-col overflow-hidden rounded-tabula border border-tabula-border bg-tabula-surface text-start text-tabula-text shadow-2xl"
             :class="props.ui?.mergeModal"
         >

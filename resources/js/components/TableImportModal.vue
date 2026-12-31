@@ -1,7 +1,7 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
 import { computed, defineAsyncComponent, onScopeDispose, shallowRef, useTemplateRef, watch } from 'vue'
 import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
-import { translate } from '../formatters'
+import { formatNumber, translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
@@ -92,6 +92,34 @@ onScopeDispose(() => {
 const acceptAttr = computed(() => {
     const formats = props.table.schema.value.imports?.formats ?? ['csv', 'xlsx']
     return formats.map((fmt) => (fmt.startsWith('.') ? fmt : `.${fmt}`)).join(',')
+})
+
+const acceptedFormatsLabel = computed(() => {
+    const formats = props.table.schema.value.imports?.formats ?? ['csv', 'xlsx']
+    return formats
+        .map((fmt) => fmt.replace(/^\./, '').toUpperCase())
+        .join(', ')
+})
+
+const formattedMaxRows = computed(() => {
+    const maxRows = props.table.schema.value.imports?.max_rows
+    if (maxRows === undefined || maxRows === null) {
+        return ''
+    }
+    return formatNumber(maxRows, { locale: props.table.schema.value.locale }, plugin.formatters)
+})
+
+const formattedMaxFileSize = computed(() => {
+    const kb = props.table.schema.value.imports?.max_file_size_kb
+    if (kb === undefined || kb === null) {
+        return ''
+    }
+    if (kb >= 1024) {
+        const mb = kb / 1024
+        const decimals = Number.isInteger(mb) ? 0 : 1
+        return `${formatNumber(Number(mb.toFixed(decimals)), { locale: props.table.schema.value.locale }, plugin.formatters)} MB`
+    }
+    return `${formatNumber(kb, { locale: props.table.schema.value.locale }, plugin.formatters)} KB`
 })
 
 const importColumns = computed(() => props.table.schema.value.imports?.columns ?? [])
@@ -610,7 +638,7 @@ function onClose(): void {
                     <div class="text-xs text-tabula-muted">
                         <p class="font-medium text-tabula-text">Start with a template</p>
                         <p v-if="props.table.schema.value.imports">
-                            Max {{ props.table.schema.value.imports.max_rows }} rows ({{ props.table.schema.value.imports.max_file_size_kb }} KB)
+                            Accepted: {{ acceptedFormatsLabel }} · Max {{ formattedMaxRows }} rows ({{ formattedMaxFileSize }})
                         </p>
                     </div>
                     <div class="flex flex-wrap items-center gap-2">

@@ -90,6 +90,7 @@ defineExpose({
         :disabled="disabled"
         :required="required"
         :aria-invalid="hasError ? 'true' : undefined"
+        :aria-describedby="hasError ? `${controlId}-error` : undefined"
         rows="3"
         class="w-full rounded-md border bg-tabula-surface px-3 py-2 text-sm text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-55"
         :class="hasError ? 'border-tabula-danger' : 'border-tabula-border'"
@@ -105,6 +106,7 @@ defineExpose({
         :disabled="disabled"
         :required="required"
         :aria-invalid="hasError ? 'true' : undefined"
+        :aria-describedby="hasError ? `${controlId}-error` : undefined"
         :class="[
             variant === 'quick-create'
                 ? 'min-h-9 rounded-md border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent'
@@ -136,6 +138,9 @@ defineExpose({
             type="checkbox"
             :checked="booleanValue"
             :disabled="disabled"
+            :required="required"
+            :aria-invalid="hasError ? 'true' : undefined"
+            :aria-describedby="hasError ? `${controlId}-error` : undefined"
             class="h-4 w-4 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:cursor-not-allowed disabled:opacity-55"
             @change="onControlChange"
         />
@@ -152,6 +157,7 @@ defineExpose({
         :disabled="disabled"
         :required="required"
         :aria-invalid="hasError ? 'true' : undefined"
+        :aria-describedby="hasError ? `${controlId}-error` : undefined"
         :class="[
             variant === 'quick-create'
                 ? 'min-h-9 rounded-md border bg-tabula-surface px-2.5 py-1.5 text-sm text-tabula-text placeholder:text-tabula-muted focus-visible:outline-2 focus-visible:outline-tabula-accent'
@@ -164,6 +170,7 @@ defineExpose({
 
     <p
         v-if="error"
+        :id="`${controlId}-error`"
         role="alert"
         class="text-xs text-tabula-danger"
     >

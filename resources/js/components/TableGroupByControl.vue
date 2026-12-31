@@ -123,11 +123,11 @@ function onPrimaryChange(event: Event): void {
     const selected = target.value.trim()
     isAddingLevel.value = false
     if (selected === '') {
-        commitLevels([], `${translate(schema.value, plugin.t, 'group_by.label')}: ${translate(schema.value, plugin.t, 'group_by.none')}`)
+        commitLevels([], `${translate(schema.value, plugin.t, 'grouping.label')}: ${translate(schema.value, plugin.t, 'grouping.none')}`)
         return
     }
     const rest = activeLevels.value.slice(1).filter((key) => key !== selected)
-    commitLevels([selected, ...rest], `${translate(schema.value, plugin.t, 'group_by.label')}: ${getOptionLabel(selected)}`)
+    commitLevels([selected, ...rest], `${translate(schema.value, plugin.t, 'grouping.label')}: ${getOptionLabel(selected)}`)
 }
 
 async function openAddLevelSelect(): Promise<void> {
@@ -256,16 +256,16 @@ async function onMoveLevel(index: number, direction: -1 | 1): Promise<void> {
         :class="ui?.groupByControl"
     >
         <label class="inline-flex items-center gap-1.5 text-xs text-tabula-muted">
-            <span class="sr-only">{{ translate(schema, plugin.t, 'group_by.label') }}</span>
+            <span class="whitespace-nowrap font-medium">{{ translate(schema, plugin.t, 'grouping.label') }}</span>
             <select
                 data-tabula-group-by
-                :aria-label="translate(schema, plugin.t, 'group_by.label')"
+                :aria-label="translate(schema, plugin.t, 'grouping.label')"
                 :value="primaryLevel"
                 class="min-h-9 rounded-md border border-tabula-border bg-tabula-surface px-2.5 py-1.5 text-xs font-medium text-tabula-text shadow-2xs focus-visible:outline-2 focus-visible:outline-tabula-accent"
                 @change="onPrimaryChange"
             >
                 <option value="">
-                    {{ translate(schema, plugin.t, 'group_by.none') }}
+                    {{ translate(schema, plugin.t, 'grouping.none') }}
                 </option>
                 <option
                     v-for="opt in options"
@@ -285,7 +285,7 @@ async function onMoveLevel(index: number, direction: -1 | 1): Promise<void> {
             class="inline-flex min-h-7 min-w-7 items-center justify-center rounded border border-tabula-border bg-tabula-surface text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
             @click="onMoveLevel(0, 1)"
         >
-            <component :is="arrowDownIcon" class="h-3 w-3" />
+            <component :is="arrowDownIcon" class="h-3 w-3" aria-hidden="true" />
         </button>
 
         <div
@@ -309,7 +309,7 @@ async function onMoveLevel(index: number, direction: -1 | 1): Promise<void> {
                     class="inline-flex min-h-6 min-w-6 items-center justify-center rounded hover:bg-tabula-accent/15 focus-visible:outline-2 focus-visible:outline-tabula-accent"
                     @click="onMoveLevel(sIdx + 1, -1)"
                 >
-                    <component :is="arrowUpIcon" class="h-3 w-3" />
+                    <component :is="arrowUpIcon" class="h-3 w-3" aria-hidden="true" />
                 </button>
                 <button
                     v-if="sIdx + 1 < activeLevels.length - 1"
@@ -319,7 +319,7 @@ async function onMoveLevel(index: number, direction: -1 | 1): Promise<void> {
                     class="inline-flex min-h-6 min-w-6 items-center justify-center rounded hover:bg-tabula-accent/15 focus-visible:outline-2 focus-visible:outline-tabula-accent"
                     @click="onMoveLevel(sIdx + 1, 1)"
                 >
-                    <component :is="arrowDownIcon" class="h-3 w-3" />
+                    <component :is="arrowDownIcon" class="h-3 w-3" aria-hidden="true" />
                 </button>
                 <button
                     type="button"
@@ -328,7 +328,7 @@ async function onMoveLevel(index: number, direction: -1 | 1): Promise<void> {
                     class="inline-flex min-h-6 min-w-6 items-center justify-center rounded hover:bg-tabula-accent/15 focus-visible:outline-2 focus-visible:outline-tabula-accent"
                     @click="onRemoveLevel(levelKey)"
                 >
-                    <component :is="removeIcon" class="h-3 w-3" />
+                    <component :is="removeIcon" class="h-3 w-3" aria-hidden="true" />
                 </button>
             </div>
         </div>
@@ -365,7 +365,7 @@ async function onMoveLevel(index: number, direction: -1 | 1): Promise<void> {
                 class="inline-flex min-h-8 items-center gap-1 rounded-md border border-tabula-border bg-tabula-surface px-2 py-1 text-xs font-medium text-tabula-text shadow-2xs transition-colors hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"
                 @click="openAddLevelSelect"
             >
-                <component :is="plusIcon" class="h-3.5 w-3.5" />
+                <component :is="plusIcon" class="h-3.5 w-3.5" aria-hidden="true" />
                 <span class="hidden sm:inline">{{ translate(schema, plugin.t, 'grouping.add_level') }}</span>
             </button>
         </template>

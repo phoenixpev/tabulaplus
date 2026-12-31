@@ -22,6 +22,7 @@ import { formatSummaryItem, isMinimalTheme, translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import { getServerTableRuntimeBridge } from '../transports/types'
+import { resolveRowDisplayLabel } from '../utils/cellValues'
 import { escapeSelectorAttr, isTypingTarget } from '../utils/dom'
 import {
     alignmentClass,
@@ -193,6 +194,10 @@ const visibleLeafColumns = computed(() => [
     ...props.table.table.getCenterVisibleLeafColumns(),
     ...props.table.table.getEndVisibleLeafColumns(),
 ])
+
+const visibleColumnSchemas = computed<readonly ColumnSchema[]>(() =>
+    visibleLeafColumns.value.map((col) => resolveColumnSchema(col)),
+)
 
 const hierarchyColumnKey = computed<string | null>(() => {
     const configured = tree.config.value.hierarchy_column
@@ -2024,7 +2029,12 @@ function onRowContextMenu(row: TableRow<TCells>, event: MouseEvent): void {
                                                 schema,
                                                 plugin.t,
                                                 'accessibility.select_row',
-                                                { key: node.key },
+                                                {
+                                                    key: resolveRowDisplayLabel(
+                                                        node.row,
+                                                        visibleColumnSchemas,
+                                                    ),
+                                                },
                                             )
                                         "
                                         data-tabula-stop-row-click
@@ -2076,7 +2086,11 @@ function onRowContextMenu(row: TableRow<TCells>, event: MouseEvent): void {
                                                     ? chevronDownIcon
                                                     : chevronRightIcon
                                             "
-                                            class="h-4 w-4 rtl:rotate-180"
+                                            class="h-4 w-4"
+                                            :class="
+                                                !isRowDetailOpen(node.row) ? 'rtl:rotate-180' : ''
+                                            "
+                                            aria-hidden="true"
                                         />
                                     </button>
                                 </td>

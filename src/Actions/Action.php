@@ -1044,9 +1044,19 @@ abstract class Action
         }
 
         $firstType = $params[0]->getType();
+        $firstAcceptsRequest = $firstType instanceof ReflectionNamedType
+            && ($firstType->getName() === Request::class || is_a($request, $firstType->getName()));
 
-        if (count($params) === 1 && (! $firstType instanceof ReflectionNamedType || $firstType->getName() === Request::class || is_a($request, $firstType->getName()))) {
+        if (count($params) === 1 && (! $firstType instanceof ReflectionNamedType || $firstAcceptsRequest)) {
             return (bool) ($this->authorize)($request);
+        }
+
+        if (count($params) === 2
+            && $firstAcceptsRequest
+            && $params[1]->isOptional()
+            && $params[1]->allowsNull()
+        ) {
+            return (bool) ($this->authorize)($request, null);
         }
 
         // Row-scoped authorization (e.g. fn (Request $req, Order $row)): keep visible in schema, evaluate per row.

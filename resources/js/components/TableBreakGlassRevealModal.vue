@@ -5,7 +5,7 @@ import { useDialogFocusTrap } from '../composables/useDialogFocusTrap'
 import { formatNumber, translate } from '../formatters'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
-import { escapeSelectorAttr } from '../utils/dom'
+import { escapeSelectorAttr, resolveEffectiveDir } from '../utils/dom'
 import type { DataTableUiClasses, UseServerTableReturn } from '../types/components'
 
 const props = defineProps<{
@@ -268,7 +268,7 @@ async function onSubmit(): Promise<void> {
         v-if="pending !== null"
         data-tabula-break-glass-modal
         data-tabula-no-print
-        :dir="schema.dir"
+        :dir="resolveEffectiveDir(schema.dir)"
         class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4 print:hidden"
         @click.self="onClose"
         @keydown.escape.prevent.stop="onClose"
@@ -279,7 +279,7 @@ async function onSubmit(): Promise<void> {
             aria-modal="true"
             :aria-labelledby="titleId"
             :aria-describedby="warningId"
-            class="max-h-[90vh] w-full max-w-md overflow-y-auto rounded-tabula border border-tabula-border bg-tabula-surface p-5 text-start text-tabula-text shadow-xl"
+            class="max-h-[90vh] w-full max-w-md overflow-y-auto overscroll-contain rounded-tabula border border-tabula-border bg-tabula-surface p-5 text-start text-tabula-text shadow-xl"
             :class="[ui?.modal, ui?.breakGlassModal]"
         >
             <div class="flex items-start justify-between gap-3">
@@ -287,7 +287,7 @@ async function onSubmit(): Promise<void> {
                     <span
                         class="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300"
                     >
-                        <component :is="lockIcon" class="h-4 w-4" />
+                        <component :is="lockIcon" class="h-4 w-4" aria-hidden="true" />
                     </span>
                     <div class="min-w-0">
                         <h3 :id="titleId" class="text-base font-semibold text-tabula-text">
@@ -312,7 +312,7 @@ async function onSubmit(): Promise<void> {
                     class="inline-flex min-h-7 min-w-7 shrink-0 items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
                     @click="onClose"
                 >
-                    <component :is="closeIcon" class="h-4 w-4" />
+                    <component :is="closeIcon" class="h-4 w-4" aria-hidden="true" />
                 </button>
             </div>
 
@@ -322,7 +322,7 @@ async function onSubmit(): Promise<void> {
                 class="mt-4 space-y-2 rounded-md border border-amber-300 bg-amber-50 p-3 text-xs text-amber-950 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-100"
             >
                 <div class="flex items-start gap-2">
-                    <component :is="alertIcon" class="mt-0.5 h-4 w-4 shrink-0" />
+                    <component :is="alertIcon" class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
                     <div class="space-y-1">
                         <p class="font-medium">
                             {{ translate(schema, plugin.t, 'break_glass.warning_banner') }}
@@ -343,7 +343,7 @@ async function onSubmit(): Promise<void> {
                         data-tabula-break-glass-ttl-badge
                         class="inline-flex items-center gap-1 rounded border border-amber-300 bg-white/80 px-2 py-0.5 text-[11px] font-medium text-amber-900 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-100"
                     >
-                        <component :is="clockIcon" class="h-3 w-3 shrink-0" />
+                        <component :is="clockIcon" class="h-3 w-3 shrink-0" aria-hidden="true" />
                         <span>
                             {{
                                 translate(schema, plugin.t, 'break_glass.ttl_notice', {
@@ -384,14 +384,14 @@ async function onSubmit(): Promise<void> {
                         data-tabula-break-glass-reauth-link
                         class="inline-flex min-h-8 items-center gap-1.5 rounded-md border border-amber-500 bg-white px-2.5 py-1 text-xs font-medium text-amber-950 hover:bg-amber-100 focus-visible:outline-2 focus-visible:outline-tabula-accent dark:border-amber-600 dark:bg-amber-900/60 dark:text-amber-50 dark:hover:bg-amber-900"
                     >
-                        <component :is="externalLinkIcon" class="h-3.5 w-3.5 shrink-0" />
+                        <component :is="externalLinkIcon" class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                         <span>{{ translate(schema, plugin.t, 'break_glass.step_up_cta') }}</span>
                     </a>
                     <button
                         type="button"
                         data-tabula-break-glass-step-up-retry
                         :disabled="breakGlass.isSubmitting.value"
-                        class="inline-flex min-h-8 items-center rounded-md bg-tabula-accent px-2.5 py-1 text-xs font-medium text-white hover:opacity-90 focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:opacity-60"
+                        class="inline-flex min-h-8 items-center rounded-md bg-tabula-accent px-2.5 py-1 text-xs font-medium text-white hover:opacity-90 focus-visible:outline-2 focus-visible:outline-tabula-accent disabled:opacity-60 dark:bg-indigo-600 dark:text-white"
                         @click="onSubmit"
                     >
                         {{ translate(schema, plugin.t, 'break_glass.step_up_retry') }}
@@ -510,7 +510,7 @@ async function onSubmit(): Promise<void> {
                         type="submit"
                         data-tabula-break-glass-submit
                         :disabled="breakGlass.isSubmitting.value"
-                        class="inline-flex min-h-9 items-center rounded-md bg-tabula-accent px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:opacity-60"
+                        class="inline-flex min-h-9 items-center rounded-md bg-tabula-accent px-3.5 py-1.5 text-xs font-medium text-white hover:opacity-90 focus-visible:outline-2 focus-visible:outline-tabula-accent focus-visible:outline-offset-2 disabled:opacity-60 dark:bg-indigo-600 dark:text-white"
                     >
                         {{
                             breakGlass.isSubmitting.value

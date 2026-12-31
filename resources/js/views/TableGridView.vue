@@ -17,6 +17,7 @@ import { useTabulaContext } from '../plugin'
 import type { ViewModeComponentProps } from '../types/components'
 import type { ActionSchema, ColumnSchema, EmptyStateSchema, GridViewModeProps } from '../types/schema'
 import type { TableRow } from '../types/wire'
+import { resolveRowDisplayLabel } from '../utils/cellValues'
 import { clampGridColumns } from '../utils/gridPagination'
 import { sanitizeSafeUrl } from '../utils/url'
 import {
@@ -257,7 +258,10 @@ function onCardClick(row: TableRow<TCells>, event: MouseEvent): void {
                                 :disabled="!table.isRowSelectable(row)"
                                 :aria-label="
                                     translate(schema, plugin.t, 'accessibility.select_row', {
-                                        key: row._key,
+                                        key: resolveRowDisplayLabel(
+                                            row,
+                                            titleColumn ? [titleColumn, ...schema.columns] : schema.columns,
+                                        ),
                                     })
                                 "
                                 class="mt-0.5 h-4 w-4 shrink-0 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"

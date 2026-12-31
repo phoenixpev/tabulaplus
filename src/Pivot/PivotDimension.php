@@ -219,7 +219,7 @@ class PivotDimension
             }
         }
 
-        return Str::headline($strKey);
+        return $strKey;
     }
 
     /**

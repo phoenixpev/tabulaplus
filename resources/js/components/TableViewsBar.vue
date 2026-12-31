@@ -355,7 +355,7 @@ async function onCopySnapshot(): Promise<void> {
                     :data-tabula-view-duplicate="view.id"
                     :title="translate(tableState.schema.value, plugin.t, 'views.duplicate')"
                     :aria-label="`${translate(tableState.schema.value, plugin.t, 'views.duplicate')} ${view.name}`"
-                    class="inline-flex min-h-8 min-w-8 items-center justify-center border-s border-tabula-border text-tabula-muted hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
+                    class="inline-flex min-h-8 min-w-8 items-center justify-center gap-1 border-s border-tabula-border px-2 text-tabula-muted hover:text-tabula-text focus-visible:outline-2 focus-visible:outline-tabula-accent"
                     @click="onDuplicateView(view)"
                 >
                     <component :is="copyIcon" class="h-3.5 w-3.5" />

@@ -1380,7 +1380,7 @@ const DEFAULT_I18N: Record<string, string> = {
     'break_glass.step_up_notice': 'Recent authentication is required before revealing sensitive data.',
     'break_glass.step_up_cta': 'Re-authenticate',
     'break_glass.step_up_retry': 'I have re-authenticated — Retry',
-    'break_glass.audit_notice': 'Access to :column is audited. The value will automatically re-mask after :seconds seconds.',
+    'break_glass.audit_notice': 'Access to :column is audited.',
     'comments.title': 'Comments',
     'comments.cell_title': 'Comments on :column',
     'comments.add_comment': 'Add a comment...',

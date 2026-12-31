@@ -1394,7 +1394,7 @@ return [
         'step_up_notice' => 'Recent authentication is required before revealing this value.',
         'step_up_cta' => 'Verify identity',
         'step_up_retry' => 'Try again',
-        'audit_notice' => 'Access to :column is audited. The value will automatically re-mask after :seconds seconds.',
+        'audit_notice' => 'Access to :column is audited.',
     ],
 
     'comments' => [

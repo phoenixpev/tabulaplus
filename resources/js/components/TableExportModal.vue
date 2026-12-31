@@ -33,6 +33,7 @@ import type {
 } from '../types/schema'
 import type { TableHttpClient } from '../types/transport'
 import type { AiExportPrefill, FeedStatus } from '../types/wire'
+import { isElementRtl, resolveEffectiveDir } from '../utils/dom'
 import { computeProgressPercent } from '../utils/progress'
 import { cleanFilterMap } from '../utils/queryState'
 import { sanitizeSafeUrl } from '../utils/url'
@@ -392,7 +393,8 @@ function onTabKeyDown(event: KeyboardEvent): void {
     if (!showTabs.value) {
         return
     }
-    const isRtl = props.table.schema.value.dir === 'rtl'
+    const targetEl = event.currentTarget instanceof Element ? event.currentTarget : dialogRef.value
+    const isRtl = isElementRtl(targetEl)
     let nextTab: 'export' | 'feeds' | null = null
 
     if (event.key === 'Home') {
@@ -758,7 +760,7 @@ function onScheduleExport(): void {
     <div
         v-if="props.open"
         data-tabula-export-modal
-        :dir="props.table.schema.value.dir"
+        :dir="resolveEffectiveDir(props.table.schema.value.dir)"
         class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4"
         @click.self="onClose"
         @keydown.escape.prevent.stop="onClose"
@@ -769,10 +771,10 @@ function onScheduleExport(): void {
             role="dialog"
             aria-modal="true"
             :aria-labelledby="modalTitleId"
-            class="max-h-[90vh] w-full max-w-lg overflow-y-auto overscroll-contain rounded-tabula border border-tabula-border bg-tabula-surface p-5 text-start text-tabula-text shadow-xl focus-visible:outline-2 focus-visible:outline-tabula-accent"
+            class="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-tabula border border-tabula-border bg-tabula-surface text-start text-tabula-text shadow-xl focus-visible:outline-2 focus-visible:outline-tabula-accent"
             :class="props.ui?.modal"
         >
-            <div class="flex items-start justify-between gap-3">
+            <div class="flex shrink-0 items-start justify-between gap-3 px-5 pt-5">
                 <h3 :id="modalTitleId" class="text-base font-semibold">
                     {{ translate(props.table.schema.value, plugin.t, modalTitleKey) }}
                 </h3>
@@ -790,7 +792,7 @@ function onScheduleExport(): void {
                 v-if="showTabs"
                 role="tablist"
                 :aria-label="translate(props.table.schema.value, plugin.t, 'exports.label')"
-                class="mt-3 flex items-center gap-1 border-b border-tabula-border"
+                class="mt-3 flex shrink-0 items-center gap-1 border-b border-tabula-border px-5"
                 @keydown="onTabKeyDown"
             >
                 <button
@@ -838,8 +840,9 @@ function onScheduleExport(): void {
                 :id="exportPanelId"
                 :role="showTabs ? 'tabpanel' : undefined"
                 :aria-labelledby="showTabs ? exportTabId : undefined"
-                class="mt-4 space-y-4"
+                class="flex min-h-0 flex-1 flex-col overflow-hidden"
             >
+                <div class="flex-1 space-y-4 overflow-y-auto overscroll-contain px-5 py-4">
                 <div
                     v-if="isPrefillBannerVisible"
                     data-tabula-ai-prefill-banner
@@ -1199,7 +1202,9 @@ function onScheduleExport(): void {
                     {{ props.table.exportState.value.error }}
                 </p>
 
-                <div class="flex flex-wrap items-center justify-between gap-2 border-t border-tabula-border pt-3">
+                </div>
+
+                <div class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-tabula-border bg-tabula-surface px-5 py-3">
                     <button
                         v-if="props.table.schema.value.capabilities.scheduled_reports === true"
                         type="button"
@@ -1252,8 +1257,9 @@ function onScheduleExport(): void {
                 :role="showTabs ? 'tabpanel' : undefined"
                 :aria-labelledby="showTabs ? feedsTabId : undefined"
                 :aria-busy="feedsController.isLoading.value ? 'true' : undefined"
-                class="mt-4 space-y-4"
+                class="flex min-h-0 flex-1 flex-col overflow-hidden"
             >
+                <div class="flex-1 space-y-4 overflow-y-auto overscroll-contain px-5 py-4">
                 <p class="sr-only" role="status" aria-live="polite" data-tabula-feed-status>
                     {{ feedsAnnouncement }}
                 </p>
@@ -1579,7 +1585,9 @@ function onScheduleExport(): void {
                     </li>
                 </ul>
 
-                <div class="flex justify-end border-t border-tabula-border pt-3">
+                </div>
+
+                <div class="flex shrink-0 justify-end border-t border-tabula-border bg-tabula-surface px-5 py-3">
                     <button
                         type="button"
                         class="inline-flex min-h-9 items-center rounded-md border border-tabula-border bg-tabula-surface px-3.5 py-1.5 text-xs font-medium text-tabula-text hover:bg-tabula-surface-subtle focus-visible:outline-2 focus-visible:outline-tabula-accent"

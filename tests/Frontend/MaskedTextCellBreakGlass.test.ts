@@ -586,7 +586,7 @@ describe('MaskedTextCell Break-Glass & TableBreakGlassRevealModal', () => {
 
         const defaultModal = defaultI18nWrapper.find('[data-tabula-break-glass-modal]')
         expect(defaultModal.find('[data-tabula-break-glass-warning]').text()).toContain(
-            'Access to SSN is audited. The value will automatically re-mask after 12 seconds.',
+            'Access to SSN is audited.',
         )
         expect(defaultModal.find('[data-tabula-break-glass-submit]').text()).toBe('Reveal for 12 s')
         defaultI18nWrapper.unmount()

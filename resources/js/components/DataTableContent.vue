@@ -27,7 +27,7 @@ import { resolveComponentFromRegistries, unwrapComponentEntry } from '../registr
 import { builtInViewModes } from '../registry/viewModeRegistry'
 import { getServerTableRuntimeBridge } from '../transports/types'
 import { flattenActions } from '../utils/actionFields'
-import { escapeSelectorAttr } from '../utils/dom'
+import { escapeSelectorAttr, resolveEffectiveDir } from '../utils/dom'
 import { normalizeMaxHeight, resolveMobileBreakpointMaxPx } from '../utils/layout'
 import { sanitizeViewOptions } from '../utils/queryState'
 import { getFilterSlotNames, getPrefixedSlotNames } from '../utils/slots'
@@ -1847,7 +1847,7 @@ function onRootKeydown(event: KeyboardEvent): void {
         :data-tabula-table="tableState.schema.value.name"
         :data-tabula-theme="themeName"
         :data-tabula-density="tableState.density.value"
-        :dir="tableState.schema.value.dir"
+        :dir="resolveEffectiveDir(tableState.schema.value.dir)"
         :aria-label="translate(tableState.schema.value, plugin.t, 'accessibility.table_label')"
         tabindex="-1"
         :class="rootClasses"

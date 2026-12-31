@@ -49,7 +49,7 @@ import {
     type PinnedLayoutOffsets,
     type PinnedSection,
 } from '../utils/gridPinning'
-import { resolveMoneyCurrency } from '../utils/cellValues'
+import { resolveMoneyCurrency, resolveRowDisplayLabel } from '../utils/cellValues'
 import { getFilterSlotNames } from '../utils/slots'
 import {
     CELL_TONE_CLASSES,
@@ -3019,7 +3019,7 @@ function getRowHygieneBadge(row: TableRow<TCells>): TableRowHygieneMeta | null {
 function getRowHygieneLabel(meta: TableRowHygieneMeta): string {
     const parts: string[] = []
     if (meta.issue_count > 0) {
-        parts.push(`${meta.issue_count} hygiene ${meta.issue_count === 1 ? 'issue' : 'issues'}`)
+        parts.push(`${meta.issue_count} ${meta.issue_count === 1 ? 'issue' : 'issues'}`)
     }
     if (meta.duplicate_cluster_key) {
         parts.push('duplicate candidate')
@@ -3029,8 +3029,10 @@ function getRowHygieneLabel(meta: TableRowHygieneMeta): string {
 
 function getRowHygieneTooltip(meta: TableRowHygieneMeta): string {
     const label = getRowHygieneLabel(meta)
-    const firstIssue = meta.issues[0]?.message
-    return firstIssue ? `${label}: ${firstIssue}` : label
+    const messages = meta.issues
+        .map((issue) => issue.message?.trim())
+        .filter((msg): msg is string => Boolean(msg))
+    return messages.length > 0 ? `${label}: ${messages.join('; ')}` : label
 }
 
 function getRowHygieneClasses(severity: HygieneSeverity): string {
@@ -4572,10 +4574,10 @@ function onOpenCellCommentPopover(
                 :class="[
                     isMinimal
                         ? [
-                              'text-[11px] font-semibold uppercase tracking-wide text-tabula-muted',
+                              'text-[11px] font-semibold tracking-wide text-tabula-muted',
                               effectiveMaxHeight ? 'bg-tabula-surface' : 'bg-transparent',
                           ]
-                        : 'bg-tabula-surface-subtle text-xs font-semibold uppercase tracking-wide text-tabula-muted',
+                        : 'bg-tabula-surface-subtle text-xs font-semibold tracking-wide text-tabula-muted',
                     effectiveMaxHeight ? 'sticky top-0 z-20' : '',
                     ui?.thead,
                 ]"
@@ -5470,7 +5472,19 @@ function onOpenCellCommentPopover(
                                             :data-tabula-move-up="block.row.original._key"
                                             :disabled="!tableController.canReorder.value || isRowFirst(block.row.original._key)"
                                             :title="tableController.reorderDisabledReason.value ?? undefined"
-                                            :aria-label="translate(tableController.schema.value, plugin.t, 'accessibility.move_up', { key: block.row.original._key })"
+                                            :aria-label="
+                                                translate(
+                                                    tableController.schema.value,
+                                                    plugin.t,
+                                                    'accessibility.move_up',
+                                                    {
+                                                        key: resolveRowDisplayLabel(
+                                                            block.row.original,
+                                                            visibleColumnSchemas,
+                                                        ),
+                                                    },
+                                                )
+                                            "
                                             class="inline-flex min-h-6 min-w-6 items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text disabled:cursor-not-allowed disabled:opacity-40"
                                             @click.stop="tableController.moveRow(block.row.original._key, 'up')"
                                         >
@@ -5482,7 +5496,19 @@ function onOpenCellCommentPopover(
                                             :data-tabula-move-down="block.row.original._key"
                                             :disabled="!tableController.canReorder.value || isRowLast(block.row.original._key)"
                                             :title="tableController.reorderDisabledReason.value ?? undefined"
-                                            :aria-label="translate(tableController.schema.value, plugin.t, 'accessibility.move_down', { key: block.row.original._key })"
+                                            :aria-label="
+                                                translate(
+                                                    tableController.schema.value,
+                                                    plugin.t,
+                                                    'accessibility.move_down',
+                                                    {
+                                                        key: resolveRowDisplayLabel(
+                                                            block.row.original,
+                                                            visibleColumnSchemas,
+                                                        ),
+                                                    },
+                                                )
+                                            "
                                             class="inline-flex min-h-6 min-w-6 items-center justify-center rounded text-tabula-muted hover:bg-tabula-surface-subtle hover:text-tabula-text disabled:cursor-not-allowed disabled:opacity-40"
                                             @click.stop="tableController.moveRow(block.row.original._key, 'down')"
                                         >
@@ -5600,7 +5626,12 @@ function onOpenCellCommentPopover(
                                                     tableController.schema.value,
                                                     plugin.t,
                                                     'accessibility.select_row',
-                                                    { key: block.row.original._key },
+                                                    {
+                                                        key: resolveRowDisplayLabel(
+                                                            block.row.original,
+                                                            visibleColumnSchemas,
+                                                        ),
+                                                    },
                                                 )
                                             "
                                             data-tabula-stop-row-click
@@ -5701,7 +5732,13 @@ function onOpenCellCommentPopover(
                                     >
                                         <component
                                             :is="isRowDetailOpen(block.row.original) ? chevronDownIcon : chevronRightIcon"
-                                            class="h-4 w-4 rtl:rotate-180"
+                                            class="h-4 w-4"
+                                            :class="
+                                                !isRowDetailOpen(block.row.original)
+                                                    ? 'rtl:rotate-180'
+                                                    : ''
+                                            "
+                                            aria-hidden="true"
                                         />
                                     </button>
                                 </td>
@@ -5990,8 +6027,11 @@ function onOpenCellCommentPopover(
                                                         :is="getRowHygieneIcon(getRowHygieneBadge(block.row.original)!)"
                                                         class="h-3 w-3 shrink-0"
                                                     />
-                                                    <span v-if="getRowHygieneBadge(block.row.original)!.issue_count > 0">
-                                                        {{ getRowHygieneBadge(block.row.original)!.issue_count }}
+                                                    <span
+                                                        v-if="getRowHygieneBadge(block.row.original)!.issue_count > 0"
+                                                        class="whitespace-nowrap"
+                                                    >
+                                                        {{ getRowHygieneBadge(block.row.original)!.issue_count }} {{ getRowHygieneBadge(block.row.original)!.issue_count === 1 ? 'issue' : 'issues' }}
                                                     </span>
                                                 </button>
                                                 <span
@@ -6011,8 +6051,11 @@ function onOpenCellCommentPopover(
                                                         :is="getRowHygieneIcon(getRowHygieneBadge(block.row.original)!)"
                                                         class="h-3 w-3 shrink-0"
                                                     />
-                                                    <span v-if="getRowHygieneBadge(block.row.original)!.issue_count > 0">
-                                                        {{ getRowHygieneBadge(block.row.original)!.issue_count }}
+                                                    <span
+                                                        v-if="getRowHygieneBadge(block.row.original)!.issue_count > 0"
+                                                        class="whitespace-nowrap"
+                                                    >
+                                                        {{ getRowHygieneBadge(block.row.original)!.issue_count }} {{ getRowHygieneBadge(block.row.original)!.issue_count === 1 ? 'issue' : 'issues' }}
                                                     </span>
                                                 </span>
                                             </template>
@@ -6062,7 +6105,7 @@ function onOpenCellCommentPopover(
                                                 @click.stop="onFillAction('down')"
                                             >
                                                 <span>Fill Down</span>
-                                                <kbd class="font-mono text-[10px] text-tabula-muted">Ctrl+D</kbd>
+                                                <kbd dir="ltr" class="font-mono text-[10px] text-tabula-muted">Ctrl+D</kbd>
                                             </button>
                                             <button
                                                 type="button"
@@ -6072,7 +6115,7 @@ function onOpenCellCommentPopover(
                                                 @click.stop="onFillAction('right')"
                                             >
                                                 <span>Fill Right</span>
-                                                <kbd class="font-mono text-[10px] text-tabula-muted">Ctrl+R</kbd>
+                                                <kbd dir="ltr" class="font-mono text-[10px] text-tabula-muted">Ctrl+R</kbd>
                                             </button>
                                         </div>
                                     </template>
@@ -6482,16 +6525,25 @@ function onOpenCellCommentPopover(
                                 class="bg-tabula-surface-subtle/50"
                             >
                                 <td :colspan="visibleColumnCount" :class="densityExpandedRowPadding">
-                                    <TableExpandableRow
-                                        :table="tableController"
-                                        :row="block.row.original"
-                                        :components="components"
-                                        :ui="ui"
+                                    <div
+                                        class="sticky start-0 max-w-full"
+                                        :style="
+                                            containerClientWidth > 0
+                                                ? { maxWidth: `${Math.max(0, containerClientWidth - 32)}px` }
+                                                : undefined
+                                        "
                                     >
-                                        <template v-if="slots['row-detail']" #row-detail="slotProps">
-                                            <slot name="row-detail" v-bind="slotProps" />
-                                        </template>
-                                    </TableExpandableRow>
+                                        <TableExpandableRow
+                                            :table="tableController"
+                                            :row="block.row.original"
+                                            :components="components"
+                                            :ui="ui"
+                                        >
+                                            <template v-if="slots['row-detail']" #row-detail="slotProps">
+                                                <slot name="row-detail" v-bind="slotProps" />
+                                            </template>
+                                        </TableExpandableRow>
+                                    </div>
                                 </td>
                             </tr>
                         </template>

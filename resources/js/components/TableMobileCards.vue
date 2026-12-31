@@ -1,6 +1,7 @@
 <script setup lang="ts" generic="TCells extends Record<string, unknown> = Record<string, unknown>">
 import { computed, defineAsyncComponent } from 'vue'
 import { translate } from '../formatters'
+import { resolveRowDisplayLabel } from '../utils/cellValues'
 import { resolveIcon } from '../icons'
 import { useTabulaContext } from '../plugin'
 import type {
@@ -335,7 +336,7 @@ function onDiagnoseRowSelection(row: TableRow<TCells>): void {
                                 :title="tableState.getRowDisabledReason(row) ?? undefined"
                                 :aria-label="
                                     translate(tableState.schema.value, plugin.t, 'accessibility.select_row', {
-                                        key: row._key,
+                                        key: resolveRowDisplayLabel(row, orderedVisibleColumns),
                                     })
                                 "
                                 class="h-4 w-4 rounded border-tabula-border text-tabula-accent focus-visible:outline-2 focus-visible:outline-tabula-accent"
@@ -570,7 +571,9 @@ function onDiagnoseRowSelection(row: TableRow<TCells>): void {
                     >
                         <component
                             :is="isExpanded(row._key) ? chevronDownIcon : chevronRightIcon"
-                            class="h-3.5 w-3.5 rtl:rotate-180"
+                            class="h-3.5 w-3.5"
+                            :class="!isExpanded(row._key) ? 'rtl:rotate-180' : ''"
+                            aria-hidden="true"
                         />
                         <span>Details</span>
                     </button>

@@ -127,7 +127,7 @@ export function computePinnedLayout(options: ComputePinnedLayoutOptions): Pinned
 
     let endAcc = 0
     let rowActionsOffset: number | null = null
-    if (endColumns.length > 0 && flags.rowActions) {
+    if (flags.rowActions) {
         rowActionsOffset = 0
         endAcc += resolveUtilWidthPx(utilWidths, 'rowActions', 96)
     }

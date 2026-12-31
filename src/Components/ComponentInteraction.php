@@ -241,12 +241,19 @@ final class ComponentInteraction implements JsonSerializable
         }
 
         $firstType = $params[0]->getType();
+        $firstAcceptsRequest = $firstType instanceof ReflectionNamedType
+            && ($firstType->getName() === Request::class || is_a($request, $firstType->getName()));
 
-        if (count($params) === 1
-            && $firstType instanceof ReflectionNamedType
-            && ($firstType->getName() === Request::class || is_a($request, $firstType->getName()))
-        ) {
+        if (count($params) === 1 && $firstAcceptsRequest) {
             return (bool) ($this->authorize)($request);
+        }
+
+        if (count($params) === 2
+            && $firstAcceptsRequest
+            && $params[1]->isOptional()
+            && $params[1]->allowsNull()
+        ) {
+            return (bool) ($this->authorize)($request, null);
         }
 
         return true;

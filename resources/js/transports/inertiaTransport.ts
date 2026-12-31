@@ -17,6 +17,7 @@ import type {
 import { resolveDefaultViewModeKey, resolveModePerPageConfig } from '../utils/gridPagination'
 import {
     areSortsEqual,
+    cleanFilterMap,
     isEmptyFilterValue,
     isValidCalendarIsoDate,
     normalizeCurrencyParam,
@@ -43,6 +44,50 @@ type QueryParamValue =
     | undefined
     | QueryParamValue[]
     | { [key: string]: QueryParamValue }
+
+function canonicalizeChartContextValue(value: unknown): unknown {
+    if (value === undefined) {
+        return null
+    }
+    if (value === null || typeof value !== 'object') {
+        return value
+    }
+    if (Array.isArray(value)) {
+        return value.map(canonicalizeChartContextValue)
+    }
+    const sorted: Record<string, unknown> = {}
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+        const entry = (value as Record<string, unknown>)[key]
+        if (entry !== undefined) {
+            sorted[key] = canonicalizeChartContextValue(entry)
+        }
+    }
+    return sorted
+}
+
+function serializeChartContext(state: TableQueryState): string {
+    const normalizedGroupLevels =
+        state.group_by !== null && state.group_by !== ''
+            ? normalizeGroupByLevels(state.group_by)
+            : normalizeGroupByLevels(state.group_by_levels)
+    return JSON.stringify(
+        canonicalizeChartContextValue({
+            filters: cleanFilterMap(state.filters),
+            search: state.search,
+            tab: state.tab,
+            filter_presets: [...state.filter_presets].sort(),
+            view: state.view,
+            group_by: normalizedGroupLevels.length > 0 ? normalizedGroupLevels.join(',') : null,
+            date_start: state.date_start ?? null,
+            date_end: state.date_end ?? null,
+            date_period: state.date_period ?? null,
+            currency: normalizeCurrencyParam(state.currency) ?? null,
+            compare: state.compare ?? null,
+            compare_start: state.compare_start ?? null,
+            compare_end: state.compare_end ?? null,
+        }),
+    )
+}
 
 function toFormDataValue(value: unknown): QueryParamValue {
     if (
@@ -73,6 +118,7 @@ function toFormDataValue(value: unknown): QueryParamValue {
 function buildInertiaVisitParams(
     state: TableQueryState,
     schema: TableSchema,
+    include?: readonly IncludeSection[] | undefined,
 ): Record<string, QueryParamValue> {
     const inner: Record<string, QueryParamValue> = {}
 
@@ -225,13 +271,21 @@ function buildInertiaVisitParams(
         }
     }
 
-    if (schema.url_param_prefix !== null && schema.url_param_prefix !== '') {
-        return Object.keys(inner).length > 0
-            ? { [schema.url_param_prefix]: inner }
+    const includeParams: Record<string, QueryParamValue> =
+        include !== undefined
+            ? include.length === 0
+                ? { include_schema: 0, include_charts: 0 }
+                : { include: [...include] }
             : {}
+
+    if (schema.url_param_prefix !== null && schema.url_param_prefix !== '') {
+        return {
+            ...(Object.keys(inner).length > 0 ? { [schema.url_param_prefix]: inner } : {}),
+            ...includeParams,
+        }
     }
 
-    return inner
+    return { ...inner, ...includeParams }
 }
 
 interface ConnectedInertiaHandle {
@@ -276,7 +330,26 @@ export function createInertiaTransport(
             watch(
                 () => toValue(context.initial),
                 (nextInitial) => {
-                    currentPayload.value = nextInitial
+                    const prevPayload = currentPayload.value
+                    const activeInclude = toValue(context.include)
+                    const hasExistingCharts =
+                        prevPayload.charts !== undefined &&
+                        Object.keys(prevPayload.charts).length > 0
+                    const nextChartsMissing = nextInitial.charts === undefined
+                    const nextChartsEmpty =
+                        !nextChartsMissing && Object.keys(nextInitial.charts).length === 0
+                    const sameChartContext =
+                        serializeChartContext(nextInitial.state) ===
+                        serializeChartContext(prevPayload.state)
+                    const shouldPreserveCharts =
+                        activeInclude?.includes('charts') === true &&
+                        hasExistingCharts &&
+                        sameChartContext &&
+                        (nextChartsMissing || nextChartsEmpty)
+
+                    currentPayload.value = shouldPreserveCharts
+                        ? { ...nextInitial, charts: prevPayload.charts }
+                        : nextInitial
                     context.schemaHash.value = nextInitial.schema_hash
                     lastLoadedStateKey.value = serializeQueryStateKey(nextInitial.state)
                     isFetching.value = false
@@ -298,7 +371,11 @@ export function createInertiaTransport(
             function visitState(state: TableQueryState): void {
                 cancelCurrentVisit()
                 const seq = ++requestSeq
-                const params = buildInertiaVisitParams(state, context.schema.value)
+                const params = buildInertiaVisitParams(
+                    state,
+                    context.schema.value,
+                    toValue(context.include),
+                )
                 const inertiaProp = context.schema.value.inertia_prop
                 const historyMode =
                     toValue(context.urlHistoryMode) ??
