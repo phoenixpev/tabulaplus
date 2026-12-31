@@ -82,6 +82,7 @@ final class DoctorCommand extends Command
         'tabula:view-map',
         'tabula:view-gantt',
         'tabula:view-tree',
+        'tabula:view-pivot',
     ];
 
     protected $signature = 'tabula:doctor

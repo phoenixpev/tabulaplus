@@ -376,4 +376,37 @@ describe('useUrlStateCoordinator', () => {
             { column: 'id', direction: 'asc' },
         ])
     })
+
+    it('round-trips sort, multi-value filters, and indexed filter_presets from Inertia indices format', () => {
+        const payload = createTablePayload({
+            schema: {
+                url_param_prefix: 'orders',
+                default_sort: [{ column: 'id', direction: 'asc' }],
+            },
+        })
+
+        const qs =
+            '?orders[sort][0][column]=total&orders[sort][0][direction]=desc' +
+            '&orders[sort][1][column]=created_at&orders[sort][1][direction]=asc' +
+            '&orders[filters][tags][]=vip&orders[filters][tags][]=urgent' +
+            '&orders[filter_presets][0]=overdue&orders[filter_presets][1]=high_value'
+
+        const restored = parseUrlQueryState(qs, payload.schema, payload.state)
+        expect(restored.sort).toEqual([
+            { column: 'total', direction: 'desc' },
+            { column: 'created_at', direction: 'asc' },
+        ])
+        expect(restored.filters).toEqual({
+            tags: ['vip', 'urgent'],
+        })
+        expect(restored.filter_presets).toEqual(['overdue', 'high_value'])
+
+        const reserialized = formatQueryString(
+            serializeUrlQueryParams(restored, payload.schema),
+        )
+        const reparsed = parseUrlQueryState(reserialized, payload.schema, payload.state)
+        expect(reparsed.sort).toEqual(restored.sort)
+        expect(reparsed.filters).toEqual(restored.filters)
+        expect(reparsed.filter_presets).toEqual(restored.filter_presets)
+    })
 })

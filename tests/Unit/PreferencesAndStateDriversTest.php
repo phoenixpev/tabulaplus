@@ -619,6 +619,93 @@ final class PreferencesAndStateDriversTest extends TestCase
         $this->assertSame(['search' => 'fresh'], $stateStore->get($req, 'orders'));
     }
 
+    public function test_preference_manager_falls_back_to_tabula_tenant_resolver_when_scope_resolver_is_unset_or_null(): void
+    {
+        $manager = $this->app->make(PreferenceManager::class);
+        $user = $this->makeUser(77);
+        $request = Request::create('/orders');
+        $request->setUserResolver(static fn () => $user);
+
+        try {
+            $activeTenant = 'tenant-a';
+            Tabula::resolveTenantUsing(static function () use (&$activeTenant): string {
+                return $activeTenant;
+            });
+
+            // Null config falls back to Tabula::tenantResolver() in both resolveTenantScope() and driver('database').
+            config()->set('tabula.preferences.drivers.database.scope_resolver', null);
+            $this->assertSame('tenant-a', $manager->resolveTenantScope($request));
+
+            $store = $manager->driver('database');
+            $this->assertInstanceOf(DatabasePreferenceStore::class, $store);
+            $this->assertSame('tenant-a', $store->resolveTenantScope($request));
+
+            $store->savePreferences($request, 'orders', new ColumnPreferences(visible: ['order_number']));
+            $activeTenant = 'tenant-b';
+            $this->assertSame('tenant-b', $manager->resolveTenantScope($request));
+            $this->assertSame('tenant-b', $store->resolveTenantScope($request));
+            $this->assertNull($store->getPreferences($request, 'orders'));
+
+            // Unset config key also falls back cleanly, including invokable class-string resolvers.
+            config()->set('tabula.preferences.drivers.database', []);
+            Tabula::resolveTenantUsing(StubPreferenceTenantResolver::class);
+            $this->assertSame('invokable-tenant', $manager->resolveTenantScope($request));
+
+            $invokableStore = $manager->driver('database');
+            $this->assertInstanceOf(DatabasePreferenceStore::class, $invokableStore);
+            $this->assertSame('invokable-tenant', $invokableStore->resolveTenantScope($request));
+
+            // Explicit config scope_resolver takes precedence over Tabula::tenantResolver().
+            config()->set('tabula.preferences.drivers.database.scope_resolver', static fn (): string => 'config-tenant');
+            $this->assertSame('config-tenant', $manager->resolveTenantScope($request));
+
+            $configStore = $manager->driver('database');
+            $this->assertInstanceOf(DatabasePreferenceStore::class, $configStore);
+            $this->assertSame('config-tenant', $configStore->resolveTenantScope($request));
+
+            // Clearing the global resolver with null config restores null tenant scope.
+            config()->set('tabula.preferences.drivers.database.scope_resolver', null);
+            Tabula::clearTenantResolver();
+            $this->assertNull($manager->resolveTenantScope($request));
+            $clearedStore = $manager->driver('database');
+            $this->assertInstanceOf(DatabasePreferenceStore::class, $clearedStore);
+            $this->assertNull($clearedStore->resolveTenantScope($request));
+        } finally {
+            Tabula::clearTenantResolver();
+        }
+    }
+
+    public function test_preference_manager_normalizes_empty_and_whitespace_scope_resolver_before_fallback(): void
+    {
+        $manager = $this->app->make(PreferenceManager::class);
+        $user = $this->makeUser(78);
+        $request = Request::create('/orders');
+        $request->setUserResolver(static fn () => $user);
+
+        try {
+            Tabula::resolveTenantUsing(static fn (): string => 'fallback-tenant');
+
+            foreach (['', '   '] as $blankResolver) {
+                config()->set('tabula.preferences.drivers.database.scope_resolver', $blankResolver);
+                $this->assertSame('fallback-tenant', $manager->resolveTenantScope($request));
+
+                $store = $manager->driver('database');
+                $this->assertInstanceOf(DatabasePreferenceStore::class, $store);
+                $this->assertSame('fallback-tenant', $store->resolveTenantScope($request));
+            }
+
+            Tabula::clearTenantResolver();
+            config()->set('tabula.preferences.drivers.database.scope_resolver', '');
+            $this->assertNull($manager->resolveTenantScope($request));
+
+            $clearedStore = $manager->driver('database');
+            $this->assertInstanceOf(DatabasePreferenceStore::class, $clearedStore);
+            $this->assertNull($clearedStore->resolveTenantScope($request));
+        } finally {
+            Tabula::clearTenantResolver();
+        }
+    }
+
     private function migrateTabulaTables(): void
     {
         foreach ([
@@ -646,5 +733,13 @@ final class PreferencesAndStateDriversTest extends TestCase
         $user->exists = true;
 
         return $user;
+    }
+}
+
+final class StubPreferenceTenantResolver
+{
+    public function __invoke(Request $request): string
+    {
+        return 'invokable-tenant';
     }
 }

@@ -10,6 +10,7 @@ use InvalidArgumentException;
 use Tabula\Contracts\PreferenceStore;
 use Tabula\Support\AbstractDriverManager;
 use Tabula\TableConfig;
+use Tabula\TabulaManager;
 use Tabula\Views\SavedViewData;
 
 /**
@@ -53,7 +54,7 @@ final class PreferenceManager extends AbstractDriverManager
                 viewsTable: is_string($driverConfig['views_table'] ?? null) && $driverConfig['views_table'] !== ''
                     ? $driverConfig['views_table']
                     : 'tabula_saved_views',
-                scopeResolver: $driverConfig['scope_resolver'] ?? null,
+                scopeResolver: $this->resolveScopeResolver($driverConfig, $tabula),
             ),
             default => throw new InvalidArgumentException("Unsupported preference driver [{$driverName}]."),
         };
@@ -80,7 +81,7 @@ final class PreferenceManager extends AbstractDriverManager
         $driverConfig = $this->driverConfig('tabula.preferences.drivers', 'database');
 
         return (new DatabasePreferenceStore(
-            scopeResolver: $driverConfig['scope_resolver'] ?? null,
+            scopeResolver: $this->resolveScopeResolver($driverConfig, $this->resolveTabulaManager()),
         ))->resolveTenantScope($request);
     }
 
@@ -143,5 +144,21 @@ final class PreferenceManager extends AbstractDriverManager
         }
 
         return $count;
+    }
+
+    /**
+     * @param  array<string, mixed>  $driverConfig
+     */
+    private function resolveScopeResolver(array $driverConfig, TabulaManager $tabula): mixed
+    {
+        $configured = $driverConfig['scope_resolver'] ?? null;
+
+        if (is_string($configured)) {
+            $trimmed = trim($configured);
+
+            return $trimmed !== '' ? $trimmed : $tabula->tenantResolver();
+        }
+
+        return $configured ?? $tabula->tenantResolver();
     }
 }

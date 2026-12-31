@@ -489,7 +489,12 @@ export function parseUrlQueryState(
     const rawPresets = parsedBag['presets'] ?? parsedBag['filter_presets']
     const parsedPresets = Array.isArray(rawPresets)
         ? rawPresets.filter((item): item is string => typeof item === 'string' && item !== '')
-        : []
+        : isContiguousNumericRecord(rawPresets)
+          ? Object.keys(rawPresets)
+                .sort((a, b) => Number(a) - Number(b))
+                .map((idx) => rawPresets[idx])
+                .filter((item): item is string => typeof item === 'string' && item !== '')
+          : []
 
     const rawGroupBy = isContiguousNumericRecord(parsedBag['group_by'])
         ? Object.keys(parsedBag['group_by'])

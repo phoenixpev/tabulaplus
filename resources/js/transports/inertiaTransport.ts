@@ -311,6 +311,7 @@ export function createInertiaTransport(
                     preserveState: true,
                     preserveScroll: true,
                     replace: historyMode !== 'push',
+                    queryStringArrayFormat: 'indices',
                     onCancelToken: (token) => {
                         if (seq === requestSeq) {
                             activeCancelToken = token
@@ -357,6 +358,7 @@ export function createInertiaTransport(
                 forceWriteConnection?: boolean | undefined
                 include?: readonly IncludeSection[] | undefined
             }): Promise<void> {
+                cancelCurrentVisit()
                 const seq = ++requestSeq
                 const inertiaProp = context.schema.value.inertia_prop
                 const includeData =
@@ -369,10 +371,18 @@ export function createInertiaTransport(
                 return new Promise<void>((resolve) => {
                     router.reload({
                         only: [inertiaProp],
+                        queryStringArrayFormat: 'indices',
                         ...(includeData !== undefined ? { data: includeData } : {}),
                         ...(refreshOptions?.forceWriteConnection
                             ? { headers: { 'X-Tabula-Fresh': '1' } }
                             : {}),
+                        onCancelToken: (token) => {
+                            if (seq === requestSeq) {
+                                activeCancelToken = token
+                            } else {
+                                token.cancel()
+                            }
+                        },
                         onStart: () => {
                             if (seq === requestSeq) {
                                 isFetching.value = true
@@ -392,6 +402,7 @@ export function createInertiaTransport(
                         onFinish: () => {
                             if (seq === requestSeq) {
                                 isFetching.value = false
+                                activeCancelToken = null
                             }
                             resolve()
                         },
@@ -410,6 +421,7 @@ export function createInertiaTransport(
                     only: [context.schema.value.inertia_prop],
                     preserveState: true,
                     preserveScroll: true,
+                    queryStringArrayFormat: 'indices',
                 })
             }
 

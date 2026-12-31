@@ -737,6 +737,7 @@ describe('httpClientAndTransports', () => {
                     preserveState: true,
                     preserveScroll: true,
                     replace: true,
+                    queryStringArrayFormat: 'indices',
                 }),
             )
 
@@ -744,9 +745,28 @@ describe('httpClientAndTransports', () => {
             expect(mockRouter.reload).toHaveBeenCalledWith(
                 expect.objectContaining({
                     only: ['ordersTable'],
+                    queryStringArrayFormat: 'indices',
                     headers: { 'X-Tabula-Fresh': '1' },
+                    onCancelToken: expect.any(Function),
                 }),
             )
+
+            // Subsequent refresh cancels the active visit token captured via onCancelToken
+            mockRouter.get.mockReset()
+            mockRouter.reload.mockReset()
+            const cancelFirst = vi.fn()
+            mockRouter.reload
+                .mockImplementationOnce((opts) => {
+                    opts?.onCancelToken?.({ cancel: cancelFirst })
+                })
+                .mockImplementationOnce((opts) => {
+                    opts?.onFinish?.()
+                })
+            const firstRefresh = connection?.refresh()
+            const secondRefresh = connection?.refresh()
+            expect(cancelFirst).toHaveBeenCalledTimes(1)
+            await secondRefresh
+            void firstRefresh
 
             connection?.prefetchPage?.({ ...initial.state, page: 3 })
             expect(mockRouter.prefetch).toHaveBeenCalledWith(
@@ -757,6 +777,7 @@ describe('httpClientAndTransports', () => {
                     only: ['ordersTable'],
                     preserveState: true,
                     preserveScroll: true,
+                    queryStringArrayFormat: 'indices',
                 }),
             )
 
